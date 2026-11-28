@@ -456,6 +456,8 @@ func run(maxFrames int) error {
 					}
 				}
 				pickDown = false
+			case app.MouseCancel: // focus left mid-press: no pick
+				pickDown = false
 			}
 		}
 		var camEvents []app.MouseEvent

@@ -1106,7 +1106,7 @@ func paintingZed() func() ui.Element {
 					drawn[n-1] = append(drawn[n-1], p)
 					core.BumpRevision()
 				}
-			case m.Kind == app.MouseUp:
+			case m.Kind == app.MouseUp || m.Kind == app.MouseCancel:
 				painting = false
 			}
 		}
@@ -1444,7 +1444,7 @@ func listExampleZed() func() ui.Element {
 				jump(m.Y)
 			case m.Kind == app.MouseMove && dragging:
 				jump(m.Y)
-			case m.Kind == app.MouseUp:
+			case m.Kind == app.MouseUp || m.Kind == app.MouseCancel:
 				dragging = false
 			}
 		}
@@ -1892,7 +1892,7 @@ func dataTableZed() func() ui.Element {
 						core.BumpRevision()
 					}
 				}
-			case app.MouseUp:
+			case app.MouseUp, app.MouseCancel:
 				dragOff = -1
 			}
 		}

@@ -275,7 +275,7 @@ func run(n, maxFrames int) error {
 				mx, my = m.X, m.Y
 			case app.MouseDown:
 				strength = -2 // hold to repel
-			case app.MouseUp:
+			case app.MouseUp, app.MouseCancel:
 				strength = 1
 			}
 		}

@@ -106,7 +106,7 @@ func (c *Camera) Handle(events []app.MouseEvent) {
 				c.dragging, c.panning = true, m.Button == 3 || m.Shift
 				c.lastX, c.lastY = m.X, m.Y
 			}
-		case app.MouseUp:
+		case app.MouseUp, app.MouseCancel: // a cancel: focus left mid-drag
 			c.dragging = false
 		case app.MouseMove:
 			if !c.dragging {
