@@ -85,6 +85,7 @@ type DivEl struct {
 	keyFn                  func(app.KeyEvent)        // raw key handler (QML Keys.onPressed/onReleased)
 	keyAccept              func(app.KeyEvent) bool   // OnKeyAccept: the handler says whether it took the key
 	shortcutFns            []func(app.KeyEvent) bool // OnShortcut: window-wide key shortcut handlers
+	actions                []actionHandler           // Action: scoped actions (actions.go)
 	pinchFn                func(PinchEvent)          // OnPinch
 	cursor                 app.Cursor
 	justify                Align   // main axis
@@ -1167,6 +1168,9 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 		}
 	}
 	ctx.shortcuts = append(ctx.shortcuts, d.shortcutFns...)
+	if len(d.actions) > 0 {
+		ctx.actionScopes = append(ctx.actionScopes, d) // outer before inner
+	}
 	// This element's run of focusables, itself and everything inside it
 	// (focus.go): closed when layout returns, whichever way it does.
 	defer ctx.beginFocus(d, &d.fm)()

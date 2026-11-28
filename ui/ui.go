@@ -28,7 +28,8 @@ type UI struct {
 	// modalReturn is where focus goes back to as each open blocking modal
 	// closes (UI.trapFocus), one entry per modal, the top last.
 	modalReturn  []focusReturn
-	prevFocusIdx int // the focus index the last build ended with
+	keymap       *Keymap // SetKeymap: what scoped actions are bound to
+	prevFocusIdx int     // the focus index the last build ended with
 	lastH        float32
 	pressTarget  Rect
 	secPress     Rect // where a secondary-button press landed on a taker (empty: none)
@@ -214,6 +215,7 @@ func (u *UI) build(width, height float32) {
 	u.ctx.shortcuts = u.ctx.shortcuts[:0]
 	u.ctx.focusMetas = u.ctx.focusMetas[:0]
 	u.ctx.modals = u.ctx.modals[:0]
+	u.ctx.actionScopes = u.ctx.actionScopes[:0]
 	u.ctx.dropZones = u.ctx.dropZones[:0]
 	u.ctx.layers = u.ctx.layers[:0]
 	u.ctx.swipes = u.ctx.swipes[:0]
@@ -896,6 +898,10 @@ func (u *UI) Key(ev app.KeyEvent) bool {
 				return true
 			}
 		}
+	}
+	// Scoped actions, innermost scope first (actions.go).
+	if u.dispatchAction(ev) {
+		return true
 	}
 	if ev.Down && len(u.ctx.shortcuts) > 0 {
 		_, typing := u.focusedEl().(*InputEl)

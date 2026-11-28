@@ -106,6 +106,9 @@ type Context struct {
 	// focusables collects keyboard-focusable elements in layout (tab)
 	// order; the UI tracks which one holds focus by index.
 	focusables []Element
+	// actionScopes are this frame's elements with actions, outer before
+	// inner (actions.go).
+	actionScopes []*DivEl
 	// modals are the focusable ranges of this frame's blocking modals, in
 	// layout order (the last is on top): focus is held inside the top one.
 	modals []focusRange

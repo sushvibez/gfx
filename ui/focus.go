@@ -33,16 +33,21 @@ const (
 // the frame's focusables that it and its descendants registered
 // ([start, end), filled in during layout).
 type focusMeta struct {
-	id         string
-	nav        [navDirs]string
-	request    bool
-	onChange   func(bool)
-	scope      bool
-	start, end int
+	id       string
+	nav      [navDirs]string
+	request  bool
+	onChange func(bool)
+	scope    bool
+	// actionScope: the element offers actions (actions.go), so its range
+	// of focusables is recorded too.
+	actionScope bool
+	start, end  int
 }
 
 // active reports whether the element takes part in focus resolution.
-func (m *focusMeta) active() bool { return m.id != "" || m.request || m.onChange != nil }
+func (m *focusMeta) active() bool {
+	return m.id != "" || m.request || m.onChange != nil || m.actionScope
+}
 
 func (d *DivEl) meta() *focusMeta   { return &d.fm }
 func (e *InputEl) meta() *focusMeta { return &e.fm }
