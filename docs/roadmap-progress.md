@@ -104,6 +104,6 @@ respected. The queue is reordered only here, with a line in Notes.
 | G-08 | review | 1 | 26421ae | `content.CookReport` incremental + all-or-nothing, image decode; `script/cmd/cook` CLI with render/gltf validation; built on G-07 (in review) |
 | G2-05 | review | 1 | 3ae4df3 | `scene2d.Tileset`/`Tilemap`: floor-division chunks, per-chunk versions, coordinates in errors, sparse save; built on G2-01/G2-02 (in review) |
 | G2-08 | review | 1 | ee5dad5 | `p2.Character`: swept MoveAndSlide, ground/wall, depenetration, platformer Step; built on G2-07 (in review) |
-| UI-05 | queued | | | GML and Go fixtures in headless smoke and CI (needs UI-02) |
+| UI-05 | review | 1 | 1a08498 | Go settings/outliner fixture, GML fixture in check.sh smoke, $GFX_ARTIFACTS + CI upload on failure; built on UI-02 (in review) |
 
 Queue note (2026-11-28): the first batch was exhausted with SOL's reviews still pending; the next batch above was added in priority order, each ticket after its dependencies.
