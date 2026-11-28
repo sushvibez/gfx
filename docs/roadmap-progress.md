@@ -111,7 +111,7 @@ Queue note (2026-11-28): the first batch was exhausted with SOL's reviews still 
 | G2-09 | review | 1 | b2a8264 | `scene2d.TileCollision`: merged row runs per chunk, re-bake on Version, per-tile collision layer; built on G2-05/G2-07/G2-08 (in review) |
 | G-09 | review | 1 | 1a2bd81 | `content.OpenPack`: verified outputs by ID, transitive Require, optional fallback, ref-counted handles; built on G-07/G-08 (in review) |
 | UI-03 | review | 1 | 374c54f | `scripts/parity-qt.sh`: Qt summaries read back per step, readable per-step diff, pass and deliberate-fail demo; built on UI-01 (in review) |
-| G-11 | queued | | | scene instancing and overrides (needs G-10) |
+| G-11 | review | 1 | e2343d7 | `scenefile.Instance`/`Live`: stable instanced IDs, overrides by inner ID, create/ready/destroy order; built on G-10 (in review) |
 | UI-13 | queued | | | virtual list identity through inserts, deletes, variable heights (needs UI-04) |
 | G2-13 | queued | | | one-way platforms (needs G2-08) |
 
