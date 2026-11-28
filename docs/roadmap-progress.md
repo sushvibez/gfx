@@ -110,7 +110,7 @@ Queue note (2026-11-28): the first batch was exhausted with SOL's reviews still 
 | G2-06 | review | 1 | 38784f3 | `scene2d.TilemapView`: visible chunks only, per-chunk rebuild on Version, Stats, seam probes; built on G2-05 (in review) |
 | G2-09 | review | 1 | b2a8264 | `scene2d.TileCollision`: merged row runs per chunk, re-bake on Version, per-tile collision layer; built on G2-05/G2-07/G2-08 (in review) |
 | G-09 | review | 1 | 1a2bd81 | `content.OpenPack`: verified outputs by ID, transitive Require, optional fallback, ref-counted handles; built on G-07/G-08 (in review) |
-| UI-03 | queued | | | optional Qt runner over the parity corpus (needs UI-01) |
+| UI-03 | review | 1 | 374c54f | `scripts/parity-qt.sh`: Qt summaries read back per step, readable per-step diff, pass and deliberate-fail demo; built on UI-01 (in review) |
 | G-11 | queued | | | scene instancing and overrides (needs G-10) |
 | UI-13 | queued | | | virtual list identity through inserts, deletes, variable heights (needs UI-04) |
 | G2-13 | queued | | | one-way platforms (needs G2-08) |
