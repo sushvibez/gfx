@@ -102,6 +102,16 @@ type Options struct {
 	// NoMetaWrite leaves the source tree untouched: assets without a
 	// .meta use their path IDs without recording them.
 	NoMetaWrite bool
+	// Full cooks everything; otherwise an asset whose entry in the
+	// previous out/manifest.json has the same ID, cooker and dependency
+	// hash, and whose outputs are still on disk with their recorded
+	// hashes, is reused without cooking.
+	Full bool
+}
+
+// Report says what a cook did, by source path.
+type Report struct {
+	Cooked, Reused []string
 }
 
 // DefaultCookers are the built-in cookers: images and glTF meshes.
@@ -121,7 +131,27 @@ type srcAsset struct {
 // out/<id>/, writes out/manifest.json and returns the manifest. Files no
 // cooker matches are ignored. The output directory is created; files
 // already in it are overwritten, others left alone.
+//
+// A cook is all or nothing for the output directory: every asset is
+// cooked (or reused) and validated first, and only then are the changed
+// outputs and the manifest written. A source that fails reports its path
+// and leaves the previous outputs and manifest as they were.
 func Cook(root, out string, o Options) (*Manifest, error) {
+	m, _, err := CookReport(root, out, o)
+	return m, err
+}
+
+// CookReport is Cook, also saying which assets were cooked and reused.
+func CookReport(root, out string, o Options) (*Manifest, Report, error) {
+	var rep Report
+	m, err := cook(root, out, o, &rep)
+	if err != nil {
+		return nil, Report{}, err
+	}
+	return m, rep, nil
+}
+
+func cook(root, out string, o Options, rep *Report) (*Manifest, error) {
 	if len(o.Cookers) == 0 {
 		o.Cookers = DefaultCookers()
 	}
@@ -226,17 +256,43 @@ func Cook(root, out string, o Options) (*Manifest, error) {
 		a.state = 2
 		return nil
 	}
+	var prev *Manifest
+	if !o.Full {
+		if f, err := os.Open(filepath.Join(out, "manifest.json")); err == nil {
+			prev, _ = ReadManifest(f) // an unreadable previous manifest cooks everything
+			f.Close()
+			if prev != nil && prev.Profile != o.Profile {
+				prev = nil
+			}
+		}
+	}
+	type write struct {
+		path string
+		data []byte
+	}
+	var writes []write
 	m := &Manifest{Version: ManifestVersion, Profile: o.Profile, Entries: []Entry{}}
 	for _, a := range order {
 		if err := depsHash(a); err != nil {
 			return nil, err
 		}
+		cookerID := a.cooker.Name() + "@" + strconv.Itoa(a.cooker.Version())
+		if prev != nil {
+			if pe := prev.Find(a.ID); pe != nil && pe.DepsHash == a.dhash && pe.Cooker == cookerID && outputsIntact(out, pe.Outputs) {
+				e := *pe
+				e.Source, e.Deps = a.Source, a.deps // a renamed source keeps its outputs
+				m.Entries = append(m.Entries, e)
+				rep.Reused = append(rep.Reused, a.Source)
+				continue
+			}
+		}
 		files, err := a.cooker.Cook(a.Asset)
 		if err != nil {
 			return nil, fmt.Errorf("content: cooking %s: %w", a.Source, err)
 		}
+		rep.Cooked = append(rep.Cooked, a.Source)
 		e := Entry{ID: a.ID, Kind: a.cooker.Kind(), Source: a.Source, SourceHash: a.hash,
-			Cooker: a.cooker.Name() + "@" + strconv.Itoa(a.cooker.Version()), Deps: a.deps, DepsHash: a.dhash}
+			Cooker: cookerID, Deps: a.deps, DepsHash: a.dhash}
 		names := make([]string, 0, len(files))
 		for n := range files {
 			names = append(names, n)
@@ -247,17 +303,34 @@ func Cook(root, out string, o Options) (*Manifest, error) {
 				return nil, fmt.Errorf("content: %s cooked an output named %q", a.Source, n)
 			}
 			p := path.Join(a.ID.String(), n)
-			if err := writeFile(filepath.Join(out, filepath.FromSlash(p)), files[n]); err != nil {
-				return nil, err
-			}
+			writes = append(writes, write{filepath.Join(out, filepath.FromSlash(p)), files[n]})
 			e.Outputs = append(e.Outputs, Output{Path: p, Size: int64(len(files[n])), Hash: HashBytes(files[n])})
 		}
 		m.Entries = append(m.Entries, e)
+	}
+	// Everything cooked: now the outputs, then the manifest that names
+	// them, so a manifest never points at outputs not yet written.
+	for _, w := range writes {
+		if err := writeFile(w.path, w.data); err != nil {
+			return nil, err
+		}
 	}
 	if err := writeFile(filepath.Join(out, "manifest.json"), m.Encode()); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+// outputsIntact reports whether every output is on disk with its recorded
+// size and hash.
+func outputsIntact(out string, outs []Output) bool {
+	for _, o := range outs {
+		b, err := os.ReadFile(filepath.Join(out, filepath.FromSlash(o.Path)))
+		if err != nil || int64(len(b)) != o.Size || HashBytes(b) != o.Hash {
+			return false
+		}
+	}
+	return true
 }
 
 func writeFile(p string, b []byte) error {

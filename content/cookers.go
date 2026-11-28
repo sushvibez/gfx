@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/jpeg" // ImageCooker decodes what it cooks
+	_ "image/png"
 	"path"
 	"strings"
 )
@@ -24,6 +27,11 @@ func (ImageCooker) Match(rel string) bool {
 }
 func (ImageCooker) Deps(Asset) ([]string, error) { return nil, nil }
 func (ImageCooker) Cook(a Asset) (map[string][]byte, error) {
+	// Decode it fully: a truncated or corrupt image fails here, at cook
+	// time, not when a game loads it.
+	if _, _, err := image.Decode(bytes.NewReader(a.Data)); err != nil {
+		return nil, fmt.Errorf("not a decodable image: %w", err)
+	}
 	return map[string][]byte{"image" + strings.ToLower(path.Ext(a.Source)): a.Data}, nil
 }
 
