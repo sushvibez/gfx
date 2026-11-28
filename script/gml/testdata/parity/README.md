@@ -61,9 +61,18 @@ with it.
 ## Checking the Qt side
 
 `corpus.json` holds the exact text of each fixture's summary in Qt
-(`initialSummary`, and `summary` on each checkpoint). The opt-in
-`GFX_QT_TESTRUNNER=~/Qt/6.10.1/gcc_64/bin/qmltestrunner go test ./script/gml -run TestParityQtCheckpoints`
-asserts every one of them inside Qt, through the same generated host.
+(`initialSummary`, and `summary` on each checkpoint). The optional Qt
+runner, `scripts/parity-qt.sh`, plays every fixture in Qt through the
+same generated host and reads its summary back after each step. Any
+difference is reported per step, with the checkpoint's expectation and
+both texts:
+
+```text
+animated_panel, after step 1 (open=true; once settled the panel is at x=0 and the button reads Close panel): Qt shows "open=true x=0", recorded "open=true x=99"
+```
+
+The script wraps `TestParityQtCheckpoints` and `TestParityQtRunnerReportsDiff`,
+which `go test` skips unless `GFX_QT_TESTRUNNER` is set.
 `TestParityGMLMatchesQt` compares our semantic replay's summaries with
 them. The checkpoints where they differ must equal `current.gmlDiffers`.
 

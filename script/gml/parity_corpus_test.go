@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -293,49 +294,109 @@ func TestParityGMLMatchesQt(t *testing.T) {
 	}
 }
 
-// The Qt side of every checkpoint, asserted inside Qt (opt-in: set
-// GFX_QT_TESTRUNNER to Qt 6.10.1's qmltestrunner). Each case's steps run
-// through the same generated QtTest host the screenshot harness uses, with
-// a compare() of the summary text at the start and at every checkpoint.
+// qtSummaries runs a corpus case in Qt (the generated QtTest host, Basic
+// style, offscreen, software) and returns the summary text before any
+// step (index 0) and after each step: the Qt side of the comparison,
+// read back rather than asserted inside Qt, so a difference can be shown
+// step by step (roadmap UI-03).
+func qtSummaries(t *testing.T, runner string, k parityCase) []string {
+	t.Helper()
+	out := t.TempDir()
+	dir := filepath.Join(parityDir, k.ID)
+	host, err := exec.Command("python3", filepath.Join("..", "..", "scripts", "qml_interact_gen.py"),
+		filepath.Join(dir, "steps.txt"), filepath.Join(dir, "Main.qml"), out).CombinedOutput()
+	if err != nil {
+		t.Fatalf("generate the Qt host: %v\n%s", err, host)
+	}
+	// After every capture, log the summary on one line.
+	src := regexp.MustCompile(`(        shoot\("[^"]*/(\d+)\.png"\);)`).ReplaceAllString(string(host),
+		"$1\n        console.log(\"PARITY $2 \" + JSON.stringify(findChild(page.item, \"summary\").text));")
+	path := filepath.Join(out, "tst_"+k.ID+".qml")
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(runner, "-input", path)
+	cmd.Env = append(os.Environ(), "QT_QPA_PLATFORM=offscreen", "QT_QUICK_BACKEND=software", "QT_QUICK_CONTROLS_STYLE=Basic")
+	res, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("Qt: %v\n%s", err, res)
+	}
+	var got []string
+	for _, m := range regexp.MustCompile(`PARITY (\d+) (".*")`).FindAllStringSubmatch(string(res), -1) {
+		var s string
+		if err := json.Unmarshal([]byte(m[2]), &s); err != nil {
+			t.Fatalf("Qt summary %s: %v", m[2], err)
+		}
+		got = append(got, s)
+	}
+	return got
+}
+
+// qtDiff compares Qt's summaries with a case's recorded ones and
+// describes each difference: the step, the checkpoint's expectation in
+// words, and both texts.
+func qtDiff(k parityCase, got []string) []string {
+	var out []string
+	check := func(step int, expect, want string) {
+		have := "(no summary: the run stopped)"
+		if step < len(got) {
+			have = fmt.Sprintf("%q", got[step])
+		}
+		if step >= len(got) || got[step] != want {
+			out = append(out, fmt.Sprintf("%s, after step %d (%s): Qt shows %s, recorded %q", k.ID, step, expect, have, want))
+		}
+	}
+	check(0, "the initial state", k.InitialSummary)
+	for _, cp := range k.Checkpoints {
+		check(cp.After, cp.Expect, cp.Summary)
+	}
+	return out
+}
+
+// The Qt side of every checkpoint (opt-in: set GFX_QT_TESTRUNNER to Qt
+// 6.10.1's qmltestrunner): each case runs in Qt and its summaries must
+// equal the recorded ones; a difference is reported per step. Default go
+// test runs skip it: nothing here needs Qt otherwise.
 func TestParityQtCheckpoints(t *testing.T) {
 	runner := os.Getenv("GFX_QT_TESTRUNNER")
 	if runner == "" {
 		t.Skip("set GFX_QT_TESTRUNNER to Qt 6.10.1's qmltestrunner")
 	}
 	c := loadParityCorpus(t)
-	t.Setenv("QT_QPA_PLATFORM", "offscreen")
-	t.Setenv("QT_QUICK_BACKEND", "software")
-	t.Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
 	for _, k := range c.Cases {
 		t.Run(k.ID, func(t *testing.T) {
-			out := t.TempDir()
-			dir := filepath.Join(parityDir, k.ID)
-			host, err := exec.Command("python3", filepath.Join("..", "..", "scripts", "qml_interact_gen.py"),
-				filepath.Join(dir, "steps.txt"), filepath.Join(dir, "Main.qml"), out).CombinedOutput()
-			if err != nil {
-				t.Fatalf("generate the Qt host: %v\n%s", err, host)
-			}
-			src := string(host)
-			expect := map[int]string{0: k.InitialSummary}
-			for _, cp := range k.Checkpoints {
-				expect[cp.After] = cp.Summary
-			}
-			for step, want := range expect {
-				shot := fmt.Sprintf("        shoot(%q);", filepath.ToSlash(filepath.Join(out, fmt.Sprintf("%02d.png", step))))
-				if !strings.Contains(src, shot) {
-					t.Fatalf("the host has no capture for step %d", step)
-				}
-				w, _ := json.Marshal(want)
-				src = strings.Replace(src, shot, shot+fmt.Sprintf("\n        compare(findChild(page.item, \"summary\").text, %s, \"%s after step %d\");", w, k.ID, step), 1)
-			}
-			path := filepath.Join(out, "tst_"+k.ID+".qml")
-			if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if res, err := exec.Command(runner, "-input", path).CombinedOutput(); err != nil {
-				t.Fatalf("Qt: %v\n%s", err, res)
+			if d := qtDiff(k, qtSummaries(t, runner, k)); len(d) > 0 {
+				shell.WriteArtifact("parity/"+k.ID, "qt-diff.txt", []byte(strings.Join(d, "\n")+"\n"))
+				t.Fatalf("Qt differs from the recorded corpus:\n  %s", strings.Join(d, "\n  "))
 			}
 		})
+	}
+}
+
+// The runner's diff is readable: a deliberately wrong expectation for
+// one checkpoint fails with that step, its meaning and both texts, and the
+// untouched case passes (opt-in like TestParityQtCheckpoints).
+func TestParityQtRunnerReportsDiff(t *testing.T) {
+	runner := os.Getenv("GFX_QT_TESTRUNNER")
+	if runner == "" {
+		t.Skip("set GFX_QT_TESTRUNNER to Qt 6.10.1's qmltestrunner")
+	}
+	c := loadParityCorpus(t)
+	var k parityCase
+	for _, cc := range c.Cases {
+		if cc.ID == "animated_panel" {
+			k = cc
+		}
+	}
+	got := qtSummaries(t, runner, k)
+	if d := qtDiff(k, got); len(d) != 0 {
+		t.Fatalf("the recorded case differs: %v", d)
+	}
+	k.Checkpoints[0].Summary = "open=true x=99" // a wrong expectation
+	d := qtDiff(k, got)
+	want := `animated_panel, after step 1 (open=true; once settled the panel is at x=0 and the button reads Close panel): Qt shows "open=true x=0", recorded "open=true x=99"`
+	if len(d) != 1 || d[0] != want {
+		t.Fatalf("diff:\n%v\nwant\n%s", d, want)
 	}
 }
 
