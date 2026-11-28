@@ -266,12 +266,20 @@ func fontBytes() []byte {
 
 func main() {
 	frames := flag.Int("frames", 0, "exit after N frames (0 = run until closed)")
-	shot := flag.String("screenshot", "", "scripted walk, then one frame to a PNG")
+	shot := flag.String("screenshot", "", "scripted walk (or -replay), then one frame to a PNG")
+	replayPath := flag.String("replay", "", "play a tick-indexed input replay (app/replay) and print checkpoints; bounded, no window")
+	every := flag.Uint64("every", 60, "with -replay: print a checkpoint every N ticks")
 	flag.Parse()
 	var err error
-	if *shot != "" {
-		err = headless(*shot)
-	} else {
+	switch {
+	case *replayPath != "":
+		err = runReplay(*replayPath, *every, *shot)
+	case *shot != "":
+		var s *fpsSim
+		if s, err = scriptedWalk(); err == nil {
+			err = headless(*shot, s)
+		}
+	default:
 		err = run(*frames)
 	}
 	if err != nil {
@@ -493,9 +501,9 @@ func dead(v float32) float32 {
 	return v
 }
 
-// headless scripts a short walk (forward to the plate, door opens) and
-// renders the resulting first-person frame.
-func headless(path string) error {
+// headless renders the first-person frame of a simulated walk (scripted
+// or replayed) to a PNG.
+func headless(path string, s *fpsSim) error {
 	const W, H = 1024, 640
 	inst, err := gpu.NewInstance(plat.LibPaths()...)
 	if err != nil {
@@ -530,42 +538,8 @@ func headless(path string) error {
 		return err
 	}
 
-	l, err := buildLevel()
-	if err != nil {
-		return err
-	}
-	p := newPlayer(l.world())
+	l, p := s.l, s.p
 	u := ui.New(r2, font, func() ui.Element { return hud(p, W, H) })
-
-	// Scripted walk, driven as a player would drive it: an app.Headless
-	// host takes injected key events, and the live loop's own Input and
-	// keyMove turn them into movement. Hold W onto the pressure plate
-	// (z≈13), let go, and stand while the door slides open — the frame
-	// shows the level from the plate.
-	host := app.NewHeadless(app.Options{Width: W, Height: H})
-	defer host.Destroy()
-	in := shell.NewInput()
-	const dt = 1.0 / 60
-	for i := 0; i < 290; i++ {
-		switch i {
-		case 0:
-			host.InjectKey(app.KeyEvent{Rune: 'w', Down: true})
-		case 200:
-			host.InjectKey(app.KeyEvent{Rune: 'w', Down: false})
-		}
-		host.Step(func() bool {
-			in.DrainEvents(host.KeyEvents(), host.MouseEvents())
-			l.step(dt, p.inZone)
-			p.update(dt, keyMove(in), [2]float32{}, false)
-			return true
-		})
-	}
-	// Turn around for the shot: the landing with the animated character.
-	p.yaw = math32.Pi
-	p.pitch = -0.05
-	if !p.inZone && l.doorUp < 0.9 {
-		return fmt.Errorf("scripted walk never opened the door (pos %+v, doorUp %v)", p.char.Pos, l.doorUp)
-	}
 
 	if err := frame(device, queue, r3, r2, u, l, p, view, depthView, W, H); err != nil {
 		return err
@@ -585,6 +559,44 @@ func headless(path string) error {
 	}
 	fmt.Println("wrote", path)
 	return nil
+}
+
+// scriptedWalk is the -screenshot walk, driven as a player would drive
+// it: an app.Headless host takes injected key events, and the live loop's
+// own Input and keyMove turn them into movement. Hold W onto the pressure
+// plate (z≈13), let go, and stand while the door slides open, then turn
+// around for the shot: the landing with the animated character.
+// replay/plate.json is the same walk as a replay.
+func scriptedWalk() (*fpsSim, error) {
+	s, err := newFPSSim()
+	if err != nil {
+		return nil, err
+	}
+	l, p := s.l, s.p
+	host := app.NewHeadless(app.Options{Width: 1024, Height: 640})
+	defer host.Destroy()
+	in := shell.NewInput()
+	const dt = 1.0 / 60
+	for i := 0; i < 290; i++ {
+		switch i {
+		case 0:
+			host.InjectKey(app.KeyEvent{Rune: 'w', Down: true})
+		case 200:
+			host.InjectKey(app.KeyEvent{Rune: 'w', Down: false})
+		}
+		host.Step(func() bool {
+			in.DrainEvents(host.KeyEvents(), host.MouseEvents())
+			l.step(dt, p.inZone)
+			p.update(dt, keyMove(in), [2]float32{}, false)
+			return true
+		})
+	}
+	p.yaw = math32.Pi
+	p.pitch = -0.05
+	if !p.inZone && l.doorUp < 0.9 {
+		return nil, fmt.Errorf("scripted walk never opened the door (pos %+v, doorUp %v)", p.char.Pos, l.doorUp)
+	}
+	return s, nil
 }
 
 // keyMove is the keyboard's walk direction (WASD), shared by the live loop

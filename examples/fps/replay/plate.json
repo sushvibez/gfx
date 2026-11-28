@@ -1,0 +1,4 @@
+{"version":1,"fixture":"examples/fps/level.gml","seed":0,"tickHz":60,"length":290,"records":[
+ {"tick":0,"keys":[{"Down":true,"Rune":119,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":200,"keys":[{"Down":false,"Rune":119,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]}
+]}
