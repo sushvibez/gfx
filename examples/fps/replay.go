@@ -46,8 +46,11 @@ type fpsSim struct {
 	tick uint64
 }
 
-func newFPSSim() (*fpsSim, error) {
-	l, err := buildLevel()
+func newFPSSim() (*fpsSim, error) { return newFPSSimFor(replayFixture) }
+
+// newFPSSimFor is the simulation on the level a replay fixture names.
+func newFPSSimFor(fixture string) (*fpsSim, error) {
+	l, err := levelFor(fixture)
 	if err != nil {
 		return nil, err
 	}
@@ -70,6 +73,13 @@ func (s *fpsSim) step(in action.Input, dt float32) {
 	look[1] -= s.m.Axis("lookU", "lookD") * dt * 1.5
 	s.l.step(dt, s.p.inZone)
 	s.p.update(dt, move, look, s.m.Pressed("jump"))
+	// Re-pose the scene's physics bodies from the bound properties (the
+	// door, the platform), as drawing a frame does: without this a run
+	// that does not render never moved the door's collider, and a
+	// rendered and an unrendered replay disagreed.
+	if _, err := s.l.scene.Frame(); err != nil {
+		panic(err) // the level loaded; a frame of it cannot fail but on a bug
+	}
 	s.tick++
 }
 
@@ -96,10 +106,7 @@ func (c fpsCheckpoint) String() string {
 // every `every` ticks and at the end. It is bounded: it stops after the
 // replay's last tick.
 func playReplay(rp *replay.Replay, every uint64, frames func(i int) time.Duration) (*fpsSim, []fpsCheckpoint, error) {
-	if rp.Fixture != replayFixture {
-		return nil, nil, fmt.Errorf("replay is for fixture %q, this is %q", rp.Fixture, replayFixture)
-	}
-	s, err := newFPSSim()
+	s, err := newFPSSimFor(rp.Fixture)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -159,10 +166,7 @@ func traceReplay(path, tracePath, build, shot string) error {
 	if err != nil {
 		return err
 	}
-	if rp.Fixture != replayFixture {
-		return fmt.Errorf("replay is for fixture %q, this is %q", rp.Fixture, replayFixture)
-	}
-	s, err := newFPSSim()
+	s, err := newFPSSimFor(rp.Fixture)
 	if err != nil {
 		return err
 	}

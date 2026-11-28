@@ -158,7 +158,14 @@ func LoadSceneFile(path string, env *Env) (*SceneView, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := Parse(string(src))
+	return LoadSceneAt(string(src), filepath.Dir(path), env)
+}
+
+// LoadSceneAt is LoadScene with baseDir as the resolution root for
+// MeshInstance and texture sources: a scene document generated in memory
+// that refers to assets as if it sat in baseDir.
+func LoadSceneAt(src, baseDir string, env *Env) (*SceneView, error) {
+	root, err := Parse(src)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +176,7 @@ func LoadSceneFile(path string, env *Env) (*SceneView, error) {
 		env: env, root: root, world: p3.NewWorld(),
 		bodies: map[string]*sceneBody{}, names: map[string]string{},
 		models: map[string]*sceneModel{}, texes: map[string]*sceneTex{},
-		boxMeshes: map[boxMeshKey]*sceneBoxMesh{}, baseDir: filepath.Dir(path),
+		boxMeshes: map[boxMeshKey]*sceneBoxMesh{}, baseDir: baseDir,
 	}
 	v.doc = newDocState()
 	if err := declareProps(root, env, v.doc); err != nil {

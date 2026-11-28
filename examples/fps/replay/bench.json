@@ -1,0 +1,9 @@
+{"version":1,"fixture":"examples/fps/bench","seed":7,"tickHz":60,"length":760,"records":[
+ {"tick":0,"keys":[{"Down":true,"Rune":119}]},
+ {"tick":600,"keys":[{"Down":false,"Rune":119}]},
+ {"tick":610,"mouse":[{"Kind":2,"DX":325}]},
+ {"tick":620,"keys":[{"Down":true,"Rune":119}]},
+ {"tick":680,"keys":[{"Down":false,"Rune":119}]},
+ {"tick":700,"keys":[{"Down":true,"Rune":32}]},
+ {"tick":701,"keys":[{"Down":false,"Rune":32}]}
+]}

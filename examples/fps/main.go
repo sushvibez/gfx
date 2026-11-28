@@ -21,6 +21,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/chewxy/math32"
@@ -51,6 +52,9 @@ type level struct {
 	plate    p3.BodyID
 	doorUp   float32
 	t        float32
+	// latch keeps the door open once the plate has opened it (the
+	// benchmark route walks through it; the plate walk does not).
+	latch, latched bool
 }
 
 // levelGML is the level built in, for runs with no source tree around
@@ -58,6 +62,16 @@ type level struct {
 //
 //go:embed level.gml
 var levelGML string
+
+// replayDir is the directory of the checked-in replays.
+func replayDir() string {
+	for _, p := range []string{"fps/replay", "replay", "examples/fps/replay"} {
+		if _, err := os.Stat(filepath.Join(p, "bench.json")); err == nil {
+			return p
+		}
+	}
+	return "replay"
+}
 
 func levelPath() string {
 	for _, p := range []string{"fps/level.gml", "level.gml", "examples/fps/level.gml"} {
@@ -68,7 +82,26 @@ func levelPath() string {
 	return ""
 }
 
+// levelSource is the level document and the directory its asset paths are
+// relative to: level.gml on disk when there is one (so it can be edited),
+// else the built-in copy.
+func levelSource() (src, baseDir string) {
+	if path := levelPath(); path != "" {
+		if b, err := os.ReadFile(path); err == nil {
+			return string(b), filepath.Dir(path)
+		}
+	}
+	return levelGML, ""
+}
+
 func buildLevel() (*level, error) {
+	src, dir := levelSource()
+	return buildLevelFrom(src, dir)
+}
+
+// buildLevelFrom loads a level document (level.gml or the benchmark's,
+// bench.go) against the walkthrough's host properties.
+func buildLevelFrom(src, baseDir string) (*level, error) {
 	l := &level{}
 	l.platX.Set(2.2)
 	env := gml.NewEnv()
@@ -76,11 +109,7 @@ func buildLevel() (*level, error) {
 	env.Float("doorOpen", &l.doorOpen)
 	env.Float("platX", &l.platX)
 	var err error
-	if path := levelPath(); path != "" {
-		l.scene, err = gml.LoadSceneFile(path, env)
-	} else {
-		l.scene, err = gml.LoadScene(levelGML, env)
-	}
+	l.scene, err = gml.LoadSceneAt(src, baseDir, env)
 	if err != nil {
 		return nil, err
 	}
@@ -101,8 +130,9 @@ func (l *level) step(dt float32, doorOpen bool) {
 	l.scene.Advance(dt) // animated MeshInstances
 	l.platX.Set(2.2 + 1.2*math32.Sin(l.t*0.8))
 	target := float32(0)
-	if doorOpen {
+	if doorOpen || l.latched {
 		target = 1
+		l.latched = l.latch
 	}
 	speed := dt * 1.5
 	if l.doorUp < target {
@@ -269,11 +299,15 @@ func main() {
 	shot := flag.String("screenshot", "", "scripted walk (or -replay), then one frame to a PNG")
 	replayPath := flag.String("replay", "", "play a tick-indexed input replay (app/replay) and print checkpoints; bounded, no window")
 	tracePath := flag.String("trace", "", "with -replay: render every tick offscreen and write a frame trace (render/frametrace JSON Lines)")
-	build := flag.String("build", "dev", "with -trace: the build ID recorded in the trace")
+	build := flag.String("build", "dev", "with -trace or -bench: the build ID recorded in the trace")
+	bench := flag.Bool("bench", false, "run the benchmark route (replay/bench.json) rendered offscreen every tick; prints checkpoint telemetry; with -trace and -shots dir")
+	shots := flag.String("shots", "", "with -bench: write a PNG per checkpoint into this directory")
 	every := flag.Uint64("every", 60, "with -replay: print a checkpoint every N ticks")
 	flag.Parse()
 	var err error
 	switch {
+	case *bench:
+		err = runBench(replayDir(), *tracePath, *shots, *build)
 	case *replayPath != "" && *tracePath != "":
 		err = traceReplay(*replayPath, *tracePath, *build, *shot)
 	case *replayPath != "":

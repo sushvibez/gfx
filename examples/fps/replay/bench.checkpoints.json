@@ -1,0 +1,9 @@
+[
+ {"tick": 120, "name": "corridor-indoor", "what": "walking the roofed corridor, in the roof's shadow"},
+ {"tick": 210, "name": "plate-door-opening", "what": "on the pressure plate, the door rising (latched open from here)"},
+ {"tick": 280, "name": "doorway-last-shade", "what": "under the end of the roof, the door overhead"},
+ {"tick": 300, "name": "doorway-into-sun", "what": "past the roof: the step from shadow into sun"},
+ {"tick": 540, "name": "yard-props", "what": "in the yard, between rows of repeated crates and pillars"},
+ {"tick": 650, "name": "yard-turned-hud", "what": "turned 90 degrees to face along a row, HUD on screen"},
+ {"tick": 710, "name": "jump-airborne", "what": "in the air after a jump"}
+]
