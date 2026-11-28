@@ -99,7 +99,7 @@ respected. The queue is reordered only here, with a line in Notes.
 | UI-04 | review | 1 | 2b21c8e | `ui.Work`, `shell.IdleFrame` + `Driver`, stress fixture, BenchmarkParityListScroll; built on UI-02 (in review) |
 | G2-03 | review | 1 | 8e26412 | `render.Clip`/`ClipPlayer`: exact boundaries, ordered events, non-looping end; built on G2-02 (in review) |
 | G2-04 | review | 1 | 0a034bc | `scene2d.SpriteQueue`: layers, y-sort, total order with ID tie-break, parallax; pixel probes; built on G2-01/G2-02 (in review) |
-| UI-08 | queued | | | modal focus and nested Escape (needs UI-07) |
+| UI-08 | review | 1 | aaf1085 | blocking modals hold and return focus, nested Escape, outside click consumed, menu selection once; built on UI-07 (in review) |
 | G2-10 | queued | | | 2D overlap areas, enter/exit events (needs G2-07) |
 | G-08 | queued | | | cooker CLI with incremental rebuilds (needs G-07) |
 | G2-05 | queued | | | tilesets and sparse tilemap chunks (needs G2-02, G-07) |
