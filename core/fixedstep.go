@@ -64,19 +64,26 @@ func (c *FixedStep) Advance(elapsed time.Duration) int {
 	if c.paused || elapsed <= 0 {
 		return 0
 	}
-	total := c.acc
-	if elapsed > math.MaxInt64-total {
-		total = math.MaxInt64 // saturate rather than wrap
+	// Whole steps of elapsed, plus one if its remainder completes the
+	// partial tick. Computed without forming acc+elapsed, which can
+	// exceed MaxInt64 for large steps and would lose time.
+	n := elapsed / c.step
+	if r := elapsed % c.step; r >= c.step-c.acc {
+		n++
+		c.acc = r - (c.step - c.acc)
 	} else {
-		total += elapsed
+		c.acc += r
 	}
-	n := total / c.step
-	c.acc = total - n*c.step
 	if n > time.Duration(c.maxTicks) {
+		// (n-maxTicks)*step <= acc+elapsed-step < MaxInt64: no overflow.
 		c.dropped = saturatingAdd(c.dropped, (n-time.Duration(c.maxTicks))*c.step)
 		n = time.Duration(c.maxTicks)
 	}
-	c.ticks += uint64(n)
+	if uint64(n) > math.MaxUint64-c.ticks {
+		c.ticks = math.MaxUint64 // saturate the cumulative count
+	} else {
+		c.ticks += uint64(n)
+	}
 	return int(n)
 }
 
@@ -89,7 +96,13 @@ func saturatingAdd(a, b time.Duration) time.Duration {
 
 // Alpha is the fraction of a tick elapsed since the last one, in [0, 1):
 // render the previous state blended toward the current one by Alpha.
-func (c *FixedStep) Alpha() float64 { return float64(c.acc) / float64(c.step) }
+func (c *FixedStep) Alpha() float64 {
+	a := float64(c.acc) / float64(c.step)
+	if a >= 1 { // rounding, for steps beyond float64's 53-bit mantissa
+		a = math.Nextafter(1, 0)
+	}
+	return a
+}
 
 // Step is the tick length.
 func (c *FixedStep) Step() time.Duration { return c.step }
@@ -101,10 +114,12 @@ func (c *FixedStep) StepSeconds() float64 { return c.step.Seconds() }
 func (c *FixedStep) MaxTicks() int { return c.maxTicks }
 
 // Ticks is the number of ticks Advance has returned since the clock was
-// made or Reset: the index of the next tick to simulate.
+// made or Reset: the index of the next tick to simulate. It saturates at
+// MaxUint64 rather than wrapping.
 func (c *FixedStep) Ticks() uint64 { return c.ticks }
 
-// Simulated is the simulation time the returned ticks cover.
+// Simulated is the simulation time the returned ticks cover, saturating
+// at MaxInt64.
 func (c *FixedStep) Simulated() time.Duration {
 	if c.ticks > uint64(math.MaxInt64/int64(c.step)) {
 		return math.MaxInt64
