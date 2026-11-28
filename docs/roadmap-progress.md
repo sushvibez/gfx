@@ -86,8 +86,8 @@ respected. The queue is reordered only here, with a line in Notes.
 | G-02 | review | 8 | 5ce5b99, 349eec0, a7566d7, 89f1570, d7ec5a7, 23db881, c9d5739, 6f90da5 | `app/action`: input action map; rounds 2-5 also change app key releases and focus loss (see the replies) |
 | UI-01 | review | 2 | 3f35bff, 4563ba4 | `script/gml/testdata/parity`: five fixtures, corpus.json, recorded results |
 | G-03 | review | 2 | 4aecd47, b801746 | `app/replay` + `fps -replay`; built on G-02 (in review). Live `-record` waits for G3-01's fixed-tick loop |
-| UI-02 | review | 1 | e2a3a01 | `shell.SemanticReplay`, objectName, fixture semantic.json goldens; built on UI-01 (in review) |
-| G-07 | queued | | | content IDs and manifests |
+| UI-02 | review | 2 | e2a3a01, 7237a45 | `shell.SemanticReplay`, objectName, fixture semantic.json goldens; built on UI-01 (in review) |
+| G-07 | review | 1 | a476c2e | `content`: IDs in .meta sidecars, manifest, dependency hashes, image/glTF/blob cookers; new top-level package at layering rank 2 |
 | G2-01 | queued | | | 2D transforms and orthographic camera |
 | G2-07 | queued | | | physics/p2 queries |
 | UI-06 | queued | | | GML support matrix |
