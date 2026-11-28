@@ -30,6 +30,11 @@ type ChildWindow struct {
 	Encode3D func(c *ChildWindow, enc *gpu.CommandEncoder, target, depth *gpu.TextureView) error
 	// Clear is the 2D pass clear colour (default white).
 	Clear gpu.Color
+	// OnInput, when set, sees each frame's raw mouse and key events of this
+	// window (mouse in its logical coordinates, as its UI gets them) before
+	// the UI does — for a window that is a view into the app's own input,
+	// such as one screen of a multi-monitor game.
+	OnInput func(c *ChildWindow, mouse []app.MouseEvent, keys []app.KeyEvent)
 
 	view       func() ui.Element
 	surface    *gpu.Surface
@@ -117,6 +122,9 @@ func (c *ChildWindow) frame(h *childHost, a *App, force bool) bool {
 		scale := c.Win.Scale()
 		c.drag.Handle(c.Win, float32(c.w)/scale, float32(c.h)/scale, mouse,
 			c.resizeBand, c.dragRegion)
+	}
+	if c.OnInput != nil && (len(mouse) > 0 || len(keys) > 0) {
+		c.OnInput(c, mouse, keys)
 	}
 	c.UI.Mouse(mouse)
 	for _, k := range keys {
