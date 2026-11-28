@@ -251,6 +251,8 @@ func deref(c Component) Component {
 		return *v
 	case *Collider:
 		return *v
+	case *Instance:
+		return *v
 	}
 	return c
 }
