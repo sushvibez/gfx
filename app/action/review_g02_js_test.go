@@ -5,9 +5,11 @@ import (
 	"testing"
 
 	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/ui"
 )
 
-func TestReviewG02WebFocusBlipClearsMouseButton(t *testing.T) {
+func reviewWebWindow(t *testing.T) (*app.Window, js.Value, js.Value, func(js.Value, string, map[string]any)) {
+	t.Helper()
 	global := js.Global()
 	if global.Get("document").Truthy() {
 		t.Skip("the test supplies a DOM fixture in a standalone wasm runner")
@@ -36,7 +38,11 @@ func TestReviewG02WebFocusBlipClearsMouseButton(t *testing.T) {
 		object.Call("assign", event, js.ValueOf(fields))
 		target.Call("dispatchEvent", event)
 	}
+	return win, canvas, window, dispatch
+}
 
+func TestReviewG02WebFocusBlipClearsMouseButton(t *testing.T) {
+	win, canvas, window, dispatch := reviewWebWindow(t)
 	m := NewMap()
 	m.Bind("fire", MouseButton(1))
 	update := func() {
@@ -49,7 +55,7 @@ func TestReviewG02WebFocusBlipClearsMouseButton(t *testing.T) {
 	check(t, "press", m, "fire", edge{true, true, false})
 
 	dispatch(window, "blur", nil)
-	dispatch(eventTarget.New(), "mouseup", mouse)
+	dispatch(js.Global().Get("EventTarget").New(), "mouseup", mouse)
 	dispatch(window, "focus", nil)
 	update()
 	check(t, "release outside the canvas during blur", m, "fire", edge{false, false, true})
@@ -58,4 +64,21 @@ func TestReviewG02WebFocusBlipClearsMouseButton(t *testing.T) {
 	dispatch(canvas, "mousedown", mouse)
 	update()
 	check(t, "fresh press", m, "fire", edge{true, true, false})
+}
+
+func TestReviewG02WebBlurDoesNotClickControl(t *testing.T) {
+	win, canvas, window, dispatch := reviewWebWindow(t)
+	clicks := 0
+	view := ui.New(nil, nil, func() ui.Element {
+		return ui.Div().Size(50, 50).OnClick(func() { clicks++ })
+	})
+	view.Layout(100, 100)
+	mouse := map[string]any{"button": 0, "offsetX": 5, "offsetY": 5, "shiftKey": false, "ctrlKey": false}
+	dispatch(canvas, "mousedown", mouse)
+	view.Mouse(win.MouseEvents())
+	dispatch(window, "blur", nil)
+	view.Mouse(win.MouseEvents())
+	if clicks != 0 {
+		t.Fatalf("blur activated the control %d time(s)", clicks)
+	}
 }

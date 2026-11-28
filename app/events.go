@@ -13,6 +13,11 @@ const (
 	MouseUp
 	MouseMove
 	MouseScroll
+	// MouseCancel ends a held button without releasing it: the window lost
+	// focus while the button was down, and the real release went to
+	// another window. Treat it as the end of a press that is not a click,
+	// not a drop and not a release gesture (Button says which).
+	MouseCancel
 )
 
 // MouseEvent is a pointer event in window pixel coordinates. For
@@ -136,9 +141,10 @@ const (
 // backend appends a release for each (Down false, its Key or press Rune)
 // at that point of the stream, since the real releases go to another
 // window. A consumer that drains events only after focus has come back
-// still sees the keys let go. The browser does the same for mouse buttons
-// held on the canvas (a MouseUp each); native windows receive a button's
-// release themselves through the implicit grab (X11) or capture (Win32). A key still held when focus returns reads
+// still sees the keys let go. Win32 and the browser end mouse buttons held
+// at a focus loss the same way, with a MouseCancel each (not a MouseUp,
+// which would click what is under the pointer). X11 delivers a button's
+// release to the window that saw its press (the implicit grab). A key still held when focus returns reads
 // as a fresh press (not Repeat) on its next Down. On X11 a
 // held key's repeats are Downs alone, never a release and a new press.
 type KeyEvent struct {

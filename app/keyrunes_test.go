@@ -115,3 +115,19 @@ func TestPressRunesCancelReleasesHeldKeys(t *testing.T) {
 		t.Fatal("press after cancel flagged as a repeat")
 	}
 }
+
+func TestHeldButtonsCancel(t *testing.T) {
+	var h heldButtons
+	h.note(MouseEvent{Kind: MouseDown, Button: 1})
+	h.note(MouseEvent{Kind: MouseDown, Button: 3})
+	h.note(MouseEvent{Kind: MouseDown, Button: 2})
+	h.note(MouseEvent{Kind: MouseUp, Button: 2})
+	h.note(MouseEvent{Kind: MouseDown, Button: 9}) // out of range: ignored
+	got := h.cancel()
+	if len(got) != 2 || got[0] != (MouseEvent{Kind: MouseCancel, Button: 1}) || got[1] != (MouseEvent{Kind: MouseCancel, Button: 3}) {
+		t.Fatalf("cancel = %+v", got)
+	}
+	if again := h.cancel(); len(again) != 0 {
+		t.Fatalf("second cancel = %+v", again)
+	}
+}

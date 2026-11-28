@@ -1049,7 +1049,7 @@ func (d *WindowDrag) Handle(win *app.Window, w, h float32, mouse []app.MouseEven
 				continue
 			}
 			d.mode, d.moved = dragMove, false
-		case app.MouseUp:
+		case app.MouseUp, app.MouseCancel:
 			if m.Button == 1 {
 				d.mode = dragNone
 			}

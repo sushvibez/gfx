@@ -285,6 +285,32 @@ func (u *UI) tabOrder() []int {
 	return order
 }
 
+// cancelPress ends a held button the window lost track of (app.MouseCancel:
+// focus went elsewhere and the release with it): a drag in progress stops
+// where it is, a slider keeps its value, and nothing is clicked or
+// dropped.
+func (u *UI) cancelPress(button int) {
+	if button == 3 {
+		u.secPress = Rect{}
+		return
+	}
+	if button != 1 {
+		return
+	}
+	u.ctx.MousePressed = false
+	if u.dragRegion != nil {
+		u.dragRegion.drag(u.ctx.MouseX-u.ctx.pressX, u.ctx.MouseY-u.ctx.pressY, DragEnd)
+		u.dragRegion = nil
+	}
+	u.dragSlider, u.dragMoved, u.dragDial = nil, nil, nil
+	u.dragLo, u.dragHi, u.dragVert = nil, nil, false
+	u.selInput = nil
+	u.dragBar = nil
+	u.dragging, u.pendDrag, u.dragGhost, u.dragPayload = false, nil, nil, nil
+	u.pressTarget = Rect{}
+	u.gestures.holdEl = nil
+}
+
 // focusedEl returns the element holding focus this frame, or nil.
 func (u *UI) focusedEl() Element {
 	if u.focusIdx >= 0 && u.focusIdx < len(u.ctx.focusables) {
@@ -457,6 +483,10 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 		u.ForceFullRedraw()
 	}
 	for _, m := range events {
+		if m.Kind == app.MouseCancel {
+			u.cancelPress(m.Button)
+			continue
+		}
 		u.ctx.MouseX, u.ctx.MouseY = m.X, m.Y
 		switch m.Kind {
 		case app.MouseScroll:

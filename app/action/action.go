@@ -313,7 +313,7 @@ func (m *Map) Update(in Input) {
 		}
 		for _, e := range in.Mouse {
 			s := mouseSlot(e.Button)
-			if s < 0 || (e.Kind != app.MouseDown && e.Kind != app.MouseUp) {
+			if s < 0 || (e.Kind != app.MouseDown && e.Kind != app.MouseUp && e.Kind != app.MouseCancel) {
 				continue
 			}
 			if down := e.Kind == app.MouseDown; m.mouse[s] != down {

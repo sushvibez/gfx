@@ -20,7 +20,7 @@ func (in *Input) traceFrame(events []app.MouseEvent) {
 	if len(events) == 0 && len(in.carry) == 0 && !in.clicked && !in.released {
 		return
 	}
-	kinds := [...]string{app.MouseMove: "move", app.MouseDown: "down", app.MouseUp: "up", app.MouseScroll: "wheel"}
+	kinds := [...]string{app.MouseMove: "move", app.MouseDown: "down", app.MouseUp: "up", app.MouseScroll: "wheel", app.MouseCancel: "cancel"}
 	s := ""
 	for _, e := range events {
 		k := "?"

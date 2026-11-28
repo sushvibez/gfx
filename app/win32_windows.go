@@ -449,6 +449,7 @@ type Window struct {
 	scaleF         float32             // DPI scale (physical px per logical px); 1 pre-Win10
 	highSurrogate  rune                // pending WM_CHAR UTF-16 high half (emoji etc.)
 	pressed        pressRunes[uintptr] // the rune each held virtual key typed (WM_CHAR)
+	held           heldButtons         // mouse buttons down in this window
 
 	fullscreen bool    // borderless fullscreen (Options.Fullscreen/SetFullscreen)
 	savedStyle uintptr // windowed WS_* style, restored by SetFullscreen(false)
@@ -673,6 +674,9 @@ var wndProc = sync.OnceValue(func() uintptr {
 				// Releases from here on go to another window: end every
 				// held key now, in the event stream (see pressRunes.cancel).
 				w.keys = append(w.keys, w.pressed.cancel()...)
+				// And the mouse buttons: without a capture, a release over
+				// another window never comes here.
+				w.mouse = append(w.mouse, w.held.cancel()...)
 			}
 			return 0
 		case wmPaint:
@@ -821,8 +825,10 @@ var wndProc = sync.OnceValue(func() uintptr {
 				w.lastX, w.lastY = float32(x)/s, float32(y)/s
 				// wparam carries MK_SHIFT (0x4) and MK_CONTROL (0x8) for
 				// mouse messages.
-				w.mouse = append(w.mouse, MouseEvent{Kind: kind, X: w.lastX, Y: w.lastY,
-					Button: button, Shift: wparam&0x4 != 0, Ctrl: wparam&0x8 != 0})
+				ev := MouseEvent{Kind: kind, X: w.lastX, Y: w.lastY,
+					Button: button, Shift: wparam&0x4 != 0, Ctrl: wparam&0x8 != 0}
+				w.held.note(ev)
+				w.mouse = append(w.mouse, ev)
 			}
 			return 0
 		case wmSetCursor:

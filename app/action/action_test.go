@@ -285,3 +285,16 @@ func TestFocusBlipBetweenUpdatesReleasesOnce(t *testing.T) {
 	m.Update(keys(ru('w'), rd('w'), ru('w')))
 	check(t, "loss, press, loss in one batch", m, "fwd", edge{false, true, true})
 }
+
+// A MouseCancel (focus lost with the button down) ends the hold like a
+// release.
+func TestMouseCancelReleases(t *testing.T) {
+	m := NewMap()
+	m.Bind("fire", MouseButton(1))
+	m.Update(Input{Mouse: []app.MouseEvent{{Kind: app.MouseDown, Button: 1}}, Focused: true})
+	check(t, "press", m, "fire", edge{true, true, false})
+	m.Update(Input{Mouse: []app.MouseEvent{{Kind: app.MouseCancel, Button: 1}}, Focused: true})
+	check(t, "cancel", m, "fire", edge{false, false, true})
+	m.Update(Input{Mouse: []app.MouseEvent{{Kind: app.MouseDown, Button: 1}}, Focused: true})
+	check(t, "fresh press", m, "fire", edge{true, true, false})
+}

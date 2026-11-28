@@ -770,3 +770,49 @@ func TestLayoutRowGrowJustify(t *testing.T) {
 		t.Errorf("centered = %+v, want X=80 Y=40", got)
 	}
 }
+
+// TestMouseCancel: a press ended by app.MouseCancel (focus lost with the
+// button down) clicks nothing, even over its press target, and leaves a
+// slider where the drag had it; later moves change nothing.
+func TestMouseCancel(t *testing.T) {
+	fired := 0
+	var v core.Property[float32]
+	var btn *DivEl
+	var sl *SliderEl
+	view := func() Element {
+		btn = Div().Size(80, 30).OnClick(func() { fired++ })
+		sl = Slider(&v, 200+2*sliderKnob)
+		return Div().Col().Children(btn, sl)
+	}
+	u := New(nil, nil, view)
+	u.root = view()
+	u.root.layout(&u.ctx, Rect{0, 0, 300, 100})
+
+	bx, by := btn.bounds().X+5, btn.bounds().Y+5
+	u.Mouse([]app.MouseEvent{{Kind: app.MouseDown, X: bx, Y: by, Button: 1}, {Kind: app.MouseCancel, Button: 1}})
+	if fired != 0 {
+		t.Fatalf("a cancelled press clicked (%d)", fired)
+	}
+	// A release after the cancel (a stray up) completes nothing either.
+	u.Mouse([]app.MouseEvent{{Kind: app.MouseUp, X: bx, Y: by, Button: 1}})
+	if fired != 0 {
+		t.Fatalf("an up after the cancel clicked (%d)", fired)
+	}
+
+	r := sl.bounds()
+	trackX, cy := r.X+sliderKnob, r.Y+r.H/2
+	u.Mouse([]app.MouseEvent{
+		{Kind: app.MouseDown, X: trackX + 50, Y: cy, Button: 1},
+		{Kind: app.MouseMove, X: trackX + 100, Y: cy},
+		{Kind: app.MouseCancel, Button: 1},
+		{Kind: app.MouseMove, X: trackX + 190, Y: cy},
+	})
+	if got := v.Get(); got != 0.5 {
+		t.Fatalf("slider = %v after a cancelled drag, want 0.5 (where the drag was)", got)
+	}
+	// The UI still works: a real click fires.
+	u.Mouse([]app.MouseEvent{{Kind: app.MouseDown, X: bx, Y: by, Button: 1}, {Kind: app.MouseUp, X: bx, Y: by, Button: 1}})
+	if fired != 1 {
+		t.Fatalf("a click after the cancel fired %d times", fired)
+	}
+}

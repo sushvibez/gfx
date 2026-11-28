@@ -246,6 +246,17 @@ func (in *Input) feedMouse(events []app.MouseEvent) (taken []app.MouseEvent) {
 			case 3:
 				in.rightDown, in.rightClicked = true, true
 			}
+		case app.MouseCancel:
+			// Focus loss ended the press: up, but no release edge (a game
+			// that fires on release must not fire).
+			switch m.Button {
+			case 1:
+				in.mouseDown = false
+			case 2:
+				in.midDown = false
+			case 3:
+				in.rightDown = false
+			}
 		case app.MouseUp:
 			in.MouseX, in.MouseY = m.X, m.Y
 			switch m.Button {
