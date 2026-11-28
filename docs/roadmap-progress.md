@@ -107,7 +107,7 @@ respected. The queue is reordered only here, with a line in Notes.
 | UI-05 | review | 1 | 1a08498 | Go settings/outliner fixture, GML fixture in check.sh smoke, $GFX_ARTIFACTS + CI upload on failure; built on UI-02 (in review) |
 
 Queue note (2026-11-28): the first batch was exhausted with SOL's reviews still pending; the next batch above was added in priority order, each ticket after its dependencies.
-| G2-06 | queued | | | draw visible tilemap chunks, rebuild dirty ones, counts (needs G2-05, G2-04) |
+| G2-06 | review | 1 | 38784f3 | `scene2d.TilemapView`: visible chunks only, per-chunk rebuild on Version, Stats, seam probes; built on G2-05 (in review) |
 | G2-09 | queued | | | tile collision baked per chunk (needs G2-05, G2-07) |
 | G-09 | queued | | | runtime resolution from the cooked manifest (needs G-08) |
 | UI-03 | queued | | | optional Qt runner over the parity corpus (needs UI-01) |
