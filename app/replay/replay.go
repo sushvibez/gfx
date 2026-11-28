@@ -31,6 +31,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/app/action"
@@ -81,6 +82,11 @@ func (r *Replay) Validate() error {
 	if r.TickHz <= 0 {
 		return fmt.Errorf("%w: tick rate %d", ErrHeader, r.TickHz)
 	}
+	// core.NewFixedStepHz rounds the step to a whole nanosecond; a rate
+	// whose step rounds to zero cannot drive a clock.
+	if hz := time.Duration(r.TickHz); (time.Second+hz/2)/hz <= 0 {
+		return fmt.Errorf("%w: tick rate %d Hz has no whole-nanosecond step", ErrHeader, r.TickHz)
+	}
 	for i, rec := range r.Records {
 		if i > 0 && rec.Tick <= r.Records[i-1].Tick {
 			return fmt.Errorf("%w: record %d is tick %d, not after tick %d", ErrOrder, i, rec.Tick, r.Records[i-1].Tick)
@@ -101,6 +107,11 @@ func Read(rd io.Reader) (*Replay, error) {
 	var r Replay
 	if err := dec.Decode(&r); err != nil {
 		return nil, fmt.Errorf("replay: %w", err)
+	}
+	// One replay per file: anything after it but white space is an error
+	// (a second document, a truncated append).
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("replay: data after the replay")
 	}
 	if err := r.Validate(); err != nil {
 		return nil, err

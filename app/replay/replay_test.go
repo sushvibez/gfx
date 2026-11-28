@@ -221,3 +221,12 @@ func TestPlayerSnapshots(t *testing.T) {
 		t.Fatalf("restart at tick 3: %+v", in)
 	}
 }
+
+func TestTickRateRange(t *testing.T) {
+	for hz, ok := range map[int]bool{1: true, 60: true, 2_000_000_000: true, 2_000_000_001: false} {
+		r := &Replay{Version: Version, Fixture: "f", TickHz: hz, Length: 1}
+		if err := r.Validate(); (err == nil) != ok {
+			t.Errorf("%d Hz: %v", hz, err)
+		}
+	}
+}
