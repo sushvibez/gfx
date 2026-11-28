@@ -81,7 +81,7 @@ respected. The queue is reordered only here, with a line in Notes.
 | ID | Status | Round | Commits | Notes |
 | --- | --- | --- | --- | --- |
 | G-01 | approved | 2 | a0153e5, c7b6462 | `core.FixedStep`: integer-nanosecond fixed-step clock, alpha, catch-up cap, pause, Dropped |
-| G-02 | review | 1 | 5ce5b99 | `app/action`: input action map; input action map |
+| G-02 | review | 2 | 5ce5b99, 349eec0 | `app/action`: input action map; round 2 also changes app key releases (reply-G-02-r1.md) |
 | UI-01 | implementing | 1 | | reference corpus |
 | G-03 | queued | | | tick-indexed replay (needs G-01, G-02) |
 | UI-02 | queued | | | semantic replay checkpoints |
