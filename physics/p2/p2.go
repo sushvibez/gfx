@@ -1,0 +1,326 @@
+// Package p2 is 2D collision for gameplay (roadmap G2-07): circles and
+// axis-aligned boxes in a world of static bodies, with overlap and ray
+// queries filtered by layer masks. It knows nothing about rendering:
+// positions are world units, y up, as in scene/scene2d.
+//
+// The rules every query follows:
+//
+//   - Shapes are closed. Two shapes that only touch overlap, a point on
+//     an edge is inside, and a ray that grazes a shape hits it at the
+//     point of contact.
+//   - A ray that starts inside a shape (or on its edge) hits it at T 0,
+//     with Inside set and no normal: there is no surface to report. Rays
+//     that start outside report the surface normal facing the ray.
+//   - A body takes part in a query when its layer shares a bit with the
+//     query's mask.
+//   - Results are deterministic: overlaps are visited in body order, and
+//     a ray hitting two bodies at the same distance reports the one
+//     added first (the lower handle index).
+//   - Handles carry a generation. A removed body's handle never refers to
+//     another body, even after its slot is reused: queries never report
+//     it, and Remove, SetPos and Pos ignore it.
+//
+// Queries scan every body; a broad phase comes when a level needs one
+// (G2-06/G2-09 measure it).
+package p2
+
+import (
+	"github.com/chewxy/math32"
+
+	"github.com/sushvibez/gfx/core"
+)
+
+// Layer is a collision layer bit set.
+type Layer uint32
+
+// LayerAll matches every body.
+const LayerAll Layer = ^Layer(0)
+
+// BodyID is a generation handle.
+type BodyID struct {
+	index int32
+	gen   uint32
+}
+
+// NilBody is never valid.
+var NilBody = BodyID{index: -1}
+
+// ShapeKind says which shape a Shape is.
+type ShapeKind uint8
+
+const (
+	KindCircle ShapeKind = iota + 1
+	KindBox              // axis-aligned
+)
+
+// Shape is a circle or an axis-aligned box centred on its body's position.
+type Shape struct {
+	Kind ShapeKind
+	R    float32   // circle radius
+	Half core.Vec2 // box half extents
+}
+
+// Circle is a circle of radius r.
+func Circle(r float32) Shape { return Shape{Kind: KindCircle, R: r} }
+
+// Box is an axis-aligned box of half extents hw, hh.
+func Box(hw, hh float32) Shape { return Shape{Kind: KindBox, Half: core.V2(hw, hh)} }
+
+type body struct {
+	gen   uint32
+	live  bool
+	shape Shape
+	pos   core.Vec2
+	layer Layer
+}
+
+// World holds bodies and answers queries.
+type World struct {
+	bodies []body
+	free   []int32
+}
+
+// NewWorld returns an empty world.
+func NewWorld() *World { return &World{} }
+
+// Add inserts a body and returns its handle.
+func (w *World) Add(s Shape, pos core.Vec2, layer Layer) BodyID {
+	var idx int32
+	if n := len(w.free); n > 0 {
+		idx = w.free[n-1]
+		w.free = w.free[:n-1]
+	} else {
+		w.bodies = append(w.bodies, body{})
+		idx = int32(len(w.bodies) - 1)
+	}
+	b := &w.bodies[idx]
+	b.gen++
+	b.live, b.shape, b.pos, b.layer = true, s, pos, layer
+	return BodyID{index: idx, gen: b.gen}
+}
+
+func (w *World) get(id BodyID) *body {
+	if id.index < 0 || int(id.index) >= len(w.bodies) {
+		return nil
+	}
+	b := &w.bodies[id.index]
+	if !b.live || b.gen != id.gen {
+		return nil
+	}
+	return b
+}
+
+// Valid reports whether the handle refers to a live body.
+func (w *World) Valid(id BodyID) bool { return w.get(id) != nil }
+
+// Remove deletes a body; a stale handle is ignored.
+func (w *World) Remove(id BodyID) {
+	if b := w.get(id); b != nil {
+		b.live = false
+		w.free = append(w.free, id.index)
+	}
+}
+
+// SetPos moves a body and reports whether the handle was live.
+func (w *World) SetPos(id BodyID, pos core.Vec2) bool {
+	b := w.get(id)
+	if b == nil {
+		return false
+	}
+	b.pos = pos
+	return true
+}
+
+// SetLayer changes a body's layers and reports whether the handle was live.
+func (w *World) SetLayer(id BodyID, l Layer) bool {
+	b := w.get(id)
+	if b == nil {
+		return false
+	}
+	b.layer = l
+	return true
+}
+
+// Pos is a body's position.
+func (w *World) Pos(id BodyID) (core.Vec2, bool) {
+	if b := w.get(id); b != nil {
+		return b.pos, true
+	}
+	return core.Vec2{}, false
+}
+
+// Shape is a body's shape.
+func (w *World) Shape(id BodyID) (Shape, bool) {
+	if b := w.get(id); b != nil {
+		return b.shape, true
+	}
+	return Shape{}, false
+}
+
+func (w *World) each(mask Layer, fn func(id BodyID, b *body)) {
+	for i := range w.bodies {
+		b := &w.bodies[i]
+		if b.live && b.layer&mask != 0 {
+			fn(BodyID{index: int32(i), gen: b.gen}, b)
+		}
+	}
+}
+
+// closest is the point of b's shape nearest p, and whether p is inside.
+func (b *body) closest(p core.Vec2) (core.Vec2, bool) {
+	switch b.shape.Kind {
+	case KindCircle:
+		d := p.Sub(b.pos)
+		l := d.Length()
+		if l <= b.shape.R {
+			return p, true
+		}
+		return b.pos.Add(d.Scale(b.shape.R / l)), false
+	case KindBox:
+		lo, hi := b.pos.Sub(b.shape.Half), b.pos.Add(b.shape.Half)
+		q := core.V2(clamp(p.X, lo.X, hi.X), clamp(p.Y, lo.Y, hi.Y))
+		return q, q == p
+	}
+	return p, false
+}
+
+func clamp(v, lo, hi float32) float32 { return math32.Max(lo, math32.Min(hi, v)) }
+
+// OverlapPoint visits every body containing p (edges included).
+func (w *World) OverlapPoint(p core.Vec2, mask Layer, visit func(BodyID)) {
+	w.each(mask, func(id BodyID, b *body) {
+		if _, in := b.closest(p); in {
+			visit(id)
+		}
+	})
+}
+
+// OverlapCircle visits every body the circle (c, r) overlaps or touches.
+func (w *World) OverlapCircle(c core.Vec2, r float32, mask Layer, visit func(BodyID)) {
+	w.each(mask, func(id BodyID, b *body) {
+		switch b.shape.Kind {
+		case KindCircle:
+			d := c.Sub(b.pos)
+			rr := r + b.shape.R
+			if d.Dot(d) <= rr*rr {
+				visit(id)
+			}
+		case KindBox:
+			q, _ := b.closest(c)
+			d := c.Sub(q)
+			if d.Dot(d) <= r*r {
+				visit(id)
+			}
+		}
+	})
+}
+
+// OverlapBox visits every body the axis-aligned box (centre c, half
+// extents half) overlaps or touches.
+func (w *World) OverlapBox(c, half core.Vec2, mask Layer, visit func(BodyID)) {
+	lo, hi := c.Sub(half), c.Add(half)
+	w.each(mask, func(id BodyID, b *body) {
+		switch b.shape.Kind {
+		case KindCircle:
+			q := core.V2(clamp(b.pos.X, lo.X, hi.X), clamp(b.pos.Y, lo.Y, hi.Y))
+			d := b.pos.Sub(q)
+			if d.Dot(d) <= b.shape.R*b.shape.R {
+				visit(id)
+			}
+		case KindBox:
+			blo, bhi := b.pos.Sub(b.shape.Half), b.pos.Add(b.shape.Half)
+			if lo.X <= bhi.X && blo.X <= hi.X && lo.Y <= bhi.Y && blo.Y <= hi.Y {
+				visit(id)
+			}
+		}
+	})
+}
+
+// Hit is a ray's first contact.
+type Hit struct {
+	Body   BodyID
+	T      float32   // distance along the ray
+	Point  core.Vec2 // where it hit
+	Normal core.Vec2 // the surface normal at Point, facing the ray; zero when Inside
+	Inside bool      // the ray started inside the body (T is 0)
+}
+
+// RayCast finds the first body along origin + t*dir for 0 ≤ t ≤ maxDist.
+// dir must be normalized; a zero dir finds only a body containing origin.
+func (w *World) RayCast(origin, dir core.Vec2, maxDist float32, mask Layer) (Hit, bool) {
+	best := Hit{Body: NilBody}
+	found := false
+	w.each(mask, func(id BodyID, b *body) {
+		t, n, inside, ok := rayBody(b, origin, dir, maxDist)
+		if !ok || (found && t >= best.T) {
+			return
+		}
+		best = Hit{Body: id, T: t, Point: origin.Add(dir.Scale(t)), Normal: n, Inside: inside}
+		found = true
+	})
+	return best, found
+}
+
+func rayBody(b *body, o, d core.Vec2, maxT float32) (t float32, n core.Vec2, inside, ok bool) {
+	if _, in := b.closest(o); in {
+		return 0, core.Vec2{}, true, true
+	}
+	if d == (core.Vec2{}) || maxT < 0 {
+		return 0, core.Vec2{}, false, false
+	}
+	switch b.shape.Kind {
+	case KindCircle:
+		// |o + t d - c|² = r², d unit: t² + 2 t (m·d) + m·m - r² = 0.
+		m := o.Sub(b.pos)
+		bq := m.Dot(d)
+		c := m.Dot(m) - b.shape.R*b.shape.R
+		disc := bq*bq - c
+		if disc < 0 || bq > 0 { // no root, or the circle is behind
+			return 0, core.Vec2{}, false, false
+		}
+		t = -bq - math32.Sqrt(disc)
+		if t < 0 {
+			t = 0
+		}
+		if t > maxT {
+			return 0, core.Vec2{}, false, false
+		}
+		p := o.Add(d.Scale(t)).Sub(b.pos)
+		if l := p.Length(); l > 0 {
+			n = p.Scale(1 / l)
+		}
+		return t, n, false, true
+	case KindBox:
+		lo, hi := b.pos.Sub(b.shape.Half), b.pos.Add(b.shape.Half)
+		tmin, tmax := float32(0), maxT
+		var axis int
+		var sgn float32
+		for i, oi, di, l, h := 0, o.X, d.X, lo.X, hi.X; i < 2; i, oi, di, l, h = i+1, o.Y, d.Y, lo.Y, hi.Y {
+			if di == 0 {
+				if oi < l || oi > h {
+					return 0, core.Vec2{}, false, false
+				}
+				continue
+			}
+			t1, t2 := (l-oi)/di, (h-oi)/di
+			s := float32(-1) // entering through the low face: the normal points down the axis
+			if t1 > t2 {
+				t1, t2, s = t2, t1, 1
+			}
+			if t1 > tmin {
+				tmin, axis, sgn = t1, i, s
+			}
+			tmax = math32.Min(tmax, t2)
+			if tmin > tmax {
+				return 0, core.Vec2{}, false, false
+			}
+		}
+		if axis == 0 {
+			n = core.V2(sgn, 0)
+		} else {
+			n = core.V2(0, sgn)
+		}
+		return tmin, n, false, true
+	}
+	return 0, core.Vec2{}, false, false
+}
