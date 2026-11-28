@@ -209,6 +209,11 @@ func (e *xEvent) button() int32 {
 // ControlMask=4.
 func (e *xEvent) keyState() uint32 { return *(*uint32)(unsafe.Pointer(&e.data[10])) }
 
+// keycode is XKeyEvent.keycode, the physical key (byte 84, after state).
+func (e *xEvent) keycode() uint32 {
+	return *(*uint32)(unsafe.Add(unsafe.Pointer(&e.data[10]), 4))
+}
+
 // xVisualInfo mirrors Xlib's XVisualInfo (LP64 layout).
 type xVisualInfo struct {
 	visual       uintptr // Visual*
@@ -298,6 +303,7 @@ type xSizeHints struct {
 
 // Window is a native window plus its pending-event pump.
 type Window struct {
+	pressed  pressRunes[uint32] // the rune each held keycode typed
 	display  uintptr
 	win      uintptr
 	wmDelete uintptr
@@ -783,6 +789,16 @@ func (w *Window) apply(ev *xEvent) {
 		// Surface Ctrl+letter as the bare letter rune for shortcuts.
 		if ke.Ctrl && keysym >= 'a' && keysym <= 'z' {
 			ke.Rune = rune(keysym)
+		}
+		// A release carries the rune its press typed: XLookupString reads
+		// the key again with the CURRENT Shift state, so Shift+1 pressed
+		// as '!' would otherwise come up as '1' once Shift is let go.
+		if ke.Down {
+			if ke.Rune != 0 {
+				w.pressed.press(ev.keycode(), ke.Rune)
+			}
+		} else {
+			ke.Rune = w.pressed.release(ev.keycode(), ke.Rune)
 		}
 		if ke.Key != KeyNone || ke.Rune != 0 {
 			w.keys = append(w.keys, ke)

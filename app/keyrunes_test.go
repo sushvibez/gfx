@@ -1,0 +1,38 @@
+package app
+
+import "testing"
+
+// Win32 on a US layout: Shift+1 is WM_KEYDOWN(VK '1'), WM_CHAR('!'),
+// WM_KEYUP(VK '1'). The release must report '!', not '1'.
+func TestPressRunesWin32ShiftedDigit(t *testing.T) {
+	var p pressRunes[uintptr]
+	p.keyDown('1')
+	p.char('!')
+	if r := p.release('1', '1'); r != '!' {
+		t.Fatalf("release = %q, want '!'", r)
+	}
+	// Recorded once: a second release (or one whose press went to another
+	// window) falls back.
+	if r := p.release('1', '1'); r != '1' {
+		t.Fatalf("unrecorded release = %q, want the fallback '1'", r)
+	}
+	// A WM_CHAR with no WM_KEYDOWN before it (pasted, IME) claims nothing.
+	p.char('x')
+	if r := p.release('X', 0); r != 0 {
+		t.Fatalf("stray WM_CHAR was attributed: %q", r)
+	}
+}
+
+// Auto-repeat re-records the same rune; interleaved keys keep their own.
+func TestPressRunesInterleaved(t *testing.T) {
+	var p pressRunes[uint32]
+	p.press(10, 'a')
+	p.press(11, '!')
+	p.press(10, 'a') // repeat
+	if r := p.release(11, '1'); r != '!' {
+		t.Fatalf("key 11 = %q", r)
+	}
+	if r := p.release(10, 'A'); r != 'a' {
+		t.Fatalf("key 10 = %q", r)
+	}
+}

@@ -11,7 +11,8 @@
 //	m.Bind("left", action.Rune('a'), action.PadAxis(0, -1))
 //	m.Bind("right", action.Rune('d'), action.PadAxis(0, +1))
 //	...
-//	m.Update(action.Input{Keys: win.KeyEvents(), Mouse: mouse, Pads: app.Gamepads()[:], Focused: win.Focused()})
+//	pads := app.Gamepads()
+//	m.Update(action.Input{Keys: win.KeyEvents(), Mouse: mouse, Pads: pads[:], Focused: win.Focused()})
 //	if m.Pressed("jump") { ... }
 //	vx := m.Axis("left", "right")
 //
@@ -23,8 +24,13 @@
 //     holding a second binding of a held action emits nothing, and
 //     releasing one of two held bindings emits nothing. A key's auto-repeat
 //     Down events emit nothing either.
-//   - A press and release inside one Update (a tap shorter than a frame)
-//     reports Pressed and Released together, with Held false.
+//   - Events are applied in order, and an edge is reported if the action
+//     crossed it at any point inside the Update: a tap shorter than a frame
+//     reports Pressed and Released with Held false, and releasing one
+//     binding before pressing another (a gap, however short) reports
+//     Released and Pressed with Held true. Pressing the second before
+//     releasing the first is a handoff and reports nothing. Gamepads are
+//     polled snapshots, applied after the events.
 //   - An axis binding is active only when its deflection in the bound
 //     direction is strictly greater than the action's dead zone; exactly
 //     at the dead zone it is inactive. Its value rescales the deflection
@@ -142,21 +148,15 @@ type Map struct {
 	mouse [8]bool
 	pads  []app.GamepadState
 
-	// Inputs that went down during the current Update: a tap that also
-	// went up inside it still counts as a press.
-	tapKeys  map[app.Key]bool
-	tapRunes map[rune]bool
-	tapMouse [8]bool
+	cur []bool // per action, held as of the event being applied
 }
 
 // NewMap returns an empty map.
 func NewMap() *Map {
 	return &Map{
-		index:    map[string]int{},
-		keys:     map[app.Key]bool{},
-		runes:    map[rune]bool{},
-		tapKeys:  map[app.Key]bool{},
-		tapRunes: map[rune]bool{},
+		index: map[string]int{},
+		keys:  map[app.Key]bool{},
+		runes: map[rune]bool{},
 	}
 }
 
@@ -246,7 +246,11 @@ func (m *Map) Actions() []string {
 
 // SetDeadZone sets the dead zone of an action's axis bindings, clamped to
 // [0, 1); the action is created if needed.
+// A NaN dead zone is DefaultDeadZone.
 func (m *Map) SetDeadZone(name string, dz float32) {
+	if dz != dz {
+		dz = DefaultDeadZone
+	}
 	if dz < 0 {
 		dz = 0
 	}
@@ -273,40 +277,43 @@ func mouseSlot(b int) int {
 
 // Update consumes one frame's input and recomputes every action's held,
 // pressed, released and value. Pressed and Released describe the change
-// since the previous Update.
+// since the previous Update, including changes that were undone inside it.
 func (m *Map) Update(in Input) {
-	clear(m.tapKeys)
-	clear(m.tapRunes)
-	m.tapMouse = [8]bool{}
+	if cap(m.cur) < len(m.actions) {
+		m.cur = make([]bool, len(m.actions))
+	}
+	m.cur = m.cur[:len(m.actions)]
+	for i := range m.actions {
+		a := &m.actions[i]
+		m.cur[i] = a.held
+		a.pressed, a.released = false, false
+	}
 	if in.Focused {
 		for _, k := range in.Keys {
-			if k.Key != app.KeyNone {
-				if k.Down && !m.keys[k.Key] {
-					m.tapKeys[k.Key] = true
-				}
+			changed := false
+			if k.Key != app.KeyNone && m.keys[k.Key] != k.Down {
 				m.keys[k.Key] = k.Down
+				changed = true
 			}
 			if k.Rune != 0 {
 				r := unicode.ToLower(k.Rune)
-				if k.Down && !m.runes[r] {
-					m.tapRunes[r] = true
+				if m.runes[r] != k.Down {
+					m.runes[r] = k.Down
+					changed = true
 				}
-				m.runes[r] = k.Down
+			}
+			if changed {
+				m.step()
 			}
 		}
 		for _, e := range in.Mouse {
 			s := mouseSlot(e.Button)
-			if s < 0 {
+			if s < 0 || (e.Kind != app.MouseDown && e.Kind != app.MouseUp) {
 				continue
 			}
-			switch e.Kind {
-			case app.MouseDown:
-				if !m.mouse[s] {
-					m.tapMouse[s] = true
-				}
-				m.mouse[s] = true
-			case app.MouseUp:
-				m.mouse[s] = false
+			if down := e.Kind == app.MouseDown; m.mouse[s] != down {
+				m.mouse[s] = down
+				m.step()
 			}
 		}
 		m.pads = append(m.pads[:0], in.Pads...)
@@ -319,37 +326,53 @@ func (m *Map) Update(in Input) {
 		m.mouse = [8]bool{}
 		m.pads = m.pads[:0]
 	}
-
 	for i := range m.actions {
 		a := &m.actions[i]
-		was := a.held
-		var v float32
-		tapped := false
-		for _, b := range a.bindings {
-			bv, bt := m.read(b, a.deadZone)
-			if bv > v {
-				v = bv
-			}
-			tapped = tapped || bt
-		}
-		a.value = v
-		a.held = v > 0
-		a.pressed = !was && (a.held || tapped)
-		a.released = (was && !a.held) || (!was && !a.held && tapped)
+		a.value = m.strength(a)
+		m.cross(i, a.value > 0)
+		a.held = a.value > 0
 	}
 }
 
-// read returns a binding's strength and whether it went down during this
-// Update.
-func (m *Map) read(b Binding, dz float32) (float32, bool) {
+// step re-evaluates every action after one device-state change, latching
+// the edges it crosses.
+func (m *Map) step() {
+	for i := range m.actions {
+		m.cross(i, m.strength(&m.actions[i]) > 0)
+	}
+}
+
+func (m *Map) cross(i int, held bool) {
+	a := &m.actions[i]
+	if held && !m.cur[i] {
+		a.pressed = true
+	} else if !held && m.cur[i] {
+		a.released = true
+	}
+	m.cur[i] = held
+}
+
+// strength is the action's value from the current device state.
+func (m *Map) strength(a *state) float32 {
+	var v float32
+	for _, b := range a.bindings {
+		if bv := m.read(b, a.deadZone); bv > v {
+			v = bv
+		}
+	}
+	return v
+}
+
+// read returns a binding's strength from the current device state.
+func (m *Map) read(b Binding, dz float32) float32 {
 	switch b.Kind {
 	case KindKey:
-		return digital(m.keys[b.Key]), m.tapKeys[b.Key]
+		return digital(m.keys[b.Key])
 	case KindRune:
-		return digital(m.runes[b.Rune]), m.tapRunes[b.Rune]
+		return digital(m.runes[b.Rune])
 	case KindMouse:
 		if s := mouseSlot(b.Code); s >= 0 {
-			return digital(m.mouse[s]), m.tapMouse[s]
+			return digital(m.mouse[s])
 		}
 	case KindPadButton:
 		var v float32
@@ -358,7 +381,7 @@ func (m *Map) read(b Binding, dz float32) (float32, bool) {
 				v = 1
 			}
 		}
-		return v, false
+		return v
 	case KindPadAxis:
 		var v float32
 		for p := range m.pads {
@@ -370,9 +393,9 @@ func (m *Map) read(b Binding, dz float32) (float32, bool) {
 				v = a
 			}
 		}
-		return v, false
+		return v
 	}
-	return 0, false
+	return 0
 }
 
 func digital(down bool) float32 {

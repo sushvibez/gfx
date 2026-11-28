@@ -441,13 +441,14 @@ type Window struct {
 	cursor         Cursor
 	captured       bool
 	warpSkip       bool
-	unmovable      bool    // refuse SC_MOVE/titlebar drags (Options.Unmovable)
-	unminimizable  bool    // refuse SC_MINIMIZE (Options.Unminimizable)
-	sizing         bool    // inside WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE (Resizing)
-	damaged        bool    // WM_PAINT arrived: contents need repainting (TakeDamage)
-	focused        bool    // WM_SETFOCUS/WM_KILLFOCUS; animations may pause unfocused
-	scaleF         float32 // DPI scale (physical px per logical px); 1 pre-Win10
-	highSurrogate  rune    // pending WM_CHAR UTF-16 high half (emoji etc.)
+	unmovable      bool                // refuse SC_MOVE/titlebar drags (Options.Unmovable)
+	unminimizable  bool                // refuse SC_MINIMIZE (Options.Unminimizable)
+	sizing         bool                // inside WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE (Resizing)
+	damaged        bool                // WM_PAINT arrived: contents need repainting (TakeDamage)
+	focused        bool                // WM_SETFOCUS/WM_KILLFOCUS; animations may pause unfocused
+	scaleF         float32             // DPI scale (physical px per logical px); 1 pre-Win10
+	highSurrogate  rune                // pending WM_CHAR UTF-16 high half (emoji etc.)
+	pressed        pressRunes[uintptr] // the rune each held virtual key typed (WM_CHAR)
 
 	fullscreen bool    // borderless fullscreen (Options.Fullscreen/SetFullscreen)
 	savedStyle uintptr // windowed WS_* style, restored by SetFullscreen(false)
@@ -683,6 +684,11 @@ var wndProc = sync.OnceValue(func() uintptr {
 				shift, ctrl, alt := modifiers()
 				if k, ok := vkKeys[wparam]; ok {
 					w.keys = append(w.keys, KeyEvent{Down: down, Key: k, Shift: shift, Ctrl: ctrl, Alt: alt})
+				} else if down && msg == wmKeyDown && !ctrl && !alt && !modifierVK(wparam) {
+					// A printable key: its rune comes in the WM_CHAR that
+					// follows, which is attributed to this virtual key so
+					// the release reports the same rune.
+					w.pressed.keyDown(wparam)
 				} else if down && wparam >= 'A' && wparam <= 'Z' && (ctrl || alt) {
 					// Ctrl/Alt+letter shortcut (WM_CHAR is suppressed for
 					// these chords).
@@ -696,12 +702,18 @@ var wndProc = sync.OnceValue(func() uintptr {
 					// Printable keys arrive as WM_CHAR (Down only) — the
 					// release must come from WM_KEYUP, or a game's held-key
 					// map (shell.Input.Rune: WASD) never sees the key let go.
-					// X11 and the web deliver the release themselves.
+					// It carries the rune the press typed ('!' for Shift+1,
+					// whatever Shift is now); keys whose press went to
+					// another window fall back to the unshifted character.
+					var fallback rune
 					switch {
 					case wparam >= 'A' && wparam <= 'Z':
-						w.keys = append(w.keys, KeyEvent{Down: false, Rune: rune(wparam + 32), Ctrl: ctrl, Shift: shift, Alt: alt})
+						fallback = rune(wparam + 32)
 					case wparam >= '0' && wparam <= '9', wparam == 0x20:
-						w.keys = append(w.keys, KeyEvent{Down: false, Rune: rune(wparam), Ctrl: ctrl, Shift: shift, Alt: alt})
+						fallback = rune(wparam)
+					}
+					if r := w.pressed.release(wparam, fallback); r != 0 {
+						w.keys = append(w.keys, KeyEvent{Down: false, Rune: r, Ctrl: ctrl, Shift: shift, Alt: alt})
 					}
 				}
 			}
@@ -728,6 +740,7 @@ var wndProc = sync.OnceValue(func() uintptr {
 				default:
 					w.highSurrogate = 0
 				}
+				w.pressed.char(r)
 				shift, ctrl, alt := modifiers()
 				w.keys = append(w.keys, KeyEvent{Down: true, Rune: r, Shift: shift, Ctrl: ctrl, Alt: alt})
 			}
@@ -1041,6 +1054,17 @@ func (w *Window) MouseEvents() []MouseEvent {
 	ev := w.mouse
 	w.mouse = nil
 	return ev
+}
+
+// modifierVK reports the virtual keys that type nothing themselves (Shift,
+// Ctrl, Alt, Caps Lock, the Windows keys), which must not claim the next
+// WM_CHAR.
+func modifierVK(vk uintptr) bool {
+	switch vk {
+	case 0x10, 0x11, 0x12, 0x14, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5:
+		return true
+	}
+	return false
 }
 
 // KeyEvents returns and clears the key events received since the last

@@ -120,6 +120,12 @@ const (
 // Key the editing/navigation key if any, plus the Shift/Ctrl/Alt modifier
 // state at the time of the event. IME text (CJK composition results) also
 // arrives as Rune events, one per rune.
+//
+// A printable key's release carries the same Rune as its press, whatever
+// the modifiers are when it comes up: Shift+1 pressed as '!' is released
+// as '!', even after Shift is let go (each backend remembers the rune per
+// physical key). A release whose press went to another window carries the
+// key's unshifted rune where the platform can tell, or none.
 type KeyEvent struct {
 	Down  bool
 	Rune  rune

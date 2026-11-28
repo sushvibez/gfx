@@ -42,6 +42,7 @@ type Options struct {
 
 // Window is a canvas plus the requestAnimationFrame pump.
 type Window struct {
+	pressed  pressRunes[string] // the rune each held key (KeyboardEvent.code) typed
 	canvas   js.Value
 	width    int
 	height   int
@@ -197,6 +198,18 @@ func NewWindow(o Options) (*Window, error) {
 				Shift: e.Get("shiftKey").Bool(), Ctrl: e.Get("ctrlKey").Bool()}
 			if ke.Key == KeyNone && len([]rune(key)) == 1 {
 				ke.Rune = []rune(key)[0]
+			}
+			// A keyup's key is read with the current Shift state, so a
+			// release carries the rune its keydown typed (by e.code, the
+			// physical key) instead.
+			if code := e.Get("code").String(); code != "" {
+				if down {
+					if ke.Rune != 0 {
+						w.pressed.press(code, ke.Rune)
+					}
+				} else if ke.Key == KeyNone {
+					ke.Rune = w.pressed.release(code, ke.Rune)
+				}
 			}
 			if ke.Key != KeyNone || ke.Rune != 0 {
 				w.keys = append(w.keys, ke)
