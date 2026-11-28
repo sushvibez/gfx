@@ -107,3 +107,12 @@ respected. The queue is reordered only here, with a line in Notes.
 | UI-05 | review | 1 | 1a08498 | Go settings/outliner fixture, GML fixture in check.sh smoke, $GFX_ARTIFACTS + CI upload on failure; built on UI-02 (in review) |
 
 Queue note (2026-11-28): the first batch was exhausted with SOL's reviews still pending; the next batch above was added in priority order, each ticket after its dependencies.
+| G2-06 | queued | | | draw visible tilemap chunks, rebuild dirty ones, counts (needs G2-05, G2-04) |
+| G2-09 | queued | | | tile collision baked per chunk (needs G2-05, G2-07) |
+| G-09 | queued | | | runtime resolution from the cooked manifest (needs G-08) |
+| UI-03 | queued | | | optional Qt runner over the parity corpus (needs UI-01) |
+| G-11 | queued | | | scene instancing and overrides (needs G-10) |
+| UI-13 | queued | | | virtual list identity through inserts, deletes, variable heights (needs UI-04) |
+| G2-13 | queued | | | one-way platforms (needs G2-08) |
+
+Queue note (2026-11-29): the second batch was done with no reviews back; the third batch above follows, again in dependency order.
