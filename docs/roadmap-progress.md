@@ -46,7 +46,7 @@ respected. The queue is reordered only here, with a line in Notes.
 
 | ID | Status | Round | Commits | Notes |
 | --- | --- | --- | --- | --- |
-| G-01 | review | 1 | (see git log: `core: FixedStep`) | `core.FixedStep`: integer-nanosecond fixed-step clock, alpha, catch-up cap, pause, Dropped |
+| G-01 | review | 1 | a0153e5 | `core.FixedStep`: integer-nanosecond fixed-step clock, alpha, catch-up cap, pause, Dropped |
 | G-02 | queued | | | input action map |
 | UI-01 | queued | | | reference corpus |
 | G-03 | queued | | | tick-indexed replay (needs G-01, G-02) |
