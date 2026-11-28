@@ -93,7 +93,7 @@ respected. The queue is reordered only here, with a line in Notes.
 | UI-06 | review | 1 | 2e2a213 | `testdata/parity/matrix.tsv` + TestParitySupportMatrix + how to add a case; built on UI-01/UI-02 (in review) |
 | G-04 | review | 1 | 4563fac | `render/frametrace` + `gpu.ReadCounters` + `fps -replay -trace`; GPU pass timing explicitly unsupported; built on G-03 (in review) |
 | UI-07 | review | 1 | 936e7c6 | focus by identity across rebuilds, disabled skipped and dropped, Slider is a Tab stop with keys; settings_form now matches Qt; built on UI-01/02/06 (in review) |
-| G-05 | queued | | | FPS benchmark route |
+| G-05 | review | 1 | a016762 | `fps -bench`: generated level, route replay + named checkpoints, telemetry and frames; also fixes the sim not re-posing colliders without rendering (G-03) |
 | G-10 | queued | | | versioned scene data |
 | G2-02 | queued | | | atlas sprites |
 | UI-04 | queued | | | stress fixture and counters |
