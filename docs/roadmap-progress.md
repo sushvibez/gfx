@@ -113,6 +113,6 @@ Queue note (2026-11-28): the first batch was exhausted with SOL's reviews still 
 | UI-03 | review | 1 | 374c54f | `scripts/parity-qt.sh`: Qt summaries read back per step, readable per-step diff, pass and deliberate-fail demo; built on UI-01 (in review) |
 | G-11 | review | 1 | e2343d7 | `scenefile.Instance`/`Live`: stable instanced IDs, overrides by inner ID, create/ready/destroy order; built on G-10 (in review) |
 | UI-13 | review | 1 | 8b5dc21 | `ListState.AnchorScroll` (opt-in, Qt-like), key-held selection test, build bound; gml ListView not switched yet |
-| G2-13 | queued | | | one-way platforms (needs G2-08) |
+| G2-13 | review | 1 | ec666e3 | `p2.AddOneWay`, `Character.DropThrough`/`Ground`; built on G2-08 (in review) |
 
 Queue note (2026-11-29): the second batch was done with no reviews back; the third batch above follows, again in dependency order.
