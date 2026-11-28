@@ -16,6 +16,11 @@ import "unsafe"
 // RemoveRows) so the heights stay with their rows; rows added or dropped
 // at the end need nothing.
 type ListState struct {
+	// AnchorScroll keeps what is on screen in place when rows above the
+	// view are inserted, removed or change size (ListEl.anchor); off, the
+	// offset stays put and the content moves under it.
+	AnchorScroll bool
+
 	scroll ScrollState
 	rows   rowIndex
 
@@ -28,6 +33,14 @@ type ListState struct {
 	revLen   int
 	rev      uint64
 	revOK    bool
+
+	// Scroll anchoring: the first visible row as of the last layout, how
+	// far into it the view started, and the offset that was then (a
+	// scroll since overrides the anchor). See ListEl.anchor.
+	anchorRow   int
+	anchorDelta float32
+	anchorY     float32
+	anchorOK    bool
 
 	// The last layout's geometry, for RowTop and ScrollToRow.
 	variable bool
@@ -43,6 +56,9 @@ type ListState struct {
 // O(rows); a list that is never told keeps heights by position, which is
 // right only for rows appended at the end.
 func (s *ListState) InsertRows(at, n int) {
+	if n > 0 && at >= 0 && s.anchorOK && at <= s.anchorRow {
+		s.anchorRow += n // the anchor row moved down with what came before it
+	}
 	if n <= 0 || at < 0 || at >= s.rows.len() {
 		return // past the end: the next layout appends them
 	}
@@ -52,6 +68,14 @@ func (s *ListState) InsertRows(at, n int) {
 
 // RemoveRows is InsertRows for n rows removed at index at.
 func (s *ListState) RemoveRows(at, n int) {
+	if n > 0 && at >= 0 && s.anchorOK {
+		switch {
+		case s.anchorRow >= at+n:
+			s.anchorRow -= n
+		case s.anchorRow >= at: // the anchor itself went: anchor on what follows
+			s.anchorRow, s.anchorDelta = at, 0
+		}
+	}
 	if at < 0 || at >= s.rows.len() {
 		return
 	}
@@ -273,6 +297,7 @@ type ListEl struct {
 	// the last (see Header); their sizes along the list, this layout.
 	header, footer Element
 	headSz, footSz float32
+	holdAnchor     bool // this layout keeps the scroll anchor (ListEl.anchor)
 }
 
 // Measured lets each row be as tall as it builds itself — QML's ListView,
@@ -387,6 +412,10 @@ func (e *ListEl) place(ctx *Context, el Element, r Rect, off, pos, size float32)
 
 func (e *ListEl) layout(ctx *Context, r Rect) {
 	e.rect = r
+	// Whether to hold the anchor: decided before anything clamps the
+	// offset (a shrunk list clamps it, which is not the user scrolling).
+	pos := e.offset()
+	e.holdAnchor = e.st.AnchorScroll && e.st.anchorOK && pos == e.st.anchorY && pos > 0
 	pitch := e.rowH + e.gap
 	view := e.mainOf(r.W, r.H)
 	// The header and footer, measured for their length along the list.
@@ -403,6 +432,7 @@ func (e *ListEl) layout(ctx *Context, r Rect) {
 	}
 	rowsLen := e.contentHeight()
 	e.setExtent(e.headSz+rowsLen+e.footSz, r)
+	e.anchor()
 	off := e.offset()
 	rowsOff := off - e.headSz // the scroll offset within the rows
 
@@ -448,11 +478,14 @@ func (e *ListEl) layout(ctx *Context, r Rect) {
 	}
 	if e.measure_ {
 		// The content length and the scroll clamp move with what was just
-		// measured.
+		// measured — and the anchor holds through it: an overscan row above
+		// the view measured taller must not push what is on screen down.
 		rowsLen = e.contentHeight()
 		e.setExtent(e.headSz+rowsLen+e.footSz, r)
+		e.anchor()
 		off = e.offset()
 	}
+	e.recordAnchor(view)
 	st := e.st
 	st.variable, st.horiz, st.est, st.gap = variable, e.horiz, e.rowH, e.gap
 	st.head, st.count = e.headSz, e.count
@@ -482,6 +515,52 @@ func (e *ListEl) layout(ctx *Context, r Rect) {
 	if e.footer != nil {
 		e.place(ctx, e.footer, r, off, e.headSz+rowsLen, e.footSz)
 	}
+}
+
+// anchor keeps what is on screen in place (roadmap UI-13), for a state
+// with AnchorScroll set (Qt's ListView behaves this way): when the list
+// was scrolled (not at its very start) and has not been scrolled since
+// the last layout, the view goes back to the same point of the same row —
+// so rows inserted, removed or resized above the view do not move what
+// the user is looking at. At offset 0 the list stays at its start, so
+// rows added at the top show. A scroll by the user always wins.
+func (e *ListEl) anchor() {
+	st := e.st
+	if !st.anchorOK || st.anchorRow >= e.count {
+		return
+	}
+	if !e.holdAnchor {
+		return
+	}
+	s := &st.scroll
+	top, _ := e.rowTop(st.anchorRow)
+	y := e.headSz + top + st.anchorDelta
+	if e.horiz {
+		s.X = min(max(y, 0), s.maxX())
+	} else {
+		s.Y = min(max(y, 0), s.maxY())
+	}
+}
+
+// recordAnchor notes the first row in view and how far into it the view
+// starts, for the next layout's anchor.
+func (e *ListEl) recordAnchor(view float32) {
+	st := e.st
+	off := e.offset()
+	rowsOff := off - e.headSz
+	st.anchorOK, st.anchorY = false, off
+	if e.count == 0 || rowsOff < 0 {
+		return
+	}
+	var row int
+	if e.variable() {
+		row = st.rows.find(float64(rowsOff)+float64(e.gap), false, e.rowH, e.gap)
+	} else if pitch := e.rowH + e.gap; pitch > 0 {
+		row = int(rowsOff / pitch)
+	}
+	row = min(max(row, 0), e.count-1)
+	top, _ := e.rowTop(row)
+	st.anchorRow, st.anchorDelta, st.anchorOK = row, rowsOff-top, true
 }
 
 // dirty while a flick is carrying the list or its bar is fading.
