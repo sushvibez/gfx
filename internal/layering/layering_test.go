@@ -28,6 +28,7 @@ var ranks = map[string]int{
 	"physics":  1, // pure math over core
 	"audio":    1, // decoders + backends over ffi
 	"gpu":      2, // gpu/plat makes surfaces from app windows
+	"content":  2, // content IDs, manifests and cooking (pure data over core)
 	"ecs":      3, // GPU-shared columns
 	"render":   3,
 	"scene":    4,
