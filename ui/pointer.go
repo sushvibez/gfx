@@ -1,6 +1,10 @@
 package ui
 
-import "time"
+import (
+	"time"
+
+	"github.com/sushvibez/gfx/core"
+)
 
 // Pointer gestures beyond press, click and drag, for QML's MouseArea:
 // double-click, press-and-hold, the wheel, and where the pointer is while
@@ -13,8 +17,20 @@ const (
 	pressAndHoldSlop    = 8                      // pixels the pointer may wander and still be held
 )
 
-// nowFn is the gesture clock; tests replace it.
-var nowFn = time.Now
+// nowFn is the gesture clock; tests replace it. Under core's virtual
+// clock (headless captures, semantic replays) it is the animation clock,
+// so a scripted wait of 1 s is a 1 s hold whatever the wall clock did.
+var nowFn = gestureNow
+
+// virtualEpoch anchors the virtual gesture clock; only differences matter.
+var virtualEpoch = time.Unix(0, 0)
+
+func gestureNow() time.Time {
+	if core.VirtualClock() {
+		return virtualEpoch.Add(core.AnimClock())
+	}
+	return time.Now()
+}
 
 // OnDoubleClick runs fn when a second click lands on the element within
 // Qt's double-click interval of the first. Both clicks still run OnClick,

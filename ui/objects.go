@@ -45,7 +45,11 @@ type Object struct {
 	Bounds  Rect
 	Visible bool // some of it is inside the window and every clipping box around it
 	Focused bool // it or an element inside it holds keyboard focus
-	Access  *Access
+	// HasFocus: the element itself holds keyboard focus.
+	HasFocus bool
+	// Access is its accessibility description, with the name resolved the
+	// way the access tree resolves it (a button named by its text).
+	Access *Access
 }
 
 // Objects lists the named elements of the last laid-out frame in tree
@@ -64,13 +68,16 @@ func (u *UI) Objects() []Object {
 		}
 		b := e.bounds()
 		if name := objectNameOf(e); name != "" {
-			o := Object{Name: name, Bounds: b, Visible: overlaps(b, clip), Focused: contains(e, focused)}
+			o := Object{Name: name, Bounds: b, Visible: overlaps(b, clip), Focused: contains(e, focused), HasFocus: e == focused}
 			if t, ok := e.(*TextEl); ok {
 				o.Text = strings.TrimSpace(t.s)
 			} else {
 				o.Text = textUnder(e)
 			}
 			if a, ok := accessOf(e); ok {
+				if a.Name == "" && nameFromContent(a.Role) {
+					a.Name = textUnder(e)
+				}
 				o.Value = a.Value
 				o.Access = &a
 			}
@@ -81,8 +88,10 @@ func (u *UI) Objects() []Object {
 			if v.clip {
 				clip = intersectRect(clip, b)
 			}
-		case *ScrollEl:
-			clip = intersectRect(clip, b) // a scroll view shows its viewport only
+		case *ScrollEl, *ListEl:
+			// A scroll view or list shows its viewport only (a list builds
+			// an overscan row past it, clipped away when painted).
+			clip = intersectRect(clip, b)
 		}
 		for _, c := range Children(e) {
 			walk(c, clip)

@@ -52,7 +52,11 @@ type Checkpoint struct {
 
 // ObjectState is one named element at a checkpoint.
 type ObjectState struct {
-	Name    string     `json:"name"`
+	Name string `json:"name"`
+	// Role and Label are its accessibility role and resolved name, for an
+	// element that describes itself to assistive technology.
+	Role    string     `json:"role,omitempty"`
+	Label   string     `json:"label,omitempty"`
 	Text    string     `json:"text,omitempty"`
 	Value   string     `json:"value,omitempty"`
 	Bounds  [4]float32 `json:"bounds"` // x, y, w, h, to 1/100 px
@@ -92,12 +96,17 @@ func SemanticReplay(view func() ui.Element, script string, o SemanticOptions) (*
 	defer core.SetVirtualClock(false)
 	u := ui.New(nil, nil, view)
 	w, h := float32(o.Width), float32(o.Height)
+	// Each frame of the settle advances the clock, lays out, and runs the
+	// UI's idle pointer frame (u.Mouse(nil)), the way a live loop does:
+	// press-and-hold and similar timers fire on the replay's clock.
 	settle := func(d time.Duration) {
 		const frame = time.Second / 60
 		u.Layout(w, h)
+		u.Mouse(nil)
 		for t := time.Duration(0); t < d; t += frame {
 			core.TickAnimations(min(frame, d-t))
 			u.Layout(w, h)
+			u.Mouse(nil)
 		}
 	}
 	res := &Semantic{}
@@ -133,12 +142,17 @@ func capture(u *ui.UI, name string, step int) Checkpoint {
 	}
 	walk(u.AccessTree())
 	for _, o := range objs {
-		cp.Objects = append(cp.Objects, ObjectState{
+		s := ObjectState{
 			Name: o.Name, Text: o.Text, Value: o.Value, Visible: o.Visible, Focused: o.Focused,
 			Bounds: [4]float32{r100(o.Bounds.X), r100(o.Bounds.Y), r100(o.Bounds.W), r100(o.Bounds.H)},
-		})
-		// The focused control's own name, when the page gave it one.
-		if o.Focused && o.Access != nil && cp.Focus != "" && cp.Focus == describe(&ui.AccessNode{Access: *o.Access}) {
+		}
+		if o.Access != nil {
+			s.Role, s.Label = o.Access.Role.String(), o.Access.Name
+		}
+		cp.Objects = append(cp.Objects, s)
+		// The focused control's own name, when the page gave it one: the
+		// element itself, not one that merely describes the same way.
+		if o.HasFocus && cp.Focus != "" {
 			cp.Focus += " #" + o.Name
 		}
 	}
@@ -197,6 +211,9 @@ func (o ObjectState) String() string {
 	s := fmt.Sprintf("{text %q", o.Text)
 	if o.Value != "" {
 		s += fmt.Sprintf(" value %q", o.Value)
+	}
+	if o.Role != "" {
+		s += fmt.Sprintf(" %s %q", o.Role, o.Label)
 	}
 	s += fmt.Sprintf(" bounds %v visible %v", o.Bounds, o.Visible)
 	if o.Focused {
