@@ -97,3 +97,13 @@ respected. The queue is reordered only here, with a line in Notes.
 | G-10 | review | 1 | e33c077 | `scene/scenefile`: IDs, parents, typed components, validation before publish, v1→v2 migration fixture; built on G-07 (in review) |
 | G2-02 | review | 1 | 4978550 | `render.Atlas`/`Sprite`: pivot, rotation, tint, flips, call-order blending; pixel tests |
 | UI-04 | review | 1 | 2b21c8e | `ui.Work`, `shell.IdleFrame` + `Driver`, stress fixture, BenchmarkParityListScroll; built on UI-02 (in review) |
+| G2-03 | queued | | | sprite animation clips (needs G2-02) |
+| G2-04 | queued | | | sprite layers, y-sort, parallax (needs G2-02) |
+| UI-08 | queued | | | modal focus and nested Escape (needs UI-07) |
+| G2-10 | queued | | | 2D overlap areas, enter/exit events (needs G2-07) |
+| G-08 | queued | | | cooker CLI with incremental rebuilds (needs G-07) |
+| G2-05 | queued | | | tilesets and sparse tilemap chunks (needs G2-02, G-07) |
+| G2-08 | queued | | | swept character movement, grounded, jump (needs G2-07, G-01, G-02) |
+| UI-05 | queued | | | GML and Go fixtures in headless smoke and CI (needs UI-02) |
+
+Queue note (2026-11-28): the first batch was exhausted with SOL's reviews still pending; the next batch above was added in priority order, each ticket after its dependencies.
