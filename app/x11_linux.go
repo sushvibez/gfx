@@ -738,7 +738,10 @@ func (w *Window) apply(ev *xEvent) {
 		w.focused = true
 	case xFocusOut:
 		w.focused = false
-		w.pressed.reset() // releases from here on go to another window
+		// Releases from here on go to another window: end every held key
+		// now, in the event stream, so the loss is seen even if focus is
+		// back before the next frame drains it.
+		w.keys = append(w.keys, w.pressed.cancel()...)
 	case xButtonPress, xButtonRelease:
 		x, y := ev.pointerXY()
 		btn := ev.button()
@@ -842,8 +845,14 @@ func (w *Window) apply(ev *xEvent) {
 				ke.Repeat = w.pressed.press(ev.keycode(), ke.Rune)
 			}
 			ke.Repeat = ke.Repeat || autoRepeat
+			if ke.Key != KeyNone {
+				w.pressed.pressKey(ke.Key)
+			}
 		} else {
 			ke.Rune = w.pressed.release(ev.keycode(), ke.Rune)
+			if ke.Key != KeyNone {
+				w.pressed.releaseKey(ke.Key)
+			}
 		}
 		if ke.Key != KeyNone || ke.Rune != 0 {
 			w.keys = append(w.keys, ke)

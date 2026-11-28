@@ -211,6 +211,13 @@ func NewWindow(o Options) (*Window, error) {
 					ke.Rune = w.pressed.release(code, ke.Rune)
 				}
 			}
+			if ke.Key != KeyNone {
+				if down {
+					w.pressed.pressKey(ke.Key)
+				} else {
+					w.pressed.releaseKey(ke.Key)
+				}
+			}
 			if ke.Key != KeyNone || ke.Rune != 0 {
 				w.keys = append(w.keys, ke)
 				if !isClipboardChord(e) {
@@ -233,7 +240,9 @@ func NewWindow(o Options) (*Window, error) {
 	g := js.Global()
 	g.Call("addEventListener", "blur", js.FuncOf(func(js.Value, []js.Value) any {
 		w.blurred = true
-		w.pressed.reset() // releases from here on go to another window
+		// Releases from here on go to another window: end every held key
+		// now, in the event stream (see pressRunes.cancel).
+		w.keys = append(w.keys, w.pressed.cancel()...)
 		return nil
 	}))
 	g.Call("addEventListener", "focus", js.FuncOf(func(js.Value, []js.Value) any { w.blurred = false; return nil }))

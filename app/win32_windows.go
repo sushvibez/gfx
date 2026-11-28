@@ -670,7 +670,9 @@ var wndProc = sync.OnceValue(func() uintptr {
 		case wmKillFocus:
 			if w != nil {
 				w.focused = false
-				w.pressed.reset() // releases from here on go to another window
+				// Releases from here on go to another window: end every
+				// held key now, in the event stream (see pressRunes.cancel).
+				w.keys = append(w.keys, w.pressed.cancel()...)
 			}
 			return 0
 		case wmPaint:
@@ -684,6 +686,11 @@ var wndProc = sync.OnceValue(func() uintptr {
 				down := msg == wmKeyDown || msg == wmSysKeyDown
 				shift, ctrl, alt := modifiers()
 				if k, ok := vkKeys[wparam]; ok {
+					if down {
+						w.pressed.pressKey(k)
+					} else {
+						w.pressed.releaseKey(k)
+					}
 					w.keys = append(w.keys, KeyEvent{Down: down, Key: k, Shift: shift, Ctrl: ctrl, Alt: alt})
 				} else if down && msg == wmKeyDown && !ctrl && !alt && !modifierVK(wparam) {
 					// A printable key: its rune comes in the WM_CHAR that

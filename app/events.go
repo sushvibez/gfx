@@ -130,9 +130,14 @@ const (
 // Repeat marks an auto-repeat Down of a printable key that is already
 // down. It types text like any Down (and may type a different rune than
 // the first press, when a modifier changed in between), but it starts no
-// new press: held-key state (shell.Input, app/action) ignores it. Losing
-// focus forgets which keys are down, so a key still held when focus
-// returns reads as a fresh press (not Repeat) on its next Down. On X11 a
+// new press: held-key state (shell.Input, app/action) ignores it.
+//
+// Losing focus ends every key the window saw go down and not up: the
+// backend appends a release for each (Down false, its Key or press Rune)
+// at that point of the stream, since the real releases go to another
+// window. A consumer that drains events only after focus has come back
+// still sees the keys let go. A key still held when focus returns reads
+// as a fresh press (not Repeat) on its next Down. On X11 a
 // held key's repeats are Downs alone, never a release and a new press.
 type KeyEvent struct {
 	Down   bool

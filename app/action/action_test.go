@@ -261,3 +261,27 @@ func TestRepeatStartsNoPress(t *testing.T) {
 	check(t, "release", m, "bang", edge{false, false, true})
 	check(t, "release", m, "one", edge{})
 }
+
+// Focus lost and regained between two Updates: the Map only ever sees
+// Focused true, but the backend's cancellation release in the stream
+// still ends the hold once, and a genuine press afterwards is fresh.
+func TestFocusBlipBetweenUpdatesReleasesOnce(t *testing.T) {
+	m := NewMap()
+	m.Bind("fwd", Rune('w'))
+	m.Bind("go", Key(app.KeyEnter))
+	m.Update(keys(rd('w'), kd(app.KeyEnter)))
+	check(t, "held", m, "fwd", edge{true, true, false})
+	// FocusOut (the backend appends the cancellations), W released in
+	// another window, FocusIn: all inside one frame.
+	m.Update(keys(ku(app.KeyEnter), ru('w')))
+	check(t, "focus blip", m, "fwd", edge{false, false, true})
+	check(t, "focus blip", m, "go", edge{false, false, true})
+	m.Update(keys())
+	check(t, "quiet", m, "fwd", edge{})
+	m.Update(keys(rd('w')))
+	check(t, "fresh press", m, "fwd", edge{true, true, false})
+	// Held W, then a loss, a re-press and a second loss in one batch:
+	// each crossing is reported and the batch ends released.
+	m.Update(keys(ru('w'), rd('w'), ru('w')))
+	check(t, "loss, press, loss in one batch", m, "fwd", edge{false, true, true})
+}

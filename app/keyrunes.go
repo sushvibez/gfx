@@ -1,5 +1,7 @@
 package app
 
+import "slices"
+
 // pressRunes makes a printable key's release carry the rune its press
 // produced. What a key types depends on the modifiers at the moment it is
 // read: Shift+1 types '!' on a US layout, but by the time the key comes up
@@ -13,6 +15,7 @@ package app
 // Repeat.
 type pressRunes[K comparable] struct {
 	byCode map[K]rune
+	keys   map[Key]bool // named keys (KeyEnter, KeyLeft, ...) held down
 	// Win32 only: the key of the WM_KEYDOWN whose WM_CHAR comes next.
 	pending    K
 	hasPending bool
@@ -48,6 +51,45 @@ func (p *pressRunes[K]) release(code K, fallback rune) rune {
 		return r
 	}
 	return fallback
+}
+
+// pressKey and releaseKey track the named keys that are down, so cancel
+// can release them too.
+func (p *pressRunes[K]) pressKey(k Key) {
+	if p.keys == nil {
+		p.keys = map[Key]bool{}
+	}
+	p.keys[k] = true
+}
+
+func (p *pressRunes[K]) releaseKey(k Key) { delete(p.keys, k) }
+
+// cancel ends every held key on focus loss: it returns one release per
+// key still down (named keys first, in Key order, then runes in rune
+// order, so the stream is deterministic) and forgets them all. Backends
+// append these to the window's key events where the focus loss happens,
+// so a consumer that samples only after focus has come back still sees
+// each key let go, in order with the events around it, rather than a key
+// held forever whose real release went to another window.
+func (p *pressRunes[K]) cancel() []KeyEvent {
+	var out []KeyEvent
+	for k := Key(1); len(p.keys) > 0 && k <= KeyF12; k++ {
+		if p.keys[k] {
+			out = append(out, KeyEvent{Key: k})
+		}
+	}
+	var runes []rune
+	for _, r := range p.byCode {
+		runes = append(runes, r)
+	}
+	slices.Sort(runes)
+	runes = slices.Compact(runes)
+	for _, r := range runes {
+		out = append(out, KeyEvent{Rune: r})
+	}
+	clear(p.keys)
+	p.reset()
+	return out
 }
 
 // reset forgets every held key: on focus loss, whose releases go to

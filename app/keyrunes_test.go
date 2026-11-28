@@ -83,3 +83,35 @@ func TestPressRunesFocusLossForgetsHeldKeys(t *testing.T) {
 		t.Fatalf("release = %q", r)
 	}
 }
+
+// Focus loss ends every held key in the event stream: named keys in Key
+// order, then press runes in rune order, each once, and forgets them.
+func TestPressRunesCancelReleasesHeldKeys(t *testing.T) {
+	var p pressRunes[uint32]
+	p.pressKey(KeyLeft)
+	p.pressKey(KeyEnter)
+	p.pressKey(KeyTab)
+	p.releaseKey(KeyTab)
+	p.press(10, 'w')
+	p.press(11, '!')
+	p.press(12, 'w') // two physical keys typing the same rune: one release
+	got := p.cancel()
+	want := []KeyEvent{{Key: KeyLeft}, {Key: KeyEnter}, {Rune: '!'}, {Rune: 'w'}}
+	if KeyLeft > KeyEnter {
+		want[0], want[1] = want[1], want[0]
+	}
+	if len(got) != len(want) {
+		t.Fatalf("cancel = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("cancel = %+v, want %+v", got, want)
+		}
+	}
+	if again := p.cancel(); len(again) != 0 {
+		t.Fatalf("second cancel = %+v, want nothing", again)
+	}
+	if p.press(10, 'w') {
+		t.Fatal("press after cancel flagged as a repeat")
+	}
+}
