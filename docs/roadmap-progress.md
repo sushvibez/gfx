@@ -116,7 +116,7 @@ Queue note (2026-11-28): the first batch was exhausted with SOL's reviews still 
 | G2-13 | review | 1 | ec666e3 | `p2.AddOneWay`, `Character.DropThrough`/`Ground`; built on G2-08 (in review) |
 
 Queue note (2026-11-29): the second batch was done with no reviews back; the third batch above follows, again in dependency order.
-| G2-11 | queued | | | side-scrolling example: camera, run/jump, collectibles, checkpoints, HUD, replay to the finish (needs G2-03..G2-10, G-03) |
+| G2-11 | review | 1 | abfb140 | `examples/platformer`: the 2D slice end to end, replay to the finish, checkpoint respawn, generated art; built on G2-01..G2-13, G-01..G-03 (in review) |
 | UI-09 | queued | | | scoped actions and key bindings (needs UI-07) |
 | UI-10 | queued | | | directional controller focus with confirm/cancel (needs UI-07) |
 | UI-11 | queued | | | pointer press/release stable across rebuilds, cancellation (needs UI-02) |
