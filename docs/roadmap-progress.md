@@ -9,9 +9,37 @@ review while the next one is being implemented. Fixes to a ticket in
 - **Implementer** (Claude Code) takes the next ticket in the queue, lands it
   as one commit with its acceptance tests, runs the checks, and sets the
   row to `review` with the commit hash.
-- **Reviewer** (SOL) reviews that commit on its own. It never edits code.
-  It writes `.loop/review-<ID>-r<N>.md`, which is gitignored, and sets the
-  row to `approved` or `changes`.
+- **Reviewer** (SOL) reviews that commit on its own and writes
+  `.loop/review-<ID>-r<N>.md`, which is gitignored. It also writes Go
+  tests that pin the ticket's acceptance and the defects it finds. It then
+  sets the row to `approved` or `changes`. The reviewer writes only test
+  files. It never edits production code, never commits and never
+  pushes.
+
+### Reviewer tests
+
+- Each test goes in the package it tests, in a file named
+  `review_<id>_test.go` (for example `core/review_g01_test.go` and
+  `script/gml/review_ui07_test.go`). Each test function is named
+  `TestReview<ID>...` (for example `TestReviewG01SpikeAfterPause`).
+  `go test -run TestReview ./...` runs them all.
+- A test must compile against the reviewed commit. It uses only the public
+  API, or the package's internal API when it lives in the same package.
+  It must be deterministic and GPU-free unless the ticket is about GPU
+  behavior, and it should need no network or fetched assets.
+- A failing reviewer test is a finding. The review names it beside the
+  severity, for example `[major] TestReviewG01SpikeAfterPause`. A passing
+  test is evidence for an acceptance sentence.
+- Existing reviewer test files can be extended in later rounds. Tests
+  written for earlier tickets are never deleted or loosened by the
+  reviewer.
+
+The implementer runs `go test -run TestReview` over the touched
+packages and fixes production code until the tests pass. It may change
+a reviewer test only to fix a mistake in the test itself, and it
+explains that change in `.loop/reply-<ID>-r<N>.md`. It commits the
+reviewer's test files with the fix or with the next ledger commit, so
+they join the regression suite.
 
 On `changes` the implementer fixes the findings in a new commit, adds
 that hash to the row, bumps the round, and sets `review` again. On
@@ -30,7 +58,10 @@ moves to the next unblocked ticket.
 Verdict: APPROVE | CHANGES
 
 ## Findings
-1. [blocker|major|minor|nit] path/file.go:123: what is wrong, the scenario that shows it, what would satisfy it.
+1. [blocker|major|minor|nit] path/file.go:123 (TestReview<ID>... if a test shows it): what is wrong, the scenario that shows it, what would satisfy it.
+
+## Reviewer tests
+path/review_<id>_test.go: each TestReview function, whether it passes or fails at this commit, and what it pins.
 
 ## Acceptance check
 For each acceptance sentence of the ticket: met / not met / not evidenced, and why.
