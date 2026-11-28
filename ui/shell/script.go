@@ -28,7 +28,7 @@ import (
 //	drag 40,80 200,80     press-drag-release across a drag region
 //	fling 40,80 40,-60     flick with velocity (list momentum)
 //	wheel 200,300 -120     scroll (positive scrolls content down)
-//	key Enter             a named key, optionally ctrl+/shift+/alt+ prefixed
+//	key Enter             a named key (or space, or one rune), optionally ctrl+/shift+/alt+ prefixed
 //	type hello            each rune as a key event
 //	wait                  no input, just settle and capture
 //
@@ -247,6 +247,10 @@ func parseKey(spec string) (app.KeyEvent, error) {
 	name := parts[len(parts)-1]
 	if k, ok := namedKeys[strings.ToLower(name)]; ok {
 		ev.Key = k
+		return ev, nil
+	}
+	if strings.EqualFold(name, "space") { // a bare " " cannot be a script field
+		ev.Rune = ' '
 		return ev, nil
 	}
 	if r := []rune(name); len(r) == 1 {

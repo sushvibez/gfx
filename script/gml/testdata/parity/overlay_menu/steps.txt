@@ -1,0 +1,11 @@
+# overlay_menu: pick from the menu, Escape a second menu, open the modal,
+# click through it at the page button (no activation), Escape it, then
+# click the page button for real.
+click 90,40         # open the menu
+click 90,80         # the second item, Copy, in the Basic style (items are about 29 px tall)
+click 90,40         # open again
+key Escape          # closes one layer
+click 270,40        # open the modal
+click 120,320       # outside click over "Behind": closes the modal, must not count
+key Escape          # nothing open: no effect
+click 120,320       # now it counts

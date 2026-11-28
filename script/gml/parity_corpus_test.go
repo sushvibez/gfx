@@ -1,0 +1,174 @@
+//go:build linux || windows
+
+package gml_test
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sushvibez/gfx/script/gml"
+	"github.com/sushvibez/gfx/ui"
+	"github.com/sushvibez/gfx/ui/shell"
+)
+
+// The UI parity reference corpus (roadmap UI-01): five original fixtures
+// in testdata/parity, each paired with a Go example and a page of the
+// QML-Examples-Collection, with its inputs, the outputs Qt produces and
+// the result each engine gave when it was last recorded. See
+// testdata/parity/README.md.
+
+type parityCorpus struct {
+	Version int `json:"version"`
+	Qt      struct {
+		Version, Kit, Runner, Platform, Style, Settle string
+	} `json:"qt"`
+	Font struct {
+		File      string `json:"file"`
+		PixelSize int    `json:"pixelSize"`
+	} `json:"font"`
+	Window struct {
+		Width, Height int
+	} `json:"window"`
+	Recorded string       `json:"recorded"`
+	Cases    []parityCase `json:"cases"`
+}
+
+type parityCase struct {
+	ID          string   `json:"id"`
+	Title       string   `json:"title"`
+	File        string   `json:"file"`
+	Steps       string   `json:"steps"`
+	Scope       []string `json:"scope"`
+	Initial     []string `json:"initial"`
+	Checkpoints []struct {
+		After  int    `json:"after"`
+		Expect string `json:"expect"`
+	} `json:"checkpoints"`
+	Pairs   map[string]string `json:"pairs"`
+	Current struct {
+		Qt            string `json:"qt"`
+		GML           string `json:"gml"`
+		Go            string `json:"go"`
+		GMLBuildError string `json:"gmlBuildError"`
+	} `json:"current"`
+}
+
+const parityDir = "testdata/parity"
+
+func loadParityCorpus(t *testing.T) parityCorpus {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(parityDir, "corpus.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c parityCorpus
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	if err := dec.Decode(&c); err != nil {
+		t.Fatalf("corpus.json: %v", err)
+	}
+	return c
+}
+
+// Every case states its initial state, inputs, observable outputs, Qt
+// version, fixture font and scope, and the result each engine gave.
+func TestParityCorpusManifest(t *testing.T) {
+	c := loadParityCorpus(t)
+	if c.Version != 1 || c.Qt.Version == "" || c.Qt.Runner == "" || c.Qt.Style == "" ||
+		c.Font.File == "" || c.Font.PixelSize <= 0 || c.Window.Width <= 0 || c.Window.Height <= 0 || c.Recorded == "" {
+		t.Fatalf("corpus header incomplete: %+v", c)
+	}
+	scopes := map[string]bool{}
+	ids := map[string]bool{}
+	for _, k := range c.Cases {
+		t.Run(k.ID, func(t *testing.T) {
+			if k.ID == "" || ids[k.ID] {
+				t.Fatalf("missing or duplicate id %q", k.ID)
+			}
+			ids[k.ID] = true
+			if k.Title == "" || len(k.Scope) == 0 || len(k.Initial) == 0 || len(k.Checkpoints) == 0 {
+				t.Fatal("title, scope, initial state and checkpoints are all required")
+			}
+			if k.Current.Qt == "" || k.Current.GML == "" || k.Current.Go == "" {
+				t.Fatal("a current result is required for Qt, gml and Go")
+			}
+			for _, need := range []string{"gml", "go", "corpus"} {
+				if k.Pairs[need] == "" {
+					t.Fatalf("pairs.%s is required", need)
+				}
+			}
+			// The Go pairing names real example directories.
+			for _, f := range strings.Fields(k.Pairs["go"]) {
+				if strings.HasPrefix(f, "examples/") {
+					p := filepath.Join("..", "..", strings.TrimRight(f, ",;)"))
+					if _, err := os.Stat(p); err != nil {
+						t.Errorf("paired example %s: %v", f, err)
+					}
+				}
+			}
+			src, err := os.ReadFile(filepath.Join(parityDir, k.File))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(src), "import QtQuick") {
+				t.Error("fixture must be plain QML that Qt loads too")
+			}
+			script, err := os.ReadFile(filepath.Join(parityDir, k.Steps))
+			if err != nil {
+				t.Fatal(err)
+			}
+			steps, err := shell.ParseScript(string(script))
+			if err != nil {
+				t.Fatalf("%s: %v", k.Steps, err)
+			}
+			prev := 0
+			for _, cp := range k.Checkpoints {
+				if cp.After <= prev || cp.After > len(steps) || cp.Expect == "" {
+					t.Errorf("checkpoint after step %d (of %d) out of order or empty", cp.After, len(steps))
+				}
+				prev = cp.After
+			}
+			scopes[k.ID] = true
+		})
+	}
+	// The five families UI-01 names.
+	for _, id := range []string{"settings_form", "overlay_menu", "virtual_list", "editable_text", "animated_panel"} {
+		if !scopes[id] {
+			t.Errorf("corpus lacks %s", id)
+		}
+	}
+}
+
+// The recorded gml result must stay true: when the engine changes what a
+// fixture does at load, this fails until corpus.json is re-recorded.
+func TestParityCorpusRecordedGMLBuild(t *testing.T) {
+	c := loadParityCorpus(t)
+	for _, k := range c.Cases {
+		t.Run(k.ID, func(t *testing.T) {
+			path := filepath.Join(parityDir, k.File)
+			src, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := gml.LoadStringAt(string(src), filepath.Dir(path), gml.NewEnv())
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			v := ui.New(nil, nil, doc.View())
+			v.Layout(float32(c.Window.Width), float32(c.Window.Height))
+			tree := v.AccessTree().String()
+			got := ""
+			if strings.Contains(tree, "gml error:") {
+				got = tree
+			}
+			switch want := k.Current.GMLBuildError; {
+			case want == "" && got != "":
+				t.Fatalf("recorded as building, but:\n%s", got)
+			case want != "" && !strings.Contains(got, want):
+				t.Fatalf("recorded build error %q, got:\n%s\n(re-record current.gml and current.gmlBuildError in corpus.json)", want, tree)
+			}
+		})
+	}
+}

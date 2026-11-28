@@ -1,0 +1,9 @@
+# settings_form: click the field, type, Tab through the controls, toggle
+# the switch from the keyboard, step the slider, reset.
+click 240,26        # focus the username field
+type Ada
+key Tab             # focus moves to the switch
+key space           # toggle it on
+key Tab             # focus moves to the slider
+key right           # 50 -> 60
+click 190,226       # Reset (enabled now that the name is set)

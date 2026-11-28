@@ -1,0 +1,8 @@
+# animated_panel: open, let the 200 ms animation settle, close, settle.
+# Both runners settle for a fixed wall-clock time after every step, so a
+# reversal half way through cannot be expressed yet; UI-02's virtual time
+# adds it.
+click 360,30        # open
+wait
+click 360,30        # close
+wait

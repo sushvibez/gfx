@@ -1,0 +1,16 @@
+# editable_text: type, move the caret, select a range and replace it, type
+# a password, type through a validator, write two lines in the area.
+click 150,36
+type hello world
+key home
+key shift+right
+key shift+right
+type J              # "Jllo world"
+click 150,86
+type s3cret
+click 150,136
+type 12x9           # the validator refuses "x"
+click 150,220
+type one
+key enter
+type two

@@ -5,6 +5,8 @@ package shell
 import (
 	"testing"
 
+	"github.com/sushvibez/gfx/app"
+
 	"github.com/sushvibez/gfx/ui"
 )
 
@@ -50,6 +52,19 @@ wait
 	for _, bad := range []string{"click", "click 1", "click 1,2,3", "wheel 1,2", "key", "key ctrl+", "type", "jump 1,2"} {
 		if _, err := ParseScript(bad); err == nil {
 			t.Errorf("ParseScript(%q) accepted a bad step", bad)
+		}
+	}
+}
+
+func TestParseKeySpace(t *testing.T) {
+	for spec, want := range map[string]app.KeyEvent{
+		"space":       {Down: true, Rune: ' '},
+		"Space":       {Down: true, Rune: ' '},
+		"shift+space": {Down: true, Rune: ' ', Shift: true},
+	} {
+		got, err := parseKey(spec)
+		if err != nil || got != want {
+			t.Errorf("parseKey(%q) = %+v, %v; want %+v", spec, got, err, want)
 		}
 	}
 }

@@ -1,0 +1,7 @@
+# virtual_list: select by click, move with the keyboard, scroll by wheel,
+# and select a row that was off screen.
+click 120,95        # Row 2
+key down            # Row 3
+key down            # Row 4
+wheel 120,170 360   # three notches: 216 px, about seven rows
+click 120,35        # the row now at the top

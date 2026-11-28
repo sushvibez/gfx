@@ -10,7 +10,7 @@ import sys, os
 KEYS = {
     "backspace": "Backspace", "delete": "Delete", "left": "Left", "right": "Right",
     "up": "Up", "down": "Down", "home": "Home", "end": "End", "enter": "Return",
-    "return": "Return", "tab": "Tab", "escape": "Escape", "esc": "Escape",
+    "return": "Return", "space": "Space", "tab": "Tab", "escape": "Escape", "esc": "Escape",
     "pageup": "PageUp", "pagedown": "PageDown", "insert": "Insert",
     **{f"f{i}": f"F{i}" for i in range(1, 13)},
 }

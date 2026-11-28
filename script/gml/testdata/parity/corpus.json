@@ -1,0 +1,270 @@
+{
+  "version": 1,
+  "roadmap": "UI-01",
+  "qt": {
+    "version": "6.10.1",
+    "kit": "gcc_64 (~/Qt/6.10.1/gcc_64)",
+    "runner": "qmltestrunner through scripts/qml-interact.sh (QtTest mouseClick/keyClick/mouseWheel)",
+    "platform": "QT_QPA_PLATFORM=offscreen, QT_QUICK_BACKEND=software",
+    "style": "Basic (no qtquickcontrols2.conf, QT_QUICK_CONTROLS_STYLE unset)",
+    "settle": "700 ms wall clock after every step"
+  },
+  "ours": {
+    "runner": "examples/qml -file <Main.qml> -w 900 -h 700 -script @steps.txt (headless, native wgpu)",
+    "settle": "the shell's settle loop after every step (wall clock, not virtual time)"
+  },
+  "font": {
+    "file": "build/fonts/Inter-Regular.ttf",
+    "pixelSize": 14,
+    "pinnedInRecordedRun": false,
+    "recordedRun": "ours fell back to the system Ubuntu variable font, Qt to fontconfig's sans-serif (Noto Sans). Pinning both to the fixture font (GFX_FONT for ours, a FontLoader in the Qt host) belongs to UI-03."
+  },
+  "window": {
+    "width": 480,
+    "height": 360,
+    "host": "900x700"
+  },
+  "recorded": "2026-11-28",
+  "cases": [
+    {
+      "id": "settings_form",
+      "title": "Settings form",
+      "file": "settings_form/Main.qml",
+      "steps": "settings_form/steps.txt",
+      "scope": [
+        "TextField",
+        "Switch",
+        "Slider",
+        "ComboBox",
+        "Button.enabled binding",
+        "Tab focus order",
+        "keyboard activation",
+        "bound summary text"
+      ],
+      "initial": [
+        "summary reads \"user=- notify=false volume=50 theme=Dark\"",
+        "Reset is disabled (enabled is bound to a non-empty name)",
+        "nothing has focus"
+      ],
+      "checkpoints": [
+        {
+          "after": 2,
+          "expect": "the username field has focus and shows Ada; summary user=Ada; Reset enabled"
+        },
+        {
+          "after": 4,
+          "expect": "the first Tab focuses the switch and Space turns it on: notify=true"
+        },
+        {
+          "after": 6,
+          "expect": "the second Tab focuses the slider and Right steps it by stepSize: volume=60"
+        },
+        {
+          "after": 7,
+          "expect": "Reset restores every control: summary \"user=- notify=false volume=50 theme=Dark\"; Reset is disabled again"
+        }
+      ],
+      "pairs": {
+        "gml": "settings_form/Main.qml",
+        "go": "examples/settings (a settings panel with toggles, sliders and a text field, written against ui directly; not a line-by-line port)",
+        "corpus": "settings (QML-Examples-Collection; its Qt reference renders blank because the page needs its C++ QSettings backend, so it is a visual reference for ours only)"
+      },
+      "current": {
+        "qt": "pass: every checkpoint as expected",
+        "gml": "fail: the summary Text does not build (\"Text has no attribute objectName\"), so no state is observable through it. Visually, typing and the switch match. The second Tab skips the slider and lands on the ComboBox, so Right does not move the slider. After Reset the disabled Reset button keeps a focus ring.",
+        "go": "not run against these inputs (examples/settings has no steps for them)",
+        "gmlBuildError": "Text has no attribute \"objectName\""
+      }
+    },
+    {
+      "id": "overlay_menu",
+      "title": "Overlay and menu",
+      "file": "overlay_menu/Main.qml",
+      "steps": "overlay_menu/steps.txt",
+      "scope": [
+        "Menu",
+        "MenuItem (enabled: false)",
+        "Popup modal",
+        "closePolicy",
+        "Escape closes one layer",
+        "outside click consumption"
+      ],
+      "initial": [
+        "summary reads \"picked=- behind=0 menu=false modal=false\""
+      ],
+      "checkpoints": [
+        {
+          "after": 1,
+          "expect": "the menu opens under its button: menu=true"
+        },
+        {
+          "after": 2,
+          "expect": "clicking the second item picks it once and closes the menu: picked=Copy menu=false"
+        },
+        {
+          "after": 4,
+          "expect": "Escape closes the reopened menu without picking: picked=Copy menu=false"
+        },
+        {
+          "after": 5,
+          "expect": "the modal opens: modal=true"
+        },
+        {
+          "after": 6,
+          "expect": "a press outside the modal closes it and does not activate the button behind it: behind=0 modal=false"
+        },
+        {
+          "after": 7,
+          "expect": "Escape with nothing open changes nothing"
+        },
+        {
+          "after": 8,
+          "expect": "the button behind now activates once: behind=1"
+        }
+      ],
+      "pairs": {
+        "gml": "overlay_menu/Main.qml",
+        "go": "examples/controls (menus, a dialog, a drawer and a tool tip on the Go API) and examples/overlays (a z-layered dropdown)",
+        "corpus": "popups (QML-Examples-Collection; script/gml/check/interact/popups.txt)"
+      },
+      "current": {
+        "qt": "pass: every checkpoint as expected",
+        "gml": "not observable: the summary Text does not build (objectName). The menu and modal open and close visually. Whether the outside click reached Behind cannot be read from the capture.",
+        "go": "not run against these inputs",
+        "gmlBuildError": "Text has no attribute \"objectName\""
+      }
+    },
+    {
+      "id": "virtual_list",
+      "title": "Virtual list",
+      "file": "virtual_list/Main.qml",
+      "steps": "virtual_list/steps.txt",
+      "scope": [
+        "ListView over a 10,000-row integer model",
+        "delegate MouseArea selection",
+        "keyboard navigation",
+        "wheel scrolling",
+        "ListView.isCurrentItem",
+        "contentY"
+      ],
+      "initial": [
+        "rows 0 to 9 are visible and Row 0 is current",
+        "summary reads \"current=0\" and \"top=0\""
+      ],
+      "checkpoints": [
+        {
+          "after": 1,
+          "expect": "Row 2 is current: current=2 top=0"
+        },
+        {
+          "after": 3,
+          "expect": "two Down keys move to Row 4: current=4 top=0"
+        },
+        {
+          "after": 4,
+          "expect": "three wheel notches scroll 216 px: top=7, current unchanged at 4"
+        },
+        {
+          "after": 5,
+          "expect": "the row now at the top becomes current: current=7 top=7"
+        }
+      ],
+      "pairs": {
+        "gml": "virtual_list/Main.qml",
+        "go": "examples/kitchensink (ui virtual list section) and examples/qml/gpui/uniform_list.gml",
+        "corpus": "lists (QML-Examples-Collection; script/gml/check/interact/lists.txt)"
+      },
+      "current": {
+        "qt": "pass: every checkpoint as expected",
+        "gml": "fail: nothing renders in the fixture area, because the ListView carries objectName and does not build",
+        "go": "not run against these inputs",
+        "gmlBuildError": "ListView has no attribute \"objectName\""
+      }
+    },
+    {
+      "id": "editable_text",
+      "title": "Editable text",
+      "file": "editable_text/Main.qml",
+      "steps": "editable_text/steps.txt",
+      "scope": [
+        "TextField",
+        "caret movement",
+        "Shift+arrow selection replaced by typing",
+        "echoMode Password",
+        "IntValidator",
+        "TextArea wrap and Enter",
+        "placeholderText"
+      ],
+      "initial": [
+        "every field is empty and shows its placeholder",
+        "summary reads \"line=\", \"secret=0\", \"digits=\" and \"lines=1\""
+      ],
+      "checkpoints": [
+        {
+          "after": 6,
+          "expect": "the two selected characters are replaced: line=Jllo world"
+        },
+        {
+          "after": 8,
+          "expect": "the password field shows six bullets: secret=6"
+        },
+        {
+          "after": 10,
+          "expect": "the validator refuses x: digits=129"
+        },
+        {
+          "after": 14,
+          "expect": "Enter starts a second line: lines=2"
+        }
+      ],
+      "pairs": {
+        "gml": "editable_text/Main.qml",
+        "go": "examples/kitchensink (text fields and the TextArea)",
+        "corpus": "textinputs (QML-Examples-Collection; script/gml/check/interact/textinputs.txt; its static render shows placeholders only in ours)"
+      },
+      "current": {
+        "qt": "pass: every checkpoint as expected",
+        "gml": "partial: the fields themselves match every checkpoint visually (Jllo world, six bullets, 129, two lines). The summary Text does not build (objectName), so nothing is checkable as state.",
+        "go": "not run against these inputs",
+        "gmlBuildError": "Text has no attribute \"objectName\""
+      }
+    },
+    {
+      "id": "animated_panel",
+      "title": "Bound animated panel",
+      "file": "animated_panel/Main.qml",
+      "steps": "animated_panel/steps.txt",
+      "scope": [
+        "x bound to a property",
+        "Behavior on x",
+        "NumberAnimation with easing",
+        "button text binding"
+      ],
+      "initial": [
+        "the panel is off screen at x=-200 and the button reads Open panel",
+        "summary reads \"open=false x=-200\""
+      ],
+      "checkpoints": [
+        {
+          "after": 1,
+          "expect": "open=true; once settled the panel is at x=0 and the button reads Close panel"
+        },
+        {
+          "after": 3,
+          "expect": "open=false; once settled the panel is at x=-200 and the button reads Open panel"
+        }
+      ],
+      "pairs": {
+        "gml": "animated_panel/Main.qml",
+        "go": "examples/states (app.gml plus main.go: states and transitions with hot reload)",
+        "corpus": "states (QML-Examples-Collection; no interaction script yet)"
+      },
+      "current": {
+        "qt": "pass: both checkpoints as expected. Mid-animation positions are not checked, because the runner settles on wall-clock time.",
+        "gml": "partial: the panel and button match both settled checkpoints visually. The summary Text does not build (objectName).",
+        "go": "not run against these inputs",
+        "gmlBuildError": "Text has no attribute \"objectName\""
+      }
+    }
+  ]
+}
