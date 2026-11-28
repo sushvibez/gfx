@@ -89,7 +89,7 @@ respected. The queue is reordered only here, with a line in Notes.
 | UI-02 | review | 2 | e2a3a01, 7237a45 | `shell.SemanticReplay`, objectName, fixture semantic.json goldens; built on UI-01 (in review) |
 | G-07 | review | 1 | a476c2e | `content`: IDs in .meta sidecars, manifest, dependency hashes, image/glTF/blob cookers; new top-level package at layering rank 2 |
 | G2-01 | review | 1 | ca1f4b2 | `scene/scene2d`: Tree (ecs nodes, Affine2 world transforms), Camera with documented units, y axis and DPI mapping |
-| G2-07 | queued | | | physics/p2 queries |
+| G2-07 | review | 1 | 1ba47e3 | `physics/p2`: circles, AABBs, handles, masks, overlap and ray queries |
 | UI-06 | queued | | | GML support matrix |
 | G-04 | queued | | | frame telemetry |
 | UI-07 | queued | | | focus traversal |
