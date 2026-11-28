@@ -47,8 +47,10 @@ that hash to the row, bumps the round, and sets `review` again. On
 with gets an answer in `.loop/reply-<ID>-r<N>.md` instead of a fix, and the
 reviewer decides in the next round.
 
-Statuses are `queued`, `implementing`, `review`, `changes`, `approved`
-and `blocked`. A blocked ticket names its reason in Notes, and the loop
+Statuses are `queued`, `implementing`, `ready` (implemented and committed,
+waiting for the review slot), `review`, `changes`, `approved` and
+`blocked`. When the row in review is approved, the implementer moves the
+`ready` row to `review`. A blocked ticket names its reason in Notes, and the loop
 moves to the next unblocked ticket.
 
 ## Review file format
@@ -79,7 +81,7 @@ respected. The queue is reordered only here, with a line in Notes.
 | ID | Status | Round | Commits | Notes |
 | --- | --- | --- | --- | --- |
 | G-01 | review | 2 | a0153e5, c7b6462 | `core.FixedStep`: integer-nanosecond fixed-step clock, alpha, catch-up cap, pause, Dropped |
-| G-02 | implementing | 1 | 5ce5b99 | `app/action`: input action map; done, waiting for the review slot (G-01 in review) |
+| G-02 | ready | 1 | 5ce5b99 | `app/action`: input action map; waiting for the review slot |
 | UI-01 | queued | | | reference corpus |
 | G-03 | queued | | | tick-indexed replay (needs G-01, G-02) |
 | UI-02 | queued | | | semantic replay checkpoints |
