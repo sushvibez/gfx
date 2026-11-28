@@ -97,7 +97,7 @@ respected. The queue is reordered only here, with a line in Notes.
 | G-10 | review | 1 | e33c077 | `scene/scenefile`: IDs, parents, typed components, validation before publish, v1→v2 migration fixture; built on G-07 (in review) |
 | G2-02 | review | 1 | 4978550 | `render.Atlas`/`Sprite`: pivot, rotation, tint, flips, call-order blending; pixel tests |
 | UI-04 | review | 1 | 2b21c8e | `ui.Work`, `shell.IdleFrame` + `Driver`, stress fixture, BenchmarkParityListScroll; built on UI-02 (in review) |
-| G2-03 | queued | | | sprite animation clips (needs G2-02) |
+| G2-03 | review | 1 | 8e26412 | `render.Clip`/`ClipPlayer`: exact boundaries, ordered events, non-looping end; built on G2-02 (in review) |
 | G2-04 | queued | | | sprite layers, y-sort, parallax (needs G2-02) |
 | UI-08 | queued | | | modal focus and nested Escape (needs UI-07) |
 | G2-10 | queued | | | 2D overlap areas, enter/exit events (needs G2-07) |
