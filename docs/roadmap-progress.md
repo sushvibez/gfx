@@ -120,6 +120,6 @@ Queue note (2026-11-29): the second batch was done with no reviews back; the thi
 | UI-09 | review | 1 | 55de672 | `DivEl.Action` + `Keymap`: innermost scope first, decline bubbles once, text fields keep text commands, rebinding; built on UI-07 (in review) |
 | UI-10 | review | 1 | a1a10a6 | `UI.Navigate`/`Gamepad`: spatial D-pad focus, disabled skipped, confirm = click path, cancel = Escape; built on UI-07/UI-08 (in review) |
 | UI-11 | review | 1 | 085c0fb | `DivEl.Key` + `OnPointerCancel`: capture by identity, reordered row still clicked, removed row cancels once, drag out of a viewport; built on UI-02 (in review) |
-| G-14 | queued | | | package command with build ID and content manifest (needs G-09) |
+| G-14 | review | 1 | 6aebbde | `script/cmd/package` + `content.VerifyPackage`/`CheckLaunch`: hashed file list and build ID, clean-directory launch, missing artifacts named pre-launch; built on G-07..G-09 (in review) |
 
 Queue note (2026-11-29): fourth batch, again with no reviews back; it starts with the 2D slice that ties G2-01..G2-13 together.
