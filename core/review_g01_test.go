@@ -65,3 +65,23 @@ func TestReviewG01AdvanceDoesNotAllocate(t *testing.T) {
 		t.Errorf("partial tick and capped advance allocate %g times, want zero", got)
 	}
 }
+
+func TestReviewG01CappedOverflowPreservesRemainder(t *testing.T) {
+	const step = time.Duration(1 << 62)
+	f := NewFixedStep(step, 1)
+	if got := f.Advance(step - 1); got != 0 {
+		t.Fatalf("initial partial tick: got %d ticks, want 0", got)
+	}
+	if got := f.Advance(math.MaxInt64); got != 1 || f.Dropped() != step {
+		t.Fatalf("capped advance: got %d ticks and %v dropped, want 1 tick and %v dropped", got, f.Dropped(), step)
+	}
+	// The remainder is step-2. A float alpha cannot distinguish it from
+	// step-1 at this magnitude, so probe the exact next tick boundary.
+	if got := f.Advance(time.Nanosecond); got != 0 {
+		t.Fatalf("first nanosecond after spike: got %d ticks, want 0", got)
+	}
+	if got := f.Advance(time.Nanosecond); got != 1 || f.Alpha() != 0 || f.Dropped() != step {
+		t.Fatalf("boundary: got %d ticks, alpha %g, dropped %v; want 1, 0, %v",
+			got, f.Alpha(), f.Dropped(), step)
+	}
+}

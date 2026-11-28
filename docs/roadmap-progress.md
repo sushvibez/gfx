@@ -80,9 +80,9 @@ respected. The queue is reordered only here, with a line in Notes.
 
 | ID | Status | Round | Commits | Notes |
 | --- | --- | --- | --- | --- |
-| G-01 | review | 2 | a0153e5, c7b6462 | `core.FixedStep`: integer-nanosecond fixed-step clock, alpha, catch-up cap, pause, Dropped |
-| G-02 | ready | 1 | 5ce5b99 | `app/action`: input action map; waiting for the review slot |
-| UI-01 | queued | | | reference corpus |
+| G-01 | approved | 2 | a0153e5, c7b6462 | `core.FixedStep`: integer-nanosecond fixed-step clock, alpha, catch-up cap, pause, Dropped |
+| G-02 | review | 1 | 5ce5b99 | `app/action`: input action map; input action map |
+| UI-01 | implementing | 1 | | reference corpus |
 | G-03 | queued | | | tick-indexed replay (needs G-01, G-02) |
 | UI-02 | queued | | | semantic replay checkpoints |
 | G-07 | queued | | | content IDs and manifests |
