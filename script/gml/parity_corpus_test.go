@@ -5,7 +5,9 @@ package gml_test
 import (
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -38,15 +40,17 @@ type parityCorpus struct {
 }
 
 type parityCase struct {
-	ID          string   `json:"id"`
-	Title       string   `json:"title"`
-	File        string   `json:"file"`
-	Steps       string   `json:"steps"`
-	Scope       []string `json:"scope"`
-	Initial     []string `json:"initial"`
-	Checkpoints []struct {
-		After  int    `json:"after"`
-		Expect string `json:"expect"`
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	File           string   `json:"file"`
+	Steps          string   `json:"steps"`
+	Scope          []string `json:"scope"`
+	Initial        []string `json:"initial"`
+	InitialSummary string   `json:"initialSummary"` // the summary Text's exact text in Qt before any step
+	Checkpoints    []struct {
+		After   int    `json:"after"`
+		Expect  string `json:"expect"`
+		Summary string `json:"summary"` // the summary Text's exact text in Qt after that step
 	} `json:"checkpoints"`
 	Pairs   map[string]string `json:"pairs"`
 	Current struct {
@@ -54,6 +58,9 @@ type parityCase struct {
 		GML           string `json:"gml"`
 		Go            string `json:"go"`
 		GMLBuildError string `json:"gmlBuildError"`
+		// GMLDiffers lists the checkpoints (by step) where our summary
+		// text differs from Qt's, as last recorded.
+		GMLDiffers []int `json:"gmlDiffers"`
 	} `json:"current"`
 }
 
@@ -89,7 +96,7 @@ func TestParityCorpusManifest(t *testing.T) {
 				t.Fatalf("missing or duplicate id %q", k.ID)
 			}
 			ids[k.ID] = true
-			if k.Title == "" || len(k.Scope) == 0 || len(k.Initial) == 0 || len(k.Checkpoints) == 0 {
+			if k.Title == "" || len(k.Scope) == 0 || len(k.Initial) == 0 || k.InitialSummary == "" || len(k.Checkpoints) == 0 {
 				t.Fatal("title, scope, initial state and checkpoints are all required")
 			}
 			if k.Current.Qt == "" || k.Current.GML == "" || k.Current.Go == "" {
@@ -126,7 +133,7 @@ func TestParityCorpusManifest(t *testing.T) {
 			}
 			prev := 0
 			for _, cp := range k.Checkpoints {
-				if cp.After <= prev || cp.After > len(steps) || cp.Expect == "" {
+				if cp.After <= prev || cp.After > len(steps) || cp.Expect == "" || cp.Summary == "" {
 					t.Errorf("checkpoint after step %d (of %d) out of order or empty", cp.After, len(steps))
 				}
 				prev = cp.After
@@ -226,6 +233,102 @@ func TestParitySemanticReplay(t *testing.T) {
 			}
 			if d := a.Diff(want); d != "" {
 				t.Fatalf("%s: %s\n(if the change is intended, re-record with -update-semantic and update corpus.json's current.gml)", k.ID, d)
+			}
+		})
+	}
+}
+
+// Our engine's summary text at each checkpoint against Qt's recorded one:
+// the checkpoints where they differ must be exactly current.gmlDiffers, so
+// a fix (or a regression) shows up as a failure until corpus.json is
+// re-recorded.
+func TestParityGMLMatchesQt(t *testing.T) {
+	c := loadParityCorpus(t)
+	for _, k := range c.Cases {
+		t.Run(k.ID, func(t *testing.T) {
+			if k.Current.GMLBuildError != "" {
+				t.Skipf("does not build yet (%s)", k.Current.GMLBuildError)
+			}
+			raw, err := os.ReadFile(filepath.Join(parityDir, k.ID, "semantic.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sem, err := shell.ReadSemantic(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			summaryAt := func(step int) (string, bool) {
+				for _, cp := range sem.Checkpoints {
+					if cp.Step == step {
+						for _, o := range cp.Objects {
+							if o.Name == "summary" {
+								return o.Text, true
+							}
+						}
+					}
+				}
+				return "", false
+			}
+			var differs []int
+			if got, _ := summaryAt(0); got != k.InitialSummary {
+				differs = append(differs, 0)
+				t.Logf("initial: ours %q, Qt %q", got, k.InitialSummary)
+			}
+			for _, cp := range k.Checkpoints {
+				got, ok := summaryAt(cp.After)
+				if !ok || got != cp.Summary {
+					differs = append(differs, cp.After)
+					t.Logf("after step %d: ours %q, Qt %q", cp.After, got, cp.Summary)
+				}
+			}
+			if fmt.Sprint(differs) != fmt.Sprint(k.Current.GMLDiffers) && !(len(differs) == 0 && len(k.Current.GMLDiffers) == 0) {
+				t.Fatalf("checkpoints differing from Qt: %v, recorded %v (re-record current.gmlDiffers and current.gml)", differs, k.Current.GMLDiffers)
+			}
+		})
+	}
+}
+
+// The Qt side of every checkpoint, asserted inside Qt (opt-in: set
+// GFX_QT_TESTRUNNER to Qt 6.10.1's qmltestrunner). Each case's steps run
+// through the same generated QtTest host the screenshot harness uses, with
+// a compare() of the summary text at the start and at every checkpoint.
+func TestParityQtCheckpoints(t *testing.T) {
+	runner := os.Getenv("GFX_QT_TESTRUNNER")
+	if runner == "" {
+		t.Skip("set GFX_QT_TESTRUNNER to Qt 6.10.1's qmltestrunner")
+	}
+	c := loadParityCorpus(t)
+	t.Setenv("QT_QPA_PLATFORM", "offscreen")
+	t.Setenv("QT_QUICK_BACKEND", "software")
+	t.Setenv("QT_QUICK_CONTROLS_STYLE", "Basic")
+	for _, k := range c.Cases {
+		t.Run(k.ID, func(t *testing.T) {
+			out := t.TempDir()
+			dir := filepath.Join(parityDir, k.ID)
+			host, err := exec.Command("python3", filepath.Join("..", "..", "scripts", "qml_interact_gen.py"),
+				filepath.Join(dir, "steps.txt"), filepath.Join(dir, "Main.qml"), out).CombinedOutput()
+			if err != nil {
+				t.Fatalf("generate the Qt host: %v\n%s", err, host)
+			}
+			src := string(host)
+			expect := map[int]string{0: k.InitialSummary}
+			for _, cp := range k.Checkpoints {
+				expect[cp.After] = cp.Summary
+			}
+			for step, want := range expect {
+				shot := fmt.Sprintf("        shoot(%q);", filepath.ToSlash(filepath.Join(out, fmt.Sprintf("%02d.png", step))))
+				if !strings.Contains(src, shot) {
+					t.Fatalf("the host has no capture for step %d", step)
+				}
+				w, _ := json.Marshal(want)
+				src = strings.Replace(src, shot, shot+fmt.Sprintf("\n        compare(findChild(page.item, \"summary\").text, %s, \"%s after step %d\");", w, k.ID, step), 1)
+			}
+			path := filepath.Join(out, "tst_"+k.ID+".qml")
+			if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if res, err := exec.Command(runner, "-input", path).CombinedOutput(); err != nil {
+				t.Fatalf("Qt: %v\n%s", err, res)
 			}
 		})
 	}

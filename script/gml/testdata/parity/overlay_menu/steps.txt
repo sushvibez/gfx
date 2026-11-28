@@ -2,7 +2,7 @@
 # click through it at the page button (no activation), Escape it, then
 # click the page button for real.
 click 90,40         # open the menu
-click 90,80         # the second item, Copy, in the Basic style (items are about 29 px tall)
+click 90,120        # the second item, Copy: Basic menu items are 40 px tall from y=60
 click 90,40         # open again
 key Escape          # closes one layer
 click 270,40        # open the modal

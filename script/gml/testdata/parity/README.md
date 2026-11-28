@@ -34,7 +34,7 @@ for p in settings_form overlay_menu virtual_list editable_text animated_panel; d
 done
 bash scripts/qml-compare.sh settings   # once, for the imports and shim it builds
 for p in settings_form overlay_menu virtual_list editable_text animated_panel; do
-  CORPUS=/tmp/parity-corpus OUT=/tmp/parity-interact \
+  QT_QUICK_CONTROLS_STYLE=Basic CORPUS=/tmp/parity-corpus OUT=/tmp/parity-interact \
     bash scripts/qml-interact.sh $p script/gml/testdata/parity/$p/steps.txt
 done
 ```
@@ -57,6 +57,15 @@ that file. Re-record it with
 `go test ./script/gml -run TestParitySemanticReplay -args -update-semantic`
 when a change is intended, and update `current.gml` in `corpus.json`
 with it.
+
+## Checking the Qt side
+
+`corpus.json` holds the exact text of each fixture's summary in Qt
+(`initialSummary`, and `summary` on each checkpoint). The opt-in
+`GFX_QT_TESTRUNNER=~/Qt/6.10.1/gcc_64/bin/qmltestrunner go test ./script/gml -run TestParityQtCheckpoints`
+asserts every one of them inside Qt, through the same generated host.
+`TestParityGMLMatchesQt` compares our semantic replay's summaries with
+them. The checkpoints where they differ must equal `current.gmlDiffers`.
 
 ## Recording
 

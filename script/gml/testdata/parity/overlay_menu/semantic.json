@@ -3,18 +3,18 @@
   {"name":"summary","text":"picked=- behind=0 menu=false modal=false","bounds":[260,310,0,0],"visible":true}]},
  {"name":"01 click 90,40","step":1,"focus":"menu \"\"","objects":[
   {"name":"summary","text":"picked=- behind=0 menu=true modal=false","bounds":[260,310,0,0],"visible":true}]},
- {"name":"02 click 90,80","step":2,"focus":"","objects":[
-  {"name":"summary","text":"picked=Copy behind=0 menu=false modal=false","bounds":[260,310,0,0],"visible":true}]},
+ {"name":"02 click 90,120","step":2,"focus":"","objects":[
+  {"name":"summary","text":"picked=- behind=0 menu=false modal=false","bounds":[260,310,0,0],"visible":true}]},
  {"name":"03 click 90,40","step":3,"focus":"menu \"\"","objects":[
-  {"name":"summary","text":"picked=Copy behind=0 menu=true modal=false","bounds":[260,310,0,0],"visible":true}]},
+  {"name":"summary","text":"picked=- behind=0 menu=true modal=false","bounds":[260,310,0,0],"visible":true}]},
  {"name":"04 key Escape","step":4,"focus":"button \"Open menu\"","objects":[
-  {"name":"summary","text":"picked=Copy behind=0 menu=false modal=false","bounds":[260,310,0,0],"visible":true}]},
+  {"name":"summary","text":"picked=- behind=0 menu=false modal=false","bounds":[260,310,0,0],"visible":true}]},
  {"name":"05 click 270,40","step":5,"focus":"button \"Open modal\"","objects":[
-  {"name":"summary","text":"picked=Copy behind=0 menu=false modal=true","bounds":[260,310,0,0],"visible":true}]},
+  {"name":"summary","text":"picked=- behind=0 menu=false modal=true","bounds":[260,310,0,0],"visible":true}]},
  {"name":"06 click 120,320","step":6,"focus":"","objects":[
-  {"name":"summary","text":"picked=Copy behind=0 menu=false modal=false","bounds":[260,310,0,0],"visible":true}]},
+  {"name":"summary","text":"picked=- behind=0 menu=false modal=false","bounds":[260,310,0,0],"visible":true}]},
  {"name":"07 key Escape","step":7,"focus":"","objects":[
-  {"name":"summary","text":"picked=Copy behind=0 menu=false modal=false","bounds":[260,310,0,0],"visible":true}]},
+  {"name":"summary","text":"picked=- behind=0 menu=false modal=false","bounds":[260,310,0,0],"visible":true}]},
  {"name":"08 click 120,320","step":8,"focus":"button \"Behind\"","objects":[
-  {"name":"summary","text":"picked=Copy behind=1 menu=false modal=false","bounds":[260,310,0,0],"visible":true}]}
+  {"name":"summary","text":"picked=- behind=1 menu=false modal=false","bounds":[260,310,0,0],"visible":true}]}
 ]}

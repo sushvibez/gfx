@@ -6,7 +6,7 @@
     "kit": "gcc_64 (~/Qt/6.10.1/gcc_64)",
     "runner": "qmltestrunner through scripts/qml-interact.sh (QtTest mouseClick/keyClick/mouseWheel)",
     "platform": "QT_QPA_PLATFORM=offscreen, QT_QUICK_BACKEND=software",
-    "style": "Basic (no qtquickcontrols2.conf, QT_QUICK_CONTROLS_STYLE unset)",
+    "style": "Basic (QT_QUICK_CONTROLS_STYLE=Basic; the first screenshot run on 2026-11-28 left it unset and got the platform default, whose shorter menu items moved the overlay click onto the second item)",
     "settle": "700 ms wall clock after every step"
   },
   "ours": {
@@ -46,22 +46,27 @@
         "Reset is disabled (enabled is bound to a non-empty name)",
         "nothing has focus"
       ],
+      "initialSummary": "user=- notify=false volume=50 theme=Dark",
       "checkpoints": [
         {
           "after": 2,
-          "expect": "the username field has focus and shows Ada; summary user=Ada; Reset enabled"
+          "expect": "the username field has focus and shows Ada; summary user=Ada; Reset enabled",
+          "summary": "user=Ada notify=false volume=50 theme=Dark"
         },
         {
           "after": 4,
-          "expect": "the first Tab focuses the switch and Space turns it on: notify=true"
+          "expect": "the first Tab focuses the switch and Space turns it on: notify=true",
+          "summary": "user=Ada notify=true volume=50 theme=Dark"
         },
         {
           "after": 6,
-          "expect": "the second Tab focuses the slider and Right steps it by stepSize: volume=60"
+          "expect": "the second Tab focuses the slider and Right steps it by stepSize: volume=60",
+          "summary": "user=Ada notify=true volume=60 theme=Dark"
         },
         {
           "after": 7,
-          "expect": "Reset restores every control: summary \"user=- notify=false volume=50 theme=Dark\"; Reset is disabled again"
+          "expect": "Reset restores every control: summary \"user=- notify=false volume=50 theme=Dark\"; Reset is disabled again",
+          "summary": "user=- notify=false volume=50 theme=Dark"
         }
       ],
       "pairs": {
@@ -70,10 +75,13 @@
         "corpus": "settings (QML-Examples-Collection; its Qt reference renders blank because the page needs its C++ QSettings backend, so it is a visual reference for ours only)"
       },
       "current": {
-        "qt": "pass: every checkpoint as expected",
+        "qt": "pass: every checkpoint's summary text asserted in Qt 6.10.1, Basic style (TestParityQtCheckpoints, opt-in)",
         "gml": "partial (semantic replay, semantic.json): matches Qt through step 4 (user=Ada, notify=true). Then the second Tab focuses the ComboBox instead of the slider (Qt: slider), so Right leaves volume=50 (Qt: 60). After Reset, focus stays on the now-disabled Reset button. The Switch's accessible name is empty (Qt: Notify).",
         "go": "not run against these inputs (examples/settings has no steps for them)",
-        "gmlBuildError": ""
+        "gmlBuildError": "",
+        "gmlDiffers": [
+          6
+        ]
       }
     },
     {
@@ -92,34 +100,42 @@
       "initial": [
         "summary reads \"picked=- behind=0 menu=false modal=false\""
       ],
+      "initialSummary": "picked=- behind=0 menu=false modal=false",
       "checkpoints": [
         {
           "after": 1,
-          "expect": "the menu opens under its button: menu=true"
+          "expect": "the menu opens under its button: menu=true",
+          "summary": "picked=- behind=0 menu=true modal=false"
         },
         {
           "after": 2,
-          "expect": "clicking the second item picks it once and closes the menu: picked=Copy menu=false"
+          "expect": "clicking the second item (Copy) picks it once and closes the menu: picked=Copy menu=false",
+          "summary": "picked=Copy behind=0 menu=false modal=false"
         },
         {
           "after": 4,
-          "expect": "Escape closes the reopened menu without picking: picked=Copy menu=false"
+          "expect": "Escape closes the reopened menu without picking: picked=Copy menu=false",
+          "summary": "picked=Copy behind=0 menu=false modal=false"
         },
         {
           "after": 5,
-          "expect": "the modal opens: modal=true"
+          "expect": "the modal opens: modal=true",
+          "summary": "picked=Copy behind=0 menu=false modal=true"
         },
         {
           "after": 6,
-          "expect": "a press outside the modal closes it and does not activate the button behind it: behind=0 modal=false"
+          "expect": "a press outside the modal closes it and does not activate the button behind it: behind=0 modal=false",
+          "summary": "picked=Copy behind=0 menu=false modal=false"
         },
         {
           "after": 7,
-          "expect": "Escape with nothing open changes nothing"
+          "expect": "Escape with nothing open changes nothing",
+          "summary": "picked=Copy behind=0 menu=false modal=false"
         },
         {
           "after": 8,
-          "expect": "the button behind now activates once: behind=1"
+          "expect": "the button behind now activates once: behind=1",
+          "summary": "picked=Copy behind=1 menu=false modal=false"
         }
       ],
       "pairs": {
@@ -128,10 +144,18 @@
         "corpus": "popups (QML-Examples-Collection; script/gml/check/interact/popups.txt)"
       },
       "current": {
-        "qt": "pass: every checkpoint as expected",
-        "gml": "pass (semantic replay, semantic.json): every Qt checkpoint holds: picked=Copy, Escape closes the menu, the outside click closes the modal without reaching Behind (behind=0), and the last click counts (behind=1). The menu has no accessible name.",
+        "qt": "pass: every checkpoint's summary text asserted in Qt 6.10.1, Basic style (TestParityQtCheckpoints, opt-in)",
+        "gml": "partial (semantic replay, semantic.json): our menu items are shorter than the Basic style's 40 px, so the click at y=120 that picks Copy in Qt lands below Copy and nothing is picked (picked=- from step 2 on). Everything else holds: Escape closes the menu, the outside click closes the modal without reaching Behind (behind=0), and the last click counts (behind=1). The menu has no accessible name.",
         "go": "not run against these inputs",
-        "gmlBuildError": ""
+        "gmlBuildError": "",
+        "gmlDiffers": [
+          2,
+          4,
+          5,
+          6,
+          7,
+          8
+        ]
       }
     },
     {
@@ -151,22 +175,27 @@
         "rows 0 to 9 are visible and Row 0 is current",
         "summary reads \"current=0\" and \"top=0\""
       ],
+      "initialSummary": "current=0\ntop=0",
       "checkpoints": [
         {
           "after": 1,
-          "expect": "Row 2 is current: current=2 top=0"
+          "expect": "Row 2 is current: current=2 top=0",
+          "summary": "current=2\ntop=0"
         },
         {
           "after": 3,
-          "expect": "two Down keys move to Row 4: current=4 top=0"
+          "expect": "two Down keys move to Row 4: current=4 top=0",
+          "summary": "current=4\ntop=0"
         },
         {
           "after": 4,
-          "expect": "three wheel notches scroll 216 px: top=7, current unchanged at 4"
+          "expect": "three wheel notches scroll 216 px: top=7, current unchanged at 4",
+          "summary": "current=4\ntop=7"
         },
         {
           "after": 5,
-          "expect": "the row now at the top becomes current: current=7 top=7"
+          "expect": "the row now at the top becomes current: current=7 top=7",
+          "summary": "current=7\ntop=7"
         }
       ],
       "pairs": {
@@ -175,10 +204,11 @@
         "corpus": "lists (QML-Examples-Collection; script/gml/check/interact/lists.txt)"
       },
       "current": {
-        "qt": "pass: every checkpoint as expected",
+        "qt": "pass: every checkpoint's summary text asserted in Qt 6.10.1, Basic style (TestParityQtCheckpoints, opt-in)",
         "gml": "fail: the page does not build, because ListView has no contentY member (the summary reads list.contentY). objectName on the ListView is accepted since UI-02.",
         "go": "not run against these inputs",
-        "gmlBuildError": "no member \"contentY\""
+        "gmlBuildError": "no member \"contentY\"",
+        "gmlDiffers": []
       }
     },
     {
@@ -199,22 +229,27 @@
         "every field is empty and shows its placeholder",
         "summary reads \"line=\", \"secret=0\", \"digits=\" and \"lines=1\""
       ],
+      "initialSummary": "line=\nsecret=0\ndigits=\nlines=1",
       "checkpoints": [
         {
           "after": 6,
-          "expect": "the two selected characters are replaced: line=Jllo world"
+          "expect": "the two selected characters are replaced: line=Jllo world",
+          "summary": "line=Jllo world\nsecret=0\ndigits=\nlines=1"
         },
         {
           "after": 8,
-          "expect": "the password field shows six bullets: secret=6"
+          "expect": "the password field shows six bullets: secret=6",
+          "summary": "line=Jllo world\nsecret=6\ndigits=\nlines=1"
         },
         {
           "after": 10,
-          "expect": "the validator refuses x: digits=129"
+          "expect": "the validator refuses x: digits=129",
+          "summary": "line=Jllo world\nsecret=6\ndigits=129\nlines=1"
         },
         {
           "after": 14,
-          "expect": "Enter starts a second line: lines=2"
+          "expect": "Enter starts a second line: lines=2",
+          "summary": "line=Jllo world\nsecret=6\ndigits=129\nlines=2"
         }
       ],
       "pairs": {
@@ -223,10 +258,11 @@
         "corpus": "textinputs (QML-Examples-Collection; script/gml/check/interact/textinputs.txt; its static render shows placeholders only in ours)"
       },
       "current": {
-        "qt": "pass: every checkpoint as expected",
+        "qt": "pass: every checkpoint's summary text asserted in Qt 6.10.1, Basic style (TestParityQtCheckpoints, opt-in)",
         "gml": "fail: the page does not build, because TextArea has no lineCount member (the summary reads area.lineCount). In the 2026-11-28 interaction run the fields themselves matched every checkpoint visually.",
         "go": "not run against these inputs",
-        "gmlBuildError": "no member \"lineCount\""
+        "gmlBuildError": "no member \"lineCount\"",
+        "gmlDiffers": []
       }
     },
     {
@@ -244,14 +280,17 @@
         "the panel is off screen at x=-200 and the button reads Open panel",
         "summary reads \"open=false x=-200\""
       ],
+      "initialSummary": "open=false x=-200",
       "checkpoints": [
         {
           "after": 1,
-          "expect": "open=true; once settled the panel is at x=0 and the button reads Close panel"
+          "expect": "open=true; once settled the panel is at x=0 and the button reads Close panel",
+          "summary": "open=true x=0"
         },
         {
           "after": 3,
-          "expect": "open=false; once settled the panel is at x=-200 and the button reads Open panel"
+          "expect": "open=false; once settled the panel is at x=-200 and the button reads Open panel",
+          "summary": "open=false x=-200"
         }
       ],
       "pairs": {
@@ -260,10 +299,11 @@
         "corpus": "states (QML-Examples-Collection; no interaction script yet)"
       },
       "current": {
-        "qt": "pass: both checkpoints as expected. Mid-animation positions are not checked, because the runner settles on wall-clock time.",
+        "qt": "pass: every checkpoint's summary text asserted in Qt 6.10.1, Basic style (TestParityQtCheckpoints, opt-in)",
         "gml": "partial (semantic replay, semantic.json): both settled checkpoints match Qt (x=0 open, x=-200 closed). On the very first frame the summary reads x=0, because the Behavior animates the initial binding from 0 where Qt applies it directly.",
         "go": "not run against these inputs",
-        "gmlBuildError": ""
+        "gmlBuildError": "",
+        "gmlDiffers": []
       }
     }
   ]
