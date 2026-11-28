@@ -105,3 +105,63 @@ func TestLayerOcclusionProbes(t *testing.T) {
 		}
 	}
 }
+
+// Tilemap pixel probes: a red/blue checkerboard drawn through a camera at
+// a fractional offset leaves no background showing between tiles (no
+// seams), and each tile lands on its cell.
+func TestTilemapSeamsAndPlacement(t *testing.T) {
+	const W, H = 160, 160
+	cam := Camera{PixelsPerUnit: 13.37, Width: W, Height: H, Pos: core.V2(4.31, 4.17)}
+	var view *TilemapView
+	pix := drawQueue(t, W, H, func(r *render.Renderer2D) {
+		pixels := make([]byte, 8*4*4)
+		for y := 0; y < 4; y++ {
+			for x := 0; x < 8; x++ {
+				c := [4]byte{255, 0, 0, 255}
+				if x >= 4 {
+					c = [4]byte{0, 0, 255, 255}
+				}
+				copy(pixels[(y*8+x)*4:], c[:])
+			}
+		}
+		a := render.NewAtlas(r.NewImage(8, 4, pixels), 8, 4)
+		red, _ := a.Add("red", 0, 0, 4, 4)
+		blue, _ := a.Add("blue", 4, 0, 4, 4)
+		m := NewTilemap(&Tileset{Name: "check", Tiles: []TileDef{{Region: red}, {Region: blue}}})
+		for y := 0; y < 9; y++ {
+			for x := 0; x < 9; x++ {
+				m.Set(x, y, TileID(1+(x+y)%2))
+			}
+		}
+		view = NewTilemapView(m)
+		view.Draw(r, cam)
+	})
+	// The map covers world [0,9)²; sample every pixel well inside it.
+	lo := cam.WorldToScreen(core.V2(0.5, 8.5))
+	hi := cam.WorldToScreen(core.V2(8.5, 0.5))
+	for y := int(lo.Y); y < int(hi.Y); y++ {
+		for x := int(lo.X); x < int(hi.X); x++ {
+			if x < 0 || y < 0 || x >= W || y >= H {
+				continue
+			}
+			i := (y*W + x) * 4
+			if r, b := pix[i], pix[i+2]; r < 100 && b < 100 {
+				t.Fatalf("a seam at (%d,%d): (%d,%d,%d)", x, y, pix[i], pix[i+1], pix[i+2])
+			}
+		}
+	}
+	// Placement: cell (0,0) is red, (1,0) blue, (0,1) blue.
+	for _, c := range []struct {
+		x, y  int
+		isRed bool
+	}{{0, 0, true}, {1, 0, false}, {0, 1, false}, {3, 3, true}} {
+		p := cam.WorldToScreen(core.V2(float32(c.x)+0.5, float32(c.y)+0.5))
+		i := (int(p.Y)*W + int(p.X)) * 4
+		if got := pix[i] > 200; got != c.isRed {
+			t.Errorf("cell (%d,%d) at (%.0f,%.0f): red=%v", c.x, c.y, p.X, p.Y, got)
+		}
+	}
+	if view.Stats.Drawn != view.Stats.Visible || view.Stats.Tiles != 81 {
+		t.Fatalf("stats %+v", view.Stats)
+	}
+}
