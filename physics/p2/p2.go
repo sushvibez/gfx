@@ -67,13 +67,14 @@ func Circle(r float32) Shape { return Shape{Kind: KindCircle, R: r} }
 func Box(hw, hh float32) Shape { return Shape{Kind: KindBox, Half: core.V2(hw, hh)} }
 
 type body struct {
-	gen   uint32
-	live  bool
-	shape Shape
-	pos   core.Vec2
-	layer Layer
-	area  bool  // an overlap area (areas.go): invisible to queries
-	mask  Layer // an area's: the layers of the bodies it detects
+	gen    uint32
+	live   bool
+	shape  Shape
+	pos    core.Vec2
+	layer  Layer
+	area   bool  // an overlap area (areas.go): invisible to queries
+	mask   Layer // an area's: the layers of the bodies it detects
+	oneWay bool  // a one-way platform (character.go): solid from above only
 }
 
 // World holds bodies and answers queries.
@@ -99,7 +100,7 @@ func (w *World) Add(s Shape, pos core.Vec2, layer Layer) BodyID {
 	b := &w.bodies[idx]
 	b.gen++
 	b.live, b.shape, b.pos, b.layer = true, s, pos, layer
-	b.area, b.mask = false, 0
+	b.area, b.mask, b.oneWay = false, 0, false
 	return BodyID{index: idx, gen: b.gen}
 }
 

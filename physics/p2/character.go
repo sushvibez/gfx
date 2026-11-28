@@ -35,6 +35,30 @@ type Character struct {
 
 	OnGround, OnWall bool
 	WallNormal       float32 // +1 a wall to the left (pushing right), -1 to the right
+	Ground           BodyID  // what it stood on after the last move (NilBody: nothing)
+
+	dropping BodyID // a one-way platform being dropped through (DropThrough)
+}
+
+// AddOneWay inserts a one-way platform: a box a character lands on from
+// above and passes through from below or the side (roadmap G2-13).
+// Queries and rays still see it as a box.
+func (w *World) AddOneWay(halfW, halfH float32, pos core.Vec2, layer Layer) BodyID {
+	id := w.Add(Box(halfW, halfH), pos, layer)
+	w.bodies[id.index].oneWay = true
+	return id
+}
+
+// DropThrough lets the character fall through the one-way platform it
+// stands on — that one only, until it has fallen clear of it. It reports
+// whether there was one.
+func (c *Character) DropThrough() bool {
+	b := c.World.get(c.Ground)
+	if b == nil || !b.oneWay {
+		return false
+	}
+	c.dropping = c.Ground
+	return true
 }
 
 // Skin is the gap a character keeps from what it touches.
@@ -50,11 +74,14 @@ func (c *Character) mask() Layer {
 // MoveAndSlide moves by vel*dt, sliding, and returns the velocity left
 // after the surfaces it hit took their part.
 func (c *Character) MoveAndSlide(vel core.Vec2, dt float32) core.Vec2 {
-	c.OnGround, c.OnWall, c.WallNormal = false, false, 0
+	c.OnGround, c.OnWall, c.WallNormal, c.Ground = false, false, 0, NilBody
+	if b := c.World.get(c.dropping); b == nil || !c.overlapsBox(b) && c.Pos.Y < b.pos.Y {
+		c.dropping = NilBody // fallen clear (below it) or the platform is gone
+	}
 	c.depenetrate()
 	motion := vel.Scale(dt)
 	for iter := 0; iter < 4 && motion.Dot(motion) > 1e-12; iter++ {
-		t, n, hit := c.sweep(motion)
+		t, n, id, hit := c.sweep(motion)
 		if !hit {
 			c.Pos = c.Pos.Add(motion)
 			break
@@ -66,6 +93,9 @@ func (c *Character) MoveAndSlide(vel core.Vec2, dt float32) core.Vec2 {
 			c.Pos = c.Pos.Add(motion.Scale(t - back))
 		}
 		c.touch(n)
+		if n.Y > 0.7 {
+			c.Ground = id
+		}
 		// The rest of the motion, minus its part into the surface; the
 		// velocity loses that part too.
 		rest := motion.Scale(1 - t)
@@ -78,8 +108,8 @@ func (c *Character) MoveAndSlide(vel core.Vec2, dt float32) core.Vec2 {
 		motion = rest
 	}
 	if !c.OnGround {
-		if _, n, hit := c.sweep(core.V2(0, -2*Skin)); hit && n.Y > 0.7 {
-			c.OnGround = true
+		if _, n, id, hit := c.sweep(core.V2(0, -2*Skin)); hit && n.Y > 0.7 {
+			c.OnGround, c.Ground = true, id
 		}
 	}
 	return vel
@@ -97,9 +127,17 @@ func (c *Character) touch(n core.Vec2) {
 
 // sweep finds the first time in [0,1] at which the box moving by motion
 // touches a solid, and the surface normal there (facing the box).
-func (c *Character) sweep(motion core.Vec2) (t float32, n core.Vec2, hit bool) {
+func (c *Character) sweep(motion core.Vec2) (t float32, n core.Vec2, hitID BodyID, hit bool) {
 	t = 2
-	c.World.each(c.mask(), func(_ BodyID, b *body) {
+	feet := c.Pos.Y - c.Half.Y
+	c.World.each(c.mask(), func(id BodyID, b *body) {
+		if b.oneWay {
+			// Solid only to a box moving down whose feet start at or above
+			// its top, and not the platform being dropped through.
+			if id == c.dropping || motion.Y >= 0 || feet < b.pos.Y+b.shape.Half.Y-Skin {
+				return
+			}
+		}
 		var bt float32
 		var bn core.Vec2
 		var ok bool
@@ -109,11 +147,16 @@ func (c *Character) sweep(motion core.Vec2) (t float32, n core.Vec2, hit bool) {
 		case KindCircle:
 			bt, bn, ok = rayRoundedBox(c.Pos, motion, b.pos, c.Half, b.shape.R)
 		}
-		if ok && bt < t {
-			t, n, hit = bt, bn, true
+		if ok && bt < t && (!b.oneWay || bn.Y > 0.7) {
+			t, n, hitID, hit = bt, bn, id, true
 		}
 	})
-	return t, n, hit
+	return t, n, hitID, hit
+}
+
+func (c *Character) overlapsBox(b *body) bool {
+	lo, hi := b.pos.Sub(b.shape.Half), b.pos.Add(b.shape.Half)
+	return c.Pos.X+c.Half.X > lo.X && c.Pos.X-c.Half.X < hi.X && c.Pos.Y+c.Half.Y > lo.Y && c.Pos.Y-c.Half.Y < hi.Y
 }
 
 // rayBox intersects o + s*d (s in [0,1]) with the box [lo, hi] from
@@ -195,6 +238,9 @@ func (c *Character) depenetrate() {
 	for iter := 0; iter < 4; iter++ {
 		moved := false
 		c.World.each(c.mask(), func(_ BodyID, b *body) {
+			if b.oneWay {
+				return // never pushes out: a jump through it ends inside it
+			}
 			var push core.Vec2
 			switch b.shape.Kind {
 			case KindBox:
