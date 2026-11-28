@@ -83,9 +83,9 @@ respected. The queue is reordered only here, with a line in Notes.
 | ID | Status | Round | Commits | Notes |
 | --- | --- | --- | --- | --- |
 | G-01 | approved | 2 | a0153e5, c7b6462 | `core.FixedStep`: integer-nanosecond fixed-step clock, alpha, catch-up cap, pause, Dropped |
-| G-02 | review | 5 | 5ce5b99, 349eec0, a7566d7, 89f1570, d7ec5a7 | `app/action`: input action map; rounds 2-5 also change app key releases and focus loss (see the replies) |
+| G-02 | review | 6 | 5ce5b99, 349eec0, a7566d7, 89f1570, d7ec5a7, 23db881 | `app/action`: input action map; rounds 2-5 also change app key releases and focus loss (see the replies) |
 | UI-01 | review | 1 | 3f35bff | `script/gml/testdata/parity`: five fixtures, corpus.json, recorded results |
-| G-03 | queued | | | tick-indexed replay (needs G-01, G-02) |
+| G-03 | review | 1 | 4aecd47 | `app/replay` + `fps -replay`; built on G-02 (in review). Live `-record` waits for G3-01's fixed-tick loop |
 | UI-02 | queued | | | semantic replay checkpoints; first: objectName support (every UI-01 fixture needs it) |
 | G-07 | queued | | | content IDs and manifests |
 | G2-01 | queued | | | 2D transforms and orthographic camera |
