@@ -1,0 +1,6 @@
+{"version": 1, "objects": [
+ {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1", "name": "room", "position": [0, 0, 0]},
+ {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2", "name": "table", "parent": "room", "position": [2, 0, 1], "yaw": 90, "scale": 2,
+  "mesh": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1"},
+ {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3", "name": "lamp", "parent": "table", "position": [0, 1, 0], "mesh": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"}
+]}

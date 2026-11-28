@@ -1,0 +1,5 @@
+{"version":2,"nodes":[
+ {"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1","name":"room","pos":[0,0,0],"rot":[0,0,0,1],"scale":[1,1,1]},
+ {"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2","parent":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1","name":"table","pos":[2,0,1],"rot":[0,0.7071068,0,0.70710677],"scale":[2,2,2],"components":[{"type":"mesh","data":{"asset":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb1"}}]},
+ {"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3","parent":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2","name":"lamp","pos":[0,1,0],"rot":[0,0,0,1],"scale":[1,1,1],"components":[{"type":"mesh","data":{"asset":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"}}]}
+]}
