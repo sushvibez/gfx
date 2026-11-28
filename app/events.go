@@ -136,7 +136,9 @@ const (
 // backend appends a release for each (Down false, its Key or press Rune)
 // at that point of the stream, since the real releases go to another
 // window. A consumer that drains events only after focus has come back
-// still sees the keys let go. A key still held when focus returns reads
+// still sees the keys let go. The browser does the same for mouse buttons
+// held on the canvas (a MouseUp each); native windows receive a button's
+// release themselves through the implicit grab (X11) or capture (Win32). A key still held when focus returns reads
 // as a fresh press (not Repeat) on its next Down. On X11 a
 // held key's repeats are Downs alone, never a release and a new press.
 type KeyEvent struct {

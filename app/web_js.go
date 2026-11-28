@@ -43,6 +43,7 @@ type Options struct {
 // Window is a canvas plus the requestAnimationFrame pump.
 type Window struct {
 	pressed  pressRunes[string] // the rune each held key (KeyboardEvent.code) typed
+	buttons  uint8              // mouse buttons held on the canvas (bit b-1 for Button b)
 	canvas   js.Value
 	width    int
 	height   int
@@ -134,6 +135,16 @@ func NewWindow(o Options) (*Window, error) {
 				ev.DX = float32(e.Get("movementX").Float())
 				ev.DY = float32(e.Get("movementY").Float())
 				ev.X, ev.Y = float32(w.width)/w.Scale()/2, float32(w.height)/w.Scale()/2
+			}
+			// Buttons held on the canvas: a blur ends them (below), since
+			// their mouseup may land in another window.
+			if b := ev.Button; b >= 1 && b <= 8 {
+				switch kind {
+				case MouseDown:
+					w.buttons |= 1 << (b - 1)
+				case MouseUp:
+					w.buttons &^= 1 << (b - 1)
+				}
 			}
 			w.mouse = append(w.mouse, ev)
 			return nil
@@ -243,6 +254,13 @@ func NewWindow(o Options) (*Window, error) {
 		// Releases from here on go to another window: end every held key
 		// now, in the event stream (see pressRunes.cancel).
 		w.keys = append(w.keys, w.pressed.cancel()...)
+		// The same for mouse buttons held on the canvas.
+		for b := 1; w.buttons != 0 && b <= 8; b++ {
+			if w.buttons&(1<<(b-1)) != 0 {
+				w.mouse = append(w.mouse, MouseEvent{Kind: MouseUp, Button: b})
+			}
+		}
+		w.buttons = 0
 		return nil
 	}))
 	g.Call("addEventListener", "focus", js.FuncOf(func(js.Value, []js.Value) any { w.blurred = false; return nil }))
