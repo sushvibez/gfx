@@ -740,9 +740,9 @@ var wndProc = sync.OnceValue(func() uintptr {
 				default:
 					w.highSurrogate = 0
 				}
-				w.pressed.char(r)
+				repeat := w.pressed.char(r)
 				shift, ctrl, alt := modifiers()
-				w.keys = append(w.keys, KeyEvent{Down: true, Rune: r, Shift: shift, Ctrl: ctrl, Alt: alt})
+				w.keys = append(w.keys, KeyEvent{Down: true, Rune: r, Shift: shift, Ctrl: ctrl, Alt: alt, Repeat: repeat})
 			}
 			return 0
 		case wmImeComposition:

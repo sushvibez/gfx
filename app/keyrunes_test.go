@@ -36,3 +36,26 @@ func TestPressRunesInterleaved(t *testing.T) {
 		t.Fatalf("key 10 = %q", r)
 	}
 }
+
+// Shift+1 held, Shift let go, the key repeats as '1': the repeats are
+// flagged, the press keeps '!', and the release reports '!'.
+func TestPressRunesRepeatKeepsFirstRune(t *testing.T) {
+	var p pressRunes[uintptr]
+	p.keyDown('1')
+	if p.char('!') {
+		t.Fatal("first press flagged as a repeat")
+	}
+	for i := 0; i < 3; i++ {
+		p.keyDown('1')
+		if !p.char('1') {
+			t.Fatalf("repeat %d not flagged", i)
+		}
+	}
+	if r := p.release('1', '1'); r != '!' {
+		t.Fatalf("release = %q, want '!'", r)
+	}
+	p.keyDown('1')
+	if p.char('1') {
+		t.Fatal("a new press after the release flagged as a repeat")
+	}
+}

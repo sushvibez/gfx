@@ -23,7 +23,8 @@
 //   - Pressed and Released are edges of the action, not of its bindings:
 //     holding a second binding of a held action emits nothing, and
 //     releasing one of two held bindings emits nothing. A key's auto-repeat
-//     Down events emit nothing either.
+//     Down events (app.KeyEvent.Repeat, or a Down of a key already down)
+//     emit nothing either, even when a repeat types another rune.
 //   - Events are applied in order, and an edge is reported if the action
 //     crossed it at any point inside the Update: a tap shorter than a frame
 //     reports Pressed and Released with Held false, and releasing one
@@ -290,6 +291,9 @@ func (m *Map) Update(in Input) {
 	}
 	if in.Focused {
 		for _, k := range in.Keys {
+			if k.Repeat {
+				continue // an auto-repeat starts no press
+			}
 			changed := false
 			if k.Key != app.KeyNone && m.keys[k.Key] != k.Down {
 				m.keys[k.Key] = k.Down

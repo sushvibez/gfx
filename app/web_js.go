@@ -205,7 +205,7 @@ func NewWindow(o Options) (*Window, error) {
 			if code := e.Get("code").String(); code != "" {
 				if down {
 					if ke.Rune != 0 {
-						w.pressed.press(code, ke.Rune)
+						ke.Repeat = w.pressed.press(code, ke.Rune)
 					}
 				} else if ke.Key == KeyNone {
 					ke.Rune = w.pressed.release(code, ke.Rune)

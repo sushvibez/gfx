@@ -9,7 +9,8 @@ package app
 // Every backend records the rune per physical key code (Win32 virtual
 // key, X11 keycode, DOM KeyboardEvent.code) and reports the release with
 // it, so KeyEvent's contract holds everywhere: a release carries the same
-// Rune as the press it ends.
+// Rune as the press it ends, and a Down of a key already down is marked
+// Repeat.
 type pressRunes[K comparable] struct {
 	byCode map[K]rune
 	// Win32 only: the key of the WM_KEYDOWN whose WM_CHAR comes next.
@@ -17,18 +18,31 @@ type pressRunes[K comparable] struct {
 	hasPending bool
 }
 
-// press records that the key with code typed r.
-func (p *pressRunes[K]) press(code K, r rune) {
+// press records that the key with code typed r and reports whether the
+// key was already down: an auto-repeat. A repeat keeps the rune of the
+// first press, which is what the release reports, even when the repeat
+// types something else (Shift let go while 1 is held: '!' then '1's).
+func (p *pressRunes[K]) press(code K, r rune) (repeat bool) {
+	if _, held := p.byCode[code]; held {
+		return true
+	}
 	if p.byCode == nil {
 		p.byCode = map[K]rune{}
 	}
 	p.byCode[code] = r
+	return false
 }
 
 // release returns the rune the key's press typed and forgets it, or
 // fallback when no press was recorded (the press went to another window,
 // or the key types nothing).
 func (p *pressRunes[K]) release(code K, fallback rune) rune {
+	if p.hasPending && p.pending == code {
+		// The key came up without typing (a dead key, a key the layout
+		// leaves empty): text that arrives later is not its.
+		var zero K
+		p.pending, p.hasPending = zero, false
+	}
 	if r, ok := p.byCode[code]; ok {
 		delete(p.byCode, code)
 		return r
@@ -40,11 +54,15 @@ func (p *pressRunes[K]) release(code K, fallback rune) rune {
 // (Win32 WM_KEYDOWN, then WM_CHAR).
 func (p *pressRunes[K]) keyDown(code K) { p.pending, p.hasPending = code, true }
 
-// char attributes a typed rune to the last keyDown, once.
-func (p *pressRunes[K]) char(r rune) {
-	if p.hasPending {
-		p.press(p.pending, r)
-		var zero K
-		p.pending, p.hasPending = zero, false
+// char attributes a typed rune to the last keyDown, once, and reports
+// whether it is an auto-repeat. Text with no keyDown before it (an IME
+// commit, a paste) is attributed to no key and is never a repeat.
+func (p *pressRunes[K]) char(r rune) (repeat bool) {
+	if !p.hasPending {
+		return false
 	}
+	code := p.pending
+	var zero K
+	p.pending, p.hasPending = zero, false
+	return p.press(code, r)
 }

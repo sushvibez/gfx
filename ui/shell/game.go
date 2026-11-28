@@ -93,7 +93,7 @@ func RunGame(o Options, update func(*Frame) bool) error {
 			if k.Key != app.KeyNone {
 				in.down[k.Key] = k.Down
 			}
-			if k.Rune != 0 {
+			if k.Rune != 0 && !k.Repeat { // a repeat starts no press
 				in.runes[unicode.ToLower(k.Rune)] = k.Down
 			}
 		}

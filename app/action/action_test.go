@@ -245,3 +245,19 @@ func abs(f float32) float32 {
 	}
 	return f
 }
+
+// A repeat that types another rune (Shift let go while 1 is held) starts
+// no press of that rune, and the release of the first rune ends the hold.
+func TestRepeatStartsNoPress(t *testing.T) {
+	m := NewMap()
+	m.Bind("bang", Rune('!'))
+	m.Bind("one", Rune('1'))
+	m.Update(keys(app.KeyEvent{Down: true, Rune: '!', Shift: true}))
+	check(t, "press", m, "bang", edge{true, true, false})
+	m.Update(keys(app.KeyEvent{Down: true, Rune: '1', Repeat: true}, app.KeyEvent{Down: true, Rune: '1', Repeat: true}))
+	check(t, "repeats", m, "bang", edge{true, false, false})
+	check(t, "repeats", m, "one", edge{})
+	m.Update(keys(app.KeyEvent{Rune: '!'}))
+	check(t, "release", m, "bang", edge{false, false, true})
+	check(t, "release", m, "one", edge{})
+}

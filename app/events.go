@@ -126,13 +126,19 @@ const (
 // as '!', even after Shift is let go (each backend remembers the rune per
 // physical key). A release whose press went to another window carries the
 // key's unshifted rune where the platform can tell, or none.
+//
+// Repeat marks an auto-repeat Down of a printable key that is already
+// down. It types text like any Down (and may type a different rune than
+// the first press, when a modifier changed in between), but it starts no
+// new press: held-key state (shell.Input, app/action) ignores it.
 type KeyEvent struct {
-	Down  bool
-	Rune  rune
-	Key   Key
-	Shift bool
-	Ctrl  bool
-	Alt   bool
+	Down   bool
+	Rune   rune
+	Key    Key
+	Shift  bool
+	Ctrl   bool
+	Alt    bool
+	Repeat bool
 }
 
 // wheelNotchPx is how far one wheel notch scrolls. Measured from Qt rather

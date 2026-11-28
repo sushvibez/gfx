@@ -795,7 +795,7 @@ func (w *Window) apply(ev *xEvent) {
 		// as '!' would otherwise come up as '1' once Shift is let go.
 		if ke.Down {
 			if ke.Rune != 0 {
-				w.pressed.press(ev.keycode(), ke.Rune)
+				ke.Repeat = w.pressed.press(ev.keycode(), ke.Rune)
 			}
 		} else {
 			ke.Rune = w.pressed.release(ev.keycode(), ke.Rune)

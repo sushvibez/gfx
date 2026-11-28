@@ -146,7 +146,7 @@ func (in *Input) DrainEvents(keys []app.KeyEvent, mouse []app.MouseEvent) {
 		if k.Key != app.KeyNone {
 			in.down[k.Key] = k.Down
 		}
-		if k.Rune != 0 {
+		if k.Rune != 0 && !k.Repeat { // a repeat starts no press
 			in.runes[unicode.ToLower(k.Rune)] = k.Down
 		}
 		in.ModShift, in.ModCtrl = k.Shift, k.Ctrl
@@ -187,7 +187,7 @@ func (in *Input) drain(win *app.Window) {
 		if k.Key != app.KeyNone {
 			in.down[k.Key] = k.Down
 		}
-		if k.Rune != 0 {
+		if k.Rune != 0 && !k.Repeat { // a repeat starts no press
 			in.runes[unicode.ToLower(k.Rune)] = k.Down
 		}
 		in.ModShift, in.ModCtrl = k.Shift, k.Ctrl
