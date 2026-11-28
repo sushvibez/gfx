@@ -119,7 +119,7 @@ Queue note (2026-11-29): the second batch was done with no reviews back; the thi
 | G2-11 | review | 1 | abfb140 | `examples/platformer`: the 2D slice end to end, replay to the finish, checkpoint respawn, generated art; built on G2-01..G2-13, G-01..G-03 (in review) |
 | UI-09 | review | 1 | 55de672 | `DivEl.Action` + `Keymap`: innermost scope first, decline bubbles once, text fields keep text commands, rebinding; built on UI-07 (in review) |
 | UI-10 | review | 1 | a1a10a6 | `UI.Navigate`/`Gamepad`: spatial D-pad focus, disabled skipped, confirm = click path, cancel = Escape; built on UI-07/UI-08 (in review) |
-| UI-11 | queued | | | pointer press/release stable across rebuilds, cancellation (needs UI-02) |
+| UI-11 | review | 1 | 085c0fb | `DivEl.Key` + `OnPointerCancel`: capture by identity, reordered row still clicked, removed row cancels once, drag out of a viewport; built on UI-02 (in review) |
 | G-14 | queued | | | package command with build ID and content manifest (needs G-09) |
 
 Queue note (2026-11-29): fourth batch, again with no reviews back; it starts with the 2D slice that ties G2-01..G2-13 together.
