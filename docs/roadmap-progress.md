@@ -101,7 +101,7 @@ respected. The queue is reordered only here, with a line in Notes.
 | G2-04 | review | 1 | 0a034bc | `scene2d.SpriteQueue`: layers, y-sort, total order with ID tie-break, parallax; pixel probes; built on G2-01/G2-02 (in review) |
 | UI-08 | review | 1 | aaf1085 | blocking modals hold and return focus, nested Escape, outside click consumed, menu selection once; built on UI-07 (in review) |
 | G2-10 | review | 1 | f5feb3f | `p2.AddArea`/`Areas`: enter once, quiet stay, Gone exits on removal, mask exits, stable order; built on G2-07 (in review) |
-| G-08 | queued | | | cooker CLI with incremental rebuilds (needs G-07) |
+| G-08 | review | 1 | 26421ae | `content.CookReport` incremental + all-or-nothing, image decode; `script/cmd/cook` CLI with render/gltf validation; built on G-07 (in review) |
 | G2-05 | queued | | | tilesets and sparse tilemap chunks (needs G2-02, G-07) |
 | G2-08 | queued | | | swept character movement, grounded, jump (needs G2-07, G-01, G-02) |
 | UI-05 | queued | | | GML and Go fixtures in headless smoke and CI (needs UI-02) |
