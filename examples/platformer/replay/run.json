@@ -1,0 +1,12 @@
+{"version":1,"fixture":"examples/platformer/level","seed":0,"tickHz":60,"length":883,"records":[
+ {"tick":0,"keys":[{"Down":true,"Rune":100,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":211,"keys":[{"Down":true,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false},{"Down":false,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":373,"keys":[{"Down":true,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false},{"Down":false,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":458,"keys":[{"Down":true,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false},{"Down":false,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":545,"keys":[{"Down":true,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false},{"Down":false,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":587,"keys":[{"Down":true,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false},{"Down":false,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":646,"keys":[{"Down":true,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false},{"Down":false,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":686,"keys":[{"Down":true,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false},{"Down":false,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":804,"keys":[{"Down":true,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false},{"Down":false,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":836,"keys":[{"Down":true,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false},{"Down":false,"Rune":32,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]}
+]}
