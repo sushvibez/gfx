@@ -1,0 +1,251 @@
+package p2
+
+import (
+	"github.com/chewxy/math32"
+
+	"github.com/sushvibez/gfx/core"
+)
+
+// Character movement (roadmap G2-08): a kinematic box that moves by
+// sweeping, so no speed carries it through a wall, however thin, and
+// slides along what it hits. Run it at fixed ticks (core.FixedStep).
+//
+// The rules:
+//
+//   - MoveAndSlide sweeps the box along the motion against every solid
+//     body on Mask, stops a hair (Skin) before the first contact, removes
+//     the motion into that surface and goes on with the rest, up to four
+//     times a step. Areas are not solid.
+//   - A surface whose normal points mostly up (y > 0.7) is ground; mostly
+//     sideways is a wall. OnGround and OnWall say what the last step
+//     touched; OnGround is also true when the box rests on ground within
+//     Skin below it.
+//   - A character that starts a step overlapping a solid is pushed out
+//     along the shortest way first.
+//   - Step is a platformer on top: run speed, gravity, a jump that leaves
+//     only from the ground, and a wall that cancels the run into it.
+type Character struct {
+	World *World
+	Pos   core.Vec2 // the box centre
+	Half  core.Vec2 // half extents
+	Mask  Layer     // what it collides with (zero: LayerAll)
+	Vel   core.Vec2
+
+	Speed, Gravity, JumpVel float32 // Step's tuning (Gravity negative: y is up)
+
+	OnGround, OnWall bool
+	WallNormal       float32 // +1 a wall to the left (pushing right), -1 to the right
+}
+
+// Skin is the gap a character keeps from what it touches.
+const Skin = 1e-3
+
+func (c *Character) mask() Layer {
+	if c.Mask == 0 {
+		return LayerAll
+	}
+	return c.Mask
+}
+
+// MoveAndSlide moves by vel*dt, sliding, and returns the velocity left
+// after the surfaces it hit took their part.
+func (c *Character) MoveAndSlide(vel core.Vec2, dt float32) core.Vec2 {
+	c.OnGround, c.OnWall, c.WallNormal = false, false, 0
+	c.depenetrate()
+	motion := vel.Scale(dt)
+	for iter := 0; iter < 4 && motion.Dot(motion) > 1e-12; iter++ {
+		t, n, hit := c.sweep(motion)
+		if !hit {
+			c.Pos = c.Pos.Add(motion)
+			break
+		}
+		// Advance to just before the contact, along the motion.
+		l := motion.Length()
+		back := Skin / l
+		if t-back > 0 {
+			c.Pos = c.Pos.Add(motion.Scale(t - back))
+		}
+		c.touch(n)
+		// The rest of the motion, minus its part into the surface; the
+		// velocity loses that part too.
+		rest := motion.Scale(1 - t)
+		if d := rest.Dot(n); d < 0 {
+			rest = rest.Sub(n.Scale(d))
+		}
+		if d := vel.Dot(n); d < 0 {
+			vel = vel.Sub(n.Scale(d))
+		}
+		motion = rest
+	}
+	if !c.OnGround {
+		if _, n, hit := c.sweep(core.V2(0, -2*Skin)); hit && n.Y > 0.7 {
+			c.OnGround = true
+		}
+	}
+	return vel
+}
+
+func (c *Character) touch(n core.Vec2) {
+	switch {
+	case n.Y > 0.7:
+		c.OnGround = true
+	case math32.Abs(n.X) > 0.7:
+		c.OnWall = true
+		c.WallNormal = math32.Copysign(1, n.X)
+	}
+}
+
+// sweep finds the first time in [0,1] at which the box moving by motion
+// touches a solid, and the surface normal there (facing the box).
+func (c *Character) sweep(motion core.Vec2) (t float32, n core.Vec2, hit bool) {
+	t = 2
+	c.World.each(c.mask(), func(_ BodyID, b *body) {
+		var bt float32
+		var bn core.Vec2
+		var ok bool
+		switch b.shape.Kind {
+		case KindBox:
+			bt, bn, ok = rayBox(c.Pos, motion, b.pos.Sub(b.shape.Half.Add(c.Half)), b.pos.Add(b.shape.Half.Add(c.Half)))
+		case KindCircle:
+			bt, bn, ok = rayRoundedBox(c.Pos, motion, b.pos, c.Half, b.shape.R)
+		}
+		if ok && bt < t {
+			t, n, hit = bt, bn, true
+		}
+	})
+	return t, n, hit
+}
+
+// rayBox intersects o + s*d (s in [0,1]) with the box [lo, hi] from
+// outside, returning the entry fraction and face normal. A ray starting
+// on the face moving outward or along it does not hit.
+func rayBox(o, d, lo, hi core.Vec2) (float32, core.Vec2, bool) {
+	tmin, tmax := float32(0), float32(1)
+	var n core.Vec2
+	entered := false
+	for axis := 0; axis < 2; axis++ {
+		oi, di, l, h := o.X, d.X, lo.X, hi.X
+		if axis == 1 {
+			oi, di, l, h = o.Y, d.Y, lo.Y, hi.Y
+		}
+		if di == 0 {
+			if oi <= l || oi >= h { // outside or exactly on a face, moving along it
+				return 0, n, false
+			}
+			continue
+		}
+		t1, t2 := (l-oi)/di, (h-oi)/di
+		s := float32(-1)
+		if t1 > t2 {
+			t1, t2, s = t2, t1, 1
+		}
+		if t1 >= tmin {
+			tmin, entered = t1, true
+			if axis == 0 {
+				n = core.V2(s, 0)
+			} else {
+				n = core.V2(0, s)
+			}
+		}
+		tmax = math32.Min(tmax, t2)
+		if tmin >= tmax {
+			return 0, n, false
+		}
+	}
+	return tmin, n, entered
+}
+
+// rayRoundedBox intersects the centre's path with the box of half h grown
+// by a circle of radius r at c (the Minkowski sum of the character box
+// and a circle): flat faces, then the corner arcs.
+func rayRoundedBox(o, d, c, h core.Vec2, r float32) (float32, core.Vec2, bool) {
+	// The flat parts: the box grown by r on one axis at a time.
+	best, bn, hit := float32(2), core.Vec2{}, false
+	for _, g := range []core.Vec2{core.V2(h.X+r, h.Y), core.V2(h.X, h.Y+r)} {
+		if t, n, ok := rayBox(o, d, c.Sub(g), c.Add(g)); ok && t < best {
+			best, bn, hit = t, n, true
+		}
+	}
+	// The corners: circles of radius r at the box's corners.
+	for _, k := range []core.Vec2{{X: h.X, Y: h.Y}, {X: -h.X, Y: h.Y}, {X: h.X, Y: -h.Y}, {X: -h.X, Y: -h.Y}} {
+		cc := c.Add(k)
+		m := o.Sub(cc)
+		a := d.Dot(d)
+		bq := m.Dot(d)
+		cq := m.Dot(m) - r*r
+		disc := bq*bq - a*cq
+		if a == 0 || disc < 0 || bq >= 0 {
+			continue
+		}
+		t := (-bq - math32.Sqrt(disc)) / a
+		if t < 0 || t > 1 || t >= best {
+			continue
+		}
+		p := o.Add(d.Scale(t)).Sub(cc)
+		if l := p.Length(); l > 0 {
+			best, bn, hit = t, p.Scale(1/l), true
+		}
+	}
+	return best, bn, hit
+}
+
+// depenetrate pushes the box out of any solid it overlaps, along the
+// shortest way out of each.
+func (c *Character) depenetrate() {
+	for iter := 0; iter < 4; iter++ {
+		moved := false
+		c.World.each(c.mask(), func(_ BodyID, b *body) {
+			var push core.Vec2
+			switch b.shape.Kind {
+			case KindBox:
+				g := b.shape.Half.Add(c.Half)
+				d := c.Pos.Sub(b.pos)
+				px, py := g.X-math32.Abs(d.X), g.Y-math32.Abs(d.Y)
+				if px <= 0 || py <= 0 {
+					return
+				}
+				if px < py {
+					push = core.V2(math32.Copysign(px+Skin, d.X), 0)
+				} else {
+					push = core.V2(0, math32.Copysign(py+Skin, d.Y))
+				}
+			case KindCircle:
+				q := core.V2(clamp(b.pos.X, c.Pos.X-c.Half.X, c.Pos.X+c.Half.X), clamp(b.pos.Y, c.Pos.Y-c.Half.Y, c.Pos.Y+c.Half.Y))
+				d := q.Sub(b.pos)
+				l := d.Length()
+				if l >= b.shape.R {
+					return
+				}
+				if l == 0 {
+					d, l = core.V2(0, 1), 1 // centre inside the box: out upwards
+				}
+				push = d.Scale((b.shape.R - l + Skin) / l)
+			}
+			c.Pos = c.Pos.Add(push)
+			moved = true
+		})
+		if !moved {
+			return
+		}
+	}
+}
+
+// Move is one tick of platformer input.
+type Move struct {
+	X    float32 // -1 left .. 1 right
+	Jump bool    // pressed this tick
+}
+
+// Step runs one fixed tick of the platformer: horizontal velocity from
+// the input, gravity, a jump from the ground, then MoveAndSlide.
+func (c *Character) Step(in Move, dt float32) {
+	c.Vel.X = clamp(in.X, -1, 1) * c.Speed
+	if c.OnGround {
+		c.Vel.Y = math32.Min(c.Vel.Y, 0)
+		if in.Jump {
+			c.Vel.Y = c.JumpVel
+		}
+	}
+	c.Vel.Y += c.Gravity * dt
+	c.Vel = c.MoveAndSlide(c.Vel, dt)
+}
