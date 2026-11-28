@@ -264,3 +264,60 @@ func (s *InputState) RequestFocus() { s.focusReq = true }
 // own single-key shortcuts (Delete, F, letters) should leave the keys to
 // it.
 func (u *UI) TextFocused() bool { return u.ctx.focus != nil }
+
+// focusRange is a run of focusable indices [start, end).
+type focusRange struct{ start, end int }
+
+// focusReturn is a focus to restore: by identity when the element had
+// one, else by its index then.
+type focusReturn struct {
+	id  any
+	idx int
+}
+
+// trapFocus keeps focus with the top blocking modal (roadmap UI-08): when
+// a modal opens, the focus it took over is remembered and focus moves to
+// the modal's first enabled control; while it is open focus stays inside
+// it; when it closes, focus returns to what had it before. was is the
+// identity of the element that held focus before this frame's build.
+func (u *UI) trapFocus(was any) {
+	open := len(u.ctx.modals)
+	for len(u.modalReturn) > open { // modals closed: give focus back
+		r := u.modalReturn[len(u.modalReturn)-1]
+		u.modalReturn = u.modalReturn[:len(u.modalReturn)-1]
+		u.focusIdx = -1
+		for i, f := range u.ctx.focusables {
+			if r.id != nil && focusIdentity(f) == r.id {
+				u.focusIdx = i
+				break
+			}
+		}
+		if u.focusIdx < 0 && r.id == nil && r.idx >= 0 && r.idx < len(u.ctx.focusables) && !focusDisabled(u.ctx.focusables[r.idx]) {
+			u.focusIdx = r.idx
+		}
+	}
+	for len(u.modalReturn) < open { // modals opened: remember, move in
+		prev := focusReturn{id: was, idx: -1}
+		if was == nil {
+			prev.idx = u.prevFocusIdx
+		}
+		u.modalReturn = append(u.modalReturn, prev)
+		u.focusIdx = -1
+	}
+	u.prevFocusIdx = u.focusIdx
+	if open == 0 {
+		return
+	}
+	top := u.ctx.modals[open-1]
+	if u.focusIdx >= top.start && u.focusIdx < top.end {
+		return
+	}
+	u.focusIdx = -1
+	for i := top.start; i < top.end; i++ {
+		if !focusDisabled(u.ctx.focusables[i]) {
+			u.focusIdx = i
+			break
+		}
+	}
+	u.prevFocusIdx = u.focusIdx
+}

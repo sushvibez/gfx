@@ -106,6 +106,9 @@ type Context struct {
 	// focusables collects keyboard-focusable elements in layout (tab)
 	// order; the UI tracks which one holds focus by index.
 	focusables []Element
+	// modals are the focusable ranges of this frame's blocking modals, in
+	// layout order (the last is on top): focus is held inside the top one.
+	modals []focusRange
 
 	// shortcuts collects the frame's window-wide key shortcuts (OnShortcut)
 	// in layout order; UI.Key offers a key press to them before the

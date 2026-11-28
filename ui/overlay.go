@@ -256,7 +256,13 @@ func (m *ModalEl) layout(ctx *Context, _ Rect) {
 		}
 	}
 	m.rect = Rect{x, y, cw, ch}
+	start := len(ctx.focusables)
 	m.child.layout(ctx, m.rect)
+	// A modal with a scrim blocks the page: its focusables are the only
+	// ones Tab reaches while it is open (see UI.trapFocus).
+	if m.dim.A > 0 || m.onDismiss != nil {
+		ctx.modals = append(ctx.modals, focusRange{start, len(ctx.focusables)})
+	}
 	ctx.overlays = append(ctx.overlays, m.child)
 }
 

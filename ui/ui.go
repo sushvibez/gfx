@@ -19,15 +19,19 @@ type UI struct {
 	clickHook func(Element)
 	// layerSeen is when each layer was last painted, in RenderLayers
 	// calls (layerTick), so idle targets can be freed (layer.go).
-	layerSeen   map[*LayerState]uint64
-	layerTick   uint64
-	view        func() Element
-	root        Element
-	work        WorkCounts // running totals, minus the context's uncleared counts
-	lastW       float32    // the size of the last build (Objects' window)
-	lastH       float32
-	pressTarget Rect
-	secPress    Rect // where a secondary-button press landed on a taker (empty: none)
+	layerSeen map[*LayerState]uint64
+	layerTick uint64
+	view      func() Element
+	root      Element
+	work      WorkCounts // running totals, minus the context's uncleared counts
+	lastW     float32    // the size of the last build (Objects' window)
+	// modalReturn is where focus goes back to as each open blocking modal
+	// closes (UI.trapFocus), one entry per modal, the top last.
+	modalReturn  []focusReturn
+	prevFocusIdx int // the focus index the last build ended with
+	lastH        float32
+	pressTarget  Rect
+	secPress     Rect // where a secondary-button press landed on a taker (empty: none)
 	// laidOut: the current root was built and laid out for the current
 	// window size and not yet painted — Frame can paint it as is.
 	laidOut bool
@@ -98,7 +102,7 @@ func New(r *render.Renderer2D, font *render.Font, view func() Element) *UI {
 	// latch a hover state it never loses (a headless render has no pointer
 	// at all, and its flat buttons were coming out tinted).
 	return &UI{ctx: Context{R: r, Font: font, MouseX: noPointer, MouseY: noPointer},
-		view: view, focusIdx: -1}
+		view: view, focusIdx: -1, prevFocusIdx: -1}
 }
 
 // noPointer is "the pointer is not over this window" — far outside any
@@ -209,6 +213,7 @@ func (u *UI) build(width, height float32) {
 	u.ctx.focusables = u.ctx.focusables[:0]
 	u.ctx.shortcuts = u.ctx.shortcuts[:0]
 	u.ctx.focusMetas = u.ctx.focusMetas[:0]
+	u.ctx.modals = u.ctx.modals[:0]
 	u.ctx.dropZones = u.ctx.dropZones[:0]
 	u.ctx.layers = u.ctx.layers[:0]
 	u.ctx.swipes = u.ctx.swipes[:0]
@@ -238,6 +243,7 @@ func (u *UI) build(width, height float32) {
 	if u.focusIdx >= 0 && focusDisabled(u.ctx.focusables[u.focusIdx]) {
 		u.focusIdx = -1
 	}
+	u.trapFocus(focusWas)
 	// Honor an element's initial focus request (QML focus: true) once, when
 	// nothing is focused yet.
 	if u.focusIdx < 0 {
@@ -296,8 +302,12 @@ func (u *UI) dragToPoint(x, y float32) {
 
 func (u *UI) tabOrder() []int {
 	order := make([]int, 0, len(u.ctx.focusables))
-	for i, f := range u.ctx.focusables {
-		if !focusDisabled(f) {
+	lo, hi := 0, len(u.ctx.focusables)
+	if n := len(u.ctx.modals); n > 0 { // a blocking modal holds Tab inside it
+		lo, hi = u.ctx.modals[n-1].start, u.ctx.modals[n-1].end
+	}
+	for i := lo; i < hi; i++ {
+		if !focusDisabled(u.ctx.focusables[i]) {
 			order = append(order, i)
 		}
 	}

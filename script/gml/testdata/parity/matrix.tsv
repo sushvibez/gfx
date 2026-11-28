@@ -26,10 +26,12 @@ behavior	property bindings across items	supported	replay:settings_form@2 replay:
 behavior	Tab focus order	supported	replay:settings_form@4 replay:settings_form@6 test:TestTabOrderSkipsDisabledAndNests test:TestKeyNavigationAndFocus	
 behavior	Space activates the focused control	supported	replay:settings_form@4	
 behavior	focus leaves a control that becomes disabled	supported	replay:settings_form@7 test:TestFocusLeavesDisabledControl	
-behavior	Escape closes one overlay layer	supported	test:TestPopupOverlayAndDismiss	
-behavior	modal popup consumes the outside press	partial	test:TestPopupOverlayAndDismiss	the semantic replay shows behind=0 after overlay_menu step 6, but that checkpoint differs from Qt through the Menu's metrics, so it is not counted as evidence
+behavior	Escape closes one overlay layer	supported	test:TestPopupOverlayAndDismiss test:TestNestedModalsEscapeOneLayer	
+behavior	modal popup consumes the outside press	supported	test:TestPopupOverlayAndDismiss test:TestModalOutsideClickConsumed	
 behavior	echoMode Password	supported	test:TestEchoModeReadsTextInputEnum	
 behavior	ListView.contentY	unsupported		no member; virtual_list's summary reads it
 behavior	TextArea.lineCount	unsupported		no member; editable_text's summary reads it
 behavior	ListView keyNavigationEnabled and isCurrentItem	experimental		used by virtual_list, which does not build yet, so nothing in the corpus exercises it
 behavior	focus follows a control by identity across reorders	supported	test:TestFocusFollowsIdentity	
+behavior	a blocking modal holds focus and returns it on close	supported	test:TestModalHoldsAndReturnsFocus test:TestNestedModalsEscapeOneLayer	
+behavior	a menu selection fires once	supported	test:TestMenuSelectionFiresOnce	
