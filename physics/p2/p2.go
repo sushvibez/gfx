@@ -72,12 +72,15 @@ type body struct {
 	shape Shape
 	pos   core.Vec2
 	layer Layer
+	area  bool  // an overlap area (areas.go): invisible to queries
+	mask  Layer // an area's: the layers of the bodies it detects
 }
 
 // World holds bodies and answers queries.
 type World struct {
-	bodies []body
-	free   []int32
+	bodies      []body
+	free        []int32
+	overlapping map[areaPair]bool // the area-body pairs as of the last Areas call
 }
 
 // NewWorld returns an empty world.
@@ -96,6 +99,7 @@ func (w *World) Add(s Shape, pos core.Vec2, layer Layer) BodyID {
 	b := &w.bodies[idx]
 	b.gen++
 	b.live, b.shape, b.pos, b.layer = true, s, pos, layer
+	b.area, b.mask = false, 0
 	return BodyID{index: idx, gen: b.gen}
 }
 
@@ -160,7 +164,7 @@ func (w *World) Shape(id BodyID) (Shape, bool) {
 func (w *World) each(mask Layer, fn func(id BodyID, b *body)) {
 	for i := range w.bodies {
 		b := &w.bodies[i]
-		if b.live && b.layer&mask != 0 {
+		if b.live && !b.area && b.layer&mask != 0 {
 			fn(BodyID{index: int32(i), gen: b.gen}, b)
 		}
 	}
