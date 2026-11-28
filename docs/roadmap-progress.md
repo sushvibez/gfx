@@ -117,7 +117,7 @@ Queue note (2026-11-28): the first batch was exhausted with SOL's reviews still 
 
 Queue note (2026-11-29): the second batch was done with no reviews back; the third batch above follows, again in dependency order.
 | G2-11 | review | 1 | abfb140 | `examples/platformer`: the 2D slice end to end, replay to the finish, checkpoint respawn, generated art; built on G2-01..G2-13, G-01..G-03 (in review) |
-| UI-09 | queued | | | scoped actions and key bindings (needs UI-07) |
+| UI-09 | review | 1 | 55de672 | `DivEl.Action` + `Keymap`: innermost scope first, decline bubbles once, text fields keep text commands, rebinding; built on UI-07 (in review) |
 | UI-10 | queued | | | directional controller focus with confirm/cancel (needs UI-07) |
 | UI-11 | queued | | | pointer press/release stable across rebuilds, cancellation (needs UI-02) |
 | G-14 | queued | | | package command with build ID and content manifest (needs G-09) |
