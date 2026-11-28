@@ -23,7 +23,8 @@ type UI struct {
 	layerTick   uint64
 	view        func() Element
 	root        Element
-	lastW       float32 // the size of the last build (Objects' window)
+	work        WorkCounts // running totals, minus the context's uncleared counts
+	lastW       float32    // the size of the last build (Objects' window)
 	lastH       float32
 	pressTarget Rect
 	secPress    Rect // where a secondary-button press landed on a taker (empty: none)
@@ -124,6 +125,7 @@ func (u *UI) Frame(width, height float32) {
 		}
 	}
 	u.laidOut = false
+	u.work.Paints++
 	// Damage-driven painting (see damage.go): diff the tree if the caller
 	// did not, then paint with culling on for the main tree only —
 	// overlays and the focus ring below force a full frame anyway.
@@ -190,6 +192,7 @@ func (u *UI) MinSize() (w, h float32) {
 func (u *UI) Layout(width, height float32) { u.build(width, height) }
 
 func (u *UI) build(width, height float32) {
+	u.work.Builds++
 	u.lastW, u.lastH = width, height
 	// What holds focus, by identity, before the tree is rebuilt: the
 	// rebuilt focusables can come in another order (a list reordered, a
@@ -479,8 +482,25 @@ func (u *UI) SetAnimTime(t time.Time) { u.ctx.animT = t }
 // FrameCounts reports and clears the measure/layout call counts (GFX_FPS).
 func (u *UI) FrameCounts() (measure, layout int) {
 	m, l := u.ctx.MeasureCalls, u.ctx.LayoutCalls
+	u.work.Measures += uint64(m)
+	u.work.Layouts += uint64(l)
 	u.ctx.MeasureCalls, u.ctx.LayoutCalls = 0, 0
 	return m, l
+}
+
+// WorkCounts are running totals of the work a UI has done (roadmap
+// UI-04): tree builds, element measures and layouts, and paints. A frame
+// loop that skips an idle frame adds nothing to any of them.
+type WorkCounts struct {
+	Builds, Measures, Layouts, Paints uint64
+}
+
+// Work returns the running totals.
+func (u *UI) Work() WorkCounts {
+	w := u.work
+	w.Measures += uint64(u.ctx.MeasureCalls)
+	w.Layouts += uint64(u.ctx.LayoutCalls)
+	return w
 }
 
 // WantsFrame reports whether the last painted frame contained time-driven

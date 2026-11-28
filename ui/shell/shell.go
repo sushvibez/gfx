@@ -607,11 +607,12 @@ func Run(o Options, hooks Hooks) error {
 			sp.finish()
 			splashEnded = true
 		}
-		if rendered > 0 && o.MaxFrames == 0 && splashA <= 0 && !splashEnded &&
-			(hooks.FrameStart == nil || o.EventDriven) && hooks.Encode3D == nil &&
-			len(mouse) == 0 && len(keys) == 0 && !drag.Active() &&
-			!resized && !exposed && !(u.WantsFrame() && win.Focused()) &&
-			!core.AnimationsRunning() && !core.ExternalAnimating() && core.Revision() == lastRev {
+		if IdleFrame(FrameInputs{
+			Rendered: rendered, MaxFrames: o.MaxFrames != 0, Splash: splashA > 0 || splashEnded,
+			Hooked: (hooks.FrameStart != nil && !o.EventDriven) || hooks.Encode3D != nil,
+			Events: len(mouse) + len(keys), Dragging: drag.Active(), Resized: resized, Exposed: exposed,
+			TimeDriven: u.WantsFrame() && win.Focused(), LastRevision: lastRev,
+		}) {
 			if runtime.GOOS != "js" {
 				win.WaitEvent(250 * time.Millisecond)
 			}
