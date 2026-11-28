@@ -17,8 +17,40 @@ Layers big enough to have their own story keep their own list:
 | [`md/TODO.md`](md/TODO.md) | Markdown: parser done, what the renderer and ui element still lack |
 | [`physics/PLAN.md`](physics/PLAN.md) | P0–P2 implemented (2026-08-14); P3+ planned |
 | [`docs/notes/sdf-ideas.md`](docs/notes/sdf-ideas.md) | signed distance fields: the MSDF glyph atlas is done, the rest is an idea list |
+| [GPUI and QML parity](docs/roadmap-gpui-qml.md) | prioritized UI tickets with dependencies and acceptance checks |
+| [Godot and Unreal parity](docs/roadmap-godot-unreal.md) | prioritized game-engine tickets for shared systems, 2D and 3D |
+| [Roadmap progress](docs/roadmap-progress.md) | the ticket queue and review status of both roadmaps |
 
-## Now — the open-source release (2026-10-31)
+## Now — 3D vertical slice (2026-11-28)
+
+The first milestone toward Unreal-class production is a playable,
+single-player desktop slice. Windows PC and 1080p at 60 Hz are the
+initial planning targets. Agree on a minimum-spec machine and record
+the baseline before setting content and memory limits.
+
+1. **Baseline.** Extend the [FPS example](examples/fps) with bounded,
+   repeatable input and camera replay across an indoor/outdoor route.
+   Include moving skinned geometry, local lighting, repeated props and
+   the HUD. Capture CPU phase and Go GC timings, GPU pass timings where
+   available, present intervals, draws, uploads and resident bytes.
+   Report cold and warm runs, p95/p99 intervals and the worst hitches.
+2. **Cook and ship the slice.** Give assets stable IDs and versioned
+   cooked manifests with dependency hashes. Stream scene cells with
+   bounded read, decode and upload queues, a residency budget, and
+   pipeline warmup. Use the existing embedded viewport for selection,
+   transform editing, undo and reimport. Verify that a designer can go
+   from source assets to an installable build without editing Go.
+3. **Scale and stabilize.** Begin with frustum culling, mesh LODs,
+   clustered lights and cached shadows. Add per-object and skinned
+   motion vectors and temporal history rejection. Use the replay to
+   check image stability and headroom before tackling cluster-based
+   geometry streaming or a wider GI solution.
+4. **Harden the shipping profile.** Add packaged-build replay, crash
+   and GPU diagnostics, device recovery, and soak tests on named
+   hardware. Scope multiplayer and console support when the target
+   game requires them.
+
+## Release maintenance (2026-10-31)
 
 ### Continuous integration
 `.github/workflows/check.yml` (2026-11-06): ubuntu runs `scripts/check.sh`
@@ -80,11 +112,14 @@ much further. What still rebuilds is animating content; the next
 measured step is skipping a cached row's scope declaration, and buttons
 needs a layered scope to go further. → [`script/TODO.md`](script/TODO.md).
 
-### QML parity review — 1 of 65 pages signed off (2026-09-14)
-Every corpus page opened three times at once (`scripts/qml-trio.sh
-<page>`: real Qt, our .gml engine, a Go port) and reviewed by eye,
-interaction included. → [`script/TODO.md`](script/TODO.md) has the page
-list and what is open on each.
+### QML parity review (2026-11-28)
+
+The GML column of the [review ledger](script/gml/check/REVIEW-STATUS.tsv)
+has nine pages under review and 56 pending. Use
+`scripts/qml-trio.sh <page>` to compare Qt, GML and the Go port.
+Record visual and interaction results in the ledger, starting with
+controls, focus, overlays, lists and editable text used by the slice.
+Keep page-specific issues in [the GML TODO](script/TODO.md).
 
 ### Verify on devices and in a browser
 Android touch, Android audio and clipboard, and web audio and clipboard
@@ -102,63 +137,37 @@ real browser. Win32 `WM_TOUCH` is not handled.
 - **`ecs`** (§4): sparse-set columns rather than archetype tables; no
   system scheduler (and the js/wasm single-thread policy it must carry);
   no change detection beyond the GPU-shared pools.
-- **`scene`** (§4.1, §6.3): no typed nodes, no lifecycle (`Ready`,
-  `Process`), no Blueprint-style task API, no `.tscn`-like scene file.
-- **`render` post stack** (§9, 2026-11-11): `render.Post` displays an HDR
-  scene (bloom, auto exposure, ACES/AgX, grade, vignette, FXAA, grain).
-  PCSS sun shadows (`FrameSettings.SunSoftness`) and ambient occlusion
-  (`PostSettings.AO`) followed the same day, then light shafts and an
-  analytic sky (`Post.Atmosphere`); camera motion blur
-  (`PostSettings.MotionBlur`, 2026-11-13) and temporal anti-aliasing
-  (`PostSettings.TAA`, 2026-11-13; camera reprojection only, no
-  per-object motion vectors, and sparse sub-pixel wires still break up in
-  fast motion). Sky reflection (`FrameSettings.SkyReflection`) and
-  `Material.Water` too; screen-space reflections of the scene
-  (`FrameSettings.SceneReflection`, and `Post.UseReflection` for a
-  renderer that is not a `Renderer3D`, 2026-11-13); planar reflections
-  are not there. Still to come, in order: a temporal filter for
-  the AO and shaft grain (their noise is fixed per pixel, so TAA does not
-  average it; AO is applied after TAA), shadows for lamps (their beams,
-  `Atmosphere.Lamps`, pass through geometry), environment lighting (IBL), lens flare, GPU
-  particles (CPU-simulated ones are in: `render/particles`,
-  `Renderer3D.SetParticles`, 2026-11-16). Quality tiers and dynamic
-  resolution are in (`render.Quality`, 2026-11-13). The WGSL both 3D
-  renderers share is `render/wgsl` (2026-11-16), the clouds' light
-  included (`wgsl.Sky`: `deck_top`, `deck_under`, the cumulus's
-  scattering); the rain's splashes and drips (`particles.Splash`) and snow
-  (`FrameSettings.Snow`) are both renderers' too. Dynamic resolution is
-  checked in a real window (`TestDynamicResolutionWindow`). The legacy `Draw*` calls do not
-  write HDR (material draws only). `games/harbor` drives this list.
-- **`app`** (§8): Wayland; multi-window beyond X11 (`NewChild`, `Hide`,
-  `Show` are X11-only); the null-GPU headless backend (§8.1 — today
-  headless still needs wgpu-native); macOS/iOS `app` glue (rendering
-  already works through wgpu's Metal backend).
-- **`gpu`/`render` perf headroom**: render bundles, indirect draws with
-  GPU culling, a pipeline cache (needs wgpu-native to export wgpu's
-  `PipelineCache`; drivers' disk caches cover it meanwhile), threaded encoding, a compute pre-pass
-  for skinning that writes deformed vertices once for many draws.
-  Measured 2026-10-15: a 1080p scene makes ~200 ffi crossings (~11 µs)
-  in a 1.2 ms frame, so nothing here pays until a scene draws thousands
-  of items.
-- **`render` 3D**: clustered forward+, global illumination, a
-  user-facing shader API (we have WGSL pipelines internally; Ebiten
-  exposes Kage), and adaptive flattening by default for pixel-space
-  paths (`render.Path.CubicTo` without `Flatness` can put 160 points on
-  every segment and ask for hundreds of MB of vertices).
-- **`ui`**: `TextArea` has no scrollbar, rich text or undo; no theming
-  layer beyond per-element styling; the QML `when`-based states,
-  `textFormat: RichText`, Grid `rows` and two-axis Flickable gaps live
-  in the gml engine's list.
+- **`scene`** (§4.1, §6.3): `gml.SceneView` already builds draw data
+  and mirrors colliders. Add typed components, lifecycle, versioned scene
+  resources, stable instance IDs and overrides for the editor and runtime.
+- **`render` post and lighting** (§9): HDR post, camera-reprojected TAA,
+  spot shadow maps, quality tiers and optional software-traced lighting
+  are implemented. Improve temporal stability for moving objects, add
+  environment lighting, and budget shadow updates. Evaluate temporal
+  filtering for raster AO and volumetrics, planar reflections, lens
+  flare and GPU particle simulation against the slice.
+  [Traced lighting status and measurements](docs/notes/raytracing.md)
+- **`app`** (§8): native Wayland, macOS/iOS windowing and input, and a
+  GPU-free headless backend. Native child windows already work on X11
+  and Win32. [Platform support matrix](docs/platforms.md)
+- **`gpu` and `render` performance**: measure pass timing, command
+  encoding, uploads and pipeline creation on the replay. Add render
+  bundles, indirect draws, GPU culling or shared compute skinning
+  when the measurements justify them. Explore persistent pipeline
+  caching separately from manifest-driven warmup.
+- **`render` APIs**: define a user-facing shader API and choose adaptive
+  flattening defaults for pixel-space paths. Extend the render graph
+  with HDR/depth attachments, buffers and per-pass instrumentation.
+- **`ui`**: light, dark and scoped themes and a draggable `TextArea`
+  scrollbar are implemented. Track rich text and undo, complex-script
+  shaping, bidirectional text and platform IME behavior. Keep
+  QML-specific behavior gaps in [the GML TODO](script/TODO.md).
 - **`script`** (§6.2, Phase 4): XGo integration, hot reload of Go-level
   code, editor seeds. The `.gml` engine is the DSL that shipped instead;
   full QML compatibility is staged in `script/TODO.md`.
-- **`audio`**: Web Audio and AAudio verified only once; no mixer, no
-  spatialisation, no streaming decode. `Device.Close` is bounded on every
-  backend (2026-11-16), but the interruption of a stalled device is proven
-  against fakes only: not yet run on a real ALSA device, in a browser or
-  on Android (the AAudio change was not even compiled, no NDK on the
-  machine it was written on), and winmm's failure paths only through an
-  injected device.
+- **`audio`**: the software mixer supports voices and stereo pan.
+  Add spatial audio and streaming decode. Exercise stalled-device close
+  on real ALSA, WinMM, Web Audio and AAudio backends.
 - **`physics`**: P3+ of `physics/PLAN.md` (joints, continuous collision,
   a 2D variant).
 - **Accessibility bridges** (2026-11-08): `ui.AccessTree` and the kit's
@@ -176,11 +185,9 @@ real browser. Win32 `WM_TOUCH` is not handled.
 - `mem` has nothing to test yet; `gpu/plat`, `ui/icons`,
   `ffi/cmd/ffigen`, `script/cmd/gfx` (a golden test over the generated
   WGSL would do) have no tests.
-- The examples are smoke-tested only through three screenshots in
-  `scripts/check.sh` (settings, kitchensink, frost). A table-driven
-  headless screenshot test over every example that supports
-  `-screenshot` would catch regressions per example.
-- No js/wasm tests run anywhere: `go vet` is the only web gate. A wasm
+- `scripts/check.sh` captures settings, kitchensink, frost and controls.
+  Extend headless coverage with the GML and 3D slice replays.
+- The standard sweep builds and vets js/wasm. Add runtime tests. A wasm
   test runner (`go test` with `GOOS=js` and a Node exec wrapper) over
   `core`, `ui` and `md` would cover the platform-independent layers.
 - The FBX real-asset tests and skinning benchmarks need `GFX_FBX_ASSETS`
@@ -202,8 +209,8 @@ lines of work; fix them as they are touched.
   (physical / `Scale()`), as on every other backend, and the games'
   Android special cases are gone; not yet run on a device.
 - **`gpu`**: No WGSL-reflection codegen for bind-group layouts; the web
-  backend issues one JS call per encoder call; web lacks MSAA textures
-  and dual-source blending. `ffi.CallF` has no Windows implementation;
+  backend issues one JS call per encoder call. Web supports MSAA
+  attachments and has no dual-source blending in the wrapper. `ffi.CallF` has no Windows implementation;
   the `go:embed` distribution of wgpu-native (DESIGN §6.1) is not built.
 - **`ecs` / `gfx gen`**: one merged dirty span per frame uploaded via
   `WriteBuffer` (no persistently mapped staging, no double-buffered
@@ -212,11 +219,10 @@ lines of work; fix them as they are touched.
   `gfx_gen.go` only, and is used by exactly one package.
 - **`render` 3D**: render graph v0 is RGBA8 transients and colour-only
   passes with no depth attachments or aliasing, and `Renderer3D` and the
-  2D UI bypass it. Every legacy draw is instance count 1; the legacy
-  `Draw*` family ignores `FrameSettings` and local lights; local lights
-  cast no shadows; LDR with tone mapping in the fragment shader; no IBL.
-  Picking tests only the first transform of an instanced draw and picks
-  skinned geometry in bind pose.
+  normal 2D UI path bypass it. Legacy draws use single instances and
+  LDR shading. The material path supports instancing, HDR and local
+  lights with a 16-light budget and up to four opted-in spot shadow maps.
+  Extend picking to all instances and posed skinned geometry.
 - **glTF / FBX**: `AlphaMode == "MASK"` and `AlphaCutoff` are parsed but
   the shaders use a fixed 0.5 cutout; only
   `KHR_materials_pbrSpecularGlossiness` is handled (no
@@ -228,8 +234,8 @@ lines of work; fix them as they are touched.
   than dirty subtrees only.
 - **`physics/p3`**: dynamic bodies are spheres and boxes only (no GJK/EPA,
   dynamic capsules or hulls); the BVH rebuilds on every mutation instead
-  of refitting; tower stacking wanders laterally (no block solver or
-  persistent manifolds).
+  of refitting. Contacts are cached for warm-starting. Measure stack
+  stability before choosing solver changes.
 - **Examples and scripts**: the web builds of `fps`, `partviewer` and
   `viewport3d` (and Pointer Lock in the browser) compile but have not
   been opened in a browser. The macOS and Windows paths of

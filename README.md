@@ -1,37 +1,41 @@
 # gfx
 
-A Go framework for 2D user interfaces and 3D, rendered through WebGPU,
-built without cgo: `go build` is the whole build, cross-compilation
-included.
+A Go framework for 2D user interfaces and 3D games, rendered through
+WebGPU. Desktop and browser builds use `go build` without cgo. Native
+desktop rendering loads wgpu-native at runtime. Android uses a small
+NativeActivity glue layer and the Android NDK.
 
-- **2D**: QML-inspired. Declarative properties with automatic dependency
-  tracking, signals, an animation engine, and a real widget toolkit:
-  flexbox and QML-style anchors, focus and keyboard handling, overlays,
-  virtualised lists, text editing, SDF-styled drawing, MSDF text. A
-  QML-compatible `.gml` markup engine runs QML-style documents with live
-  bindings, a JavaScript-subset evaluator and hot reload.
-- **3D**: Godot-inspired. A node tree over ECS storage the GPU can read,
-  forward PBR with shadow mapping, glTF and FBX loading, skinning and
-  animation blending, compute shaders over ECS columns, a kinematic
-  physics engine, and 3D viewports embedded in the 2D UI.
-- **Platforms**: Windows, Linux (X11), Web (WebAssembly, first-class) and
-  Android (API 29+), plus a headless mode that drives and screenshots
-  any program without a display, for CI and for agents.
-- **No cgo**: native libraries load through purego and syscall, the
-  browser through `syscall/js`. The only cgo in the tree is Android's
-  `NativeActivity` glue.
+- **2D UI** with reactive properties, signals, animation, flexbox,
+  QML-style anchors, keyboard focus, overlays, virtualized lists, text
+  editing, SDF drawing and MSDF text. The `.gml` runtime supports a subset
+  of QML and JavaScript with live bindings, hot reload and translation hooks.
+- **Godot-inspired 3D.** Live `.gml` scenes describe renderable objects
+  and colliders, with an ECS-backed transform tree available to Go
+  code. The runtime includes instanced forward PBR, HDR post-processing,
+  dynamic resolution, glTF and binary FBX loading, GPU skinning, clip
+  blending, kinematic and basic rigid-body physics, and embedded 3D
+  viewports. Experimental WGSL-traced lighting and a reference path
+  tracer complement the raster path.
+- **Platforms** include Windows, Linux (X11), Web (WebAssembly), and
+  Android (API 29+). On desktop, the headless host supports synthetic
+  input and screenshots without a display.
 
 ## Quick start
 
 ```bash
 git clone https://github.com/sushvibez/gfx && cd gfx
-scripts/fetch-wgpu.sh      # wgpu-native into build/wgpu (Linux, Windows via Git Bash)
-scripts/fetch-fonts.sh     # fonts and sample images into build/
+bash scripts/fetch-wgpu.sh   # wgpu-native into build/wgpu (Linux, Windows via Git Bash)
+bash scripts/fetch-fonts.sh  # fonts and sample images into build/
 cd examples
-go run ./kitchensink                         # a window
-go run ./kitchensink -screenshot out.png     # the same, headless
-go run ./qml -file qml/gpui/hello_world.gml  # run any .gml file, hot reload on save
+go run ./kitchensink                        # a window
+go run ./kitchensink -screenshot out.png    # the same, headless
+go run ./qml -file qml/gpui/hello_world.gml  # a .gml example with hot reload
+go run ./viewport3d                        # a 3D scene embedded in a 2D UI
+go run ./fps                               # walk a .gml level with collision
 ```
+
+Run `bash scripts/fetch-assets.sh` from the repository root to get the
+optional model and textures used by the FPS example.
 
 [docs/getting-started.md](docs/getting-started.md) has the full walk
 through, the environment variables, and a catalogue of every example.
@@ -71,10 +75,9 @@ Strictly layered; every package depends only on the layers below it, and
 | [`scene`](scene) | node tree over `ecs` |
 | [`ui`](ui) | the widget toolkit and `ui/shell`, the window and frame-loop helpers |
 | [`physics`](physics) | `physics/p3`: shapes, queries, a kinematic character, rigid dynamics |
-| [`audio`](audio) | decoding and playback: ALSA, WinMM, AAudio, Web Audio |
+| [`audio`](audio) | decoding and software mixing over ALSA, WinMM, AAudio, and Web Audio |
 | [`md`](md) | CommonMark + GFM parser, layout and a `ui` element |
 | [`script`](script) | `script/gml`, the `.gml` engine; `script/cmd/gfx`, the WGSL layout codegen |
-| [`markdown`](markdown) | the reference chrome of a future Markdown editor |
 | [`examples`](examples) | runnable samples, one directory each |
 
 ## Documentation
@@ -84,6 +87,7 @@ Strictly layered; every package depends only on the layers below it, and
 - [docs/ui.md](docs/ui.md): the widget toolkit and the element builder.
 - [docs/gml.md](docs/gml.md): the `.gml` language reference.
 - [docs/3d.md](docs/3d.md): the 3D renderer, assets, animation, physics.
+- Experimental lighting paths and their measurements are in the [traced lighting notes](docs/notes/raytracing.md).
 - [docs/gpu.md](docs/gpu.md): the WebGPU layer, `ffi`, `ecs` and codegen.
 - [docs/platforms.md](docs/platforms.md): Linux, Windows, Web, Android.
 - [docs/headless-and-ci.md](docs/headless-and-ci.md): driving programs without a display.
@@ -92,14 +96,19 @@ Strictly layered; every package depends only on the layers below it, and
 
 ## Status
 
-Phases 0 to 3 of the roadmap are implemented and verified by
-`scripts/check.sh` (gofmt, build and vet for linux, windows and js/wasm,
-the layering test, every test, a headless screenshot smoke). The 2D
-toolkit, the `.gml` engine, GPU compute over ECS columns, forward PBR with
-shadows, glTF and FBX, skinning, the Android pipeline and headless mode are
-real and used. Still open, and tracked in [TODO.md](TODO.md): the `mem`
-arena module, ECS systems and archetypes, typed scene nodes, Wayland,
-macOS, XGo scripting, and the QML parity review of the `.gml` engine.
+`scripts/check.sh` checks formatting, builds and vets the framework and
+examples for Linux, Windows and js/wasm, runs the layering and Go tests,
+and captures headless screenshots when wgpu-native is available.
+Device and browser runtime coverage is tracked separately.
+[Platform support and verification](docs/platforms.md)
+
+The next 3D milestone is a playable, profiled vertical slice on a
+defined desktop hardware target. It will exercise cooked assets,
+streaming, stable frame times and a small authoring workflow from editor
+to packaged build. Unreal-class production capabilities are a
+long-term goal. The 2D track continues to validate the supported QML
+subset and improve text input and accessibility.
+[Engine roadmap and open work](TODO.md)
 
 ## License
 

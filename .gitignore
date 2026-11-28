@@ -22,3 +22,7 @@ script/gml/check/*
 # Papers and other large downloads never belong in the repo.
 *.pdf
 review.md
+
+/parity-review.md
+# the roadmap loop's review handoffs (docs/roadmap-progress.md)
+/.loop/
