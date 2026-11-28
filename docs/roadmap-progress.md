@@ -83,7 +83,7 @@ respected. The queue is reordered only here, with a line in Notes.
 | ID | Status | Round | Commits | Notes |
 | --- | --- | --- | --- | --- |
 | G-01 | approved | 2 | a0153e5, c7b6462 | `core.FixedStep`: integer-nanosecond fixed-step clock, alpha, catch-up cap, pause, Dropped |
-| G-02 | review | 7 | 5ce5b99, 349eec0, a7566d7, 89f1570, d7ec5a7, 23db881, c9d5739 | `app/action`: input action map; rounds 2-5 also change app key releases and focus loss (see the replies) |
+| G-02 | review | 8 | 5ce5b99, 349eec0, a7566d7, 89f1570, d7ec5a7, 23db881, c9d5739, 6f90da5 | `app/action`: input action map; rounds 2-5 also change app key releases and focus loss (see the replies) |
 | UI-01 | review | 2 | 3f35bff, 4563ba4 | `script/gml/testdata/parity`: five fixtures, corpus.json, recorded results |
 | G-03 | review | 2 | 4aecd47, b801746 | `app/replay` + `fps -replay`; built on G-02 (in review). Live `-record` waits for G3-01's fixed-tick loop |
 | UI-02 | review | 1 | e2a3a01 | `shell.SemanticReplay`, objectName, fixture semantic.json goldens; built on UI-01 (in review) |
