@@ -81,7 +81,7 @@ respected. The queue is reordered only here, with a line in Notes.
 | ID | Status | Round | Commits | Notes |
 | --- | --- | --- | --- | --- |
 | G-01 | approved | 2 | a0153e5, c7b6462 | `core.FixedStep`: integer-nanosecond fixed-step clock, alpha, catch-up cap, pause, Dropped |
-| G-02 | review | 4 | 5ce5b99, 349eec0, a7566d7, 89f1570 | `app/action`: input action map; round 2 also changes app key releases (reply-G-02-r1.md) |
+| G-02 | review | 5 | 5ce5b99, 349eec0, a7566d7, 89f1570, d7ec5a7 | `app/action`: input action map; round 2 also changes app key releases (reply-G-02-r1.md) |
 | UI-01 | ready | 1 | 3f35bff | `script/gml/testdata/parity`: five fixtures, corpus.json, recorded results; waiting for the review slot |
 | G-03 | queued | | | tick-indexed replay (needs G-01, G-02) |
 | UI-02 | queued | | | semantic replay checkpoints; first: objectName support (every UI-01 fixture needs it) |
