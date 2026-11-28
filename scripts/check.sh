@@ -48,6 +48,17 @@ if [ -f "build/wgpu/libwgpu_native.so" ] || [ -f "build/wgpu/wgpu_native.dll" ] 
   (cd examples && go run $TF ./frost -screenshot "$tmp/frost.png" >/dev/null)
   # controls is the controls kit on one page, through the Go API, with a popup open.
   (cd examples && go run $TF ./controls -theme dark -open menu -screenshot "$tmp/controls.png" >/dev/null)
+  # The parity reference fixture (roadmap UI-05): the GML settings form
+  # played through its interaction script natively, one PNG per step. Its
+  # semantic checks (and the Go settings/outliner fixture's) run CPU-only
+  # in the go test above; on a failure they leave the actual result and the
+  # diff under $GFX_ARTIFACTS/parity/<fixture>/, naming the checkpoint.
+  parity="$tmp/parity"
+  if [ -n "${GFX_ARTIFACTS:-}" ]; then parity="$GFX_ARTIFACTS/parity/screenshots"; fi
+  mkdir -p "$parity"
+  (cd examples && go run $TF ./qml -file ../script/gml/testdata/parity/settings_form/Main.qml -w 900 -h 700 \
+    -script @../script/gml/testdata/parity/settings_form/steps.txt -screenshot "$parity/settings_form.png" >/dev/null)
+  test -s "$parity/settings_form.png" && test -s "$parity/settings_form-07-click-190-226.png"
   test -s "$tmp/settings.png" && test -s "$tmp/kitchensink.png" && test -s "$tmp/frost.png" && test -s "$tmp/controls.png"
   rm -rf "$tmp"
   echo "screenshots ok"

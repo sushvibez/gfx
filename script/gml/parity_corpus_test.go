@@ -234,7 +234,9 @@ func TestParitySemanticReplay(t *testing.T) {
 				t.Fatal(err)
 			}
 			if d := a.Diff(want); d != "" {
-				t.Fatalf("%s: %s\n(if the change is intended, re-record with -update-semantic and update corpus.json's current.gml)", k.ID, d)
+				shell.WriteArtifact("parity/"+k.ID, "actual.semantic.json", a.JSON())
+				p := shell.WriteArtifact("parity/"+k.ID, "diff.txt", []byte(k.ID+": "+d+"\n"))
+				t.Fatalf("%s: %s\n(if the change is intended, re-record with -update-semantic and update corpus.json's current.gml; artifact: %s)", k.ID, d, p)
 			}
 		})
 	}
@@ -284,6 +286,7 @@ func TestParityGMLMatchesQt(t *testing.T) {
 				}
 			}
 			if fmt.Sprint(differs) != fmt.Sprint(k.Current.GMLDiffers) && !(len(differs) == 0 && len(k.Current.GMLDiffers) == 0) {
+				shell.WriteArtifact("parity/"+k.ID, "differs-from-qt.txt", []byte(fmt.Sprintf("%s: checkpoints differing from Qt %v, recorded %v\n", k.ID, differs, k.Current.GMLDiffers)))
 				t.Fatalf("checkpoints differing from Qt: %v, recorded %v (re-record current.gmlDiffers and current.gml)", differs, k.Current.GMLDiffers)
 			}
 		})

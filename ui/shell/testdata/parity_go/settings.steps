@@ -1,0 +1,21 @@
+# The Go settings/outliner fixture (UI-05): keyboard only, so the result
+# does not depend on layout. Tab order: name field, switch, slider, theme,
+# Reset, then the outliner rows (each a Tab stop; Enter selects one).
+key Tab
+type Ada
+checkpoint typed-name
+key Tab
+key space
+checkpoint switch-on
+key Tab
+key right
+key right
+checkpoint slider-stepped
+key Tab
+key Tab
+key Enter
+checkpoint reset
+key Tab
+key Tab
+key Enter
+checkpoint outliner-row
