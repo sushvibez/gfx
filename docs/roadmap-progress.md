@@ -2,8 +2,9 @@
 
 The ledger of the implement → review → fix loop over
 [roadmap-godot-unreal.md](roadmap-godot-unreal.md) (`G-*`, `G2-*`, `G3-*`)
-and [roadmap-gpui-qml.md](roadmap-gpui-qml.md) (`UI-*`). One ticket is in
-flight at a time. Two agents take part:
+and [roadmap-gpui-qml.md](roadmap-gpui-qml.md) (`UI-*`). At most one ticket is in
+review while the next one is being implemented. Fixes to a ticket in
+`changes` come before new work. Two agents take part:
 
 - **Implementer** (Claude Code) takes the next ticket in the queue, lands it
   as one commit with its acceptance tests, runs the checks, and sets the
