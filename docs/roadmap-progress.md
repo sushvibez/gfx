@@ -2,9 +2,13 @@
 
 The ledger of the implement → review → fix loop over
 [roadmap-godot-unreal.md](roadmap-godot-unreal.md) (`G-*`, `G2-*`, `G3-*`)
-and [roadmap-gpui-qml.md](roadmap-gpui-qml.md) (`UI-*`). At most one ticket is in
-review while the next one is being implemented. Fixes to a ticket in
-`changes` come before new work. Two agents take part:
+and [roadmap-gpui-qml.md](roadmap-gpui-qml.md) (`UI-*`). The work runs in batches. The
+implementer lands tickets one after another and sets each to `review` as
+soon as it is committed. Several rows can be in `review` at once, and the
+reviewer takes them in ledger order. A ticket may build on a dependency
+that is still in review; a change requested there is fixed first and
+carried into the tickets built on it. Fixes to a ticket in `changes`
+come before new work. Two agents take part:
 
 - **Implementer** (Claude Code) takes the next ticket in the queue, lands it
   as one commit with its acceptance tests, runs the checks, and sets the
@@ -47,10 +51,8 @@ that hash to the row, bumps the round, and sets `review` again. On
 with gets an answer in `.loop/reply-<ID>-r<N>.md` instead of a fix, and the
 reviewer decides in the next round.
 
-Statuses are `queued`, `implementing`, `ready` (implemented and committed,
-waiting for the review slot), `review`, `changes`, `approved` and
-`blocked`. When the row in review is approved, the implementer moves the
-`ready` row to `review`. A blocked ticket names its reason in Notes, and the loop
+Statuses are `queued`, `implementing`, `review`, `changes`, `approved`
+and `blocked`. A blocked ticket names its reason in Notes, and the loop
 moves to the next unblocked ticket.
 
 ## Review file format
@@ -81,8 +83,8 @@ respected. The queue is reordered only here, with a line in Notes.
 | ID | Status | Round | Commits | Notes |
 | --- | --- | --- | --- | --- |
 | G-01 | approved | 2 | a0153e5, c7b6462 | `core.FixedStep`: integer-nanosecond fixed-step clock, alpha, catch-up cap, pause, Dropped |
-| G-02 | review | 5 | 5ce5b99, 349eec0, a7566d7, 89f1570, d7ec5a7 | `app/action`: input action map; round 2 also changes app key releases (reply-G-02-r1.md) |
-| UI-01 | ready | 1 | 3f35bff | `script/gml/testdata/parity`: five fixtures, corpus.json, recorded results; waiting for the review slot |
+| G-02 | review | 5 | 5ce5b99, 349eec0, a7566d7, 89f1570, d7ec5a7 | `app/action`: input action map; rounds 2-5 also change app key releases and focus loss (see the replies) |
+| UI-01 | review | 1 | 3f35bff | `script/gml/testdata/parity`: five fixtures, corpus.json, recorded results |
 | G-03 | queued | | | tick-indexed replay (needs G-01, G-02) |
 | UI-02 | queued | | | semantic replay checkpoints; first: objectName support (every UI-01 fixture needs it) |
 | G-07 | queued | | | content IDs and manifests |
