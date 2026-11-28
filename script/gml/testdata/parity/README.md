@@ -67,6 +67,47 @@ asserts every one of them inside Qt, through the same generated host.
 `TestParityGMLMatchesQt` compares our semantic replay's summaries with
 them. The checkpoints where they differ must equal `current.gmlDiffers`.
 
+## Support matrix (UI-06)
+
+`matrix.tsv` lists every import, type and behaviour the corpus uses. Its
+columns are area, name, status, evidence and note. The status is
+`supported`, `partial`, `unsupported` or `experimental`. Evidence is one
+or both of the following:
+
+- `test:<Go test>`, a test defined somewhere in the repository
+- `replay:<case>@<step>`, a corpus checkpoint where our summary equals
+  Qt's (`@0` is the initial state)
+
+`TestParitySupportMatrix` rejects a supported or partial row without
+evidence, and any row that is not supported must have a note. It also
+rejects a test that does not exist, and a replay checkpoint whose fixture
+does not build or differs from Qt (`current.gmlDiffers`). A regression
+therefore cannot leave a stale claim behind. Widen a claim only by adding
+its evidence first.
+
+## Adding an acceptance case
+
+1. Write `<case>/Main.qml`. Use original QML only, with plain
+   `import QtQuick` and `import QtQuick.Controls`, a fixed 480×360 layout,
+   and one `Text { objectName: "summary" }` whose text states everything
+   the case checks.
+2. Write `<case>/steps.txt` in the interaction script language
+   (`ui/shell/script.go`). Add `checkpoint NAME` steps if you want
+   named checkpoints.
+3. Run Qt on it. Use the run command above with `QT_QUICK_CONTROLS_STYLE=Basic`,
+   then copy each step's summary text into a new `corpus.json` case: the
+   initial state, `initialSummary`, and a checkpoint per step that
+   matters, with `expect` in words and `summary` exactly. Fill in the
+   scope, the pairs, and `current`.
+4. Run `GFX_QT_TESTRUNNER=… go test ./script/gml -run TestParityQtCheckpoints`
+   to confirm Qt agrees.
+5. Run `go test ./script/gml -run TestParitySemanticReplay -args -update-semantic`
+   to record our result. Then set `current.gmlBuildError` and
+   `current.gmlDiffers` until `go test ./script/gml -run TestParity`
+   passes.
+6. Add or update the `matrix.tsv` rows for what the case covers, citing
+   its checkpoints.
+
 ## Recording
 
 `go test ./script/gml -run TestParityCorpus` checks the following:

@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -331,5 +333,108 @@ func TestParityQtCheckpoints(t *testing.T) {
 				t.Fatalf("Qt: %v\n%s", err, res)
 			}
 		})
+	}
+}
+
+// Roadmap UI-06: the support matrix (testdata/parity/matrix.tsv). Every
+// supported or partial row names evidence that exists and holds: a Go
+// test that is defined somewhere in the repository, or a corpus checkpoint
+// of a fixture that builds, where our summary equals Qt's.
+func TestParitySupportMatrix(t *testing.T) {
+	c := loadParityCorpus(t)
+	cases := map[string]parityCase{}
+	for _, k := range c.Cases {
+		cases[k.ID] = k
+	}
+	tests := map[string]bool{}
+	root := filepath.Join("..", "..")
+	filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && (d.Name() == "build" || d.Name() == "examples" || strings.HasPrefix(d.Name(), ".")) && p != root {
+			return filepath.SkipDir
+		}
+		if strings.HasSuffix(p, "_test.go") {
+			b, _ := os.ReadFile(p)
+			for _, line := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(line, "func Test") {
+					tests[strings.TrimPrefix(strings.SplitN(line, "(", 2)[0], "func ")] = true
+				}
+			}
+		}
+		return nil
+	})
+	raw, err := os.ReadFile(filepath.Join(parityDir, "matrix.tsv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	rows := 0
+	for n, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		rows++
+		f := strings.Split(line, "\t")
+		if len(f) != 5 {
+			t.Errorf("line %d: %d columns, want 5: %q", n+1, len(f), line)
+			continue
+		}
+		area, name, status, evidence, note := f[0], f[1], f[2], strings.Fields(f[3]), f[4]
+		at := fmt.Sprintf("line %d (%s %s)", n+1, area, name)
+		if area != "import" && area != "type" && area != "behavior" {
+			t.Errorf("%s: area %q", at, area)
+		}
+		if seen[area+"/"+name] {
+			t.Errorf("%s: duplicate row", at)
+		}
+		seen[area+"/"+name] = true
+		switch status {
+		case "supported", "partial":
+			if len(evidence) == 0 {
+				t.Errorf("%s: %s with no evidence", at, status)
+			}
+		case "unsupported", "experimental":
+		default:
+			t.Errorf("%s: status %q", at, status)
+		}
+		if status != "supported" && strings.TrimSpace(note) == "" {
+			t.Errorf("%s: %s with no note", at, status)
+		}
+		for _, ev := range evidence {
+			kind, ref, _ := strings.Cut(ev, ":")
+			switch kind {
+			case "test":
+				if !tests[ref] {
+					t.Errorf("%s: no test named %s", at, ref)
+				}
+			case "replay":
+				id, stepStr, _ := strings.Cut(ref, "@")
+				k, ok := cases[id]
+				step, err := strconv.Atoi(stepStr)
+				switch {
+				case !ok || err != nil:
+					t.Errorf("%s: bad replay reference %q", at, ref)
+				case k.Current.GMLBuildError != "":
+					t.Errorf("%s: %s does not build, so it is no evidence", at, id)
+				case slices.Contains(k.Current.GMLDiffers, step):
+					t.Errorf("%s: %s differs from Qt at step %d, so it is no evidence", at, id, step)
+				case step != 0 && !slices.ContainsFunc(k.Checkpoints, func(cp struct {
+					After   int    `json:"after"`
+					Expect  string `json:"expect"`
+					Summary string `json:"summary"`
+				}) bool {
+					return cp.After == step
+				}):
+					t.Errorf("%s: %s has no checkpoint after step %d", at, id, step)
+				}
+			default:
+				t.Errorf("%s: evidence %q is neither test: nor replay:", at, ev)
+			}
+		}
+	}
+	if rows < 20 {
+		t.Fatalf("only %d rows", rows)
 	}
 }

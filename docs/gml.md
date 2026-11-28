@@ -838,6 +838,14 @@ takes delegate rows out of the cache.
 
 ## Differences from Qt QML and known gaps
 
+The support matrix for the UI parity reference corpus is in
+[script/gml/testdata/parity/matrix.tsv](../script/gml/testdata/parity/matrix.tsv).
+It marks each import, type and behaviour the corpus uses as supported,
+partial, unsupported or experimental. Every claim points to a Go test or
+to a checkpoint where our engine matches Qt 6.10.1.
+[The corpus README](../script/gml/testdata/parity/README.md) explains how
+to add a case.
+
 Semantics that differ by design:
 
 - Loosely typed: all numbers are doubles, declared types
