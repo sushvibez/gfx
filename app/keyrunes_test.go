@@ -59,3 +59,27 @@ func TestPressRunesRepeatKeepsFirstRune(t *testing.T) {
 		t.Fatal("a new press after the release flagged as a repeat")
 	}
 }
+
+// W pressed here, focus lost, W released in another window, focus back,
+// W pressed again: the second press is a fresh press, not a repeat, and
+// a key still held through the focus change reads the same way.
+func TestPressRunesFocusLossForgetsHeldKeys(t *testing.T) {
+	var p pressRunes[uintptr]
+	p.keyDown('W')
+	if p.char('w') {
+		t.Fatal("first press flagged as a repeat")
+	}
+	p.keyDown('Q') // a keyDown whose WM_CHAR never comes before focus is lost
+	p.reset()      // WM_KILLFOCUS; W's WM_KEYUP goes elsewhere
+	p.char('x')    // stray text after focus loss claims nothing
+	if r := p.release('Q', 0); r != 0 {
+		t.Fatalf("pending keyDown survived reset: %q", r)
+	}
+	p.keyDown('W')
+	if p.char('w') {
+		t.Fatal("press after refocus flagged as a repeat of a press the window no longer tracks")
+	}
+	if r := p.release('W', 0); r != 'w' {
+		t.Fatalf("release = %q", r)
+	}
+}

@@ -50,6 +50,16 @@ func (p *pressRunes[K]) release(code K, fallback rune) rune {
 	return fallback
 }
 
+// reset forgets every held key: on focus loss, whose releases go to
+// another window. A key still held when focus returns then reads as a
+// fresh press on its next Down, rather than as a repeat of a press this
+// window no longer tracks.
+func (p *pressRunes[K]) reset() {
+	clear(p.byCode)
+	var zero K
+	p.pending, p.hasPending = zero, false
+}
+
 // keyDown notes a key press whose rune arrives in a separate message
 // (Win32 WM_KEYDOWN, then WM_CHAR).
 func (p *pressRunes[K]) keyDown(code K) { p.pending, p.hasPending = code, true }

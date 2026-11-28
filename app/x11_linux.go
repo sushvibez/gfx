@@ -70,6 +70,8 @@ var (
 	xMoveResizeWindow          func(d, w uintptr, x, y int32, width, height uint32) int32
 	xSetWMProtocols            func(d, w uintptr, protocols *uintptr, count int32) int32
 	xPending                   func(d uintptr) int32
+	xPeekEvent                 func(d uintptr, ev *xEvent) int32
+	xkbSetDetectableAutoRepeat func(d uintptr, detectable int32, supported *int32) int32
 	xNextEvent                 func(d uintptr, ev *xEvent) int32
 	xConnectionNumber          func(d uintptr) int32
 	xResourceManagerString     func(d uintptr) *byte
@@ -124,6 +126,8 @@ var loadX11 = sync.OnceValue(func() error {
 	lib.Bind(&xMoveResizeWindow, "XMoveResizeWindow")
 	lib.Bind(&xSetWMProtocols, "XSetWMProtocols")
 	lib.Bind(&xPending, "XPending")
+	lib.Bind(&xPeekEvent, "XPeekEvent")
+	lib.Bind(&xkbSetDetectableAutoRepeat, "XkbSetDetectableAutoRepeat")
 	lib.Bind(&xNextEvent, "XNextEvent")
 	lib.Bind(&xConnectionNumber, "XConnectionNumber")
 	lib.Bind(&xResourceManagerString, "XResourceManagerString")
@@ -208,6 +212,18 @@ func (e *xEvent) button() int32 {
 // XKeyEvent.state (offset 80) carries modifier masks: ShiftMask=1,
 // ControlMask=4.
 func (e *xEvent) keyState() uint32 { return *(*uint32)(unsafe.Pointer(&e.data[10])) }
+
+// keyTime is XKeyEvent.time (byte 56), which X gives both halves of a
+// synthetic autorepeat Release/Press pair.
+func (e *xEvent) keyTime() uint64 { return e.data[7] }
+
+// repeatPair reports whether a KeyRelease and the event queued after it
+// are the two halves of a synthetic autorepeat: a KeyPress of the same
+// keycode with the same timestamp.
+func repeatPair(release, next *xEvent) bool {
+	return release.kind() == xKeyRelease && next.kind() == xKeyPress &&
+		next.keycode() == release.keycode() && next.keyTime() == release.keyTime()
+}
 
 // keycode is XKeyEvent.keycode, the physical key (byte 84, after state).
 func (e *xEvent) keycode() uint32 {
@@ -303,13 +319,18 @@ type xSizeHints struct {
 
 // Window is a native window plus its pending-event pump.
 type Window struct {
-	pressed  pressRunes[uint32] // the rune each held keycode typed
-	display  uintptr
-	win      uintptr
-	wmDelete uintptr
-	width    int
-	height   int
-	closed   bool
+	pressed pressRunes[uint32] // the rune each held keycode typed
+	// detectableRepeat: XKB delivers autorepeat as presses alone. Without
+	// it, repeatPress marks the press half of a Release/Press pair whose
+	// release was dropped.
+	detectableRepeat bool
+	repeatPress      bool
+	display          uintptr
+	win              uintptr
+	wmDelete         uintptr
+	width            int
+	height           int
+	closed           bool
 	// OnCloseRequest, when set, runs when the user asks the window manager
 	// to close the window (the title bar's ×, Alt+F4, WM_DELETE_WINDOW);
 	// returning false keeps the window open (an unsaved-changes dialog).
@@ -581,17 +602,23 @@ func createWindow(display uintptr, o Options) (*Window, error) {
 	var focusWin uintptr
 	var revert int32
 	xGetInputFocus(display, &focusWin, &revert)
+	// Held keys repeat as presses alone, not as Release/Press pairs that
+	// read as the key being let go and pressed again (XKB; per
+	// connection, so asking again for a child window is harmless).
+	var detectable int32
+	xkbSetDetectableAutoRepeat(display, 1, &detectable)
 	w := &Window{
-		display:     display,
-		win:         win,
-		wmDelete:    wmDelete,
-		width:       o.Width,
-		height:      o.Height,
-		scale:       scale,
-		transparent: o.Transparent,
-		focused:     focusWin == win,
-		fullscreen:  o.Fullscreen,
-		unresizable: o.Unresizable,
+		detectableRepeat: detectable != 0,
+		display:          display,
+		win:              win,
+		wmDelete:         wmDelete,
+		width:            o.Width,
+		height:           o.Height,
+		scale:            scale,
+		transparent:      o.Transparent,
+		focused:          focusWin == win,
+		fullscreen:       o.Fullscreen,
+		unresizable:      o.Unresizable,
 	}
 	w.mapped = !o.Hidden
 	if o.Fullscreen && !o.Hidden {
@@ -711,6 +738,7 @@ func (w *Window) apply(ev *xEvent) {
 		w.focused = true
 	case xFocusOut:
 		w.focused = false
+		w.pressed.reset() // releases from here on go to another window
 	case xButtonPress, xButtonRelease:
 		x, y := ev.pointerXY()
 		btn := ev.button()
@@ -771,6 +799,22 @@ func (w *Window) apply(ev *xEvent) {
 		w.mouse = append(w.mouse, MouseEvent{Kind: MouseMove, X: float32(x) / w.Scale(), Y: float32(y) / w.Scale(),
 			Shift: ev.keyState()&1 != 0, Ctrl: ev.keyState()&4 != 0})
 	case xKeyPress, xKeyRelease:
+		// Without detectable autorepeat a held key repeats as a Release
+		// immediately followed by a Press with the same keycode and time.
+		// Drop the release and mark the press a repeat: the key never
+		// went up. A genuine fast re-press has a later timestamp.
+		if !w.detectableRepeat {
+			if ev.kind() == xKeyRelease && xPending(w.display) > 0 {
+				var next xEvent
+				xPeekEvent(w.display, &next)
+				if repeatPair(ev, &next) {
+					w.repeatPress = true
+					return
+				}
+			}
+		}
+		autoRepeat := ev.kind() == xKeyPress && w.repeatPress
+		w.repeatPress = false
 		var buf [8]byte
 		var keysym uintptr
 		n := xLookupString(ev, &buf[0], int32(len(buf)), &keysym, 0)
@@ -797,6 +841,7 @@ func (w *Window) apply(ev *xEvent) {
 			if ke.Rune != 0 {
 				ke.Repeat = w.pressed.press(ev.keycode(), ke.Rune)
 			}
+			ke.Repeat = ke.Repeat || autoRepeat
 		} else {
 			ke.Rune = w.pressed.release(ev.keycode(), ke.Rune)
 		}

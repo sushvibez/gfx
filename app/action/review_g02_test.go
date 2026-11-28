@@ -74,3 +74,16 @@ func TestReviewG02RebindToHeldPadAxis(t *testing.T) {
 	m.Update(in)
 	check(t, "axis remains at threshold", m, "move", edge{})
 }
+
+func TestReviewG02FocusLossDiscardsHeldRuneAndRepeat(t *testing.T) {
+	m := NewMap()
+	m.Bind("move", Rune('w'))
+	m.Update(keys(rd('w')))
+	check(t, "initial press", m, "move", edge{true, true, false})
+	m.Update(Input{})
+	check(t, "lost focus", m, "move", edge{false, false, true})
+	m.Update(keys(app.KeyEvent{Down: true, Rune: 'w', Repeat: true}))
+	check(t, "refocused while previous key repeats", m, "move", edge{})
+	m.Update(keys(rd('w')))
+	check(t, "fresh physical press after refocus", m, "move", edge{true, true, false})
+}

@@ -231,7 +231,11 @@ func NewWindow(o Options) (*Window, error) {
 		return nil
 	}))
 	g := js.Global()
-	g.Call("addEventListener", "blur", js.FuncOf(func(js.Value, []js.Value) any { w.blurred = true; return nil }))
+	g.Call("addEventListener", "blur", js.FuncOf(func(js.Value, []js.Value) any {
+		w.blurred = true
+		w.pressed.reset() // releases from here on go to another window
+		return nil
+	}))
 	g.Call("addEventListener", "focus", js.FuncOf(func(js.Value, []js.Value) any { w.blurred = false; return nil }))
 	return w, nil
 }

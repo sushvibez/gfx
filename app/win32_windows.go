@@ -670,6 +670,7 @@ var wndProc = sync.OnceValue(func() uintptr {
 		case wmKillFocus:
 			if w != nil {
 				w.focused = false
+				w.pressed.reset() // releases from here on go to another window
 			}
 			return 0
 		case wmPaint:

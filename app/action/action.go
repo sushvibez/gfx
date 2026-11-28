@@ -38,8 +38,9 @@
 //     past the dead zone to (0, 1].
 //   - Losing focus clears every held key, rune and mouse button and
 //     ignores the gamepads, so every held action releases once; a key
-//     still physically down when focus returns counts again only after it
-//     is pressed again.
+//     still physically down when focus returns counts again from its next
+//     Down (the backends forget held keys on focus loss, so that Down is
+//     a fresh press even if it is the key auto-repeating).
 //   - Bindings are read from the current device state: an action rebound
 //     to a key that is already down is held from the next Update.
 //
