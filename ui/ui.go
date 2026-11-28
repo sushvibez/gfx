@@ -32,7 +32,9 @@ type UI struct {
 	prevFocusIdx int     // the focus index the last build ended with
 	lastH        float32
 	pressTarget  Rect
-	secPress     Rect // where a secondary-button press landed on a taker (empty: none)
+	pressID      any    // the pressed element's identity (capture.go)
+	pressCancel  func() // its OnPointerCancel
+	secPress     Rect   // where a secondary-button press landed on a taker (empty: none)
 	// laidOut: the current root was built and laid out for the current
 	// window size and not yet painted — Frame can paint it as is.
 	laidOut bool
@@ -227,6 +229,7 @@ func (u *UI) build(width, height float32) {
 	u.root = u.view()
 	u.root.layout(&u.ctx, Rect{0, 0, width, height})
 	u.laidOut = true
+	u.checkCapture() // a pressed element that is gone gets its cancel (capture.go)
 	// Resolve focus against this frame's focusables: follow the focused
 	// element by identity, clamp a stale index, and drop focus from a
 	// control that is gone or now disabled (Qt: it loses activeFocus).
@@ -345,7 +348,7 @@ func (u *UI) cancelPress(button int) {
 	u.selInput = nil
 	u.dragBar = nil
 	u.dragging, u.pendDrag, u.dragGhost, u.dragPayload = false, nil, nil, nil
-	u.pressTarget = Rect{}
+	u.cancelCapture()
 	u.gestures.holdEl = nil
 }
 
@@ -616,7 +619,7 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 			u.ctx.pressX, u.ctx.pressY = m.X, m.Y
 			dragShift, dragCtrl = m.Shift, m.Ctrl
 			u.dragX, u.dragY = m.X, m.Y
-			u.pressTarget = Rect{}
+			u.releaseCapture()
 			// A press on a scrollbar thumb starts a bar drag and consumes
 			// the event (no focus/click/select).
 			for i := len(u.ctx.scrolls) - 1; i >= 0; i-- {
@@ -658,7 +661,7 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 				}
 				u.gestures.pressed(el)
 				if el != nil && el.onClick() != nil {
-					u.pressTarget = el.bounds()
+					u.capture(el)
 				}
 				// Focus follows the press: focus a focusable element
 				// (input, button, …), else blur. Update ctx.focus
@@ -740,7 +743,7 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 				// A press that travelled is a drag, not a click: releasing
 				// a spun wheel must not also pick the row under the finger.
 				if u.dragTravel > 4 {
-					u.pressTarget = Rect{}
+					u.releaseCapture()
 				}
 			}
 			u.dragSlider, u.dragMoved, u.dragDial = nil, nil, nil
@@ -759,7 +762,7 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 					}
 				}
 				u.dragging, u.pendDrag, u.dragGhost, u.dragPayload = false, nil, nil, nil
-				u.pressTarget = Rect{}
+				u.releaseCapture()
 				continue
 			}
 			u.pendDrag = nil
@@ -780,16 +783,16 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 					}
 				}
 				if swiped {
-					u.pressTarget = Rect{}
+					u.releaseCapture()
 					continue
 				}
 			}
-			if u.root != nil && u.pressTarget.W > 0 {
+			if u.root != nil && (u.pressTarget.W > 0 || u.pressID != nil) {
 				el := u.hitTest(m.X, m.Y)
 				if v, ok := el.(*Viewport3DEl); ok && v.dragged(m.X-u.ctx.pressX, m.Y-u.ctx.pressY) {
 					el = nil // a drag over a 3D view turned the camera: not a tap
 				}
-				if el != nil && el.onClick() != nil && el.bounds() == u.pressTarget {
+				if el != nil && el.onClick() != nil && u.releaseHits(el) {
 					if u.clickHook != nil {
 						u.clickHook(el)
 					}
@@ -797,7 +800,7 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 					u.gestures.clicked(el)
 				}
 			}
-			u.pressTarget = Rect{}
+			u.releaseCapture()
 			u.gestures.holdEl = nil
 		}
 	}
@@ -805,7 +808,7 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 	// frame, events or not (WantsFrame keeps frames coming meanwhile) —
 	// and the release that ends it is then not a click.
 	if u.gestures.tick(u, u.ctx.MouseX, u.ctx.MouseY) {
-		u.pressTarget = Rect{}
+		u.releaseCapture()
 		u.ForceFullRedraw()
 	}
 }

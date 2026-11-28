@@ -12,12 +12,14 @@ import (
 //
 //	ui.Div().Row().Gap(8).P(16).Bg(ui.RGB(0x202030)).Children(...)
 type DivEl struct {
-	acc     *Access // what it is to assistive technology (access.go)
-	objName string  // QML objectName (objects.go)
-	row     bool
-	w, h    float32 // 0 = auto
-	grow    float32
-	noPref  bool // takes no implicit size from its content (QML Item)
+	acc      *Access // what it is to assistive technology (access.go)
+	objName  string  // QML objectName (objects.go)
+	key      any     // Key: identity across rebuilds for pointer capture (capture.go)
+	cancelFn func()  // OnPointerCancel (capture.go)
+	row      bool
+	w, h     float32 // 0 = auto
+	grow     float32
+	noPref   bool // takes no implicit size from its content (QML Item)
 	// minReqW/H is the size this box cannot do without: what its content
 	// needs once everything that can shrink has (see requiredSize). Only a
 	// Qt-style layout (SpreadCells) consults it.
