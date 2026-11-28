@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/sushvibez/gfx/physics/p2"
 	"github.com/sushvibez/gfx/render"
 )
 
@@ -31,7 +32,11 @@ type TileID uint32
 type TileDef struct {
 	Name   string
 	Region render.AtlasRegion
-	Solid  bool // collision baked from tile metadata (G2-09) reads this
+	Solid  bool // TileCollision makes a collider for it
+	// CollisionLayer is the physics layer its collider is on (zero: the
+	// TileCollision's default): collision layers are the physics world's,
+	// separate from the layers sprites are drawn on.
+	CollisionLayer p2.Layer
 }
 
 // Tileset is a reusable set of tiles. Tile i+1 is Tiles[i].
