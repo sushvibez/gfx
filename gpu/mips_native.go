@@ -44,6 +44,7 @@ func (d *Device) CreateTexture2DMips(width, height int, format TextureFormat, us
 
 // WriteTextureMip uploads tightly packed RGBA8 pixels into one mip level.
 func (q *Queue) WriteTextureMip(t *Texture, mip, width, height int, data []byte) {
+	countUpload(len(data))
 	if len(data) == 0 || width <= 0 || height <= 0 {
 		return
 	}

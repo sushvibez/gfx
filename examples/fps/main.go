@@ -268,10 +268,14 @@ func main() {
 	frames := flag.Int("frames", 0, "exit after N frames (0 = run until closed)")
 	shot := flag.String("screenshot", "", "scripted walk (or -replay), then one frame to a PNG")
 	replayPath := flag.String("replay", "", "play a tick-indexed input replay (app/replay) and print checkpoints; bounded, no window")
+	tracePath := flag.String("trace", "", "with -replay: render every tick offscreen and write a frame trace (render/frametrace JSON Lines)")
+	build := flag.String("build", "dev", "with -trace: the build ID recorded in the trace")
 	every := flag.Uint64("every", 60, "with -replay: print a checkpoint every N ticks")
 	flag.Parse()
 	var err error
 	switch {
+	case *replayPath != "" && *tracePath != "":
+		err = traceReplay(*replayPath, *tracePath, *build, *shot)
 	case *replayPath != "":
 		err = runReplay(*replayPath, *every, *shot)
 	case *shot != "":
@@ -501,54 +505,65 @@ func dead(v float32) float32 {
 	return v
 }
 
-// headless renders the first-person frame of a simulated walk (scripted
-// or replayed) to a PNG.
-func headless(path string, s *fpsSim) error {
-	const W, H = 1024, 640
+// offscreen is the GPU state for rendering the walkthrough with no window.
+type offscreen struct {
+	device    *gpu.Device
+	queue     *gpu.Queue
+	target    *gpu.Texture
+	view      *gpu.TextureView
+	depthView *gpu.TextureView
+	r3        *render.Renderer3D
+	r2        *render.Renderer2D
+	u         *ui.UI
+}
+
+const offW, offH = 1024, 640
+
+func newOffscreen(s *fpsSim) (*offscreen, error) {
 	inst, err := gpu.NewInstance(plat.LibPaths()...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	adapter, err := inst.RequestAdapter(nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	device, err := adapter.RequestDevice()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	queue := device.Queue()
+	o := &offscreen{device: device, queue: device.Queue()}
+	o.target = device.CreateRenderTexture(offW, offH, gpu.FormatRGBA8Unorm)
+	o.view = o.target.CreateView()
+	o.depthView = device.CreateDepthTexture(offW, offH).CreateView()
+	if o.r3, err = render.New3D(device, o.queue, gpu.FormatRGBA8Unorm); err != nil {
+		return nil, err
+	}
+	o.r3.SetShadowArea(core.V3(0, 0, 10), 16)
+	if o.r2, err = render.New2D(device, o.queue, gpu.FormatRGBA8Unorm); err != nil {
+		return nil, err
+	}
+	font, err := o.r2.NewFont(fontBytes(), 15)
+	if err != nil {
+		return nil, err
+	}
+	p := s.p
+	o.u = ui.New(o.r2, font, func() ui.Element { return hud(p, offW, offH) })
+	return o, nil
+}
 
-	target := device.CreateRenderTexture(W, H, gpu.FormatRGBA8Unorm)
-	view := target.CreateView()
-	depth := device.CreateDepthTexture(W, H)
-	depthView := depth.CreateView()
+// render draws the simulation's current state into the offscreen target.
+func (o *offscreen) render(s *fpsSim) error {
+	return frame(o.device, o.queue, o.r3, o.r2, o.u, s.l, s.p, o.view, o.depthView, offW, offH)
+}
 
-	r3, err := render.New3D(device, queue, gpu.FormatRGBA8Unorm)
+// png reads the target back into a PNG file.
+func (o *offscreen) png(path string) error {
+	pix, err := o.device.ReadTexture(o.queue, o.target, offW, offH)
 	if err != nil {
 		return err
 	}
-	r3.SetShadowArea(core.V3(0, 0, 10), 16)
-	r2, err := render.New2D(device, queue, gpu.FormatRGBA8Unorm)
-	if err != nil {
-		return err
-	}
-	font, err := r2.NewFont(fontBytes(), 15)
-	if err != nil {
-		return err
-	}
-
-	l, p := s.l, s.p
-	u := ui.New(r2, font, func() ui.Element { return hud(p, W, H) })
-
-	if err := frame(device, queue, r3, r2, u, l, p, view, depthView, W, H); err != nil {
-		return err
-	}
-	pix, err := device.ReadTexture(queue, target, W, H)
-	if err != nil {
-		return err
-	}
-	img := &image.RGBA{Pix: pix, Stride: W * 4, Rect: image.Rect(0, 0, W, H)}
+	img := &image.RGBA{Pix: pix, Stride: offW * 4, Rect: image.Rect(0, 0, offW, offH)}
 	f, err := os.Create(path)
 	if err != nil {
 		return err
@@ -559,6 +574,19 @@ func headless(path string, s *fpsSim) error {
 	}
 	fmt.Println("wrote", path)
 	return nil
+}
+
+// headless renders the first-person frame of a simulated walk (scripted
+// or replayed) to a PNG.
+func headless(path string, s *fpsSim) error {
+	o, err := newOffscreen(s)
+	if err != nil {
+		return err
+	}
+	if err := o.render(s); err != nil {
+		return err
+	}
+	return o.png(path)
 }
 
 // scriptedWalk is the -screenshot walk, driven as a player would drive

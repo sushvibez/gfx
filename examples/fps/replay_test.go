@@ -4,12 +4,15 @@ package main
 
 import (
 	"math/rand"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sushvibez/gfx/app/replay"
+	"github.com/sushvibez/gfx/render/frametrace"
 )
 
 // Roadmap G-03: the same replay played in two frame groupings reaches the
@@ -54,5 +57,38 @@ func TestFPSReplayWrongFixture(t *testing.T) {
 	rp := &replay.Replay{Version: replay.Version, Fixture: "another/level", TickHz: 60, Length: 10}
 	if _, _, err := playReplay(rp, 0, oneTickFrames(60)); err == nil || !strings.Contains(err.Error(), "another/level") {
 		t.Fatalf("wrong fixture: %v", err)
+	}
+}
+
+// Roadmap G-04: a fixed run writes a machine-readable trace with one frame
+// per tick, its work counted, and GPU timing stated as unsupported. Needs
+// wgpu-native; skips without it.
+func TestFPSTraceReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "trace.jsonl")
+	if err := traceReplay("replay/plate.json", path, "test", ""); err != nil {
+		if strings.Contains(err.Error(), "wgpu") || strings.Contains(err.Error(), "adapter") || strings.Contains(err.Error(), "load") {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	h, frames, err := frametrace.ReadJSONL(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Frames != 290 || h.GPUTiming != frametrace.GPUTimingUnsupported || h.Build != "test" || h.Units != "ns" {
+		t.Fatalf("header %+v", h)
+	}
+	for i, fr := range frames {
+		if fr.Draws == 0 || fr.Submits != 1 || fr.CPUNs <= 0 || len(fr.Phases) != 2 {
+			t.Fatalf("frame %d: %+v", i, fr)
+		}
+		if (i == 0) != (fr.PresentIntervalNs == nil) {
+			t.Fatalf("frame %d present interval %v", i, fr.PresentIntervalNs)
+		}
 	}
 }

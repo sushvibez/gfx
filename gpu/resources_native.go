@@ -255,6 +255,7 @@ func (d *Device) CreateBuffer(usage BufferUsage, size int) *Buffer {
 
 // WriteBuffer schedules a copy of data into b at offset.
 func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
+	countUpload(len(data))
 	if len(data) == 0 {
 		return
 	}

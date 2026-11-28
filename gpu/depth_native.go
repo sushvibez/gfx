@@ -168,6 +168,7 @@ func (r *RenderPass) SetIndexBuffer(b *Buffer) {
 
 // DrawIndexed draws using the bound index buffer.
 func (r *RenderPass) DrawIndexed(indexCount, instanceCount int) {
+	countDraw()
 	callDraw.Add(1)
 	wgpuRenderPassEncoderDrawIndexed(r.h, uint32(indexCount), uint32(instanceCount), 0, 0, 0)
 }
@@ -175,6 +176,7 @@ func (r *RenderPass) DrawIndexed(indexCount, instanceCount int) {
 // DrawIndexedInstanced draws with an explicit first instance, so shaders
 // can index per-draw data with instance_index.
 func (r *RenderPass) DrawIndexedInstanced(indexCount, instanceCount, firstInstance int) {
+	countDraw()
 	callDraw.Add(1)
 	wgpuRenderPassEncoderDrawIndexed(r.h, uint32(indexCount), uint32(instanceCount), 0, 0, uint32(firstInstance))
 }
@@ -184,6 +186,7 @@ func (r *RenderPass) DrawIndexedInstanced(indexCount, instanceCount, firstInstan
 // buffer: many meshes packed into one vertex and one index buffer draw
 // one after another with no buffer set between them.
 func (r *RenderPass) DrawIndexedBase(indexCount, instanceCount, firstIndex, baseVertex, firstInstance int) {
+	countDraw()
 	callDraw.Add(1)
 	wgpuRenderPassEncoderDrawIndexed(r.h, uint32(indexCount), uint32(instanceCount), uint32(firstIndex), int32(baseVertex), uint32(firstInstance))
 }

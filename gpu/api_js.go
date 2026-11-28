@@ -462,12 +462,14 @@ func (r *RenderPass) SetIndexBuffer(b *Buffer) {
 
 // DrawIndexed draws using the bound index buffer.
 func (r *RenderPass) DrawIndexed(indexCount, instanceCount int) {
+	countDraw()
 	r.v.Call("drawIndexed", indexCount, instanceCount, 0, 0, 0)
 }
 
 // DrawIndexedInstanced draws with an explicit first instance, so shaders
 // can index per-draw data with instance_index.
 func (r *RenderPass) DrawIndexedInstanced(indexCount, instanceCount, firstInstance int) {
+	countDraw()
 	r.v.Call("drawIndexed", indexCount, instanceCount, 0, 0, firstInstance)
 }
 
@@ -476,6 +478,7 @@ func (r *RenderPass) DrawIndexedInstanced(indexCount, instanceCount, firstInstan
 // buffer: many meshes packed into one vertex and one index buffer draw
 // one after another with no buffer set between them.
 func (r *RenderPass) DrawIndexedBase(indexCount, instanceCount, firstIndex, baseVertex, firstInstance int) {
+	countDraw()
 	r.v.Call("drawIndexed", indexCount, instanceCount, firstIndex, baseVertex, firstInstance)
 }
 
@@ -817,6 +820,7 @@ func (r *RenderPass) SetViewport(x, y, w, h float32) {
 }
 
 func (r *RenderPass) Draw(vertexCount, instanceCount, firstVertex, firstInstance int) {
+	countDraw()
 	r.v.Call("draw", vertexCount, instanceCount, firstVertex, firstInstance)
 }
 
@@ -830,6 +834,7 @@ func (q *Queue) Release() {}
 
 // Submit sends command buffers to the GPU.
 func (q *Queue) Submit(bufs ...*CommandBuffer) {
+	countSubmit()
 	arr := make([]any, len(bufs))
 	for i, b := range bufs {
 		arr[i] = b.v
@@ -839,6 +844,7 @@ func (q *Queue) Submit(bufs ...*CommandBuffer) {
 
 // WriteBuffer schedules a copy of data into b at offset.
 func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
+	countUpload(len(data))
 	if len(data) == 0 {
 		return
 	}
@@ -871,12 +877,14 @@ func (d *Device) CreateTexture2D(width, height int, format TextureFormat, usage 
 // WriteTexture uploads tightly packed RGBA8 pixels (width*height*4 bytes)
 // into t.
 func (q *Queue) WriteTexture(t *Texture, width, height int, data []byte) {
+	// counted by the call it delegates to
 	q.WriteTextureRows(t, width, 0, height, data)
 }
 
 // WriteTextureRows uploads a horizontal BAND of a texture; see the native
 // implementation for why an atlas is uploaded a band at a time.
 func (q *Queue) WriteTextureRows(t *Texture, width, y, height int, data []byte) {
+	countUpload(len(data))
 	if len(data) == 0 || height <= 0 {
 		return
 	}

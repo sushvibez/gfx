@@ -1145,6 +1145,7 @@ func (r *RenderPass) SetPipeline(p *RenderPipeline) {
 }
 
 func (r *RenderPass) Draw(vertexCount, instanceCount, firstVertex, firstInstance int) {
+	countDraw()
 	callDraw.Add(1)
 	wgpuRenderPassEncoderDraw(r.h, uint32(vertexCount), uint32(instanceCount), uint32(firstVertex), uint32(firstInstance))
 }
@@ -1169,6 +1170,7 @@ func (q *Queue) Release() { wgpuQueueRelease(q.h) }
 
 // Submit sends command buffers to the GPU and releases them.
 func (q *Queue) Submit(bufs ...*CommandBuffer) {
+	countSubmit()
 	handles := make([]uintptr, 0, len(bufs))
 	for _, b := range bufs {
 		if b.failed {

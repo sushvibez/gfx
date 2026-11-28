@@ -4,12 +4,14 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/app/action"
 	"github.com/sushvibez/gfx/app/replay"
 	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/render/frametrace"
 )
 
 // replayFixture is the fixture ID an fps replay must be recorded against.
@@ -146,3 +148,67 @@ func runReplay(path string, every uint64, shot string) error {
 	}
 	return nil
 }
+
+// traceReplay is -replay with -trace: the replay at one tick per frame,
+// each tick simulated and rendered offscreen, every frame recorded (CPU
+// phases "sim" and "render", GC, draws, uploads, submits; "present" is
+// the moment the frame's work was submitted, as there is no swapchain),
+// then the trace written and its frame-time percentiles printed.
+func traceReplay(path, tracePath, build, shot string) error {
+	rp, err := replay.Load(path)
+	if err != nil {
+		return err
+	}
+	if rp.Fixture != replayFixture {
+		return fmt.Errorf("replay is for fixture %q, this is %q", rp.Fixture, replayFixture)
+	}
+	s, err := newFPSSim()
+	if err != nil {
+		return err
+	}
+	o, err := newOffscreen(s)
+	if err != nil {
+		return err
+	}
+	rec := frametrace.New(frametrace.Options{Build: build, Profile: "offscreen-1024x640", Fixture: rp.Fixture + " " + path})
+	dt := float32(core.NewFixedStepHz(rp.TickHz, 0).StepSeconds())
+	pl := rp.Player()
+	for s.tick < rp.Length {
+		rec.BeginFrame()
+		end := rec.Phase("sim")
+		s.step(pl.Input(s.tick), dt)
+		end()
+		end = rec.Phase("render")
+		err := o.render(s)
+		end()
+		if err != nil {
+			return err
+		}
+		rec.Present()
+		rec.EndFrame()
+	}
+	f, err := os.Create(tracePath)
+	if err != nil {
+		return err
+	}
+	if err := rec.WriteJSONL(f); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	var cpu []int64
+	for _, fr := range rec.Frames() {
+		cpu = append(cpu, fr.CPUNs)
+	}
+	c, p := frametrace.Summarize(cpu), frametrace.Summarize(frametrace.PresentIntervals(rec.Frames()))
+	fmt.Printf("trace %s: %d frames; cpu p50 %.2f p95 %.2f p99 %.2f max %.2f ms; present p50 %.2f p99 %.2f ms; gpu timing %s\n",
+		tracePath, len(rec.Frames()), ms(c.P50), ms(c.P95), ms(c.P99), ms(c.Max), ms(p.P50), ms(p.P99), rec.Header().GPUTiming)
+	if shot != "" {
+		return o.png(shot)
+	}
+	return nil
+}
+
+func ms(ns int64) float64 { return float64(ns) / 1e6 }

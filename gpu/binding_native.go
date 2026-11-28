@@ -81,6 +81,7 @@ func (d *Device) CreateTexture2D(width, height int, format TextureFormat, usage 
 // WriteTexture uploads tightly packed RGBA8 pixels (width*height*4 bytes)
 // into t.
 func (q *Queue) WriteTexture(t *Texture, width, height int, data []byte) {
+	// counted by the call it delegates to
 	q.WriteTextureRows(t, width, 0, height, data)
 }
 
@@ -90,6 +91,7 @@ func (q *Queue) WriteTexture(t *Texture, width, height int, data []byte) {
 // new glyph cost more than everything else on a text-heavy animated page put
 // together (640ms a frame on the shapes page).
 func (q *Queue) WriteTextureRows(t *Texture, width, y, height int, data []byte) {
+	countUpload(len(data))
 	if len(data) == 0 || height <= 0 {
 		return
 	}

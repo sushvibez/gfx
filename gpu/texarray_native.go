@@ -54,12 +54,14 @@ func (t *Texture) CreateViewArray(format TextureFormat, layers int) *TextureView
 // WriteTextureLayer uploads tightly packed RGBA8 pixels into one array
 // layer of t.
 func (q *Queue) WriteTextureLayer(t *Texture, layer, width, height int, data []byte) {
+	// counted by the call it delegates to
 	q.WriteTextureRegion(t, layer, 0, 0, width, height, data)
 }
 
 // WriteTextureRegion uploads a width×height RGBA8 block at (x, y) of one
 // array layer (several small images share a layer).
 func (q *Queue) WriteTextureRegion(t *Texture, layer, x, y, width, height int, data []byte) {
+	countUpload(len(data))
 	if len(data) == 0 {
 		return
 	}
