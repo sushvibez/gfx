@@ -93,6 +93,29 @@ func (e *InputEl) RequestFocus() *InputEl { e.fm.request = true; return e }
 
 func (e *InputEl) OnFocusChange(fn func(focused bool)) *InputEl { e.fm.onChange = fn; return e }
 
+// focusDisabled reports whether a focusable is disabled: it is skipped by
+// Tab and loses focus (QML: a disabled item cannot hold activeFocus).
+func focusDisabled(el Element) bool {
+	if d, ok := el.(interface{ focusDisabled() bool }); ok {
+		return d.focusDisabled()
+	}
+	return false
+}
+
+func (d *DivEl) focusDisabled() bool { return d.acc != nil && d.acc.Disabled }
+
+// focusIdentity is what names a focusable across rebuilds: its FocusID,
+// else a text field's state (the same *InputState frame after frame).
+func focusIdentity(el Element) any {
+	if m := metaOf(el); m != nil && m.id != "" {
+		return m.id
+	}
+	if in, ok := el.(*InputEl); ok && in.state != nil {
+		return in.state
+	}
+	return nil
+}
+
 // metaOf is el's focus metadata, or nil.
 func metaOf(el Element) *focusMeta {
 	if m, ok := el.(interface{ meta() *focusMeta }); ok {

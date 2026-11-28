@@ -76,12 +76,10 @@
       },
       "current": {
         "qt": "pass: every checkpoint's summary text asserted in Qt 6.10.1, Basic style (TestParityQtCheckpoints, opt-in)",
-        "gml": "partial (semantic replay, semantic.json): matches Qt through step 4 (user=Ada, notify=true). Then the second Tab focuses the ComboBox instead of the slider (Qt: slider), so Right leaves volume=50 (Qt: 60). After Reset, focus stays on the now-disabled Reset button. The Switch's accessible name is empty (Qt: Notify).",
+        "gml": "pass (semantic replay, semantic.json; since UI-07): every checkpoint's summary equals Qt's. Tab reaches the Slider and Right steps it to 60, and focus leaves Reset when it disables itself. The Switch's accessible name is still empty (Qt: Notify).",
         "go": "not run against these inputs (examples/settings has no steps for them)",
         "gmlBuildError": "",
-        "gmlDiffers": [
-          6
-        ]
+        "gmlDiffers": []
       }
     },
     {

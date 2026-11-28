@@ -6807,7 +6807,7 @@ func buildSlider(n *node, env *Env, doc *docState) (ui.Element, error) {
 	var ref Ref
 	var onMoved, onValueChanged []stmt
 	var step, h float32
-	var snap, vertical bool
+	var snap, vertical, sliderDisabled bool
 	for _, a := range n.attrs {
 		switch a.name {
 		case "id":
@@ -6855,8 +6855,14 @@ func buildSlider(n *node, env *Env, doc *docState) (ui.Element, error) {
 			if f, err := attrFloat(a, env); err == nil {
 				h = f
 			}
-		case "live", "enabled":
+		case "live":
 			// accepted, not modeled
+		case "enabled":
+			if v, err := a.expr.eval(env); err == nil {
+				if on, err := toBool(v); err == nil && !on {
+					sliderDisabled = true
+				}
+			}
 		default:
 			return nil, fmt.Errorf("gml:%d: Slider has no attribute %q", a.line, a.name)
 		}
@@ -6866,6 +6872,9 @@ func buildSlider(n *node, env *Env, doc *docState) (ui.Element, error) {
 		return nil, fmt.Errorf("gml:%d: Slider value wants a real property", n.line)
 	}
 	s := ui.Slider(pr.p, w).Range(from, to).Step(step, snap)
+	if sliderDisabled {
+		s.Disabled()
+	}
 	if vertical {
 		s.Vertical().H(h)
 	}

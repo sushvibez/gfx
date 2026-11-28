@@ -9,10 +9,10 @@
   {"name":"summary","text":"user=Ada notify=false volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
  {"name":"04 key space","step":4,"focus":"switch \"\"","objects":[
   {"name":"summary","text":"user=Ada notify=true volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
- {"name":"05 key Tab","step":5,"focus":"combobox \"\"","objects":[
+ {"name":"05 key Tab","step":5,"focus":"slider \"\"","objects":[
   {"name":"summary","text":"user=Ada notify=true volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
- {"name":"06 key right","step":6,"focus":"combobox \"\"","objects":[
-  {"name":"summary","text":"user=Ada notify=true volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
- {"name":"07 click 190,226","step":7,"focus":"button \"Reset\"","objects":[
+ {"name":"06 key right","step":6,"focus":"slider \"\"","objects":[
+  {"name":"summary","text":"user=Ada notify=true volume=60 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
+ {"name":"07 click 190,226","step":7,"focus":"","objects":[
   {"name":"summary","text":"user=- notify=false volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]}
 ]}

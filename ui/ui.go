@@ -191,6 +191,14 @@ func (u *UI) Layout(width, height float32) { u.build(width, height) }
 
 func (u *UI) build(width, height float32) {
 	u.lastW, u.lastH = width, height
+	// What holds focus, by identity, before the tree is rebuilt: the
+	// rebuilt focusables can come in another order (a list reordered, a
+	// control inserted above), and an index would hand focus to whatever
+	// now sits in that slot.
+	var focusWas any
+	if el := u.focusedEl(); el != nil {
+		focusWas = focusIdentity(el)
+	}
 	core.FlushBindings()
 	u.ctx.wantsFrame = false
 	u.ctx.scrolls = u.ctx.scrolls[:0]
@@ -209,9 +217,22 @@ func (u *UI) build(width, height float32) {
 	u.root = u.view()
 	u.root.layout(&u.ctx, Rect{0, 0, width, height})
 	u.laidOut = true
-	// Resolve focus against this frame's focusables: clamp a stale index
-	// and mirror an input focus into ctx.focus so it paints its caret.
+	// Resolve focus against this frame's focusables: follow the focused
+	// element by identity, clamp a stale index, and drop focus from a
+	// control that is gone or now disabled (Qt: it loses activeFocus).
+	if focusWas != nil {
+		u.focusIdx = -1
+		for i, f := range u.ctx.focusables {
+			if focusIdentity(f) == focusWas {
+				u.focusIdx = i
+				break
+			}
+		}
+	}
 	if u.focusIdx >= len(u.ctx.focusables) {
+		u.focusIdx = -1
+	}
+	if u.focusIdx >= 0 && focusDisabled(u.ctx.focusables[u.focusIdx]) {
 		u.focusIdx = -1
 	}
 	// Honor an element's initial focus request (QML focus: true) once, when
@@ -271,9 +292,11 @@ func (u *UI) dragToPoint(x, y float32) {
 }
 
 func (u *UI) tabOrder() []int {
-	order := make([]int, len(u.ctx.focusables))
-	for i := range order {
-		order[i] = i
+	order := make([]int, 0, len(u.ctx.focusables))
+	for i, f := range u.ctx.focusables {
+		if !focusDisabled(f) {
+			order = append(order, i)
+		}
 	}
 	rank := func(i int) int {
 		if t, ok := u.ctx.focusables[i].(interface{ tabIndex() int }); ok {

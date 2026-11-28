@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"github.com/sushvibez/gfx/app"
 	"math"
 
 	"github.com/sushvibez/gfx/core"
@@ -161,7 +162,58 @@ func (e *SliderEl) measure(*Context) (float32, float32) {
 	return e.w, 2*sliderKnob + 4
 }
 
-func (e *SliderEl) layout(_ *Context, r Rect) { e.rect = r }
+func (e *SliderEl) layout(ctx *Context, r Rect) {
+	e.rect = r
+	// A slider takes keyboard focus (QML's Slider: Tab reaches it, the
+	// arrow keys step it), unless it is disabled.
+	if !e.disabled && e.value != nil {
+		ctx.focusables = append(ctx.focusables, e)
+	}
+}
+
+func (e *SliderEl) isFocusable() bool   { return !e.disabled }
+func (e *SliderEl) focusDisabled() bool { return e.disabled }
+
+// handleKey steps a focused slider as Qt's does: Right and Up increase,
+// Left and Down decrease by stepSize (a tenth of the range when it has
+// none), Home and End go to the ends. The user moved it, so OnMoved runs.
+func (e *SliderEl) handleKey(ev app.KeyEvent) bool {
+	if !ev.Down || e.disabled || e.value == nil {
+		return false
+	}
+	lo, hi := e.from, e.to
+	if lo == hi {
+		lo, hi = 0, 1
+	}
+	step := e.step
+	if step <= 0 {
+		step = (hi - lo) / 10
+	}
+	v := e.value.Get()
+	switch ev.Key {
+	case app.KeyRight, app.KeyUp:
+		v += step
+	case app.KeyLeft, app.KeyDown:
+		v -= step
+	case app.KeyHome:
+		v = min(lo, hi)
+	case app.KeyEnd:
+		v = max(lo, hi)
+	default:
+		return false
+	}
+	v = min(max(v, min(lo, hi)), max(lo, hi))
+	if e.step > 0 {
+		v = snapTo(v, lo, e.step)
+	}
+	if v != e.value.Get() {
+		e.value.Set(v)
+		if e.moved != nil {
+			e.moved()
+		}
+	}
+	return true
+}
 
 // valueAtY maps a pointer y to the 0..1 position down a vertical track.
 func valueAtY(r Rect, y float32) float32 {
