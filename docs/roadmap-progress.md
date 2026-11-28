@@ -90,7 +90,7 @@ respected. The queue is reordered only here, with a line in Notes.
 | G-07 | review | 1 | a476c2e | `content`: IDs in .meta sidecars, manifest, dependency hashes, image/glTF/blob cookers; new top-level package at layering rank 2 |
 | G2-01 | review | 1 | ca1f4b2 | `scene/scene2d`: Tree (ecs nodes, Affine2 world transforms), Camera with documented units, y axis and DPI mapping |
 | G2-07 | review | 1 | 1ba47e3 | `physics/p2`: circles, AABBs, handles, masks, overlap and ray queries |
-| UI-06 | queued | | | GML support matrix |
+| UI-06 | review | 1 | 2e2a213 | `testdata/parity/matrix.tsv` + TestParitySupportMatrix + how to add a case; built on UI-01/UI-02 (in review) |
 | G-04 | queued | | | frame telemetry |
 | UI-07 | queued | | | focus traversal |
 | G-05 | queued | | | FPS benchmark route |
