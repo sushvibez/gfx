@@ -43,6 +43,21 @@ The script writes one image per step for each engine. Each pair is
 `/tmp/parity-interact/pairs/<case>/NN.png`, with Qt on the left and ours
 on the right.
 
+## Semantic replay (UI-02)
+
+`shell.SemanticReplay` plays a fixture's `steps.txt` with no GPU, on
+virtual time. Each step settles for 700 ms, the time the Qt case waits.
+At each checkpoint it records the focused control, the selected items,
+and every element that has an `objectName`: its text, value, bounds and
+visibility. A script with `checkpoint NAME` steps records there, and one
+without records after every step. `wait MS` adds MS of animation time.
+Each fixture that builds has its result in `<case>/semantic.json`.
+`TestParitySemanticReplay` replays it twice and compares both runs with
+that file. Re-record it with
+`go test ./script/gml -run TestParitySemanticReplay -args -update-semantic`
+when a change is intended, and update `current.gml` in `corpus.json`
+with it.
+
 ## Recording
 
 `go test ./script/gml -run TestParityCorpus` checks the following:
@@ -55,6 +70,5 @@ on the right.
 
 When engine work changes a fixture's result, re-run both engines, update
 `current` (and `gmlBuildError`) and `recorded`, and commit them with the
-change. UI-02 replaces these checks of visible summaries with semantic
-checkpoints. UI-03 pins the fixture font and adds the Qt side to the
+change. UI-03 pins the fixture font and adds the Qt side to the
 optional runner.

@@ -85,6 +85,22 @@ func applyAccessible(n *node, env *Env, el ui.Element) {
 	d.Access(a)
 }
 
+// applyObjectName gives the element an item built its objectName (QObject's
+// identity, which tests and semantic replays find elements by; see
+// ui.Objects). A type that builds something other than a box or a text
+// keeps the name nowhere, as before.
+func applyObjectName(n *node, env *Env, el ui.Element) {
+	for _, at := range n.attrs {
+		if at.name != "objectName" || at.expr == nil {
+			continue
+		}
+		if v, err := at.expr.eval(env); err == nil {
+			ui.SetObjectName(el, str(v))
+		}
+		return
+	}
+}
+
 // qmlRole maps a QML Accessible.Role name to a ui role.
 func qmlRole(name string) ui.Role {
 	switch name {

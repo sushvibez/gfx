@@ -1,0 +1,18 @@
+{"checkpoints": [
+ {"name":"initial","step":0,"focus":"","objects":[
+  {"name":"summary","text":"user=- notify=false volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
+ {"name":"01 click 240,26","step":1,"focus":"textbox \"name\"","objects":[
+  {"name":"summary","text":"user=- notify=false volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
+ {"name":"02 type Ada","step":2,"focus":"textbox \"name\"","objects":[
+  {"name":"summary","text":"user=Ada notify=false volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
+ {"name":"03 key Tab","step":3,"focus":"switch \"\"","objects":[
+  {"name":"summary","text":"user=Ada notify=false volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
+ {"name":"04 key space","step":4,"focus":"switch \"\"","objects":[
+  {"name":"summary","text":"user=Ada notify=true volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
+ {"name":"05 key Tab","step":5,"focus":"combobox \"\"","objects":[
+  {"name":"summary","text":"user=Ada notify=true volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
+ {"name":"06 key right","step":6,"focus":"combobox \"\"","objects":[
+  {"name":"summary","text":"user=Ada notify=true volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
+ {"name":"07 click 190,226","step":7,"focus":"button \"Reset\"","objects":[
+  {"name":"summary","text":"user=- notify=false volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]}
+]}

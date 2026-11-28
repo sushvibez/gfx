@@ -71,9 +71,9 @@
       },
       "current": {
         "qt": "pass: every checkpoint as expected",
-        "gml": "fail: the summary Text does not build (\"Text has no attribute objectName\"), so no state is observable through it. Visually, typing and the switch match. The second Tab skips the slider and lands on the ComboBox, so Right does not move the slider. After Reset the disabled Reset button keeps a focus ring.",
+        "gml": "partial (semantic replay, semantic.json): matches Qt through step 4 (user=Ada, notify=true). Then the second Tab focuses the ComboBox instead of the slider (Qt: slider), so Right leaves volume=50 (Qt: 60). After Reset, focus stays on the now-disabled Reset button. The Switch's accessible name is empty (Qt: Notify).",
         "go": "not run against these inputs (examples/settings has no steps for them)",
-        "gmlBuildError": "Text has no attribute \"objectName\""
+        "gmlBuildError": ""
       }
     },
     {
@@ -129,9 +129,9 @@
       },
       "current": {
         "qt": "pass: every checkpoint as expected",
-        "gml": "not observable: the summary Text does not build (objectName). The menu and modal open and close visually. Whether the outside click reached Behind cannot be read from the capture.",
+        "gml": "pass (semantic replay, semantic.json): every Qt checkpoint holds: picked=Copy, Escape closes the menu, the outside click closes the modal without reaching Behind (behind=0), and the last click counts (behind=1). The menu has no accessible name.",
         "go": "not run against these inputs",
-        "gmlBuildError": "Text has no attribute \"objectName\""
+        "gmlBuildError": ""
       }
     },
     {
@@ -176,9 +176,9 @@
       },
       "current": {
         "qt": "pass: every checkpoint as expected",
-        "gml": "fail: nothing renders in the fixture area, because the ListView carries objectName and does not build",
+        "gml": "fail: the page does not build, because ListView has no contentY member (the summary reads list.contentY). objectName on the ListView is accepted since UI-02.",
         "go": "not run against these inputs",
-        "gmlBuildError": "ListView has no attribute \"objectName\""
+        "gmlBuildError": "no member \"contentY\""
       }
     },
     {
@@ -224,9 +224,9 @@
       },
       "current": {
         "qt": "pass: every checkpoint as expected",
-        "gml": "partial: the fields themselves match every checkpoint visually (Jllo world, six bullets, 129, two lines). The summary Text does not build (objectName), so nothing is checkable as state.",
+        "gml": "fail: the page does not build, because TextArea has no lineCount member (the summary reads area.lineCount). In the 2026-11-28 interaction run the fields themselves matched every checkpoint visually.",
         "go": "not run against these inputs",
-        "gmlBuildError": "Text has no attribute \"objectName\""
+        "gmlBuildError": "no member \"lineCount\""
       }
     },
     {
@@ -261,9 +261,9 @@
       },
       "current": {
         "qt": "pass: both checkpoints as expected. Mid-animation positions are not checked, because the runner settles on wall-clock time.",
-        "gml": "partial: the panel and button match both settled checkpoints visually. The summary Text does not build (objectName).",
+        "gml": "partial (semantic replay, semantic.json): both settled checkpoints match Qt (x=0 open, x=-200 closed). On the very first frame the summary reads x=0, because the Behavior animates the initial binding from 0 where Qt applies it directly.",
         "go": "not run against these inputs",
-        "gmlBuildError": "Text has no attribute \"objectName\""
+        "gmlBuildError": ""
       }
     }
   ]

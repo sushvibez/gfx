@@ -1,0 +1,17 @@
+{"checkpoints": [
+ {"name":"initial","step":0,"focus":"","objects":[
+  {"name":"panel","text":"Panel","bounds":[-200,60,200,280],"visible":false},
+  {"name":"summary","text":"open=false x=-200","bounds":[280,320,0,0],"visible":true}]},
+ {"name":"01 click 360,30","step":1,"focus":"button \"Close panel\"","objects":[
+  {"name":"panel","text":"Panel","bounds":[0,60,200,280],"visible":true},
+  {"name":"summary","text":"open=true x=0","bounds":[280,320,0,0],"visible":true}]},
+ {"name":"02 wait","step":2,"focus":"button \"Close panel\"","objects":[
+  {"name":"panel","text":"Panel","bounds":[0,60,200,280],"visible":true},
+  {"name":"summary","text":"open=true x=0","bounds":[280,320,0,0],"visible":true}]},
+ {"name":"03 click 360,30","step":3,"focus":"button \"Open panel\"","objects":[
+  {"name":"panel","text":"Panel","bounds":[-200,60,200,280],"visible":false},
+  {"name":"summary","text":"open=false x=-200","bounds":[280,320,0,0],"visible":true}]},
+ {"name":"04 wait","step":4,"focus":"button \"Open panel\"","objects":[
+  {"name":"panel","text":"Panel","bounds":[-200,60,200,280],"visible":false},
+  {"name":"summary","text":"open=false x=-200","bounds":[280,320,0,0],"visible":true}]}
+]}

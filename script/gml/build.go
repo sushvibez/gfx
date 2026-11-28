@@ -259,6 +259,7 @@ var attachedNoOpPrefixes = [...]string{
 	"ToolTip.", "Accessible.", "Drag.", "StackView.", "SwipeView.",
 	"ScrollBar.", "ScrollIndicator.", "ListView.", "GridView.",
 	"Keys.forwardTo", "EnterKey.",
+	"objectName", // QObject's: applied after the build (applyObjectName)
 }
 
 // stripAttachedNoOps removes attached attributes we accept and ignore,
@@ -994,6 +995,7 @@ func buildFresh(n *node, env *Env, doc *docState) (built ui.Element, buildErr er
 		doc.curElem = outerElem
 		if buildErr == nil {
 			applyAccessible(declared, env, built)
+			applyObjectName(declared, env, built)
 		}
 	}()
 	doc.freshBuilds++ // dirty-tracking effectiveness counter (tests, profiling)

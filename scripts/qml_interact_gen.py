@@ -71,7 +71,9 @@ def emit(line, i, shots):
         text = line[len(v[0]):].strip()
         body = [f'        keyClick("{c}");' for c in text]
     elif verb == "wait":
-        body = []
+        body = [f'        wait({int(v[1])});'] if len(v) > 1 else []
+    elif verb == "checkpoint":
+        body = []  # a semantic checkpoint (UI-02): no input, settle and capture
     else:
         sys.exit(f"qml_interact_gen: unknown step {line!r}")
     return body + ['        settle();', shot]

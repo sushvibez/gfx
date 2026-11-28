@@ -4,6 +4,7 @@ package gml_test
 
 import (
 	"encoding/json"
+	"flag"
 	"os"
 	"path/filepath"
 	"strings"
@@ -168,6 +169,63 @@ func TestParityCorpusRecordedGMLBuild(t *testing.T) {
 				t.Fatalf("recorded as building, but:\n%s", got)
 			case want != "" && !strings.Contains(got, want):
 				t.Fatalf("recorded build error %q, got:\n%s\n(re-record current.gml and current.gmlBuildError in corpus.json)", want, tree)
+			}
+		})
+	}
+}
+
+var updateSemantic = flag.Bool("update-semantic", false, "rewrite testdata/parity/*/semantic.json from this build")
+
+// Roadmap UI-02: each fixture that builds replays its steps with no GPU,
+// twice, to the same semantic result, which must match its recorded
+// semantic.json (go test -run TestParitySemanticReplay -update-semantic
+// re-records). The result is OUR engine's, a regression record; the Qt
+// side joins through UI-03.
+func TestParitySemanticReplay(t *testing.T) {
+	c := loadParityCorpus(t)
+	for _, k := range c.Cases {
+		t.Run(k.ID, func(t *testing.T) {
+			if k.Current.GMLBuildError != "" {
+				t.Skipf("does not build yet (%s)", k.Current.GMLBuildError)
+			}
+			path := filepath.Join(parityDir, k.File)
+			src, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replay := func() *shell.Semantic {
+				doc, err := gml.LoadStringAt(string(src), filepath.Dir(path), gml.NewEnv())
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := shell.SemanticReplay(doc.View(), "@"+filepath.Join(parityDir, k.Steps),
+					shell.SemanticOptions{Width: c.Window.Width, Height: c.Window.Height})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r
+			}
+			a, b := replay(), replay()
+			if d := a.Diff(b); d != "" {
+				t.Fatalf("two replays differ: %s", d)
+			}
+			golden := filepath.Join(parityDir, k.ID, "semantic.json")
+			if *updateSemantic {
+				if err := os.WriteFile(golden, a.JSON(), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			raw, err := os.ReadFile(golden)
+			if err != nil {
+				t.Fatalf("%v (record it with -update-semantic)", err)
+			}
+			want, err := shell.ReadSemantic(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := a.Diff(want); d != "" {
+				t.Fatalf("%s: %s\n(if the change is intended, re-record with -update-semantic and update corpus.json's current.gml)", k.ID, d)
 			}
 		})
 	}

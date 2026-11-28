@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
@@ -30,7 +31,8 @@ import (
 //	wheel 200,300 -120     scroll (positive scrolls content down)
 //	key Enter             a named key (or space, or one rune), optionally ctrl+/shift+/alt+ prefixed
 //	type hello            each rune as a key event
-//	wait                  no input, just settle and capture
+//	wait [MS]             no input, just settle (MS more of animation time) and capture
+//	checkpoint NAME       no input: record the semantic state here (SemanticReplay)
 //
 // A wheel delta is in Qt's units (120 = one notch), converted here to the
 // pixels our platform layer delivers, so the same number means the same
@@ -38,8 +40,10 @@ import (
 //
 // Steps run in order; step N's PNG is <base>-NN-<step>.png.
 type step struct {
-	line string
-	run  func(u *ui.UI)
+	line       string
+	run        func(u *ui.UI)
+	wait       time.Duration // `wait MS`: extra time to let pass after the step
+	checkpoint string        // `checkpoint NAME`: record the semantic state here
 }
 
 // wheelNotchPx is what one wheel notch is worth in pixels — the constant
@@ -91,7 +95,23 @@ func parseStep(line string) (step, error) {
 	}
 	switch verb {
 	case "wait":
-		return step{line, func(*ui.UI) {}}, nil
+		s := step{line: line, run: func(*ui.UI) {}}
+		if len(args) > 1 {
+			return step{}, fmt.Errorf("wait wants at most one duration in ms")
+		}
+		if len(args) == 1 {
+			ms, err := strconv.Atoi(args[0])
+			if err != nil || ms < 0 {
+				return step{}, fmt.Errorf("wait duration %q is not a whole number of ms", args[0])
+			}
+			s.wait = time.Duration(ms) * time.Millisecond
+		}
+		return s, nil
+	case "checkpoint":
+		if len(args) != 1 {
+			return step{}, fmt.Errorf("checkpoint wants one NAME")
+		}
+		return step{line: line, run: func(*ui.UI) {}, checkpoint: args[0]}, nil
 	case "click", "press", "release", "move":
 		p, err := point(args, 1)
 		if err != nil {
@@ -103,7 +123,7 @@ func parseStep(line string) (step, error) {
 		switch verb {
 		case "click":
 			if os.Getenv("GFX_PROBE") != "" {
-				return step{line, func(u *ui.UI) {
+				return step{line: line, run: func(u *ui.UI) {
 					for yy := 160; yy <= 230; yy += 5 {
 						row := ""
 						for xx := 60; xx <= 430; xx += 10 {
@@ -120,13 +140,13 @@ func parseStep(line string) (step, error) {
 			// Through the real event path, not UI.Click: a press-then-release
 			// is what sets hover and pressed state, and what a control's
 			// click-on-release semantics are written against.
-			return step{line, mouse(mv, down, up)}, nil
+			return step{line: line, run: mouse(mv, down, up)}, nil
 		case "press":
-			return step{line, mouse(mv, down)}, nil
+			return step{line: line, run: mouse(mv, down)}, nil
 		case "release":
-			return step{line, mouse(mv, up)}, nil
+			return step{line: line, run: mouse(mv, up)}, nil
 		default:
-			return step{line, mouse(mv)}, nil
+			return step{line: line, run: mouse(mv)}, nil
 		}
 	case "drag", "fling":
 		p, err := point(args, 2)
@@ -142,7 +162,7 @@ func parseStep(line string) (step, error) {
 			// scrolled the page instead. The real event path lets the UI
 			// apply its own priority (slider handle, scrollbar thumb, drag
 			// region) exactly as it does for a person.
-			return step{line, func(u *ui.UI) {
+			return step{line: line, run: func(u *ui.UI) {
 				const steps = 4
 				evs := []app.MouseEvent{
 					{Kind: app.MouseMove, X: x0, Y: y0},
@@ -161,7 +181,7 @@ func parseStep(line string) (step, error) {
 		}
 		// A flick's velocity is the gesture itself: cover the distance in a
 		// tenth of a second, which is what a real flick does.
-		return step{line, func(u *ui.UI) { u.Fling(x0, y0, x1, y1, (x1-x0)*10, (y1-y0)*10) }}, nil
+		return step{line: line, run: func(u *ui.UI) { u.Fling(x0, y0, x1, y1, (x1-x0)*10, (y1-y0)*10) }}, nil
 	case "wheel":
 		if len(args) != 2 {
 			return step{}, fmt.Errorf("wheel wants X,Y DELTA")
@@ -176,7 +196,7 @@ func parseStep(line string) (step, error) {
 		}
 		// The delta is in Qt's wheel units (120 per notch), so one script
 		// drives both engines; our platforms deliver a notch as 48px.
-		return step{line, mouse(app.MouseEvent{Kind: app.MouseScroll, X: p[0], Y: p[1],
+		return step{line: line, run: mouse(app.MouseEvent{Kind: app.MouseScroll, X: p[0], Y: p[1],
 			ScrollY: float32(d) / 120 * wheelNotchPx})}, nil
 	case "key":
 		if len(args) != 1 {
@@ -186,7 +206,7 @@ func parseStep(line string) (step, error) {
 		if err != nil {
 			return step{}, err
 		}
-		return step{line, func(u *ui.UI) {
+		return step{line: line, run: func(u *ui.UI) {
 			u.Key(ev)
 			off := ev
 			off.Down = false
@@ -197,7 +217,7 @@ func parseStep(line string) (step, error) {
 		if text == "" {
 			return step{}, fmt.Errorf("type wants text")
 		}
-		return step{line, func(u *ui.UI) {
+		return step{line: line, run: func(u *ui.UI) {
 			for _, r := range text {
 				u.Key(app.KeyEvent{Down: true, Rune: r})
 				u.Key(app.KeyEvent{Rune: r})

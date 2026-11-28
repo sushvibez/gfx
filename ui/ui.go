@@ -23,6 +23,8 @@ type UI struct {
 	layerTick   uint64
 	view        func() Element
 	root        Element
+	lastW       float32 // the size of the last build (Objects' window)
+	lastH       float32
 	pressTarget Rect
 	secPress    Rect // where a secondary-button press landed on a taker (empty: none)
 	// laidOut: the current root was built and laid out for the current
@@ -188,6 +190,7 @@ func (u *UI) MinSize() (w, h float32) {
 func (u *UI) Layout(width, height float32) { u.build(width, height) }
 
 func (u *UI) build(width, height float32) {
+	u.lastW, u.lastH = width, height
 	core.FlushBindings()
 	u.ctx.wantsFrame = false
 	u.ctx.scrolls = u.ctx.scrolls[:0]
