@@ -122,7 +122,7 @@ Queue note (2026-11-29): the second batch was done with no reviews back; the thi
 | UI-11 | review | 1 | 085c0fb | `DivEl.Key` + `OnPointerCancel`: capture by identity, reordered row still clicked, removed row cancels once, drag out of a viewport; built on UI-02 (in review) |
 | G-14 | review | 1 | 6aebbde | `script/cmd/package` + `content.VerifyPackage`/`CheckLaunch`: hashed file list and build ID, clean-directory launch, missing artifacts named pre-launch; built on G-07..G-09 (in review) |
 | G2-12 | review | 1 | bc8316a | platformer level and route as content, state assertions, per-tick tile/collision work and frame trace, packaged replay from a clean directory; built on G2-11, G-14 (in review) |
-| UI-12 | queued | | | outliner drag/drop reorder with stable row identity and a keyboard equivalent (needs UI-11) |
+| UI-12 | review | 1 | d38de08 | `ui.Outline` + `Outliner`: ID-keyed selection/expansion, drag onto a row moves before it, cancel is a no-op, Alt+Up/Down gives the same order; built on UI-11 (in review) |
 | UI-14 | queued | | | committed-text editing fixtures: caret, range selection, paste, clipboard hooks (needs UI-02) |
 | UI-15 | queued | | | undo/redo transactions shared by single- and multiline controls (needs UI-14) |
 | UI-16 | queued | | | GML hot reload: valid, invalid and corrected revisions, host-owned properties kept (needs UI-02) |
