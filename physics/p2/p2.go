@@ -82,6 +82,16 @@ type World struct {
 	bodies      []body
 	free        []int32
 	overlapping map[areaPair]bool // the area-body pairs as of the last Areas call
+	// Work counts what queries cost since it was last zeroed, so a level
+	// can measure its collision load (roadmap G2-12).
+	Work Work
+}
+
+// Work is a count of collision work.
+type Work struct {
+	Queries   int // body scans (a query, a sweep or a push-out pass)
+	Tests     int // bodies tested by them (on the mask)
+	AreaTests int // area-body pairs tested by Areas
 }
 
 // NewWorld returns an empty world.
@@ -163,9 +173,11 @@ func (w *World) Shape(id BodyID) (Shape, bool) {
 }
 
 func (w *World) each(mask Layer, fn func(id BodyID, b *body)) {
+	w.Work.Queries++
 	for i := range w.bodies {
 		b := &w.bodies[i]
 		if b.live && !b.area && b.layer&mask != 0 {
+			w.Work.Tests++
 			fn(BodyID{index: int32(i), gen: b.gen}, b)
 		}
 	}

@@ -110,7 +110,7 @@ func TestMissingArtifactDiagnosedPreLaunch(t *testing.T) {
 	os.Remove(filepath.Join(pkg, filepath.FromSlash(asset)))
 	var log bytes.Buffer
 	err := run([]string{"verify", pkg}, &log)
-	if !errors.Is(err, content.ErrMissing) || !strings.Contains(err.Error(), asset+" is missing") {
+	if !errors.Is(err, content.ErrMissing) || !strings.Contains(err.Error(), asset+" (asset ") || !strings.Contains(err.Error(), "greeting.bin) is missing") {
 		t.Fatalf("verify: %v", err)
 	}
 	out, code := launch(t, pkg)

@@ -115,16 +115,9 @@ func newView(g *game, regions *atlasRegions, r *render.Renderer2D, font *render.
 	return v
 }
 
-// camera follows the player along x, a little ahead in the direction it
-// faces, and frames the level's height.
-func (v *view) camera(w, h float32) scene2d.Camera {
-	p := v.g.player.Pos
-	return scene2d.Camera{Pos: core.V2(p.X+2*v.g.facing, 5), PixelsPerUnit: h / 12, Width: w, Height: h}
-}
-
 // draw queues the frame's 2D drawing between r.Begin and r.Flush.
 func (v *view) draw(r *render.Renderer2D, w, h float32) {
-	cam := v.camera(w, h)
+	cam := v.g.camera(w, h)
 	r.FillRect(0, 0, w, h, render.RGBA{R: 0.45, G: 0.65, B: 0.9, A: 1})
 	v.tiles.Draw(r, cam)
 	v.sprites.Reset()

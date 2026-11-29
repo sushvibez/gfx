@@ -72,7 +72,10 @@ func (w *World) Areas(events []AreaEvent) []AreaEvent {
 		aid := BodyID{index: int32(ai), gen: a.gen}
 		for bi := range w.bodies {
 			b := &w.bodies[bi]
-			if !b.live || b.area || b.layer&a.mask == 0 || !shapesOverlap(a, b) {
+			if !b.live || b.area || b.layer&a.mask == 0 {
+				continue
+			}
+			if w.Work.AreaTests++; !shapesOverlap(a, b) {
 				continue
 			}
 			p := areaPair{aid, BodyID{index: int32(bi), gen: b.gen}}

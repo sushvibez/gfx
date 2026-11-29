@@ -1,18 +1,26 @@
 //go:build linux || windows || js
 
-// Platformer is the 2D vertical slice (roadmap G2-11): a side-scroller
-// built only from the framework's 2D pieces — a tilemap with baked
-// collision (scene2d), one-way platforms and a swept character (p2),
-// overlap areas for coins, a checkpoint and the finish, an animated
-// sprite (render.Clip), layered sprites and a following camera, a HUD,
-// input through an action map, at fixed ticks. Its art is generated.
+// Platformer is the 2D vertical slice (roadmap G2-11, G2-12): a
+// side-scroller built only from the framework's 2D pieces — a tilemap
+// with baked collision (scene2d), one-way platforms and a swept
+// character (p2), overlap areas for coins, a checkpoint and the finish,
+// an animated sprite (render.Clip), layered sprites and a following
+// camera, a HUD, input through an action map, at fixed ticks. Its art is
+// generated; its level and recorded route are content (content/), cooked
+// and packaged like a shipped game's.
 //
-//	go run ./platformer                                   # play: A/D or arrows, Space jump, S drop through
-//	go run ./platformer -replay platformer/replay/run.json  # replay to the finish, print the result
-//	go run ./platformer -replay platformer/replay/run.json -screenshot out.png [-at 300]
+//	go run ./platformer                          # play: A/D or arrows, Space jump, S drop through
+//	go run ./platformer -replay run              # the shipped route to the finish, its states checked
+//	go run ./platformer -replay run -screenshot out.png [-at 300]
+//	go run ./platformer -replay run -stats work.jsonl [-trace frames.jsonl]
+//
+// Packaged (see TestPackagedRouteRuns): cook content/, then
+// script/cmd/package; the packaged binary reads its level and route from
+// the package and refuses to start if any of it is missing.
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -20,7 +28,6 @@ import (
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/app/action"
-	"github.com/sushvibez/gfx/app/replay"
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/ui/shell"
 )
@@ -28,24 +35,21 @@ import (
 const fixture = "examples/platformer/level"
 
 func main() {
-	replayPath := flag.String("replay", "", "play a tick replay to its end and print the result (no window)")
+	replaySpec := flag.String("replay", "", `play a route to its end and print the result (no window): "run" or a replay file`)
 	shot := flag.String("screenshot", "", "with -replay: render a frame to this PNG")
 	at := flag.Uint64("at", 0, "with -screenshot: the tick to capture (0: the end)")
+	stats := flag.String("stats", "", "with -replay: write each tick's tilemap and collision work to this JSONL file")
+	trace := flag.String("trace", "", "with -replay: render every tick offscreen and write a frame trace (JSONL)")
 	record := flag.String("record", "", "record the autopilot's run to this replay file (development)")
+	recordStates := flag.String("record-states", "", "with -replay: write the route's states to this file (development)")
 	frames := flag.Int("frames", 0, "exit after N frames (0 = until closed)")
 	flag.Parse()
 	var err error
 	switch {
 	case *record != "":
 		err = recordAutopilot(*record)
-	case *replayPath != "":
-		var g *game
-		if g, err = playReplay(*replayPath, *at, nil); err == nil {
-			fmt.Printf("replay %s: tick %d  %s\n", *replayPath, g.tick, g.hud())
-			if *shot != "" {
-				err = screenshot(*replayPath, *at, *shot)
-			}
-		}
+	case *replaySpec != "":
+		err = replayCmd(*replaySpec, *at, *shot, *stats, *trace, *recordStates)
 	default:
 		err = play(*frames)
 	}
@@ -55,45 +59,86 @@ func main() {
 	}
 }
 
-// playReplay runs a replay on the simulation alone, stopping after tick
-// stop (0: the replay's end); each is called after every tick.
-func playReplay(path string, stop uint64, each func(*game)) (*game, error) {
-	rp, err := replay.Load(path)
+func replayCmd(spec string, at uint64, shot, stats, trace, recStates string) error {
+	r, err := loadRoute(spec)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if rp.Fixture != fixture || rp.TickHz != tickHz {
-		return nil, fmt.Errorf("replay is for %s at %d Hz, this is %s at %d Hz", rp.Fixture, rp.TickHz, fixture, tickHz)
+	if recStates != "" {
+		return r.recordStates(recStates)
 	}
-	return runSim(rp, stop, nil, each)
-}
-
-func runSim(rp *replay.Replay, stop uint64, regions *atlasRegions, each func(*game)) (*game, error) {
-	g, err := newGame(regions)
+	var work []tickWork
+	var each func(*game, tickWork)
+	if stats != "" {
+		each = func(_ *game, w tickWork) { work = append(work, w) }
+	}
+	stop := at
+	if shot == "" {
+		stop = 0
+	}
+	g, err := r.play(stop, nil, each)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	end := rp.Length
-	if stop > 0 && stop < end {
-		end = stop
-	}
-	pl := rp.Player()
-	for g.tick < end {
-		g.step(pl.Input(g.tick))
-		if each != nil {
-			each(g)
+	fmt.Printf("replay %s: tick %d  %s  (%d states ok; level from %s)\n", spec, g.tick, g.hud(), r.checked(g.tick), r.from)
+	if stats != "" {
+		if err := writeWork(stats, work); err != nil {
+			return err
 		}
 	}
-	return g, nil
+	if trace != "" {
+		if err := traceRoute(r, trace); err != nil {
+			return err
+		}
+	}
+	if shot != "" {
+		return screenshot(r, at, shot)
+	}
+	return nil
+}
+
+// writeWork writes the per-tick work and prints its peaks and means.
+func writeWork(path string, work []tickWork) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(f)
+	var maxTiles, maxTests, sumTiles, sumTests, rebuilt int
+	for _, w := range work {
+		enc.Encode(w)
+		maxTiles, maxTests = max(maxTiles, w.VisibleTiles), max(maxTests, w.Tests+w.AreaTests)
+		sumTiles += w.VisibleTiles
+		sumTests += w.Tests + w.AreaTests
+		rebuilt += w.Rebuilt
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	n := max(len(work), 1)
+	fmt.Printf("stats %s: %d ticks; visible tiles mean %d max %d; chunk rebuilds %d; collision tests per tick mean %d max %d\n",
+		path, len(work), sumTiles/n, maxTiles, rebuilt, sumTests/n, maxTests)
+	return nil
 }
 
 // play is the interactive game in a window: a fixed-step clock under the
 // frame loop, the shell's raw events through the action map.
 func play(maxFrames int) error {
+	d, err := openData()
+	if err != nil {
+		return err
+	}
+	lb, err := d.read("level.json")
+	if err != nil {
+		return err
+	}
+	lv, err := parseLevel(lb)
+	if err != nil {
+		return err
+	}
 	clock := core.NewFixedStepHz(tickHz, 0)
 	var g *game
 	var v *view
-	var err error
 	last := time.Now()
 	return shell.RunGame(shell.Options{Title: "platformer", Width: 960, Height: 540, MaxFrames: maxFrames}, func(f *shell.Frame) bool {
 		if v == nil {
@@ -102,16 +147,15 @@ func play(maxFrames int) error {
 				err = e
 				return false
 			}
-			if g, e = newGame(regions); e != nil {
+			if g, e = newGame(lv, regions); e != nil {
 				err = e
 				return false
 			}
 			v = newView(g, regions, f.G, f.Font)
 		}
 		now := time.Now()
-		keys := f.In.Events()
 		pads := app.Gamepads()
-		in := action.Input{Keys: keys, Pads: pads[:], Focused: true}
+		in := action.Input{Keys: f.In.Events(), Pads: pads[:], Focused: true}
 		for n := clock.Advance(now.Sub(last)); n > 0; n-- {
 			g.step(in)
 			in.Keys = nil // a frame's events belong to its first tick

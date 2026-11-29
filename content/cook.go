@@ -115,7 +115,9 @@ type Report struct {
 }
 
 // DefaultCookers are the built-in cookers: images and glTF meshes.
-func DefaultCookers() []Cooker { return []Cooker{ImageCooker{}, GLTFCooker{}, BlobCooker{}} }
+func DefaultCookers() []Cooker {
+	return []Cooker{ImageCooker{}, GLTFCooker{}, BlobCooker{}, DataCooker{}}
+}
 
 type srcAsset struct {
 	Asset

@@ -121,3 +121,23 @@ func (GLTFCooker) Cook(a Asset) (map[string][]byte, error) {
 	}
 	return map[string][]byte{"mesh.gltf": out}, nil
 }
+
+// DataCooker cooks game data files (.json, .csv, .tsv) as they are:
+// levels, replays, tables. The output keeps the extension ("data.json").
+// Plain .txt is left alone (READMEs and notes are not content).
+type DataCooker struct{}
+
+func (DataCooker) Kind() string { return "data" }
+func (DataCooker) Name() string { return "data" }
+func (DataCooker) Version() int { return 1 }
+func (DataCooker) Match(rel string) bool {
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".json", ".csv", ".tsv":
+		return true
+	}
+	return false
+}
+func (DataCooker) Deps(Asset) ([]string, error) { return nil, nil }
+func (DataCooker) Cook(a Asset) (map[string][]byte, error) {
+	return map[string][]byte{"data" + strings.ToLower(path.Ext(a.Source)): a.Data}, nil
+}

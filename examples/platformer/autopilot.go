@@ -12,10 +12,22 @@ import (
 
 // recordAutopilot plays the level with a simple bot (hold right; jump
 // when a wall or a gap is just ahead, or a coin is above) and records its
-// input as a replay — how replay/run.json was made. The bot only presses
+// input as a replay — how content/run.json was made. The bot only presses
 // keys; the run itself is the game's.
 func recordAutopilot(path string) error {
-	g, err := newGame(nil)
+	d, err := openData()
+	if err != nil {
+		return err
+	}
+	lb, err := d.read("level.json")
+	if err != nil {
+		return err
+	}
+	lv, err := parseLevel(lb)
+	if err != nil {
+		return err
+	}
+	g, err := newGame(lv, nil)
 	if err != nil {
 		return err
 	}

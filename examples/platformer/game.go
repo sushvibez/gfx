@@ -57,16 +57,17 @@ type game struct {
 
 // newGame builds the level; regions, when given, are the atlas regions
 // the tiles and the player's clip draw with (nil for a sim-only run).
-func newGame(regions *atlasRegions) (*game, error) {
+func newGame(lv *level, regions *atlasRegions) (*game, error) {
 	g := &game{world: p2.NewWorld(), coins: map[p2.BodyID]core.Vec2{}, checks: map[p2.BodyID]core.Vec2{}, facing: 1}
 	set := &scene2d.Tileset{Name: "platformer", TileW: 16, TileH: 16, Tiles: []scene2d.TileDef{{Name: "wall", Solid: true}}}
 	if regions != nil {
 		set.Tiles[0].Region = regions.wall
 	}
 	g.tiles = scene2d.NewTilemap(set)
-	for r, row := range levelRows {
+	hasStart, hasFinish := false, false
+	for r, row := range lv.Rows {
 		for x, ch := range row {
-			cx, cy := cellPos(x, r)
+			cx, cy := lv.cellPos(x, r)
 			centre := core.V2(float32(cx)+0.5, float32(cy)+0.5)
 			switch ch {
 			case '#':
@@ -82,15 +83,18 @@ func newGame(regions *atlasRegions) (*game, error) {
 			case 'C':
 				g.checks[g.world.AddArea(p2.Box(0.5, 1), centre, layerItem, layerPlayer)] = centre
 			case 'F':
-				g.finish = g.world.AddArea(p2.Box(0.5, 1), centre, layerItem, layerPlayer)
+				g.finish, hasFinish = g.world.AddArea(p2.Box(0.5, 1), centre, layerItem, layerPlayer), true
 			case 'P':
-				g.start = centre
+				g.start, hasStart = centre, true
 			}
 		}
 	}
 	g.collide = scene2d.NewTileCollision(g.tiles, g.world)
 	g.collide.Layer = layerSolid
 	g.collide.Sync()
+	if !hasStart || !hasFinish {
+		return nil, fmt.Errorf("level %q needs a start (P) and a finish (F)", lv.Name)
+	}
 	g.respawn = g.start
 	g.player = &p2.Character{World: g.world, Pos: g.start, Half: core.V2(0.35, 0.45), Mask: layerSolid,
 		Speed: 6, Gravity: -30, JumpVel: 12}
@@ -174,4 +178,11 @@ func (g *game) hud() string {
 		s += "   FINISHED"
 	}
 	return s
+}
+
+// camera follows the player along x, a little ahead in the direction it
+// faces, and frames the level's height.
+func (g *game) camera(w, h float32) scene2d.Camera {
+	p := g.player.Pos
+	return scene2d.Camera{Pos: core.V2(p.X+2*g.facing, 5), PixelsPerUnit: h / 12, Width: w, Height: h}
 }

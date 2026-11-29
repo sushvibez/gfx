@@ -305,7 +305,7 @@ after N frames.
 | `devcheck` | The on-device smoke test: the triangle plus adapter limits, a clipboard round trip and an audio tone, printing PASS/FAIL lines (`adb logcat -s gfx` on Android). | `-frames` |
 | `elements` | QML `MouseArea`, `Grid` and `Flickable` composed with anchors and a `Repeater`, hot-reloaded. | `-screenshot`, `-frames` |
 | `fps` | First-person walkthrough on the kinematic character controller: corridors, stairs, a ramp, a moving platform, a pressure-plate door. | `-screenshot`, `-frames` |
-| `platformer` | The 2D slice: a side-scroller on a tilemap with baked collision, one-way platforms, coins, a checkpoint and a finish, an animated runner, a following camera and a HUD, all with generated art. `-replay replay/run.json` runs the recorded route to the finish. | `-replay`, `-screenshot`, `-at`, `-frames` |
+| `platformer` | The 2D slice: a side-scroller on a tilemap with baked collision, one-way platforms, coins, a checkpoint and a finish, an animated runner, a following camera and a HUD, all with generated art. Its level and recorded route are content: `-replay run` plays the route to the finish checking its recorded states, `-stats`/`-trace` record tilemap, collision and frame work, and the cooked level packages with `script/cmd/package`. | `-replay`, `-screenshot`, `-at`, `-stats`, `-trace`, `-frames` |
 | `frost` | Offscreen layers: a `ui.Layer` rendered to its own texture and composited blurred (frosted glass), slider-driven. | `-screenshot`, `-frames` |
 | `gallery` | A small widget showcase; the original headless-mode demo. | `-screenshot`, `-frames` |
 | `gpui` | Ports of Zed's GPUI examples in Go for side-by-side comparison (`-example name`, `-list`). | `-screenshot`, `-frames` |

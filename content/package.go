@@ -150,6 +150,18 @@ func VerifyPackage(dir string) (*PackageInfo, error) {
 	if info.Format != PackageFormat {
 		return nil, fmt.Errorf("content: package format %d (this build reads %d)", info.Format, PackageFormat)
 	}
+	// A content file is named with the asset and source it belongs to,
+	// when the content manifest can say.
+	owner := map[string]string{}
+	if info.Content != "" {
+		if m, _, err := readPackageManifest(dir, info.Content); err == nil {
+			for _, e := range m.Entries {
+				for _, o := range e.Outputs {
+					owner[info.Content+"/"+o.Path] = fmt.Sprintf(" (asset %s, %s)", e.ID, e.Source)
+				}
+			}
+		}
+	}
 	var bad []string
 	listed := map[string]Output{}
 	for _, f := range info.Files {
@@ -157,9 +169,9 @@ func VerifyPackage(dir string) (*PackageInfo, error) {
 		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f.Path)))
 		switch {
 		case err != nil:
-			bad = append(bad, f.Path+" is missing")
+			bad = append(bad, f.Path+owner[f.Path]+" is missing")
 		case int64(len(data)) != f.Size || HashBytes(data) != f.Hash:
-			bad = append(bad, f.Path+" is damaged (its hash differs from the package's)")
+			bad = append(bad, f.Path+owner[f.Path]+" is damaged (its hash differs from the package's)")
 		}
 	}
 	if BuildIDOf(info.Files) != info.BuildID {

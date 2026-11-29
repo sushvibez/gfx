@@ -1,0 +1,17 @@
+[
+ {"tick":60,"x":10.46,"y":2.45,"score":0,"falls":0,"respawnX":4.5,"finished":false},
+ {"tick":120,"x":16.4,"y":2.45,"score":0,"falls":0,"respawnX":4.5,"finished":false},
+ {"tick":180,"x":22.34,"y":2.45,"score":0,"falls":0,"respawnX":4.5,"finished":false},
+ {"tick":240,"x":28.31,"y":4.63,"score":0,"falls":0,"respawnX":4.5,"finished":false},
+ {"tick":300,"x":34.26,"y":2.45,"score":1,"falls":0,"respawnX":34.5,"finished":false},
+ {"tick":360,"x":40.2,"y":2.45,"score":1,"falls":0,"respawnX":34.5,"finished":false},
+ {"tick":420,"x":44.73,"y":4.45,"score":2,"falls":0,"respawnX":34.5,"finished":false},
+ {"tick":480,"x":50.7,"y":6.74,"score":3,"falls":0,"respawnX":34.5,"finished":false},
+ {"tick":540,"x":56.67,"y":2.45,"score":3,"falls":0,"respawnX":34.5,"finished":false},
+ {"tick":600,"x":62.55,"y":5.29,"score":3,"falls":0,"respawnX":34.5,"finished":false},
+ {"tick":660,"x":65.84,"y":4.38,"score":3,"falls":0,"respawnX":34.5,"finished":false},
+ {"tick":720,"x":71.83,"y":5.29,"score":3,"falls":0,"respawnX":34.5,"finished":false},
+ {"tick":780,"x":77.79,"y":2.45,"score":3,"falls":0,"respawnX":34.5,"finished":false},
+ {"tick":840,"x":82.65,"y":5.16,"score":3,"falls":0,"respawnX":34.5,"finished":false},
+ {"tick":883,"x":83.75,"y":6.57,"score":3,"falls":0,"respawnX":34.5,"finished":true}
+]
