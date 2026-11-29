@@ -125,7 +125,7 @@ Queue note (2026-11-29): the second batch was done with no reviews back; the thi
 | UI-12 | review | 1 | d38de08, 00b8888 | `ui.Outline` + `Outliner`: ID-keyed selection/expansion, drag onto a row moves before it, cancel is a no-op, Alt+Up/Down gives the same order; built on UI-11 (in review) |
 | UI-14 | review | 1 | 63160d5 | character-boundary caret/selection (marks, ZWJ, flags, modifiers), `ReplaceSelection`, password copy/cut policy, the Ctrl+X clipboard fix; built on UI-02 (in review) |
 | UI-15 | review | 1 | 5cabbf9, c698de9 | InputState history: grouped typing/deleting, explicit paste/cut/replace/composition steps, selection restored, redo cleared by new edits, handlers only when the text changes; built on UI-14 (in review) |
-| UI-16 | queued | | | GML hot reload: valid, invalid and corrected revisions, host-owned properties kept (needs UI-02) |
+| UI-16 | review | 1 | b80952f | `gml.Live`: trial-built revisions, last usable view kept on parse or build errors, `SourceError` with line and column, the fix mounts once (Mounts, onCompleted), host settings re-applied; built on UI-02 (in review) |
 
 Queue note (2026-11-29): fourth batch, again with no reviews back; it starts with the 2D slice that ties G2-01..G2-13 together.
 
