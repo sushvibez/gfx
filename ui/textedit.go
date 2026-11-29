@@ -117,6 +117,13 @@ func (s *InputState) Caret() int { return s.caret }
 // edit (through the validator, the length cap and the edit handler); the
 // caret ends after the inserted text. It reports whether the edit went in.
 func (s *InputState) ReplaceSelection(text string) bool {
+	before := s.snap()
+	ok := s.replaceSelection(text)
+	s.record(before, "replace")
+	return ok
+}
+
+func (s *InputState) replaceSelection(text string) bool {
 	runes := []rune(s.Text.Get())
 	lo, hi := s.selRange()
 	lo, hi = min(lo, len(runes)), min(hi, len(runes))

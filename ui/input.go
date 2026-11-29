@@ -76,7 +76,8 @@ type InputState struct {
 	// `validator:`, which rejects a keystroke rather than flagging it
 	// afterwards). nil accepts everything.
 	accept func(string) bool
-	maxLen int // rune cap (QML maximumLength); 0 = unlimited
+	maxLen int     // rune cap (QML maximumLength); 0 = unlimited
+	hist   history // undo/redo (undo.go)
 	// secret: the field draws masked (Echo), so its text is not copied or
 	// cut (textedit.go). Set by the element each layout.
 	secret bool
@@ -171,6 +172,7 @@ func (s *InputState) OnCancel(fn func()) { s.cancel = fn }
 // and clearing any selection (QML TextField text setter). Use this instead
 // of Text.Set so the caret can't be left past the end of the new text.
 func (s *InputState) SetText(t string) {
+	s.hist = history{} // a new document: nothing to undo into (Qt's setText)
 	s.Text.Set(t)
 	s.caret = len([]rune(t))
 	s.anchor = s.caret
@@ -207,8 +209,9 @@ func (s *InputState) deleteSelection(runes []rune) ([]rune, bool) {
 	return runes, true
 }
 
-// Key applies one editing/selection key to the state.
-func (s *InputState) Key(ev app.KeyEvent) {
+// keyEdit applies one editing/selection key to the state (Key wraps it
+// in the undo history, undo.go).
+func (s *InputState) keyEdit(ev app.KeyEvent) {
 	if !ev.Down {
 		return
 	}
