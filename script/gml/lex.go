@@ -43,19 +43,22 @@ type token struct {
 	kind tokKind
 	text string
 	line int
+	col  int // 1-based, in runes, of the token's first character
 }
 
 type lexer struct {
-	src  []rune
-	pos  int
-	line int
-	out  []token
+	src   []rune
+	pos   int
+	start int // where the token being scanned began (for its column)
+	line  int
+	out   []token
 }
 
 func lex(src string) ([]token, error) {
 	l := &lexer{src: []rune(src), line: 1}
 	for l.pos < len(l.src) {
 		c := l.src[l.pos]
+		l.start = l.pos
 		switch {
 		case c == '\n':
 			l.emit(tokNewline, "\n")
@@ -275,7 +278,11 @@ func (l *lexer) peek(n int) rune {
 }
 
 func (l *lexer) emit(k tokKind, s string) {
-	l.out = append(l.out, token{kind: k, text: s, line: l.line})
+	col := 1
+	for i := l.start - 1; i >= 0 && l.src[i] != '\n'; i-- {
+		col++
+	}
+	l.out = append(l.out, token{kind: k, text: s, line: l.line, col: col})
 }
 
 func isHex(c rune) bool {

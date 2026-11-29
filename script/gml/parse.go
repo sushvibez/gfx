@@ -232,7 +232,7 @@ func Parse(src string) (*node, error) {
 	markSelfReads(root)
 	p.skipNewlines()
 	if p.cur().kind != tokEOF {
-		return nil, fmt.Errorf("gml:%d: unexpected %q after root element", p.cur().line, p.cur().text)
+		return nil, fmt.Errorf("gml:%d:%d: unexpected %q after root element", p.cur().line, p.cur().col, p.cur().text)
 	}
 	return root, nil
 }
@@ -284,13 +284,13 @@ func (p *parser) expect(text string) error {
 		p.pos++
 		return nil
 	}
-	return fmt.Errorf("gml:%d: expected %q, got %q", p.cur().line, text, p.cur().text)
+	return fmt.Errorf("gml:%d:%d: expected %q, got %q", p.cur().line, p.cur().col, text, p.cur().text)
 }
 
 // element := Ident '{' (attr | element)* '}'
 func (p *parser) element() (*node, error) {
 	if p.cur().kind != tokIdent {
-		return nil, fmt.Errorf("gml:%d: expected element name, got %q", p.cur().line, p.cur().text)
+		return nil, fmt.Errorf("gml:%d:%d: expected element name, got %q", p.cur().line, p.cur().col, p.cur().text)
 	}
 	n := &node{typeName: p.cur().text, line: p.cur().line}
 	if p.lineSeen == nil {
@@ -329,7 +329,7 @@ func (p *parser) element() (*node, error) {
 			return foldGroupProperties(n), nil
 		}
 		if p.cur().kind != tokIdent {
-			return nil, fmt.Errorf("gml:%d: expected attribute or element, got %q", p.cur().line, p.cur().text)
+			return nil, fmt.Errorf("gml:%d:%d: expected attribute or element, got %q", p.cur().line, p.cur().col, p.cur().text)
 		}
 		// `[readonly|default|required] property <type> <name>: <default>` —
 		// a QML property declaration.
@@ -690,7 +690,7 @@ func (p *parser) funcDecl() (funcDecl, error) {
 	p.skipNewlines()
 	for !(p.cur().kind == tokPunct && p.cur().text == ")") {
 		if p.cur().kind != tokIdent {
-			return funcDecl{}, fmt.Errorf("gml:%d: expected parameter name", p.cur().line)
+			return funcDecl{}, fmt.Errorf("gml:%d:%d: expected parameter name", p.cur().line, p.cur().col)
 		}
 		params = append(params, p.next().text)
 		// QML 6 type annotations: `function pad2(n: int) : string`. The
@@ -875,7 +875,7 @@ func (p *parser) rawBlockStmts() ([]stmt, error) {
 			return out, nil
 		}
 		if p.cur().kind == tokEOF {
-			return nil, fmt.Errorf("gml:%d: unclosed '{'", p.cur().line)
+			return nil, fmt.Errorf("gml:%d:%d: unclosed '{'", p.cur().line, p.cur().col)
 		}
 		s, err := p.statement()
 		if err != nil {
@@ -890,7 +890,7 @@ func (p *parser) varStmt() (stmt, error) {
 	var out []stmt
 	for {
 		if p.cur().kind != tokIdent {
-			return nil, fmt.Errorf("gml:%d: expected variable name", p.cur().line)
+			return nil, fmt.Errorf("gml:%d:%d: expected variable name", p.cur().line, p.cur().col)
 		}
 		line := p.cur().line
 		name := p.next().text
@@ -1010,7 +1010,7 @@ func (p *parser) switchStmt() (stmt, error) {
 			return s, nil
 		}
 		if p.cur().kind == tokEOF {
-			return nil, fmt.Errorf("gml:%d: unclosed switch", p.cur().line)
+			return nil, fmt.Errorf("gml:%d:%d: unclosed switch", p.cur().line, p.cur().col)
 		}
 		t := p.cur()
 		var match expr // nil = default clause
@@ -1023,7 +1023,7 @@ func (p *parser) switchStmt() (stmt, error) {
 		case t.kind == tokIdent && t.text == "default":
 			p.pos++
 		default:
-			return nil, fmt.Errorf("gml:%d: switch wants case/default, got %q", t.line, t.text)
+			return nil, fmt.Errorf("gml:%d:%d: switch wants case/default, got %q", t.line, t.col, t.text)
 		}
 		if err := p.expect(":"); err != nil {
 			return nil, err
@@ -1399,7 +1399,7 @@ func (p *parser) postfixChain() (expr, error) {
 			opt := t.text == "?."
 			p.pos++
 			if p.cur().kind != tokIdent {
-				return nil, fmt.Errorf("gml:%d: expected member name after '%s'", p.cur().line, t.text)
+				return nil, fmt.Errorf("gml:%d:%d: expected member name after '%s'", p.cur().line, p.cur().col, t.text)
 			}
 			e = &memberExpr{base: e, name: p.cur().text, line: p.cur().line, optional: opt}
 			p.pos++
@@ -1474,7 +1474,7 @@ func (p *parser) primary() (expr, error) {
 		p.skipNewlines()
 		for !(p.cur().kind == tokPunct && p.cur().text == ")") {
 			if p.cur().kind != tokIdent {
-				return nil, fmt.Errorf("gml:%d: expected parameter name", p.cur().line)
+				return nil, fmt.Errorf("gml:%d:%d: expected parameter name", p.cur().line, p.cur().col)
 			}
 			params = append(params, p.next().text)
 			var def expr
@@ -1509,13 +1509,13 @@ func (p *parser) primary() (expr, error) {
 		if len(t.text) > 2 && t.text[0] == '0' && radixOf(rune(t.text[1])) > 0 {
 			n, err := strconv.ParseInt(t.text, 0, 64)
 			if err != nil {
-				return nil, fmt.Errorf("gml:%d: bad number %q", t.line, t.text)
+				return nil, fmt.Errorf("gml:%d:%d: bad number %q", t.line, t.col, t.text)
 			}
 			return &litExpr{float64(n)}, nil
 		}
 		f, err := strconv.ParseFloat(t.text, 64)
 		if err != nil {
-			return nil, fmt.Errorf("gml:%d: bad number %q", t.line, t.text)
+			return nil, fmt.Errorf("gml:%d:%d: bad number %q", t.line, t.col, t.text)
 		}
 		return &litExpr{f}, nil
 	case t.kind == tokString:
@@ -1526,7 +1526,7 @@ func (p *parser) primary() (expr, error) {
 		pattern, flags, _ := strings.Cut(t.text, "\x00")
 		re, err := newRegExp(pattern, flags)
 		if err != nil {
-			return nil, fmt.Errorf("gml:%d: %v", t.line, err)
+			return nil, fmt.Errorf("gml:%d:%d: %v", t.line, t.col, err)
 		}
 		// A global or sticky regex carries state (lastIndex), and JS makes
 		// a new RegExp each time the literal is evaluated; one without
@@ -1623,7 +1623,7 @@ func (p *parser) primary() (expr, error) {
 		for !(p.cur().kind == tokPunct && p.cur().text == "}") {
 			k := p.cur()
 			if k.kind != tokIdent && k.kind != tokString {
-				return nil, fmt.Errorf("gml:%d: object key wants a name or string, got %q", k.line, k.text)
+				return nil, fmt.Errorf("gml:%d:%d: object key wants a name or string, got %q", k.line, k.col, k.text)
 			}
 			p.pos++
 			if err := p.expect(":"); err != nil {
@@ -1644,7 +1644,7 @@ func (p *parser) primary() (expr, error) {
 		p.pos++
 		return o, nil
 	}
-	return nil, fmt.Errorf("gml:%d: unexpected %q in expression", t.line, t.text)
+	return nil, fmt.Errorf("gml:%d:%d: unexpected %q in expression", t.line, t.col, t.text)
 }
 
 // parseTemplate splits a template-literal body into literal parts and embedded

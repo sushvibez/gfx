@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,8 @@ type Document struct {
 	env  *Env
 	doc  *docState
 	root *node
+	// buildErr is why the last build failed (nil: it built).
+	buildErr error
 }
 
 // LoadString parses gml source and binds it to env.
@@ -220,6 +223,7 @@ func (d *Document) View() func() ui.Element {
 		// an application whose C++ registers its modules — carries on.)
 		if !d.doc.lenient {
 			if err := d.doc.unresolvedImportsError(); err != nil {
+				d.buildErr = err
 				return errorBanner(fmt.Errorf("%s: %w", d.doc.baseDir, err))
 			}
 		}
@@ -234,8 +238,10 @@ func (d *Document) View() func() ui.Element {
 		d.doc.pageTheme.Pop()
 		if err != nil {
 			d.doc.invalidateCache()
+			d.buildErr = err
 			return errorBanner(fmt.Errorf("%s: %w", d.doc.baseDir, err))
 		}
+		d.buildErr = nil
 		// Run Component.onCompleted handlers once (QML component-completion).
 		// Errors are logged, not fatal.
 		//
@@ -369,68 +375,175 @@ func errorBanner(err error) ui.Element {
 	)
 }
 
-// Live wraps a Document with hot reload: while the app runs, edits to the
-// file appear on the next frame. Parse errors keep the last good document
-// and show an error banner until the file parses again. Markup-declared
-// properties, text fields and scroll positions keep their values across
-// reloads (state is keyed by name, not by tree position).
+// Live wraps a Document with hot reload (roadmap UI-16): while the app
+// runs, edits to the file appear on the next frame.
+//
+// The rules:
+//
+//   - A revision is mounted only if it parses, declares and builds. One
+//     that does not is rejected whole: the last usable view stays active
+//     (View keeps drawing it) and Err reports the problem as a
+//     *SourceError with the file, line and column.
+//   - Fixing the file mounts the fixed revision once: Mounts counts each
+//     revision that went in, and its Component.onCompleted handlers run
+//     once, as on a first load (a rejected revision's never run; the
+//     restored one's do not run again).
+//   - State survives a reload: markup-declared properties, text fields and
+//     scroll positions keep their values (state is keyed by name, not by
+//     tree position), and every property the host set through
+//     SetProperty is set again on the new revision.
+//   - The file is checked at most every 200 ms from the frame loop (by
+//     modification time, size and content); Reload checks it now.
 type Live struct {
 	path    string
 	env     *Env
 	doc     *Document
 	lastErr error
 	mtime   time.Time
+	size    int64
+	src     string // the source of the mounted revision
 	checked time.Time
+	mounts  int
 	// hostProps are the properties the host set through SetProperty,
 	// re-applied after each reload.
 	hostProps map[string]any
 }
 
-// Watch loads path and reloads it whenever its mtime changes (polled at
-// most every 200ms, from the frame loop).
+// SourceError is a problem at a place in a file.
+type SourceError struct {
+	Path      string
+	Line, Col int // 1-based; Col 0 when only the line is known
+	Msg       string
+}
+
+func (e *SourceError) Error() string {
+	switch {
+	case e.Line == 0:
+		return e.Path + ": " + e.Msg
+	case e.Col == 0:
+		return fmt.Sprintf("%s:%d: %s", e.Path, e.Line, e.Msg)
+	}
+	return fmt.Sprintf("%s:%d:%d: %s", e.Path, e.Line, e.Col, e.Msg)
+}
+
+// locate turns the engine's "gml:LINE[:COL]: msg" into a SourceError for
+// path.
+func locate(path string, err error) *SourceError {
+	msg := err.Error()
+	e := &SourceError{Path: path, Msg: msg}
+	rest, ok := strings.CutPrefix(msg, "gml:")
+	if !ok {
+		return e
+	}
+	parts := strings.SplitN(rest, ":", 3)
+	if n, err := strconv.Atoi(parts[0]); err == nil && len(parts) >= 2 {
+		e.Line, e.Msg = n, strings.TrimSpace(strings.Join(parts[1:], ":"))
+		if c, err := strconv.Atoi(parts[1]); err == nil && len(parts) == 3 {
+			e.Col, e.Msg = c, strings.TrimSpace(parts[2])
+		}
+	}
+	return e
+}
+
+// Watch loads path and reloads it whenever it changes (polled at most
+// every 200ms, from the frame loop).
 func Watch(path string, env *Env) (*Live, error) {
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
 	d, err := Load(path, env)
 	if err != nil {
 		return nil, err
 	}
-	l := &Live{path: path, env: env, doc: d}
+	l := &Live{path: path, env: env, doc: d, src: string(src), mounts: 1}
 	if st, err := os.Stat(path); err == nil {
-		l.mtime = st.ModTime()
+		l.mtime, l.size = st.ModTime(), st.Size()
 	}
 	return l, nil
 }
 
-func (l *Live) maybeReload() {
+// Mounts is the number of revisions mounted, the first load included.
+func (l *Live) Mounts() int { return l.mounts }
+
+// Reload checks the file now, without waiting for the poll interval, and
+// reports whether a new revision was mounted.
+func (l *Live) Reload() bool {
+	before := l.mounts
+	l.check(true)
+	return l.mounts != before
+}
+
+func (l *Live) maybeReload() { l.check(false) }
+
+func (l *Live) check(force bool) {
 	now := time.Now()
-	if now.Sub(l.checked) < 200*time.Millisecond {
+	if !force && now.Sub(l.checked) < 200*time.Millisecond {
 		return
 	}
 	l.checked = now
 	st, err := os.Stat(l.path)
-	if err != nil || st.ModTime().Equal(l.mtime) {
-		return
-	}
-	l.mtime = st.ModTime()
-	src, err := os.ReadFile(l.path)
 	if err != nil {
-		l.lastErr = err
+		l.lastErr = &SourceError{Path: l.path, Msg: err.Error()}
 		return
 	}
-	root, err := parseForDisplay(string(src))
+	if !force && st.ModTime().Equal(l.mtime) && st.Size() == l.size {
+		return
+	}
+	l.mtime, l.size = st.ModTime(), st.Size()
+	b, err := os.ReadFile(l.path)
 	if err != nil {
-		l.lastErr = err
-		logf("gml: reload: %v", err)
+		l.lastErr = &SourceError{Path: l.path, Msg: err.Error()}
 		return
 	}
-	// Re-declare against the same doc state: named state survives.
+	src := string(b)
+	if src == l.src {
+		return // touched, not changed
+	}
+	l.src = src
+	root, err := parseForDisplay(src)
+	if err != nil {
+		l.reject(err)
+		return
+	}
+	prev := l.doc
 	next := &Document{env: l.env, doc: l.doc.doc, root: root}
+	if err := l.mount(next, true); err != nil {
+		l.reject(err)
+		l.restore(prev)
+		return
+	}
+	// Build it once before it goes live: a revision that parses but does
+	// not build (an unknown element, a bad binding) is rejected too.
+	next.View()()
+	if next.buildErr != nil {
+		err := next.buildErr
+		l.restore(prev)
+		l.reject(err)
+		return
+	}
+	l.lastErr = nil
+	l.mounts++
+	fmt.Fprintf(os.Stderr, "gml: reloaded %s\n", l.path)
+}
+
+// mount declares a revision against the shared document state (named
+// state survives) and makes it the live one.
+func (l *Live) mount(next *Document, fresh bool) error {
+	root := next.root
+	// A new revision is new objects: it completes (Component.onCompleted)
+	// once, as on a first load. The last good revision put back after a
+	// rejected one has completed already.
+	next.doc.onCompleted, next.doc.built = nil, nil
+	next.doc.collected, next.doc.completed = !fresh, !fresh
+	if fresh {
+		next.doc.builds = 0
+	}
 	next.doc.curFile = root
 	next.doc.resolveImports(root, l.env)
 	defer next.doc.retryPendingPropsSoft() // see loadSource's comment
 	if err := declareProps(root, l.env, next.doc); err != nil {
-		l.lastErr = err
-		logf("gml: reload: %v", err)
-		return
+		return err
 	}
 	declareFuncs(root, l.env)
 	next.doc.connections = map[string]map[string]funcDecl{}
@@ -440,13 +553,24 @@ func (l *Live) maybeReload() {
 	next.doc.registerComponents(root)
 	next.doc.invalidateCache() // markup changed — force a rebuild
 	l.doc = next
-	l.lastErr = nil
 	// Re-apply whatever the host had set (fullSize, a theme flag): the
 	// reloaded document has fresh properties at their declared defaults.
 	for name, v := range l.hostProps {
 		next.SetProperty(name, v)
 	}
-	fmt.Fprintf(os.Stderr, "gml: reloaded %s\n", l.path)
+	return nil
+}
+
+// restore puts the last usable revision back after a rejected one.
+func (l *Live) restore(prev *Document) {
+	if err := l.mount(prev, false); err != nil {
+		logf("gml: reload: restoring the last good revision: %v", err)
+	}
+}
+
+func (l *Live) reject(err error) {
+	l.lastErr = locate(l.path, err)
+	logf("gml: reload rejected: %v", l.lastErr)
 }
 
 // View returns the live per-frame view function.
@@ -461,20 +585,19 @@ func (l *Live) SetProperty(name string, v any) bool {
 	return l.doc.SetProperty(name, v)
 }
 
-// Err is the current parse/build error, nil while the file is good. A
-// host that draws its own chrome around the page can show it with a
-// way out (View alone replaces the page with a banner).
+// Err is why the file's current revision was rejected (a *SourceError),
+// nil while it is mounted. The view stays on the last usable revision, so
+// a host shows this in its own chrome.
 func (l *Live) Err() error {
 	l.maybeReload()
 	return l.lastErr
 }
 
+// The view is always the last usable revision's; a rejected one shows
+// only through Err.
 func (l *Live) View() func() ui.Element {
 	return func() ui.Element {
 		l.maybeReload()
-		if l.lastErr != nil {
-			return errorBanner(fmt.Errorf("%s: %w", l.path, l.lastErr))
-		}
 		return l.doc.View()()
 	}
 }
