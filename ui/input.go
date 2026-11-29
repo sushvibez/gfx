@@ -76,7 +76,10 @@ type InputState struct {
 	// `validator:`, which rejects a keystroke rather than flagging it
 	// afterwards). nil accepts everything.
 	accept func(string) bool
-	maxLen int       // rune cap (QML maximumLength); 0 = unlimited
+	maxLen int // rune cap (QML maximumLength); 0 = unlimited
+	// secret: the field draws masked (Echo), so its text is not copied or
+	// cut (textedit.go). Set by the element each layout.
+	secret bool
 	mask   inputMask // SetMask: a Qt input mask, applied as edits commit (inputmask.go)
 	// multiline is a text area's state (textarea.go); lines is the
 	// layout the area last drew, for Up/Down/Home/End.
@@ -234,17 +237,18 @@ func (s *InputState) Key(ev app.KeyEvent) {
 			s.anchor, s.caret = 0, n
 			return
 		case 'c':
-			if s.hasSelection() {
+			if s.hasSelection() && !s.secret {
 				lo, hi := s.selRange()
 				clipboardSet(string(runes[lo:hi]))
 			}
 			return
 		case 'x':
-			if s.hasSelection() {
+			if s.hasSelection() && !s.secret {
 				lo, hi := s.selRange()
+				cut := string(runes[lo:hi]) // before deleteSelection reuses runes
 				del, _ := s.deleteSelection(runes)
 				if s.commit(string(del), lo) {
-					clipboardSet(string(runes[lo:hi]))
+					clipboardSet(cut)
 				}
 			}
 			return
@@ -264,7 +268,7 @@ func (s *InputState) Key(ev app.KeyEvent) {
 		if del, ok := s.deleteSelection(runes); ok {
 			runes = del
 		} else if s.caret > 0 {
-			to := s.caret - 1
+			to := prevBoundary(runes, s.caret)
 			if ev.Ctrl { // Ctrl+Backspace deletes the previous word
 				to = prevWord(runes, s.caret)
 			}
@@ -276,7 +280,7 @@ func (s *InputState) Key(ev app.KeyEvent) {
 		if del, ok := s.deleteSelection(runes); ok {
 			runes = del
 		} else if s.caret < n {
-			to := s.caret + 1
+			to := nextBoundary(runes, s.caret)
 			if ev.Ctrl { // Ctrl+Delete deletes to the next word
 				to = nextWord(runes, s.caret)
 			}
@@ -290,7 +294,7 @@ func (s *InputState) Key(ev app.KeyEvent) {
 			lo, _ := s.selRange()
 			s.caret, s.anchor = lo, lo // collapse to the left edge
 		default:
-			s.moveCaret(max(s.caret-1, 0), ev.Shift)
+			s.moveCaret(prevBoundary(runes, s.caret), ev.Shift)
 		}
 	case ev.Key == app.KeyRight:
 		switch {
@@ -300,7 +304,7 @@ func (s *InputState) Key(ev app.KeyEvent) {
 			_, hi := s.selRange()
 			s.caret, s.anchor = hi, hi // collapse to the right edge
 		default:
-			s.moveCaret(min(s.caret+1, n), ev.Shift)
+			s.moveCaret(nextBoundary(runes, s.caret), ev.Shift)
 		}
 	case ev.Key == app.KeyHome:
 		s.moveCaret(0, ev.Shift)
@@ -527,6 +531,7 @@ func (e *InputEl) measure(ctx *Context) (float32, float32) {
 
 func (e *InputEl) layout(ctx *Context, r Rect) {
 	e.rect = r
+	e.state.secret = e.hasEcho || e.noEcho
 	end := ctx.beginFocus(e, &e.fm)            // focus.go
 	ctx.focusables = append(ctx.focusables, e) // text fields are focusable
 	end()

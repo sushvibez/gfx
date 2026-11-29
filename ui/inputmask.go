@@ -13,20 +13,31 @@ func (s *InputState) Selection() (start, end int) {
 	return min(s.caret, s.anchor), max(s.caret, s.anchor)
 }
 
-// SelectedText is the selected text ("" when nothing is selected).
+// SelectedText is the selected text ("" when nothing is selected, and in
+// a masked field: see textedit.go).
 func (s *InputState) SelectedText() string {
+	if s.secret {
+		return ""
+	}
 	a, b := s.Selection()
 	r := []rune(s.Text.Get())
 	a, b = min(a, len(r)), min(b, len(r))
 	return string(r[a:b])
 }
 
-// Select selects the runes from start to end (clamped; the caret goes to
-// end, as QML's select(start, end) leaves it).
+// Select selects the runes from start to end (clamped, and widened to
+// whole characters; the caret goes to end, as QML's select(start, end)
+// leaves it).
 func (s *InputState) Select(start, end int) {
-	n := len([]rune(s.Text.Get()))
-	s.anchor = min(max(start, 0), n)
-	s.caret = min(max(end, 0), n)
+	runes := []rune(s.Text.Get())
+	n := len(runes)
+	start, end = min(max(start, 0), n), min(max(end, 0), n)
+	if start <= end {
+		start, end = snapDown(runes, start), snapUp(runes, end)
+	} else {
+		start, end = snapUp(runes, start), snapDown(runes, end)
+	}
+	s.anchor, s.caret = start, end
 }
 
 // Deselect collapses the selection onto the caret.
