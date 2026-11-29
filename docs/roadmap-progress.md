@@ -124,7 +124,7 @@ Queue note (2026-11-29): the second batch was done with no reviews back; the thi
 | G2-12 | review | 1 | bc8316a | platformer level and route as content, state assertions, per-tick tile/collision work and frame trace, packaged replay from a clean directory; built on G2-11, G-14 (in review) |
 | UI-12 | review | 1 | d38de08, 00b8888 | `ui.Outline` + `Outliner`: ID-keyed selection/expansion, drag onto a row moves before it, cancel is a no-op, Alt+Up/Down gives the same order; built on UI-11 (in review) |
 | UI-14 | review | 1 | 63160d5 | character-boundary caret/selection (marks, ZWJ, flags, modifiers), `ReplaceSelection`, password copy/cut policy, the Ctrl+X clipboard fix; built on UI-02 (in review) |
-| UI-15 | queued | | | undo/redo transactions shared by single- and multiline controls (needs UI-14) |
+| UI-15 | review | 1 | 5cabbf9 | InputState history: grouped typing/deleting, explicit paste/cut/replace/composition steps, selection restored, redo cleared by new edits, handlers only when the text changes; built on UI-14 (in review) |
 | UI-16 | queued | | | GML hot reload: valid, invalid and corrected revisions, host-owned properties kept (needs UI-02) |
 
 Queue note (2026-11-29): fourth batch, again with no reviews back; it starts with the 2D slice that ties G2-01..G2-13 together.
