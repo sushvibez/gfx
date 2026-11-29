@@ -31,13 +31,21 @@ func (d *DraggableEl) paint(ctx *Context) {
 	}
 	d.child.paint(ctx)
 }
+// hit returns the drag source itself, so a press anywhere on it can start
+// a drag — except over a clickable control nested inside its child (a
+// row's expand arrow), which keeps its own click.
 func (d *DraggableEl) hit(x, y float32) Element {
-	if d.rect.contains(x, y) {
-		return d
+	if !d.rect.contains(x, y) {
+		return nil
 	}
-	return nil
+	if el := d.child.hit(x, y); el != nil && el != d.child && el.onClick() != nil {
+		return el
+	}
+	return d
 }
-func (d *DraggableEl) onClick() func() { return nil }
+
+// onClick is the child's: a press and release without dragging clicks it.
+func (d *DraggableEl) onClick() func() { return d.child.onClick() }
 func (d *DraggableEl) bounds() Rect    { return d.rect }
 
 // DropZoneEl is a drop target.
