@@ -241,7 +241,7 @@ func Outliner(o *Outline) Element {
 		if len(it.Children) > 0 {
 			exp = checkState(o.Expanded[id])
 		}
-		row := Div().Row().H(24).ItemsCenter().Gap(4).Padding(0, 8, 0, 4+16*float32(depth[i])).Key("outline:" + id).
+		row := Div().Row().H(24).ItemsCenter().Gap(4).Padding(0, 8, 0, 4+16*float32(depth[i])).Key("outline:"+id).
 			ObjectName("outline-row").
 			Access(Access{Role: RoleTreeItem, Name: it.Label, Selected: id == o.Selected, Checked: -1, Expanded: exp, Level: depth[i] + 1}).
 			OnClick(func() { o.Selected = id }).

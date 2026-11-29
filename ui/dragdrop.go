@@ -31,6 +31,7 @@ func (d *DraggableEl) paint(ctx *Context) {
 	}
 	d.child.paint(ctx)
 }
+
 // hit returns the drag source itself, so a press anywhere on it can start
 // a drag — except over a clickable control nested inside its child (a
 // row's expand arrow), which keeps its own click.
