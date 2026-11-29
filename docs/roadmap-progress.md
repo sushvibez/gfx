@@ -121,5 +121,12 @@ Queue note (2026-11-29): the second batch was done with no reviews back; the thi
 | UI-10 | review | 1 | a1a10a6 | `UI.Navigate`/`Gamepad`: spatial D-pad focus, disabled skipped, confirm = click path, cancel = Escape; built on UI-07/UI-08 (in review) |
 | UI-11 | review | 1 | 085c0fb | `DivEl.Key` + `OnPointerCancel`: capture by identity, reordered row still clicked, removed row cancels once, drag out of a viewport; built on UI-02 (in review) |
 | G-14 | review | 1 | 6aebbde | `script/cmd/package` + `content.VerifyPackage`/`CheckLaunch`: hashed file list and build ID, clean-directory launch, missing artifacts named pre-launch; built on G-07..G-09 (in review) |
+| G2-12 | queued | | | cook and package the 2D level, record tiles/collision/frame timings; clean package runs the replay (needs G2-11, G-14) |
+| UI-12 | queued | | | outliner drag/drop reorder with stable row identity and a keyboard equivalent (needs UI-11) |
+| UI-14 | queued | | | committed-text editing fixtures: caret, range selection, paste, clipboard hooks (needs UI-02) |
+| UI-15 | queued | | | undo/redo transactions shared by single- and multiline controls (needs UI-14) |
+| UI-16 | queued | | | GML hot reload: valid, invalid and corrected revisions, host-owned properties kept (needs UI-02) |
 
 Queue note (2026-11-29): fourth batch, again with no reviews back; it starts with the 2D slice that ties G2-01..G2-13 together.
+
+Queue note (2026-11-29): fifth batch, with 34 rows still unreviewed; it packages the 2D slice and continues P1's editor and text rows.
