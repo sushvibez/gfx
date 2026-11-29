@@ -125,7 +125,7 @@ func TestUndoHandlersFireOnlyWhenApplicable(t *testing.T) {
 		if edits != 2 || sets != 1 {
 			t.Fatalf("undo+redo: %d edits (want 2), %d clipboard sets (want 1)", edits, sets)
 		}
-		s.Select(0, 3) // redo left the caret after the text
+		s.Select(0, 3)                              // redo left the caret after the text
 		key(s, app.KeyEvent{Rune: 'x', Ctrl: true}) // cut: one clipboard set, one edit
 		if sets != 2 || edits != 3 || s.Text.Get() != "" {
 			t.Fatalf("cut: %d sets, %d edits, text %q", sets, edits, s.Text.Get())
