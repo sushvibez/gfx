@@ -164,7 +164,7 @@ Queue note (2026-11-30): ninth batch at the user's request, with no verdicts out
 | G2-23 | review | 1 | d5ce7a8 | `NewImageNearest`/`ImageFromViewNearest` (no UV inset), `SpriteQueue.PixelSnap`, `Camera.Snapped`, `PixelViewport` Fit/Present/OutputToGame; exact-texel probes at ×3 and ×6, HUD at DPI 1/2; built on G2-04 (in review) |
 | G2-19 | review | 1 | eeef6df | platformer campaign: level2 on the ice tileset via `Next`, fresh world per level (old levels freed), per-level coins/checkpoint, campaign save/load; built on G2-11/G-14 (in review) |
 | G-16 | review | 1 | 2de9ba9 | `core/savegame`: checksummed envelope, migrations, bare legacy docs, temp+sync+.prev+rename writes with fallback reads; platformer campaign v2 with v1 fixture migrated, packaged -load/-save; built on G3-07 (in review) |
-| G-17 | queued | 0 | | authoritative GPU-free server prototype, replication snapshots with stable IDs; latency/loss/reorder converge |
+| G-17 | review | 1 | a221b21 | `scene/replicate`: authoritative server (no app/gpu/render deps), acked delta snapshots with stable IDs as bytes, lead-stamped redundant inputs, seeded lossy/reordering `Net`; converges exactly; `examples/netsim`; prediction/reconciliation follow-up; built on G-03/G-10 (in review) |
 | G3-09 | queued | 0 | | cooked mesh LODs selected by projected size with hysteresis; debug view; distance sweep |
 | G3-17 | queued | 0 | | residency accounting and budgets across streamed cells; small-budget travel stays within bound |
 | UI-28 | queued | 0 | | GML diagnostics CLI for CI with JSON output and a fixture directory |
