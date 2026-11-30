@@ -11,6 +11,7 @@ import (
 	"github.com/sushvibez/gfx/app/action"
 	"github.com/sushvibez/gfx/app/replay"
 	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/render/frametrace"
 )
 
@@ -279,6 +280,9 @@ func traceReplay(path, tracePath, build, shot string) error {
 		return err
 	}
 	rec := frametrace.New(frametrace.Options{Build: build, Profile: "offscreen-1024x640", Fixture: rp.Fixture + " " + path})
+	// Every pipeline built during the replay is a trace event; one built
+	// on the render path names the material variant to warm (G3-06).
+	o.r3.OnPipeline = func(e render.PipelineEvent) { rec.Event(e.String()) }
 	dt := float32(core.NewFixedStepHz(rp.TickHz, 0).StepSeconds())
 	pl := rp.Player()
 	for s.tick < rp.Length {

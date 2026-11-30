@@ -98,13 +98,18 @@ type Renderer3D struct {
 	// each carries its own auto-derived layouts, so bind groups are built
 	// per variant (an "auto" pipeline layout is only compatible with the
 	// pipeline it came from).
-	matPL         [matVariants]*gpu.RenderPipeline
-	matLayout     [matVariants]*gpu.BindGroupLayout
-	matTexLayout  [matVariants]*gpu.BindGroupLayout
-	matBind       [matVariants]*gpu.BindGroup
-	matShadowPL   *gpu.RenderPipeline
-	matShLayout   *gpu.BindGroupLayout
-	matShadowBind *gpu.BindGroup
+	matPL [matVariants]*gpu.RenderPipeline
+	// Pipeline warming (warm.go): OnPipeline hears every material
+	// pipeline built after start-up; warming marks WarmMaterials' builds.
+	OnPipeline             func(PipelineEvent)
+	warming                bool
+	pipesWarm, pipesOnPath int
+	matLayout              [matVariants]*gpu.BindGroupLayout
+	matTexLayout           [matVariants]*gpu.BindGroupLayout
+	matBind                [matVariants]*gpu.BindGroup
+	matShadowPL            *gpu.RenderPipeline
+	matShLayout            *gpu.BindGroupLayout
+	matShadowBind          *gpu.BindGroup
 	// Spot-light shadows: a depth map per slot, and for its pass a copy of
 	// the frame block whose light matrix is that spot's.
 	spotMaps    [MaxSpotShadows]*gpu.Texture

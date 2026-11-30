@@ -297,6 +297,7 @@ func (r *Renderer3D) ensureLegacySkin() bool {
 		return false
 	}
 	r.skinPL, r.skinShadowPL = pl, spl
+	r.notePipeline("base", matVariant(false, false, true)) // warm.go
 	r.skinLayout = pl.BindGroupLayout(0)
 	r.skinTexLayout = pl.BindGroupLayout(1)
 	r.skinPalLayout = pl.BindGroupLayout(2)
@@ -373,6 +374,7 @@ func (r *Renderer3D) ensureMatSkin(variant int) bool {
 		r.matTexLayout[variant] = pl.BindGroupLayout(1)
 		r.matPalLayout[variant] = pl.BindGroupLayout(2)
 		r.matBind[variant] = r.device.CreateBindGroup(r.matLayout[variant], r.matFrameEntries()...)
+		r.notePipeline("material", variant) // warm.go
 	}
 	if r.matSkinShadowPL == nil {
 		mod, err := r.device.CreateShaderModuleWGSL("renderer3d-material-skin-shadow", skinShadowWGSL(matDrawWGSL))

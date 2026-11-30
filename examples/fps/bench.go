@@ -15,6 +15,7 @@ import (
 
 	"github.com/sushvibez/gfx/app/replay"
 	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/render/frametrace"
 )
 
@@ -190,6 +191,7 @@ func runBench(dir, tracePath, shots, build string) error {
 			if o, err = newOffscreen(s); err != nil {
 				return err
 			}
+			o.r3.OnPipeline = func(e render.PipelineEvent) { rec.Event(e.String()) } // G3-06
 		}
 		rec.BeginFrame()
 		end := rec.Phase("render")

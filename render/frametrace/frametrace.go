@@ -41,7 +41,7 @@ import (
 )
 
 // Version is the trace format this package writes.
-const Version = 2 // 2: submitIntervalNs
+const Version = 3 // 2: submitIntervalNs; 3: events
 
 // GPUTiming states whether GPU pass timestamps are in the trace.
 const GPUTimingUnsupported = "unsupported"
@@ -84,6 +84,9 @@ type Frame struct {
 	Submits          uint64 `json:"submits"`
 	// GPUPasses is per-pass GPU time; null while GPU timing is unsupported.
 	GPUPasses []Phase `json:"gpuPasses"`
+	// Events are notable things that happened in the frame, in order (a
+	// pipeline built on the render path, say); omitted when none.
+	Events []string `json:"events,omitempty"`
 }
 
 // Phase is a named span of a frame.
@@ -189,6 +192,13 @@ func (r *Recorder) Present() {
 		r.cur.PresentIntervalNs = &iv
 	}
 	r.lastPres, r.hasPres, r.presented = now, true, true
+}
+
+// Event records a notable thing in the current frame.
+func (r *Recorder) Event(what string) {
+	if r.cur != nil {
+		r.cur.Events = append(r.cur.Events, what)
+	}
 }
 
 // Submitted marks that the frame's work was submitted without a present

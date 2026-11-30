@@ -1,0 +1,177 @@
+package render
+
+import (
+	"fmt"
+	"path"
+	"strings"
+
+	"github.com/sushvibez/gfx/content"
+	"github.com/sushvibez/gfx/render/gltf"
+)
+
+// Pipeline warming (roadmap G3-06). Creating a render pipeline compiles
+// shaders, a stall of milliseconds; the material pass builds its static
+// variants when the renderer starts, but the skinned ones only when a
+// skinned draw first asks — on the render path, mid-frame. A game warms
+// what its cooked content declares before play, and the renderer reports
+// every pipeline it creates, flagging one created on the render path that
+// nothing declared (OnPipeline), so a trace says what to declare.
+
+// MaterialVariant is one material pipeline: blended or opaque, culled or
+// double-sided, static or skinned.
+type MaterialVariant struct {
+	Blend, DoubleSided, Skinned bool
+}
+
+func (v MaterialVariant) String() string {
+	var parts []string
+	for _, p := range []struct {
+		on   bool
+		y, n string
+	}{{v.Blend, "blended", "opaque"}, {v.DoubleSided, "double-sided", "culled"}, {v.Skinned, "skinned", "static"}} {
+		if p.on {
+			parts = append(parts, p.y)
+		} else {
+			parts = append(parts, p.n)
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func (v MaterialVariant) index() int { return matVariant(v.Blend, v.DoubleSided, v.Skinned) }
+
+func variantOf(i int) MaterialVariant {
+	return MaterialVariant{Blend: i&2 != 0, DoubleSided: i&1 != 0, Skinned: i&matSkinBit != 0}
+}
+
+// PipelineEvent is one pipeline the renderer created.
+type PipelineEvent struct {
+	// Pass is "material" (the material pipelines) or "base" (the
+	// base-colour pass's skinned pipeline, which an unmapped GPU-skinned
+	// model draws with).
+	Pass    string
+	Variant MaterialVariant
+	// Warm: created by WarmMaterials, before play. Otherwise a draw
+	// needed it on the render path.
+	Warm bool
+}
+
+func (e PipelineEvent) String() string {
+	if e.Warm {
+		return "pipeline warmed: " + e.Pass + " " + e.Variant.String()
+	}
+	return "pipeline created on the render path: " + e.Pass + " " + e.Variant.String() +
+		" was not declared — warm it before play (WarmMaterials, or cook a mesh that uses it)"
+}
+
+// WarmMaterials builds the pipelines for the variants before any draw
+// needs them (those already built cost nothing). A skinned variant warms
+// the base pass's skinned pipeline too: a skinned model without maps
+// draws with that one.
+func (r *Renderer3D) WarmMaterials(vs ...MaterialVariant) error {
+	r.warming = true
+	defer func() { r.warming = false }()
+	for _, v := range vs {
+		if !v.Skinned {
+			continue // the static variants are built with the renderer
+		}
+		if !r.ensureMatSkin(v.index()) || !r.ensureLegacySkin() {
+			return fmt.Errorf("render: material %s: the skinned pipeline could not be built", v)
+		}
+	}
+	return nil
+}
+
+// notePipeline reports a pipeline built now.
+func (r *Renderer3D) notePipeline(pass string, variant int) {
+	e := PipelineEvent{Pass: pass, Variant: variantOf(variant), Warm: r.warming}
+	if e.Warm {
+		r.pipesWarm++
+	} else {
+		r.pipesOnPath++
+	}
+	if r.OnPipeline != nil {
+		r.OnPipeline(e)
+	}
+}
+
+// PipelineCounts is how many material pipelines were built by warming and
+// on the render path since the renderer started.
+func (r *Renderer3D) PipelineCounts() (warm, onPath int) { return r.pipesWarm, r.pipesOnPath }
+
+// MaterialVariantsOf lists the material variants a document's primitives
+// draw with through Model.Draw, each once, in order of first use.
+// Skinned primitives use the skinned variants only while GPUSkinning is
+// on (the CPU path deforms into a static mesh).
+func MaterialVariantsOf(doc *gltf.Document) []MaterialVariant {
+	skinnedMesh := map[int]bool{}
+	for _, n := range doc.Nodes {
+		if n.Mesh >= 0 && n.Skin >= 0 {
+			skinnedMesh[n.Mesh] = true
+		}
+	}
+	seen := map[MaterialVariant]bool{}
+	var out []MaterialVariant
+	for mi, m := range doc.Meshes {
+		for _, p := range m.Primitives {
+			v := MaterialVariant{Skinned: skinnedMesh[mi] && GPUSkinning}
+			if p.Material >= 0 && p.Material < len(doc.Materials) {
+				mat := doc.Materials[p.Material]
+				v.Blend, v.DoubleSided = mat.AlphaMode == "BLEND", mat.DoubleSided
+			}
+			if !seen[v] {
+				seen[v] = true
+				out = append(out, v)
+			}
+		}
+	}
+	return out
+}
+
+// WarmFromManifest warms the variants every cooked mesh in a manifest
+// uses and returns them. read opens a cooked output by its manifest path;
+// a mesh's "content:<id>" references resolve through the manifest.
+func (r *Renderer3D) WarmFromManifest(m *content.Manifest, read func(outPath string) ([]byte, error)) ([]MaterialVariant, error) {
+	resolve := func(uri string) ([]byte, error) {
+		idText, ok := strings.CutPrefix(uri, "content:")
+		if !ok {
+			return nil, fmt.Errorf("render: %q is not a content reference", uri)
+		}
+		id, err := content.ParseID(idText)
+		if err != nil {
+			return nil, err
+		}
+		e := m.Find(id)
+		if e == nil || len(e.Outputs) == 0 {
+			return nil, fmt.Errorf("render: content %s is not in the manifest", id)
+		}
+		return read(e.Outputs[0].Path)
+	}
+	seen := map[MaterialVariant]bool{}
+	var all []MaterialVariant
+	for _, e := range m.Entries {
+		if e.Kind != "mesh" {
+			continue
+		}
+		for _, o := range e.Outputs {
+			if ext := strings.ToLower(path.Ext(o.Path)); ext != ".gltf" && ext != ".glb" {
+				continue
+			}
+			data, err := read(o.Path)
+			if err != nil {
+				return nil, fmt.Errorf("render: warm %s: %w", e.Source, err)
+			}
+			doc, err := gltf.Parse(data, resolve)
+			if err != nil {
+				return nil, fmt.Errorf("render: warm %s: %w", e.Source, err)
+			}
+			for _, v := range MaterialVariantsOf(doc) {
+				if !seen[v] {
+					seen[v] = true
+					all = append(all, v)
+				}
+			}
+		}
+	}
+	return all, r.WarmMaterials(all...)
+}
