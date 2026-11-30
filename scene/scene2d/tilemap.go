@@ -38,6 +38,9 @@ type TileDef struct {
 	// TileCollision's default): collision layers are the physics world's,
 	// separate from the layers sprites are drawn on.
 	CollisionLayer p2.Layer
+	// Props are the tile's custom data (a game's own fields: footstep
+	// sound, damage), saved with a level (EncodeLevel).
+	Props map[string]string
 }
 
 // Tileset is a reusable set of tiles. Tile i+1 is Tiles[i].
