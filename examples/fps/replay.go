@@ -44,6 +44,57 @@ type fpsSim struct {
 	p    *player
 	m    *action.Map
 	tick uint64
+	prev pose // the state before the last tick (rendering interpolates from it)
+}
+
+// pose is what a frame draws of the simulation: the camera and the
+// movers. Rendering between two ticks draws the pose interpolated
+// between them (G3-01).
+type pose struct {
+	pos         core.Vec3
+	yaw, pitch  float32
+	door, platX float32
+}
+
+func (s *fpsSim) pose() pose {
+	return pose{pos: s.p.char.Pos, yaw: s.p.yaw, pitch: s.p.pitch, door: s.l.doorUp, platX: s.l.platX.Get()}
+}
+
+func lerp(a, b, t float32) float32 { return a + (b-a)*t }
+
+// at is the pose a fraction alpha of the way from the previous tick to
+// the current one. A respawn (a jump of more than a tick's travel) is not
+// interpolated: it is drawn where it lands.
+func (s *fpsSim) at(alpha float32) pose {
+	a, b := s.prev, s.pose()
+	if b.pos.Sub(a.pos).Length() > 1 {
+		return b
+	}
+	return pose{
+		pos:   a.pos.Add(b.pos.Sub(a.pos).Scale(alpha)),
+		yaw:   lerp(a.yaw, b.yaw, alpha),
+		pitch: lerp(a.pitch, b.pitch, alpha),
+		door:  lerp(a.door, b.door, alpha),
+		platX: lerp(a.platX, b.platX, alpha),
+	}
+}
+
+// drawAt poses the scene at alpha for drawing, runs draw with that pose,
+// and puts the scene back at the current tick. Posing the scene re-poses
+// its physics bodies too, so they are re-posed at the tick's own values
+// before the next tick runs: rendering never changes the simulation.
+func (s *fpsSim) drawAt(alpha float32, draw func(pose) error) error {
+	v := s.at(alpha)
+	cur := s.pose()
+	s.l.doorOpen.Set(v.door)
+	s.l.platX.Set(v.platX)
+	err := draw(v)
+	s.l.doorOpen.Set(cur.door)
+	s.l.platX.Set(cur.platX)
+	if _, ferr := s.l.scene.Frame(); ferr != nil && err == nil {
+		err = ferr
+	}
+	return err
 }
 
 func newFPSSim() (*fpsSim, error) { return newFPSSimFor(replayFixture) }
@@ -54,11 +105,14 @@ func newFPSSimFor(fixture string) (*fpsSim, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &fpsSim{l: l, p: newPlayer(l.world()), m: fpsActions()}, nil
+	s := &fpsSim{l: l, p: newPlayer(l), m: fpsActions()}
+	s.prev = s.pose()
+	return s, nil
 }
 
 // step runs one tick of dt seconds on in.
 func (s *fpsSim) step(in action.Input, dt float32) {
+	s.prev = s.pose()
 	s.m.Update(in)
 	move := core.V3(s.m.Axis("left", "right"), 0, s.m.Axis("back", "fwd"))
 	if n := move.Length(); n > 1 {
@@ -85,20 +139,57 @@ func (s *fpsSim) step(in action.Input, dt float32) {
 
 // fpsCheckpoint is the state a replay is checked against.
 type fpsCheckpoint struct {
-	Tick       uint64
-	Pos        core.Vec3
-	Yaw, Pitch float32
-	DoorUp     float32
-	InZone     bool
+	Tick        uint64
+	Pos         core.Vec3
+	Yaw, Pitch  float32
+	DoorUp      float32
+	InZone      bool
+	PlateEnters int `json:",omitempty"` // trigger crossings so far
+	Respawns    int `json:",omitempty"`
 }
 
 func (s *fpsSim) checkpoint() fpsCheckpoint {
-	return fpsCheckpoint{Tick: s.tick, Pos: s.p.char.Pos, Yaw: s.p.yaw, Pitch: s.p.pitch, DoorUp: s.l.doorUp, InZone: s.p.inZone}
+	return fpsCheckpoint{Tick: s.tick, Pos: s.p.char.Pos, Yaw: s.p.yaw, Pitch: s.p.pitch, DoorUp: s.l.doorUp, InZone: s.p.inZone,
+		PlateEnters: s.p.plateEnters, Respawns: s.p.respawns}
 }
 
 func (c fpsCheckpoint) String() string {
-	return fmt.Sprintf("tick %4d  pos %7.3f %7.3f %7.3f  yaw %6.3f pitch %6.3f  door %.3f  plate %v",
-		c.Tick, c.Pos.X, c.Pos.Y, c.Pos.Z, c.Yaw, c.Pitch, c.DoorUp, c.InZone)
+	return fmt.Sprintf("tick %4d  pos %7.3f %7.3f %7.3f  yaw %6.3f pitch %6.3f  door %.3f  plate %v (%d)  respawns %d",
+		c.Tick, c.Pos.X, c.Pos.Y, c.Pos.Z, c.Yaw, c.Pitch, c.DoorUp, c.InZone, c.PlateEnters, c.Respawns)
+}
+
+// liveTickHz is the live loop's simulation rate (the replays' too).
+const liveTickHz = 60
+
+// ticker drives the simulation at fixed ticks from frame times — the live
+// loop, and the tests that play it at other render cadences. A frame's
+// input events are delivered to the next tick that runs, exactly once,
+// however many frames go by without one; focus and gamepads are the
+// latest snapshot.
+type ticker struct {
+	s       *fpsSim
+	clock   *core.FixedStep
+	dt      float32
+	pending action.Input
+}
+
+func newTicker(s *fpsSim, hz int) *ticker {
+	c := core.NewFixedStepHz(hz, 5) // at most five ticks a frame: a hitch drops time rather than spiralling
+	return &ticker{s: s, clock: c, dt: float32(c.StepSeconds())}
+}
+
+// frame advances by elapsed with this frame's input and returns how many
+// ticks ran and the interpolation fraction for drawing.
+func (t *ticker) frame(elapsed time.Duration, in action.Input) (int, float32) {
+	t.pending.Keys = append(t.pending.Keys, in.Keys...)
+	t.pending.Mouse = append(t.pending.Mouse, in.Mouse...)
+	t.pending.Pads, t.pending.Focused = in.Pads, in.Focused
+	n := t.clock.Advance(elapsed)
+	for i := 0; i < n; i++ {
+		t.s.step(t.pending, t.dt)
+		t.pending.Keys, t.pending.Mouse = nil, nil
+	}
+	return n, float32(t.clock.Alpha())
 }
 
 // playReplay runs a whole replay on a core.FixedStep fed with frame
@@ -106,6 +197,13 @@ func (c fpsCheckpoint) String() string {
 // every `every` ticks and at the end. It is bounded: it stops after the
 // replay's last tick.
 func playReplay(rp *replay.Replay, every uint64, frames func(i int) time.Duration) (*fpsSim, []fpsCheckpoint, error) {
+	return playReplayDrawn(rp, every, frames, nil)
+}
+
+// playReplayDrawn is playReplay drawing a frame after each frame's ticks
+// as the live loop does: draw gets the interpolation fraction (and runs
+// inside fpsSim.drawAt, which poses the scene there and back).
+func playReplayDrawn(rp *replay.Replay, every uint64, frames func(i int) time.Duration, draw func(s *fpsSim, alpha float32, v pose)) (*fpsSim, []fpsCheckpoint, error) {
 	s, err := newFPSSimFor(rp.Fixture)
 	if err != nil {
 		return nil, nil, err
@@ -122,6 +220,12 @@ func playReplay(rp *replay.Replay, every uint64, frames func(i int) time.Duratio
 			s.step(pl.Input(s.tick), dt)
 			if every > 0 && s.tick%every == 0 && s.tick < rp.Length {
 				cps = append(cps, s.checkpoint())
+			}
+		}
+		if draw != nil {
+			alpha := float32(clock.Alpha())
+			if err := s.drawAt(alpha, func(v pose) error { draw(s, alpha, v); return nil }); err != nil {
+				return nil, nil, err
 			}
 		}
 	}

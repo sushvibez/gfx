@@ -39,6 +39,14 @@ Scene3D {
     Trigger { id: plate; size: [2.4, 1.2, 2.4]; position: [0, 0.6, 13] }
     Box { size: [2.4, 0.04, 2.4]; position: [0, 0.02, 13]; collider: false; color: "#40a659" }
 
+    // Respawn checkpoint before the plate (it sets where a respawn puts
+    // the player), and a hazard off to the left past the plate (it sends
+    // the player back there). Both are triggers with render-only pads.
+    Trigger { id: checkpoint; size: [2.4, 1.2, 1]; position: [0, 0.6, 9.5] }
+    Box { size: [2.4, 0.04, 1]; position: [0, 0.02, 9.5]; collider: false; color: "#3a6ea5" }
+    Trigger { id: hazard; size: [2, 1.2, 2]; position: [-2.6, 0.6, 17] }
+    Box { size: [2, 0.04, 2]; position: [-2.6, 0.02, 17]; collider: false; color: "#d9541e" }
+
     // Door: slides up as doorOpen goes 0→1.
     Box { id: door; size: [7.4, 2.2, 0.5]; position: [0, 1.1 + doorOpen * 2.3, 19]; color: "#994b47"
           texture: "../../build/textures/metal_plate_diff_1k.jpg"; uvScale: 1.2 }

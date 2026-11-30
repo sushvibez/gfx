@@ -3,8 +3,10 @@
 // fps is the first-person walkthrough: the physics/p3 kinematic character
 // (MoveAndSlide) walking a small level — corridor walls, a staircase, a 30°
 // ramp, a moving platform to ride, and a pressure-plate trigger that slides
-// a door open. The seed of a
-// first-person game's movement.
+// a door open, a checkpoint and a hazard that respawns the player there.
+// The simulation runs at fixed ticks (60 Hz, the replays' rate) whatever
+// the display does, and each frame draws the pose interpolated between
+// the last two ticks. The seed of a first-person game's movement.
 //
 // Controls: WASD move, drag mouse to look, Space jump, Shift walk slow.
 // Gamepad: left stick move, right stick look, A jump.
@@ -28,6 +30,7 @@ import (
 	"golang.org/x/image/font/gofont/goregular"
 
 	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/app/action"
 	"github.com/sushvibez/gfx/audio"
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/gpu"
@@ -50,8 +53,13 @@ type level struct {
 	doorOpen core.Property[float32]
 	platX    core.Property[float32]
 	plate    p3.BodyID
-	doorUp   float32
-	t        float32
+	// Optional triggers (the benchmark level has neither): a checkpoint
+	// that sets where the player respawns, and a hazard that respawns
+	// the player there.
+	checkpoint, hazard       p3.BodyID
+	hasCheckpoint, hasHazard bool
+	doorUp                   float32
+	t                        float32
 	// latch keeps the door open once the plate has opened it (the
 	// benchmark route walks through it; the plate walk does not).
 	latch, latched bool
@@ -118,6 +126,8 @@ func buildLevelFrom(src, baseDir string) (*level, error) {
 		return nil, fmt.Errorf("level.gml has no plate trigger")
 	}
 	l.plate = plate
+	l.checkpoint, l.hasCheckpoint = l.scene.Body("checkpoint")
+	l.hazard, l.hasHazard = l.scene.Body("hazard")
 	return l, nil
 }
 
@@ -155,17 +165,49 @@ func (l *level) draw(r3 *render.Renderer3D) error {
 // ---- player -----------------------------------------------------------------
 
 type player struct {
+	l          *level
 	char       *p3.Character
 	yaw, pitch float32
 	vel        core.Vec3
 	triggers   p3.TriggerEvents
-	inZone     bool
+	inZone     bool // standing on the pressure plate
+
+	// Each trigger fires once per crossing: an enter when the capsule
+	// starts to overlap it, an exit when it stops. Counted per role.
+	plateEnters, hazardEnters, respawns int
+	spawn                               core.Vec3 // where a respawn puts the player
+	spawnYaw                            float32
+	respawn                             bool // a hazard was entered this tick
 }
 
-func newPlayer(w *p3.World) *player {
-	p := &player{char: p3.NewCharacter(w, core.V3(0, 0.9, 0), 0.35, 0.55)}
+var startPos = core.V3(0, 0.9, 0)
+
+func newPlayer(l *level) *player {
+	p := &player{l: l, char: p3.NewCharacter(l.world(), startPos, 0.35, 0.55), spawn: startPos}
 	p.yaw = 0 // facing +Z into the level
 	return p
+}
+
+// enter and exit dispatch trigger events by body.
+func (p *player) enter(id p3.BodyID) {
+	switch {
+	case id == p.l.plate:
+		p.inZone = true
+		p.plateEnters++
+	case p.l.hasCheckpoint && id == p.l.checkpoint:
+		if c, _, ok := p.l.world().Pose(id); ok {
+			p.spawn, p.spawnYaw = core.V3(c.X, startPos.Y, c.Z), p.yaw
+		}
+	case p.l.hasHazard && id == p.l.hazard:
+		p.hazardEnters++
+		p.respawn = true
+	}
+}
+
+func (p *player) exit(id p3.BodyID) {
+	if id == p.l.plate {
+		p.inZone = false
+	}
 }
 
 // update applies one frame of input → movement.
@@ -193,16 +235,28 @@ func (p *player) update(dt float32, move core.Vec3, look [2]float32, jump bool) 
 	}
 	p.vel = p.char.MoveAndSlide(vel, dt)
 
-	p.triggers.Update(p.char, p3.LayerAll, func(p3.BodyID) { p.inZone = true }, func(p3.BodyID) { p.inZone = false })
+	p.triggers.Update(p.char, p3.LayerAll, p.enter, p.exit)
+	if p.respawn {
+		// Back to the last checkpoint, standing still. The hazard's exit
+		// comes on the next tick's update, like any other exit.
+		p.respawn = false
+		p.respawns++
+		p.char.Pos, p.vel, p.yaw, p.pitch = p.spawn, core.Vec3{}, p.spawnYaw, 0
+	}
 }
 
 // viewProj builds the first-person camera at eye height (capsule centre
 // sits at 0.9, so +0.30 puts the eye at 1.2m — deliberately below a real
 // 1.6m eye line; the level reads better slightly low).
 func (p *player) viewProj(w, h int) (core.Mat4, core.Vec3) {
-	eye := p.char.Pos.Add(core.V3(0, 0.30, 0))
-	sy, cy := math32.Sincos(p.yaw)
-	sp, cp := math32.Sincos(p.pitch)
+	return pose{pos: p.char.Pos, yaw: p.yaw, pitch: p.pitch}.viewProj(w, h)
+}
+
+// viewProj is the first-person camera at a pose.
+func (v pose) viewProj(w, h int) (core.Mat4, core.Vec3) {
+	eye := v.pos.Add(core.V3(0, 0.30, 0))
+	sy, cy := math32.Sincos(v.yaw)
+	sp, cp := math32.Sincos(v.pitch)
 	fwd := core.V3(sy*cp, sp, cy*cp)
 	view := core.Mat4LookAt(eye, eye.Add(fwd), core.V3(0, 1, 0))
 	proj := core.Mat4Perspective(1.1, float32(w)/float32(h), 0.05, 200)
@@ -327,9 +381,9 @@ func main() {
 }
 
 func frame(dev *gpu.Device, q *gpu.Queue, r3 *render.Renderer3D, r2 *render.Renderer2D,
-	u *ui.UI, l *level, p *player,
+	u *ui.UI, l *level, cam pose,
 	view, depthView *gpu.TextureView, w, h int) error {
-	vp, eye := p.viewProj(w, h)
+	vp, eye := cam.viewProj(w, h)
 	r3.Begin(vp, lightDir, eye)
 	if err := l.draw(r3); err != nil {
 		return err
@@ -416,15 +470,16 @@ func run(maxFrames int) error {
 		return err
 	}
 
-	l, err := buildLevel()
+	s, err := newFPSSim()
 	if err != nil {
 		return err
 	}
-	p := newPlayer(l.world())
+	l, p := s.l, s.p
+	tk := newTicker(s, liveTickHz)
 	u := ui.New(r2, font, func() ui.Element { return hud(p, float32(w), float32(h)) })
 	in := shell.NewInput()
 	snd := newSounds()
-	wasInZone, wasOpening := false, false
+	wasOpening := false
 
 	depth := device.CreateDepthTexture(w, h)
 	depthView := depth.CreateView()
@@ -433,24 +488,22 @@ func run(maxFrames int) error {
 	var haveLast bool
 	var mouseFrame []app.MouseEvent
 	rendered := 0
+	plateEnters := 0
+	var alpha float32
 	win.EachFrame(func() bool {
 		now := time.Now()
-		dt := float32(now.Sub(last).Seconds())
+		elapsed := now.Sub(last)
 		last = now
-		if dt > 0.05 {
-			dt = 0.05
-		}
 
+		keys := win.KeyEvents()
 		mouseFrame = win.MouseEvents()
-		in.DrainEvents(win.KeyEvents(), mouseFrame)
+		in.DrainEvents(keys, mouseFrame)
 		// Mouse look: pointer capture (click to grab, Esc to release) gives
-		// relative deltas; uncaptured falls back to drag-look.
-		var look [2]float32
+		// relative deltas the simulation reads; uncaptured, a drag looks,
+		// turned into the same deltas.
+		var mouse []app.MouseEvent
 		if win.PointerCaptured() {
-			for _, m := range mouseFrame {
-				look[0] += m.DX * 0.0022
-				look[1] += -m.DY * 0.0022
-			}
+			mouse = mouseFrame
 			if in.Pressed(app.KeyEscape, 0) {
 				win.SetPointerCapture(false)
 			}
@@ -459,42 +512,21 @@ func run(maxFrames int) error {
 				win.SetPointerCapture(true)
 			}
 			if in.MouseDown() && haveLast {
-				look[0] = (in.MouseX - lookX) * 0.005
-				look[1] = -(in.MouseY - lookY) * 0.005
+				const k = 0.005 / 0.0022 // drag-look rate in capture deltas
+				mouse = append(mouse, app.MouseEvent{Kind: app.MouseMove, DX: (in.MouseX - lookX) * k, DY: (in.MouseY - lookY) * k})
 			}
 		}
 		lookX, lookY, haveLast = in.MouseX, in.MouseY, true
 
-		move := keyMove(in)
-		jump := in.Pressed(app.KeyNone, ' ')
-
-		// Gamepad: first connected pad.
+		// The simulation runs at fixed ticks (liveTickHz); the frame draws
+		// between the last two, alpha of the way.
 		pads := app.Gamepads()
-		for i := range pads {
-			g := &pads[i]
-			if !g.Connected {
-				continue
-			}
-			move.X += dead(g.Axes[0])
-			move.Z -= dead(g.Axes[1]) // stick up = forward
-			look[0] += dead(g.Axes[2]) * dt * 1.5
-			look[1] -= dead(g.Axes[3]) * dt * 1.5
-			if g.Pressed(app.PadA) {
-				jump = true
-			}
-			break
-		}
-		if m := move.Length(); m > 1 {
-			move = move.Scale(1 / m)
-		}
-
-		l.step(dt, p.inZone)
-		p.update(dt, move, look, jump)
+		_, alpha = tk.frame(elapsed, action.Input{Keys: keys, Mouse: mouse, Pads: pads[:], Focused: win.Focused()})
 		// Audio feedback: plate entry pings, the door rumbles as it starts.
-		if p.inZone && !wasInZone {
+		if p.plateEnters != plateEnters {
 			snd.play(snd.ping)
+			plateEnters = p.plateEnters
 		}
-		wasInZone = p.inZone
 		opening := l.doorUp > 0 && l.doorUp < 1
 		if opening && !wasOpening {
 			snd.play(snd.whoosh)
@@ -515,7 +547,9 @@ func run(maxFrames int) error {
 			return true
 		}
 		view := tex.CreateView()
-		err := frame(device, queue, r3, r2, u, l, p, view, depthView, w, h)
+		err := s.drawAt(alpha, func(cam pose) error {
+			return frame(device, queue, r3, r2, u, l, cam, view, depthView, w, h)
+		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "fps:", err)
 			return false
@@ -588,7 +622,7 @@ func newOffscreen(s *fpsSim) (*offscreen, error) {
 
 // render draws the simulation's current state into the offscreen target.
 func (o *offscreen) render(s *fpsSim) error {
-	return frame(o.device, o.queue, o.r3, o.r2, o.u, s.l, s.p, o.view, o.depthView, offW, offH)
+	return frame(o.device, o.queue, o.r3, o.r2, o.u, s.l, s.pose(), o.view, o.depthView, offW, offH)
 }
 
 // png reads the target back into a PNG file.

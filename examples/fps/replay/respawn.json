@@ -1,0 +1,8 @@
+{"version":1,"fixture":"examples/fps/level.gml","seed":0,"tickHz":60,"length":420,"records":[
+ {"tick":0,"keys":[{"Down":true,"Rune":119,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":215,"keys":[{"Down":false,"Rune":119,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false},{"Down":true,"Rune":97,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":260,"keys":[{"Down":false,"Rune":97,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false},{"Down":true,"Rune":119,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]},
+ {"tick":330,"focus":false},
+ {"tick":360,"focus":true},
+ {"tick":400,"keys":[{"Down":false,"Rune":119,"Key":0,"Shift":false,"Ctrl":false,"Alt":false,"Repeat":false}]}
+]}
