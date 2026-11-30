@@ -144,7 +144,7 @@ Queue note (2026-11-30): sixth batch, queued at the user's request with 39 rows 
 | G3-05 | review | 1 | cecf3ec, 3b579c8 | `content/stream`: Streamer (ref-counted, bounded read/decode, byte-budget upload, cancel, fallback, free) + Cells with hysteresis; fake-scheduler and real two-cell traversal tests |
 | G3-06 | review | 1 | de03ac5 | `Renderer3D.WarmFromManifest`/`WarmMaterials`, `OnPipeline` events naming undeclared variants, frametrace events (v3) in FPS traces; built on G3-02/G3-03 (in review) |
 | G3-07 | review | 1 | d510fd7 | `examples/slice`: interior/exterior cells streamed, skinned walker state machine, settings, warmed pipelines, material path; route checks with cold/warm frame times; designer workflow test edit→reimport→preview→package→run installed; built on G3-01..G3-06, G-13/G-14 (in review) |
-| UI-20 | queued | 0 | | stable accessibility IDs and one ordered notification per semantic change |
+| UI-20 | review | 1 | b7175a7 | `AccessNode.ID` (key/focus ID/objectName/path), `UI.OnAccessEvent` diff per Layout (removed, added, name/value/state, reordered, focus), `AccessByID`; fake-bridge tests; built on UI-07/UI-13 (in review) |
 | G2-14 | queued | 0 | | dynamic 2D bodies: impulses, friction, restitution, stack stability |
 
 Queue note (2026-11-30): seventh batch at the user's request — the 3D slice (G3-02..G3-07) in order, then UI-20 and G2-14. G-06 stays out (it needs named hardware).
