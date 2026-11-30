@@ -14,6 +14,12 @@ import (
 // the render function lives in core.Property values (retained). Clicks
 // hit-test the most recent layout.
 type UI struct {
+	// The accessibility bridge and what it last saw (access_events.go).
+	accessBridge func(AccessEvent)
+	accessLast   map[string]accessSnap
+	accessOrder  []string
+	accessFocus  string
+
 	ctx Context
 	// clickHook sees every pointer click before its handler (OnClick).
 	clickHook func(Element)
@@ -196,7 +202,12 @@ func (u *UI) MinSize() (w, h float32) {
 
 // Layout rebuilds and lays out the tree without painting — for tests and
 // tools that need hit-testing or geometry but have no GPU.
-func (u *UI) Layout(width, height float32) { u.build(width, height) }
+func (u *UI) Layout(width, height float32) {
+	u.build(width, height)
+	if u.accessBridge != nil {
+		u.emitAccess() // access_events.go
+	}
+}
 
 func (u *UI) build(width, height float32) {
 	u.work.Builds++

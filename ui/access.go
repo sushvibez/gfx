@@ -143,6 +143,8 @@ func (d *DivEl) access() (Access, bool) {
 // AccessNode is one node of the accessibility tree.
 type AccessNode struct {
 	Access
+	// ID names the node stably across rebuilds (access_events.go).
+	ID        string
 	Focused   bool
 	Focusable bool
 	Bounds    Rect
@@ -194,6 +196,7 @@ func (u *UI) AccessTree() *AccessNode {
 		}
 	}
 	walk(u.root, root, false)
+	assignIDs(root)
 	return root
 }
 
