@@ -269,9 +269,26 @@ func (c *Character) depenetrate() {
 					return
 				}
 				if l == 0 {
-					d, l = core.V2(0, 1), 1 // centre inside the box: out upwards
+					// The circle's centre is inside the box: move the box
+					// clear of the whole circle the shortest way, past the
+					// circle's extent plus the box's half-size on that axis
+					// (ties: up, down, right, left).
+					off := c.Pos.Sub(b.pos)
+					r := b.shape.R + Skin
+					best := core.V2(0, r+c.Half.Y-off.Y)
+					for _, cand := range []core.Vec2{
+						core.V2(0, -(r + c.Half.Y + off.Y)),
+						core.V2(r+c.Half.X-off.X, 0),
+						core.V2(-(r + c.Half.X + off.X), 0),
+					} {
+						if cand.Length() < best.Length() {
+							best = cand
+						}
+					}
+					push = best
+				} else {
+					push = d.Scale((b.shape.R - l + Skin) / l)
 				}
-				push = d.Scale((b.shape.R - l + Skin) / l)
 			}
 			c.Pos = c.Pos.Add(push)
 			moved = true
