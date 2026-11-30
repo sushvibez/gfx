@@ -70,6 +70,8 @@ type Device struct {
 	stop   chan struct{}
 	done   chan struct{}
 	closed sync.Once
+
+	streams []*Music // open streams, closed with the device
 }
 
 // Open starts the platform audio device (falling back to a silent null
@@ -117,6 +119,7 @@ func (d *Device) Close() {
 		select {
 		case <-d.done:
 			d.be.close()
+			d.closeStreams()
 		case <-wait.C:
 			fmt.Fprintf(os.Stderr, "audio: the device did not return from a write within %v of closing; leaving it behind\n", mixerExitWait)
 			go func() {
@@ -125,6 +128,69 @@ func (d *Device) Close() {
 			}()
 		}
 	})
+}
+
+// closeStreams releases the decoders of the device's streams (after the
+// mixer has left).
+func (d *Device) closeStreams() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, m := range d.streams {
+		m.closeLocked()
+	}
+	d.streams = nil
+}
+
+// OpenOffline makes a device with no backend and no mixer goroutine: Mix
+// renders its output on demand (tests, offline rendering, measuring the
+// mixer). Close releases its streams.
+func OpenOffline() *Device {
+	d := &Device{vol: 1, stop: make(chan struct{}), done: make(chan struct{})}
+	close(d.done)
+	d.be = nullSink{}
+	return d
+}
+
+type nullSink struct{}
+
+func (nullSink) write([]int16) error { return nil }
+func (nullSink) close()              {}
+
+// Mix renders frames of the device's output (interleaved stereo, before
+// the final 16-bit conversion) as the mixer would; for an offline device.
+func (d *Device) Mix(frames int) []float32 {
+	out := make([]float32, 0, frames*2)
+	mix := make([]float32, chunkFrames*2)
+	for len(out) < frames*2 {
+		for i := range mix {
+			mix[i] = 0
+		}
+		d.mixChunk(mix)
+		out = append(out, mix[:min(len(mix), frames*2-len(out))]...)
+	}
+	return out
+}
+
+// mixChunk mixes one chunk of every live voice, scaled by the device
+// volume, dropping finished voices.
+func (d *Device) mixChunk(mix []float32) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	live := d.voices[:0]
+	for _, v := range d.voices {
+		if v.stop {
+			continue
+		}
+		v.mixInto(mix)
+		if !v.stop {
+			live = append(live, v)
+		}
+	}
+	clear(d.voices[len(live):])
+	d.voices = live
+	for i := range mix {
+		mix[i] *= d.vol
+	}
 }
 
 // Sound is a decoded, device-rate PCM buffer (interleaved stereo float32),
@@ -173,7 +239,11 @@ type Voice struct {
 	pan  float32 // -1 left .. 1 right
 	loop bool
 	stop bool
+
+	music *Music // a streamed track's voice (stream.go)
 }
+
+func (v *Voice) dev() *Device { return v.snd.dev }
 
 // SetVolume scales this voice (0..1).
 func (v *Voice) SetVolume(vol float32) {
@@ -263,6 +333,10 @@ func (d *Device) mixLoop() {
 // Only whole frames play, and a sound without one has nothing to loop
 // over: its voice stops at once, looping or not.
 func (v *Voice) mixInto(mix []float32) {
+	if v.music != nil {
+		v.music.mixInto(v, mix)
+		return
+	}
 	src := v.snd.samples
 	frames := len(src) / 2
 	if frames == 0 {
