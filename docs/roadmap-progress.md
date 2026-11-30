@@ -86,10 +86,10 @@ respected. The queue is reordered only here, with a line in Notes.
 | G-02 | approved | 8 | 5ce5b99, 349eec0, a7566d7, 89f1570, d7ec5a7, 23db881, c9d5739, 6f90da5 | `app/action`: input action map; rounds 2-5 also change app key releases and focus loss (see the replies) |
 | UI-01 | approved | 2 | 3f35bff, 4563ba4 | `script/gml/testdata/parity`: five fixtures, corpus.json, recorded results |
 | G-03 | approved | 2 | 4aecd47, b801746 | `app/replay` + `fps -replay`; built on G-02 (in review). Live `-record` waits for G3-01's fixed-tick loop |
-| UI-02 | review | 4 | e2a3a01, 7237a45, 31a7690, 75765ff | `shell.SemanticReplay`, objectName, fixture semantic.json goldens; built on UI-01 (in review) |
-| G-07 | review | 3 | a476c2e, 0877dfa, fa412a8 | `content`: IDs in .meta sidecars, manifest, dependency hashes, image/glTF/blob cookers; new top-level package at layering rank 2 |
-| G2-01 | review | 3 | ca1f4b2, 5484dfb, c769ce9 | `scene/scene2d`: Tree (ecs nodes, Affine2 world transforms), Camera with documented units, y axis and DPI mapping |
-| G2-07 | review | 3 | 1ba47e3, ff86401, 6baf659 | `physics/p2`: circles, AABBs, handles, masks, overlap and ray queries |
+| UI-02 | review | 5 | e2a3a01, 7237a45, 31a7690, 75765ff, eaee18f | `shell.SemanticReplay`, objectName, fixture semantic.json goldens; built on UI-01 (in review) |
+| G-07 | approved | 3 | a476c2e, 0877dfa, fa412a8 | `content`: IDs in .meta sidecars, manifest, dependency hashes, image/glTF/blob cookers; new top-level package at layering rank 2 |
+| G2-01 | approved | 3 | ca1f4b2, 5484dfb, c769ce9 | `scene/scene2d`: Tree (ecs nodes, Affine2 world transforms), Camera with documented units, y axis and DPI mapping |
+| G2-07 | review | 4 | 1ba47e3, ff86401, 6baf659, 48bd2d2 | `physics/p2`: circles, AABBs, handles, masks, overlap and ray queries |
 | UI-06 | review | 2 | 2e2a213, bf4e940 | `testdata/parity/matrix.tsv` + TestParitySupportMatrix + how to add a case; built on UI-01/UI-02 (in review) |
 | G-04 | review | 2 | 4563fac, 1860de7 | `render/frametrace` + `gpu.ReadCounters` + `fps -replay -trace`; GPU pass timing explicitly unsupported; built on G-03 (in review) |
 | UI-07 | review | 2 | 936e7c6, 22b9db2 | focus by identity across rebuilds, disabled skipped and dropped, Slider is a Tab stop with keys; settings_form now matches Qt; built on UI-01/02/06 (in review) |
@@ -172,7 +172,7 @@ Queue note (2026-11-30): ninth batch at the user's request, with no verdicts out
 Queue note (2026-11-30): tenth batch at the user's request, nothing in changes: the remaining rows that run headless here — a bounded 2D light, a 3D navmesh agent, rigid-body validation, spatial audio, frame tracing and the optimisation it measures, render-graph resources, and the next QML behaviour family. UI-25/26/27/34 (shaping, IME, locales, rich text) wait on shaping; hardware, OS-bridge and engine-comparison rows stay out.
 | G2-24 | review | 1 | 02a647e | `scene2d.Lighting`: radius-bounded visibility polygons, multiply group (HUD after is unlit), `LightStats`, `TileOccluders`; lights do not add; built on G2-04/G2-09 (in review) |
 | G3-18 | review | 1 | 1333b75 | `physics/nav`: grid bake → rectangle regions + portals, door regions toggled by name, A* + funnel, Agent replans on door change (reroute / ErrNoPath in place); fixture-level, not wired into the slice yet; built on G3-07 (in review) |
-| G3-19 | queued | 0 | | rigid-body validation fixture: fast object vs collision contract (CCD if needed), one joint within tolerance, removal cleans constraints |
+| G3-19 | review | 1 | 09914d5 | p3 swept fast spheres/boxes (CCD), `AddBallJoint` (velocity + position passes), RemoveBody drops joints and cached contacts; tunnelling control test; built on G3-07 (in review) |
 | G3-20 | queued | 0 | | 3D spatial audio and streamed music over the software mixer; pan/distance response; seek/loop/stop release resources |
 | UI-29 | queued | 0 | | trace of dirty bindings, view build, layout, paint, present; rebuild vs damage-only distinguishable; tracing-off overhead baseline |
 | UI-31 | queued | 0 | | optimise the costliest measured list/binding path with before/after tail latency, work counts, allocations |
