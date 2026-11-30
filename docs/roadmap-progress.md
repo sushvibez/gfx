@@ -135,6 +135,6 @@ Queue note (2026-11-29): fifth batch, with 34 rows still unreviewed; it packages
 | G-12 | review | 1 | db6a666 | `examples/sceneeditor`: outliner + inspector over a scenefile document, selection by content ID (outliner or viewport pick), position edits shared by preview tree and saved file; built on G-09/G-10 (in review) |
 | G-13 | review | 1 | b9010de | sceneeditor commands: undo/redo for positions, a drag as one transaction, instanced-node moves as overrides, Reimport keeping IDs and overrides (refused when an override would orphan); built on G-11/G-12 (in review) |
 | G3-01 | review | 1 | 4324acb | fps at fixed ticks through a shared ticker, interpolated drawing that never perturbs the sim, plate/checkpoint/hazard triggers once per crossing, respawn route replay; built on G-03/G-05 |
-| UI-19 | queued | 0 | | shared HUD/settings/outliner reference app, Go view plus GML equivalents, one replay |
+| UI-19 | review | 1 | 72657aa | `examples/refapp`: Go view + refapp.gml over one model, one controller-driven replay with identical checkpoints; labelled Switch focus/name fixes, pad steps a slider, script `pad` step; built on UI-02/08/10/13 (in review) |
 
 Queue note (2026-11-30): sixth batch, queued at the user's request with 39 rows still unreviewed: the rest of UI P1 and the editor and 3D rows that follow it. G-06 is left out: it needs a named desktop PC and a portable profile to record on, which this loop does not have.
