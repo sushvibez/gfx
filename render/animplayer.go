@@ -60,6 +60,45 @@ type AnimationPlayer struct {
 	fadeLen   float32
 
 	poseCur, posePrev, poseOut gltf.Pose
+	lastOut                    gltf.Pose // the pose apply last wrote
+
+	// Interrupted crossfade (G3-04): a Play with a fade while a fade is in
+	// flight fades from the blended pose as it stood (poseFrom, frozen)
+	// rather than from the outgoing clip alone, so the pose does not jump;
+	// fromWeights is what that frozen pose was made of.
+	frozen      bool
+	poseFrom    gltf.Pose
+	fromWeights []ClipWeight
+
+	// Clip events (G3-04): markers by clip index, fired by Advance.
+	marks   map[int][]ClipMark
+	OnEvent func(e AnimEvent)
+	events  []pendingEvent
+}
+
+// ClipWeight is one clip's share of the pose.
+type ClipWeight struct {
+	Clip   string
+	Weight float32
+}
+
+// ClipMark is a named instant in a clip (a footstep, a hit frame).
+type ClipMark struct {
+	Time float32 // seconds into the clip
+	Name string
+}
+
+// AnimEvent is a ClipMark a clip passed.
+type AnimEvent struct {
+	Clip string
+	Name string
+	Time float32 // the mark's time in its clip
+}
+
+type pendingEvent struct {
+	at    float32 // seconds into the Advance step at which it was passed
+	order int     // tie-break: the outgoing clip first, then marks in time order
+	e     AnimEvent
 }
 
 // NewAnimationPlayer wraps a model with its document's clips.
@@ -119,12 +158,27 @@ func (p *AnimationPlayer) PlayIndex(i int, opts ...PlayOpts) {
 	// flight: its blended result is what the new clip fades away from —
 	// approximated by the outgoing clip, which is where that blend is
 	// heading).
-	if o.Fade > 0 && p.current >= 0 {
+	switch {
+	case o.Fade > 0 && p.current >= 0 && p.fading && p.fadeLen > 0:
+		// Interrupted mid-fade: fade from the pose on screen, frozen.
+		p.fromWeights = p.Weights()
+		if p.model != nil {
+			if p.poseFrom.Len() != len(p.model.nodes) {
+				p.poseFrom = gltf.NewPose(p.model.nodes)
+			}
+			from := p.currentOutput()
+			p.poseFrom.Reset(from)
+			copy(p.poseFrom.Touched, from.Touched) // what it drives, it keeps driving
+		}
+		p.frozen, p.prev = true, -1
+		p.fading, p.fadeT, p.fadeLen = true, 0, o.Fade
+	case o.Fade > 0 && p.current >= 0:
 		p.prev, p.prevT = p.current, p.t
 		p.prevSpeed, p.prevLoop = p.speed, p.Loop
+		p.frozen, p.fromWeights = false, nil
 		p.fading, p.fadeT, p.fadeLen = true, 0, o.Fade
-	} else {
-		p.fading = false
+	default:
+		p.fading, p.frozen, p.fromWeights = false, false, nil
 	}
 	p.current, p.t = i, 0
 	p.Loop, p.speed = o.Loop, o.Speed
@@ -207,6 +261,11 @@ func (p *AnimationPlayer) Advance(dt float32) {
 		return
 	}
 	var done bool
+	p.events = p.events[:0]
+	if p.fading && p.prev >= 0 && p.prev < len(p.clips) {
+		p.collect(p.prev, p.prevT, dt, p.prevSpeed, p.prevLoop, 0)
+	}
+	p.collect(p.current, p.t, dt, p.speed, p.Loop, 1)
 	p.t, done = advanceClip(p.t, dt*p.speed, p.clips[p.current].Duration, p.Loop)
 	if done && p.Loop && p.onLoop != nil {
 		p.onLoop(p.clips[p.current].Name)
@@ -217,9 +276,10 @@ func (p *AnimationPlayer) Advance(dt float32) {
 		}
 		p.fadeT += dt
 		if p.fadeLen <= 0 || p.fadeT >= p.fadeLen {
-			p.fading, p.prev = false, -1
+			p.fading, p.prev, p.frozen, p.fromWeights = false, -1, false, nil
 		}
 	}
+	p.fire()
 	if done && !p.Loop {
 		p.playing, p.finished = false, true
 	}
@@ -287,12 +347,138 @@ func (p *AnimationPlayer) apply() {
 	p.poseCur.Reset(p.rest)
 	p.clips[p.current].SampleInto(p.t, p.poseCur)
 	out := p.poseCur
-	if p.fading && p.prev >= 0 && p.prev < len(p.clips) && p.fadeLen > 0 {
+	switch {
+	case p.fading && p.frozen && p.fadeLen > 0 && p.poseFrom.Len() == p.poseOut.Len():
+		gltf.BlendPose(p.poseOut, p.poseFrom, p.poseCur, p.fadeT/p.fadeLen)
+		out = p.poseOut
+	case p.fading && p.prev >= 0 && p.prev < len(p.clips) && p.fadeLen > 0:
 		p.posePrev.Reset(p.rest)
 		p.clips[p.prev].SampleInto(p.prevT, p.posePrev)
 		gltf.BlendPose(p.poseOut, p.posePrev, p.poseCur, p.fadeT/p.fadeLen)
 		out = p.poseOut
 	}
+	p.lastOut = out
 	out.Write(p.model.nodes)
 	p.model.updateWorlds()
+}
+
+// currentOutput is the pose the last apply wrote.
+func (p *AnimationPlayer) currentOutput() gltf.Pose {
+	if p.lastOut.Len() == 0 {
+		return p.rest
+	}
+	return p.lastOut
+}
+
+// Weights is each clip's share of the pose now: the current clip's, and
+// while a crossfade runs, the outgoing clip's (or, after an interrupted
+// crossfade, the clips the frozen pose was made of, scaled down together).
+// Shares of one clip are summed; the order is outgoing first.
+func (p *AnimationPlayer) Weights() []ClipWeight {
+	if p.current < 0 {
+		return nil
+	}
+	f := float32(1)
+	if p.fading && p.fadeLen > 0 {
+		f = min(max(p.fadeT/p.fadeLen, 0), 1)
+	}
+	var out []ClipWeight
+	add := func(name string, w float32) {
+		for i := range out {
+			if out[i].Clip == name {
+				out[i].Weight += w
+				return
+			}
+		}
+		out = append(out, ClipWeight{name, w})
+	}
+	if f < 1 {
+		switch {
+		case p.frozen:
+			for _, w := range p.fromWeights {
+				add(w.Clip, w.Weight*(1-f))
+			}
+		case p.prev >= 0 && p.prev < len(p.clips):
+			add(p.clips[p.prev].Name, 1-f)
+		}
+	}
+	add(p.clips[p.current].Name, f)
+	return out
+}
+
+// SetClipEvents sets a clip's marks (replacing any it had); Advance fires
+// OnEvent for each mark a playing clip passes — the current clip, and the
+// outgoing one during a crossfade (a frozen pose passes none). Within one
+// Advance they fire in the order they were passed; at the same instant the
+// outgoing clip's come first. A mark at 0 fires as the clip starts, one at
+// the clip's end as a non-looping clip finishes. Reports whether the clip
+// exists.
+func (p *AnimationPlayer) SetClipEvents(clip string, marks ...ClipMark) bool {
+	for i := range p.clips {
+		if p.clips[i].Name == clip {
+			if p.marks == nil {
+				p.marks = map[int][]ClipMark{}
+			}
+			ms := append([]ClipMark(nil), marks...)
+			sortMarks(ms)
+			p.marks[i] = ms
+			return true
+		}
+	}
+	return false
+}
+
+func sortMarks(ms []ClipMark) {
+	for i := 1; i < len(ms); i++ {
+		for j := i; j > 0 && ms[j].Time < ms[j-1].Time; j-- {
+			ms[j], ms[j-1] = ms[j-1], ms[j]
+		}
+	}
+}
+
+// collect queues the marks clip c passes advancing from t by dt at speed
+// (forward speeds; a reversed clip passes none), [t, t+dt·speed) wrapped
+// for a loop, with the end included when a non-looping clip reaches it.
+func (p *AnimationPlayer) collect(c int, t, dt, speed float32, loop bool, order int) {
+	ms := p.marks[c]
+	if len(ms) == 0 || speed <= 0 || dt <= 0 {
+		return
+	}
+	d := p.clips[c].Duration
+	if d <= 0 {
+		return
+	}
+	end := t + dt*speed
+	for base := float32(0); ; base += d {
+		for _, m := range ms {
+			at := base + m.Time
+			hit := at >= t && at < end
+			if !loop && base == 0 && m.Time >= d && end >= d && at >= t {
+				hit = true // the end mark of a clip that finishes this step
+			}
+			if hit {
+				p.events = append(p.events, pendingEvent{at: (at - t) / speed, order: order,
+					e: AnimEvent{Clip: p.clips[c].Name, Name: m.Name, Time: m.Time}})
+			}
+		}
+		if !loop || base+d >= end {
+			break
+		}
+	}
+}
+
+// fire dispatches the step's events in the order they were passed.
+func (p *AnimationPlayer) fire() {
+	ev := p.events
+	for i := 1; i < len(ev); i++ {
+		for j := i; j > 0 && (ev[j].at < ev[j-1].at || ev[j].at == ev[j-1].at && ev[j].order < ev[j-1].order); j-- {
+			ev[j], ev[j-1] = ev[j-1], ev[j]
+		}
+	}
+	if p.OnEvent == nil {
+		return
+	}
+	for _, e := range ev {
+		p.OnEvent(e.e)
+	}
 }
