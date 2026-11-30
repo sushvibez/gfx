@@ -168,3 +168,13 @@ Queue note (2026-11-30): ninth batch at the user's request, with no verdicts out
 | G3-09 | review | 1 | da347f0 | `render.LODCooker` (.glb → lods.bin, vertex clustering), `LODSet` Select by projected px with hysteresis band, `LODDebugColor`; sweep: one change per boundary each way; built on G3-08/G-08 (in review) |
 | G3-17 | review | 1 | 09c8896 | `stream.Limits.Budgets`/`Cache`, `Classifier`, cached-LRU then worse-priority eviction, deferred fallbacks, oversize fails, `Residency`, `SetPriority` + Cells priority refresh; built on G3-05/G-04 (in review) |
 | UI-28 | review | 1 | 1f9ba18 | `script/cmd/gmlcheck`: text/-json findings with locations, exit 0/1/2, deduped, valid/invalid fixtures, check.sh step; quoted dir imports unsupported (noted); built on UI-17 (in review) |
+
+Queue note (2026-11-30): tenth batch at the user's request, nothing in changes: the remaining rows that run headless here — a bounded 2D light, a 3D navmesh agent, rigid-body validation, spatial audio, frame tracing and the optimisation it measures, render-graph resources, and the next QML behaviour family. UI-25/26/27/34 (shaping, IME, locales, rich text) wait on shaping; hardware, OS-bridge and engine-comparison rows stay out.
+| G2-24 | queued | 0 | | one bounded 2D light and occluder path; front/back occlusion and HUD isolation probes; light count and cost visible |
+| G3-18 | queued | 0 | | navmesh bake and query; one agent through a door transition; reroute or clear failure on closure |
+| G3-19 | queued | 0 | | rigid-body validation fixture: fast object vs collision contract (CCD if needed), one joint within tolerance, removal cleans constraints |
+| G3-20 | queued | 0 | | 3D spatial audio and streamed music over the software mixer; pan/distance response; seek/loop/stop release resources |
+| UI-29 | queued | 0 | | trace of dirty bindings, view build, layout, paint, present; rebuild vs damage-only distinguishable; tracing-off overhead baseline |
+| UI-31 | queued | 0 | | optimise the costliest measured list/binding path with before/after tail latency, work counts, allocations |
+| G3-11 | queued | 0 | | HDR/depth/buffer resources and lifetimes in the render graph; one real post chain migrated with pixel parity |
+| UI-33 | queued | 0 | | the next QML behaviour family from the ledger: reference input, expectations, regressions, matrix update |
