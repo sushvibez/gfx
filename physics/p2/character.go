@@ -182,7 +182,17 @@ func (c *Character) sweep(motion core.Vec2) (t float32, n core.Vec2, hitID BodyI
 		if b.oneWay {
 			// Solid only to a box moving down whose feet start at or above
 			// its top, and not the platform being dropped through.
-			if id == c.dropping || motion.Y >= 0 || feet < b.pos.Y+b.shape.Half.Y-Skin {
+			top := b.pos.Y + b.shape.Half.Y
+			if id == c.dropping || motion.Y >= 0 || feet < top-Skin {
+				return
+			}
+			// Feet already within Skin below the top (and over the
+			// platform): a contact at once, not an entry the outside-in
+			// sweep below would miss from there.
+			if feet < top && math32.Abs(c.Pos.X-b.pos.X) < b.shape.Half.X+c.Half.X {
+				if t > 0 {
+					t, n, hitID, hit = 0, core.V2(0, 1), id, true
+				}
 				return
 			}
 		}
