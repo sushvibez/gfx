@@ -21,6 +21,9 @@ const ktimePerSec = 46186158000.0
 // when only embedded textures matter.
 func ToGLTF(d *Doc, resolve func(uri string) ([]byte, error)) (*gltf.Document, error) {
 	g := d.buildGraph()
+	if err := d.validate(g); err != nil {
+		return nil, err
+	}
 	doc := &gltf.Document{}
 
 	// --- Nodes: every Model becomes a node; index by object id. ---
