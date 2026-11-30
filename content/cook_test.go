@@ -258,3 +258,22 @@ func TestIDsAndPaths(t *testing.T) {
 		}
 	}
 }
+
+// An asset's own ID is part of its dependency digest: the same bytes under
+// a new identity are not the same cooked asset (review G-07 r1).
+func TestCookDigestCoversOwnID(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "data/a.bin", []byte{9, 9})
+	before, err := Cook(root, t.TempDir(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, "data/a.bin.meta", []byte(`{"version":1,"id":"`+PathID("elsewhere/a.bin").String()+`"}`))
+	after, err := Cook(root, t.TempDir(), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, a := entry(t, before, "data/a.bin"), entry(t, after, "data/a.bin"); b.ID == a.ID || b.DepsHash == a.DepsHash {
+		t.Errorf("a new ID kept the digest: before %v %v, after %v %v", b.ID, b.DepsHash, a.ID, a.DepsHash)
+	}
+}

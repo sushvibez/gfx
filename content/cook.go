@@ -246,12 +246,18 @@ func cook(root, out string, o Options, rep *Report) (*Manifest, error) {
 		a.state = 1
 		h := sha256.New()
 		fmt.Fprintf(h, "gfx-content %d\x00%s@%d\x00%s\x00%s\x00", ManifestVersion, a.cooker.Name(), a.cooker.Version(), o.Profile, a.cooker.Kind())
+		// The asset's own ID and each dependency's: an output that names a
+		// dependency by ID (a glTF's buffer URI) changes when only the ID
+		// does — a source recreated at the same path, same bytes, new
+		// sidecar — so the digest must change with it.
+		h.Write(a.ID[:])
 		h.Write(a.hash[:])
 		for _, d := range a.deps {
 			dep := byIDAsset[d]
 			if err := depsHash(dep); err != nil {
 				return err
 			}
+			h.Write(d[:])
 			h.Write(dep.dhash[:])
 		}
 		copy(a.dhash[:], h.Sum(nil))
