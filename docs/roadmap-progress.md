@@ -165,6 +165,6 @@ Queue note (2026-11-30): ninth batch at the user's request, with no verdicts out
 | G2-19 | review | 1 | eeef6df | platformer campaign: level2 on the ice tileset via `Next`, fresh world per level (old levels freed), per-level coins/checkpoint, campaign save/load; built on G2-11/G-14 (in review) |
 | G-16 | review | 1 | 2de9ba9 | `core/savegame`: checksummed envelope, migrations, bare legacy docs, temp+sync+.prev+rename writes with fallback reads; platformer campaign v2 with v1 fixture migrated, packaged -load/-save; built on G3-07 (in review) |
 | G-17 | review | 1 | a221b21 | `scene/replicate`: authoritative server (no app/gpu/render deps), acked delta snapshots with stable IDs as bytes, lead-stamped redundant inputs, seeded lossy/reordering `Net`; converges exactly; `examples/netsim`; prediction/reconciliation follow-up; built on G-03/G-10 (in review) |
-| G3-09 | queued | 0 | | cooked mesh LODs selected by projected size with hysteresis; debug view; distance sweep |
+| G3-09 | review | 1 | da347f0 | `render.LODCooker` (.glb → lods.bin, vertex clustering), `LODSet` Select by projected px with hysteresis band, `LODDebugColor`; sweep: one change per boundary each way; built on G3-08/G-08 (in review) |
 | G3-17 | queued | 0 | | residency accounting and budgets across streamed cells; small-budget travel stays within bound |
 | UI-28 | queued | 0 | | GML diagnostics CLI for CI with JSON output and a fixture directory |
