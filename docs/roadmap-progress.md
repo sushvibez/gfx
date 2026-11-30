@@ -133,7 +133,7 @@ Queue note (2026-11-29): fifth batch, with 34 rows still unreviewed; it packages
 | UI-17 | review | 1 | ea40406 | `gml.Validate`/`LoadChecked`: opt-in diagnostics (unknown-type, unknown-member, bad-handler, parse) with file, line, column through inline, file and module components; lenient loaders unchanged |
 | UI-18 | review | 1 | 657351e | binding lifetimes: delegate instances keyed by ListModel row identity (removed rows destroyed, re-added rows new), `Qt.binding`, conditional dependencies pinned by an evaluation-counting replay |
 | G-12 | review | 1 | db6a666 | `examples/sceneeditor`: outliner + inspector over a scenefile document, selection by content ID (outliner or viewport pick), position edits shared by preview tree and saved file; built on G-09/G-10 (in review) |
-| G-13 | queued | 0 | | command undo/redo for transforms, a drag as one transaction, one reimport keeping references and overrides |
+| G-13 | review | 1 | b9010de | sceneeditor commands: undo/redo for positions, a drag as one transaction, instanced-node moves as overrides, Reimport keeping IDs and overrides (refused when an override would orphan); built on G-11/G-12 (in review) |
 | G3-01 | queued | 0 | | FPS at fixed ticks with interpolated rendering, doors, triggers, respawn checkpoints |
 | UI-19 | queued | 0 | | shared HUD/settings/outliner reference app, Go view plus GML equivalents, one replay |
 
