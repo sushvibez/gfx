@@ -28,6 +28,11 @@ done
 echo "== layering"
 go test $TF -count=1 ./internal/layering/...
 
+echo "== gml diagnostics"
+# Strict validation (roadmap UI-28) over the parity corpus and the clean
+# fixture: any finding fails the sweep with its file, line and column.
+go run $TF ./script/cmd/gmlcheck script/gml/testdata/parity script/cmd/gmlcheck/testdata/valid
+
 echo "== tests"
 # The output is filtered but the result is not: piping go test straight
 # into grep threw its exit status away, and a failing package went
