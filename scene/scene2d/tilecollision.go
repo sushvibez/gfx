@@ -12,7 +12,9 @@ import (
 // the chunks whose Version changed since the last Sync (removing a solid
 // tile clears its collider at the next Sync; the other chunks' bodies
 // stay exactly as they were) and removes the bodies of chunks the map no
-// longer has.
+// longer has. The bake's configuration — Layer, TileUnit, the Map and its
+// Tileset — is an input too: changing any of them re-bakes every chunk at
+// the next Sync.
 
 // TileCollision keeps a world's bodies in step with a tilemap.
 type TileCollision struct {
@@ -22,12 +24,21 @@ type TileCollision struct {
 	TileUnit float32  // world units per cell (zero: 1)
 
 	baked   map[ChunkCoord]bakedChunk
-	Rebaked int // chunks re-baked by the last Sync
+	config  bakeConfig // what the baked bodies were made with
+	Rebaked int        // chunks re-baked by the last Sync
 }
 
 type bakedChunk struct {
+	chunk   *Chunk
 	version uint64
 	bodies  []p2.BodyID
+}
+
+type bakeConfig struct {
+	layer   p2.Layer
+	unit    float32
+	m       *Tilemap
+	tileset *Tileset
 }
 
 // NewTileCollision returns a baker for m into w; call Sync.
@@ -41,8 +52,11 @@ func (tc *TileCollision) Bodies(c ChunkCoord) []p2.BodyID { return tc.baked[c].b
 // Sync brings the world up to date with the map.
 func (tc *TileCollision) Sync() {
 	tc.Rebaked = 0
+	cfg := bakeConfig{tc.Layer, one(tc.TileUnit), tc.Map, tc.Map.Tileset}
+	stale := cfg != tc.config
+	tc.config = cfg
 	for c, b := range tc.baked {
-		if tc.Map.Chunk(c) == nil {
+		if ch := tc.Map.Chunk(c); ch == nil || stale || ch != b.chunk {
 			for _, id := range b.bodies {
 				tc.World.Remove(id)
 			}
@@ -52,13 +66,13 @@ func (tc *TileCollision) Sync() {
 	for _, c := range tc.Map.Chunks() {
 		ch := tc.Map.Chunk(c)
 		b, ok := tc.baked[c]
-		if ok && b.version == ch.Version {
+		if ok && b.chunk == ch && b.version == ch.Version {
 			continue
 		}
 		for _, id := range b.bodies {
 			tc.World.Remove(id)
 		}
-		tc.baked[c] = bakedChunk{version: ch.Version, bodies: tc.bake(c, ch)}
+		tc.baked[c] = bakedChunk{chunk: ch, version: ch.Version, bodies: tc.bake(c, ch)}
 		tc.Rebaked++
 	}
 }
