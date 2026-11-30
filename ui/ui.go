@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -30,6 +31,7 @@ type UI struct {
 	view      func() Element
 	root      Element
 	work      WorkCounts // running totals, minus the context's uncleared counts
+	trace     *Trace     // frame tracing (trace.go), nil when off
 	lastW     float32    // the size of the last build (Objects' window)
 	// modalReturn is where focus goes back to as each open blocking modal
 	// closes (UI.trapFocus), one entry per modal, the top last.
@@ -148,8 +150,26 @@ func (u *UI) Frame(width, height float32) {
 		}
 		u.ctx.dmg = u.dmg
 	}
+	var p0 time.Time
+	if u.trace != nil {
+		p0 = time.Now()
+	}
 	u.root.paint(&u.ctx)
 	u.ctx.dmg = nil
+	if u.trace != nil {
+		row := TraceRow{Phase: "paint", Name: "root", Dur: time.Since(p0), Detail: "full"}
+		if u.dmg != nil && u.dmg.on {
+			culled, painted := u.DamageStats()
+			row.Count = painted
+			if r, full := u.Damage(); !full {
+				row.Detail = fmt.Sprintf("damage %.0f,%.0f %.0fx%.0f, %d culled", r.X, r.Y, r.W, r.H, culled)
+				if r.W == 0 || r.H == 0 {
+					row.Detail = fmt.Sprintf("no damage, %d culled", culled)
+				}
+			}
+		}
+		u.trace.add(row)
+	}
 	if u.dmg != nil {
 		u.dmg.prepared = false
 	}
@@ -211,6 +231,11 @@ func (u *UI) Layout(width, height float32) {
 
 func (u *UI) build(width, height float32) {
 	u.work.Builds++
+	var cause string
+	var t0 time.Time
+	if u.trace != nil {
+		cause = u.trace.traceBuildStart(width, height)
+	}
 	u.lastW, u.lastH = width, height
 	// What holds focus, by identity, before the tree is rebuilt: the
 	// rebuilt focusables can come in another order (a list reordered, a
@@ -221,6 +246,9 @@ func (u *UI) build(width, height float32) {
 		focusWas = focusIdentity(el)
 	}
 	core.FlushBindings()
+	if u.trace != nil {
+		t0 = time.Now()
+	}
 	u.ctx.wantsFrame = false
 	u.ctx.scrolls = u.ctx.scrolls[:0]
 	u.ctx.overlays = u.ctx.overlays[:0]
@@ -238,8 +266,17 @@ func (u *UI) build(width, height float32) {
 	u.ctx.winW, u.ctx.winH = width, height
 	u.ctx.frame++
 	u.root = u.view()
+	if u.trace != nil {
+		u.trace.add(TraceRow{Phase: "build", Name: "view", Dur: time.Since(t0), Detail: cause})
+		t0 = time.Now()
+	}
+	layouts := u.ctx.LayoutCalls
 	u.root.layout(&u.ctx, Rect{0, 0, width, height})
 	u.laidOut = true
+	if u.trace != nil {
+		u.trace.add(TraceRow{Phase: "layout", Name: "root", Dur: time.Since(t0), Count: u.ctx.LayoutCalls - layouts})
+		u.trace.lastRev, u.trace.built = core.Revision(), true
+	}
 	u.checkCapture() // a pressed element that is gone gets its cancel (capture.go)
 	// Resolve focus against this frame's focusables: follow the focused
 	// element by identity, clamp a stale index, and drop focus from a

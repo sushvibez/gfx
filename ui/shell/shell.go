@@ -812,7 +812,11 @@ func Run(o Options, hooks Hooks) error {
 		queue.Submit(enc.Finish())
 		// Present BEFORE releasing the swapchain texture — releasing first
 		// leaks the swapchain slot until acquire blocks (frozen window).
+		presentAt := time.Now()
 		surface.Present()
+		if t := u.Trace(); t != nil {
+			t.Present(time.Since(presentAt))
+		}
 		view.Release()
 		tex.Release()
 		lap(&tPresent)

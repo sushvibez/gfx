@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"time"
 )
 
 // Property is a reactive value: the Go equivalent of a QML property.
@@ -63,7 +64,7 @@ func (p *Property[T]) Set(v T) {
 // Get or FlushBindings.
 func (p *Property[T]) Bind(fn func() T) {
 	p.unbind()
-	b := &binding{ownerSubs: &p.subs}
+	b := &binding{ownerSubs: &p.subs, site: bindSite(2)}
 	b.run = func() { p.store(fn()) }
 	p.binding = b
 	done := false
@@ -151,6 +152,7 @@ type binding struct {
 	dropped    bool
 	flushGen   uint64 // loop detection: evals within the current flush
 	flushEvals int
+	site       string // where it was made, when made while tracing (bindtrace.go)
 }
 
 // maxFlushEvals bounds how often one binding may re-evaluate within a single
@@ -191,7 +193,13 @@ func (b *binding) eval() {
 		current = prev
 		b.evaluating = false
 	}()
-	b.run()
+	if bindTrace != nil {
+		t0 := time.Now()
+		b.run()
+		bindTrace(b.site, time.Since(t0))
+	} else {
+		b.run()
+	}
 	b.setDirty(false)
 }
 
