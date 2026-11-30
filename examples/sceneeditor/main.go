@@ -8,10 +8,12 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"path/filepath"
 
 	"golang.org/x/image/font/gofont/goregular"
 
 	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/content"
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/examples/internal/orbit"
 	"github.com/sushvibez/gfx/gpu"
@@ -36,7 +38,17 @@ func main() {
 }
 
 func mainErr(scenePath, savePath, shot string, frames int) error {
-	doc := defaultScene()
+	doc, lib := defaultScene()
+	sources := map[content.ID]string{}
+	if scenePath == "" && shot == "" {
+		// The built-in shelf, written out so it can be edited and
+		// reimported.
+		p := filepath.Join(os.TempDir(), "sceneeditor-shelf.scene.json")
+		if b, err := lib[shelfSceneID].Encode(); err == nil && os.WriteFile(p, b, 0o644) == nil {
+			sources[shelfSceneID] = p
+			fmt.Println("the shelf scene is", p, "(edit it, then Reimport shelf)")
+		}
+	}
 	if scenePath != "" {
 		b, err := os.ReadFile(scenePath)
 		if err != nil {
@@ -48,11 +60,29 @@ func mainErr(scenePath, savePath, shot string, frames int) error {
 		if savePath == "" {
 			savePath = scenePath
 		}
+		// The scenes it instances: <id>.scene.json beside it.
+		lib = map[content.ID]*scenefile.Doc{}
+		for i := range doc.Nodes {
+			inst, ok := instanceOf(&doc.Nodes[i])
+			if !ok {
+				continue
+			}
+			p := filepath.Join(filepath.Dir(scenePath), inst.Scene.String()+".scene.json")
+			b, err := os.ReadFile(p)
+			if err != nil {
+				return fmt.Errorf("instanced scene %s: %w", inst.Scene, err)
+			}
+			if lib[inst.Scene], err = scenefile.Decode(b); err != nil {
+				return fmt.Errorf("%s: %w", p, err)
+			}
+			sources[inst.Scene] = p
+		}
 	}
-	e, err := NewEditor(doc)
+	e, err := NewEditor(doc, lib)
 	if err != nil {
 		return err
 	}
+	e.Sources = sources
 	if shot != "" {
 		e.Select(doc.Nodes[2].ID)
 		return headless(e, shot)
@@ -98,6 +128,7 @@ func newSession(e *Editor, dev *gpu.Device, q *gpu.Queue, format gpu.TextureForm
 		}
 	})
 	s.u = ui.New(r2, font, func() ui.Element { return e.View(s.vp) })
+	s.u.SetKeymap(e.Keymap())
 	return s, nil
 }
 
@@ -166,12 +197,31 @@ func run(e *Editor, savePath string, maxFrames int) error {
 		return err
 	}
 	rendered := 0
+	dragging := false
 	win.EachFrame(func() bool {
 		events := win.MouseEvents()
 		s.u.Mouse(events)
 		r := s.vp.Rect()
 		var cam []app.MouseEvent
+		vw, vh := s.v3.Size()
+		vp, _ := s.cam.ViewProj(vw, vh)
 		for _, m := range events {
+			// Shift+drag on an object moves it (one undo step); otherwise
+			// a drag in the viewport orbits.
+			switch {
+			case dragging && m.Kind == app.MouseMove:
+				e.DragTo(vp, m.X-r.X, m.Y-r.Y, float32(vw), float32(vh))
+				continue
+			case dragging && (m.Kind == app.MouseUp || m.Kind == app.MouseCancel):
+				e.EndDrag()
+				dragging = false
+				continue
+			case m.Kind == app.MouseDown && m.Shift && m.X >= r.X && m.X < r.X+r.W && m.Y >= r.Y && m.Y < r.Y+r.H:
+				if e.BeginDrag(vp, m.X-r.X, m.Y-r.Y, float32(vw), float32(vh)) {
+					dragging = true
+					continue
+				}
+			}
 			if m.X >= r.X && m.X < r.X+r.W && m.Y >= r.Y && m.Y < r.Y+r.H {
 				cam = append(cam, m)
 			}

@@ -28,7 +28,8 @@ type harness struct {
 }
 
 func newHarness(t *testing.T) *harness {
-	e, err := NewEditor(defaultScene())
+	doc, lib := defaultScene()
+	e, err := NewEditor(doc, lib)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +132,7 @@ func TestEditorPickEditPreviewAndSaveAgree(t *testing.T) {
 	if n, _ := h.e.Node(lamp); !near(n.Pos, want) {
 		t.Errorf("document position %v, want %v", n.Pos, want)
 	}
-	if p, _ := h.e.PreviewLocal(lamp); !near(p, want) {
+	if p, _ := h.e.Position(lamp); !near(p, want) {
 		t.Errorf("preview tree position %v, want %v", p, want)
 	}
 	var drawn core.Vec3
