@@ -609,8 +609,10 @@ func (e *InputEl) paint(ctx *Context) {
 	}
 }
 
-// caretAtX maps a pixel x to the nearest rune boundary (for click/drag
-// selection). Needs ctx for text measurement.
+// caretAtX maps a pixel x to the nearest character boundary (for
+// click/drag selection): a grapheme cluster is never split, and the
+// position a boundary is drawn at maps back to it. Needs ctx for text
+// measurement.
 func (e *InputEl) caretAtX(ctx *Context, x float32) int {
 	font := e.font(ctx)
 	if font == nil {
@@ -618,14 +620,10 @@ func (e *InputEl) caretAtX(ctx *Context, x float32) int {
 	}
 	runes := []rune(e.shown())
 	rel := x - e.textX(ctx, font)
-	for i := 1; i <= len(runes); i++ {
+	return hitBoundary(clusterBounds(runes), 0, len(runes), func(i int) float32 {
 		w, _ := ctx.R.MeasureText(font, string(runes[:i]))
-		prev, _ := ctx.R.MeasureText(font, string(runes[:i-1]))
-		if rel < (prev+w)/2 {
-			return i - 1
-		}
-	}
-	return len(runes)
+		return w
+	}, rel)
 }
 
 func (e *InputEl) hit(x, y float32) Element {

@@ -30,6 +30,7 @@ type TextLine struct {
 // at every line break in the text. A text ending in a line break has an
 // empty last line, for the caret to stand on.
 func WrapLines(rs []rune, w float32, m func(string) float32) []TextLine {
+	bounds := clusterBounds(rs)
 	line := func(a, b int) TextLine {
 		ln := TextLine{Start: a, End: b, Xs: make([]float32, b-a+1)}
 		for k := a; k <= b; k++ {
@@ -57,6 +58,14 @@ func WrapLines(rs []rune, w float32, m func(string) float32) []TextLine {
 				next = end + 1
 			case lastSpace >= start:
 				end, next = lastSpace, lastSpace+1
+			default:
+				// Mid-word: at a character boundary, never inside a
+				// grapheme cluster (at least one character a line).
+				b := snapDown(rs, end)
+				if b <= start {
+					b = nextBoundaryIn(bounds, start)
+				}
+				end, next = b, b
 			}
 		}
 		out = append(out, line(start, end))
@@ -68,6 +77,16 @@ func WrapLines(rs []rune, w float32, m func(string) float32) []TextLine {
 		}
 		start = next
 	}
+}
+
+// nextBoundaryIn is the first boundary after i in bounds.
+func nextBoundaryIn(bounds []int, i int) int {
+	for _, b := range bounds {
+		if b > i {
+			return b
+		}
+	}
+	return bounds[len(bounds)-1]
 }
 
 // LineAt is the line a caret position is on. At a wrap point the caret
@@ -142,7 +161,8 @@ func (s *InputState) multiKey(ev app.KeyEvent) bool {
 		if ev.Key == app.KeyUp {
 			dir = -1
 		}
-		s.moveCaret(MoveLine(s.lines, s.caret, dir), ev.Shift)
+		// On a character boundary: the line above may split a cluster at x.
+		s.moveCaret(snapDown([]rune(s.Text.Get()), MoveLine(s.lines, s.caret, dir)), ev.Shift)
 		return true
 	case (ev.Key == app.KeyHome || ev.Key == app.KeyEnd) && s.lines != nil && !ev.Ctrl:
 		ln := s.lines[LineAt(s.lines, s.caret)]
@@ -321,10 +341,6 @@ func (e *InputEl) caretAt(ctx *Context, x, y float32) int {
 	k = min(max(k, 0), len(lines)-1)
 	ln := lines[k]
 	rel := x - e.rect.X - inputPadX
-	for i := 1; i < len(ln.Xs); i++ {
-		if rel < (ln.Xs[i-1]+ln.Xs[i])/2 {
-			return ln.Start + i - 1
-		}
-	}
-	return ln.End
+	return hitBoundary(clusterBounds([]rune(e.state.Text.Get())), ln.Start, ln.End,
+		func(i int) float32 { return ln.Xs[i-ln.Start] }, rel)
 }
