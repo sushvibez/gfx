@@ -75,6 +75,13 @@ type body struct {
 	area   bool  // an overlap area (areas.go): invisible to queries
 	mask   Layer // an area's: the layers of the bodies it detects
 	oneWay bool  // a one-way platform (character.go): solid from above only
+
+	// Dynamics (dynamics.go).
+	dynamic bool
+	invMass float32 // 0: static
+	vel     core.Vec2
+	mat     Material
+	collide Layer // the layers it collides with (0: all)
 }
 
 // World holds bodies and answers queries.
@@ -82,6 +89,8 @@ type World struct {
 	bodies      []body
 	free        []int32
 	overlapping map[areaPair]bool // the area-body pairs as of the last Areas call
+	// Gravity accelerates dynamic bodies (Step); zero by default.
+	Gravity core.Vec2
 	// Work counts what queries cost since it was last zeroed, so a level
 	// can measure its collision load (roadmap G2-12).
 	Work Work
@@ -111,6 +120,7 @@ func (w *World) Add(s Shape, pos core.Vec2, layer Layer) BodyID {
 	b.gen++
 	b.live, b.shape, b.pos, b.layer = true, s, pos, layer
 	b.area, b.mask, b.oneWay = false, 0, false
+	b.dynamic, b.invMass, b.vel, b.mat, b.collide = false, 0, core.Vec2{}, Material{}, 0
 	return BodyID{index: idx, gen: b.gen}
 }
 
