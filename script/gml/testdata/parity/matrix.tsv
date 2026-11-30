@@ -15,8 +15,8 @@ type	Button	supported	replay:settings_form@7 replay:overlay_menu@1
 type	Menu	partial	replay:overlay_menu@1 test:TestMenuBarOpensAndTriggers	items are shorter than the Basic style's 40 px, so a click at Qt's item position picks another (overlay_menu steps 2 and 4-8 differ); no accessible name
 type	MenuItem	partial	test:TestMenuBarOpensAndTriggers	item metrics as for Menu
 type	Popup	supported	test:TestPopupOverlayAndDismiss test:TestPopupEnterExit	
-type	ListView	partial	test:TestHorizontalListViewVirtualizes test:TestListViewHeaderScrolls	no contentY member, so virtual_list does not build
-type	TextArea	partial	test:TestTextAreaIsMultiline	no lineCount member, so editable_text does not build
+type	ListView	partial	test:TestHorizontalListViewVirtualizes test:TestListViewHeaderScrolls test:TestListViewContentReadback replay:virtual_list@0	a delegate reading list.width gets 0, so virtual_list's clicks and wheel miss (contentY itself reads back since UI-33)
+type	TextArea	supported	test:TestTextAreaIsMultiline test:TestTextAreaLineCount replay:editable_text@14	
 type	IntValidator	supported	test:TestValidatorsGateTyping	
 type	MouseArea	supported	test:TestMouseAreaDragTarget	
 type	Behavior	partial	replay:animated_panel@1 replay:animated_panel@3 test:TestBehaviorTweensOnChange	animates the initial binding from 0 on the first frame; Qt applies it directly
@@ -29,9 +29,9 @@ behavior	focus leaves a control that becomes disabled	supported	replay:settings_
 behavior	Escape closes one overlay layer	supported	test:TestNestedModalsEscapeOneLayer	
 behavior	modal popup consumes the outside press	supported	test:TestPopupOverlayAndDismiss test:TestModalOutsideClickConsumed	
 behavior	echoMode Password	supported	test:TestEchoModeReadsTextInputEnum	
-behavior	ListView.contentY	unsupported		no member; virtual_list's summary reads it
-behavior	TextArea.lineCount	unsupported		no member; editable_text's summary reads it
-behavior	ListView keyNavigationEnabled and isCurrentItem	experimental		used by virtual_list, which does not build yet, so nothing in the corpus exercises it
+behavior	ListView.contentY	supported	test:TestListViewContentReadback replay:virtual_list@0	
+behavior	TextArea.lineCount	supported	test:TestTextAreaLineCount replay:editable_text@14	
+behavior	ListView keyNavigationEnabled and isCurrentItem	experimental		virtual_list builds now but its delegates read list.width as 0, so the keyboard and click steps there exercise nothing yet
 behavior	focus follows a control by identity across reorders	supported	test:TestFocusFollowsIdentity	
 behavior	a blocking modal holds focus and returns it on close	supported	test:TestModalHoldsAndReturnsFocus test:TestNestedModalsEscapeOneLayer	
 behavior	a menu selection fires once	supported	test:TestMenuSelectionFiresOnce	
@@ -39,3 +39,4 @@ behavior	strict validation: unknown types, members and handlers with file, line 
 behavior	conditional binding dependencies (an inactive branch does not re-evaluate)	supported	test:TestBindingLifetimeConditionalDependencies	
 behavior	imperative assignment breaks a binding; Qt.binding installs one	supported	test:TestBindingLifetimeImperativeOverwrite	
 behavior	a removed delegate stops receiving updates; a re-added row is a new instance	supported	test:TestBindingLifetimeRemovedDelegates	
+behavior	delegate reads ListView.width	unsupported		reads 0 inside a ListView delegate (virtual_list's rows); the next family

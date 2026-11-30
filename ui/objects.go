@@ -21,6 +21,8 @@ func SetObjectName(e Element, name string) bool {
 		v.objName = name
 	case *TextEl:
 		v.objName = name
+	case *Paragraph:
+		v.objName = name
 	default:
 		return false
 	}
@@ -33,8 +35,35 @@ func objectNameOf(e Element) string {
 		return v.objName
 	case *TextEl:
 		return v.objName
+	case *Paragraph:
+		return v.objName
 	}
 	return ""
+}
+
+// objectText is what a named element shows: a text's own string, a
+// paragraph's, a box made only of text lines (a multi-line Text) its
+// lines one to a line, else the text under it joined by spaces.
+func objectText(e Element) string {
+	switch v := e.(type) {
+	case *TextEl:
+		return strings.TrimSpace(v.s)
+	case *Paragraph:
+		return strings.TrimSpace(v.text)
+	case *DivEl:
+		if !v.row && len(v.children) > 1 {
+			var lines []string
+			for _, c := range v.children {
+				t, ok := c.(*TextEl)
+				if !ok {
+					return textUnder(e)
+				}
+				lines = append(lines, strings.TrimSpace(t.s))
+			}
+			return strings.Join(lines, "\n")
+		}
+	}
+	return textUnder(e)
 }
 
 // Object is a named element as the last laid-out frame left it.
@@ -69,11 +98,7 @@ func (u *UI) Objects() []Object {
 		b := e.bounds()
 		if name := objectNameOf(e); name != "" {
 			o := Object{Name: name, Bounds: b, Visible: overlaps(b, clip), Focused: contains(e, focused), HasFocus: e == focused}
-			if t, ok := e.(*TextEl); ok {
-				o.Text = strings.TrimSpace(t.s)
-			} else {
-				o.Text = textUnder(e)
-			}
+			o.Text = objectText(e)
 			if a, ok := accessOf(e); ok {
 				if a.Name == "" && nameFromContent(a.Role) {
 					a.Name = textUnder(e)

@@ -1,0 +1,32 @@
+{"checkpoints": [
+ {"name":"initial","step":0,"focus":"","objects":[
+  {"name":"summary","text":"line=\nsecret=0\ndigits=\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"01 click 150,36","step":1,"focus":"textbox \"line\"","objects":[
+  {"name":"summary","text":"line=\nsecret=0\ndigits=\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"02 type hello world","step":2,"focus":"textbox \"line\"","objects":[
+  {"name":"summary","text":"line=hello world\nsecret=0\ndigits=\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"03 key home","step":3,"focus":"textbox \"line\"","objects":[
+  {"name":"summary","text":"line=hello world\nsecret=0\ndigits=\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"04 key shift+right","step":4,"focus":"textbox \"line\"","objects":[
+  {"name":"summary","text":"line=hello world\nsecret=0\ndigits=\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"05 key shift+right","step":5,"focus":"textbox \"line\"","objects":[
+  {"name":"summary","text":"line=hello world\nsecret=0\ndigits=\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"06 type J","step":6,"focus":"textbox \"line\"","objects":[
+  {"name":"summary","text":"line=Jllo world\nsecret=0\ndigits=\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"07 click 150,86","step":7,"focus":"textbox \"password\"","objects":[
+  {"name":"summary","text":"line=Jllo world\nsecret=0\ndigits=\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"08 type s3cret","step":8,"focus":"textbox \"password\"","objects":[
+  {"name":"summary","text":"line=Jllo world\nsecret=6\ndigits=\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"09 click 150,136","step":9,"focus":"textbox \"digits\"","objects":[
+  {"name":"summary","text":"line=Jllo world\nsecret=6\ndigits=\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"10 type 12x9","step":10,"focus":"textbox \"digits\"","objects":[
+  {"name":"summary","text":"line=Jllo world\nsecret=6\ndigits=129\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"11 click 150,220","step":11,"focus":"textbox \"notes\"","objects":[
+  {"name":"summary","text":"line=Jllo world\nsecret=6\ndigits=129\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"12 type one","step":12,"focus":"textbox \"notes\"","objects":[
+  {"name":"summary","text":"line=Jllo world\nsecret=6\ndigits=129\nlines=1","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"13 key enter","step":13,"focus":"textbox \"notes\"","objects":[
+  {"name":"summary","text":"line=Jllo world\nsecret=6\ndigits=129\nlines=2","bounds":[300,20,170,16],"visible":true}]},
+ {"name":"14 type two","step":14,"focus":"textbox \"notes\"","objects":[
+  {"name":"summary","text":"line=Jllo world\nsecret=6\ndigits=129\nlines=2","bounds":[300,20,170,16],"visible":true}]}
+]}

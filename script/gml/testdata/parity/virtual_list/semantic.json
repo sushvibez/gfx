@@ -1,0 +1,14 @@
+{"checkpoints": [
+ {"name":"initial","step":0,"focus":"","objects":[
+  {"name":"summary","text":"current=0\ntop=0","bounds":[340,20,0,0],"visible":true}]},
+ {"name":"01 click 120,95","step":1,"focus":"","objects":[
+  {"name":"summary","text":"current=0\ntop=0","bounds":[340,20,0,0],"visible":true}]},
+ {"name":"02 key down","step":2,"focus":"","objects":[
+  {"name":"summary","text":"current=0\ntop=0","bounds":[340,20,0,0],"visible":true}]},
+ {"name":"03 key down","step":3,"focus":"","objects":[
+  {"name":"summary","text":"current=0\ntop=0","bounds":[340,20,0,0],"visible":true}]},
+ {"name":"04 wheel 120,170 360","step":4,"focus":"","objects":[
+  {"name":"summary","text":"current=0\ntop=0","bounds":[340,20,0,0],"visible":true}]},
+ {"name":"05 click 120,35","step":5,"focus":"","objects":[
+  {"name":"summary","text":"current=0\ntop=0","bounds":[340,20,0,0],"visible":true}]}
+]}

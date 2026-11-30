@@ -203,10 +203,15 @@
       },
       "current": {
         "qt": "pass: every checkpoint's summary text asserted in Qt 6.10.1, Basic style (TestParityQtCheckpoints, opt-in)",
-        "gml": "fail: the page does not build, because ListView has no contentY member (the summary reads list.contentY). objectName on the ListView is accepted since UI-02.",
+        "gml": "partial (semantic replay, semantic.json; builds since UI-33, ListView reads contentY): the initial summary equals Qt's (current=0, top=0), but every interaction misses — the delegates are written `width: list.width`, and a delegate reading its ListView's width gets 0, so the rows have no width to click and the wheel finds no row under it. Reading contentY itself works (TestListViewContentReadback); the delegate-width read is the next behaviour family.",
         "go": "not run against these inputs",
-        "gmlBuildError": "no member \"contentY\"",
-        "gmlDiffers": []
+        "gmlBuildError": "",
+        "gmlDiffers": [
+          1,
+          3,
+          4,
+          5
+        ]
       }
     },
     {
@@ -257,9 +262,9 @@
       },
       "current": {
         "qt": "pass: every checkpoint's summary text asserted in Qt 6.10.1, Basic style (TestParityQtCheckpoints, opt-in)",
-        "gml": "fail: the page does not build, because TextArea has no lineCount member (the summary reads area.lineCount). In the 2026-11-28 interaction run the fields themselves matched every checkpoint visually.",
+        "gml": "pass (semantic replay, semantic.json; builds since UI-33, TextArea reads lineCount): every checkpoint's summary equals Qt's — selection replacement (Jllo world), the password length, the validator refusing x, and Enter starting a second line (lines=2). The wrapping summary Text is found by its objectName (a Paragraph keeps it since UI-33).",
         "go": "not run against these inputs",
-        "gmlBuildError": "no member \"lineCount\"",
+        "gmlBuildError": "",
         "gmlDiffers": []
       }
     },

@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"strings"
+
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/render"
 )
@@ -126,6 +128,19 @@ func MoveLine(lines []TextLine, caret, dir int) int {
 		}
 	}
 	return best
+}
+
+// LineCount is the number of lines the text shows (QML TextEdit.lineCount):
+// in a text area, the lines it was last laid out in, wrapped ones counted;
+// otherwise, or when the text changed since that layout, its line breaks
+// plus one. It reads Text, so a binding on it follows edits.
+func (s *InputState) LineCount() int {
+	t := s.Text.Get()
+	runes := []rune(t)
+	if s.multiline && len(s.lines) > 0 && s.lines[len(s.lines)-1].End == len(runes) {
+		return len(s.lines)
+	}
+	return strings.Count(t, "\n") + 1
 }
 
 // Multiline makes the state a text area's: Enter inserts a line break

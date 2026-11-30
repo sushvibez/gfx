@@ -12,17 +12,18 @@ import (
 // how many lines the text wraps to at that width; inside a flex container
 // Grow()/CrossFill() supply the width and the height follows from it.
 type Paragraph struct {
-	text   string
-	color  RGBA
-	w      float32
-	sizePx float64 // 0 = context default
-	center bool
-	family string  // named font family (renderer registry); "" = context font
-	lineH  float32 // line height ÷ font size (CSS line-height); 0 = ctx default
-	maxLn  int     // line_clamp: 0 = unlimited
-	noEll  bool    // clamp by clipping instead of ellipsizing
-	natW   float32 // longest line, unwrapped — QML implicitWidth
-	natH   float32
+	objName string // QML objectName (objects.go)
+	text    string
+	color   RGBA
+	w       float32
+	sizePx  float64 // 0 = context default
+	center  bool
+	family  string  // named font family (renderer registry); "" = context font
+	lineH   float32 // line height ÷ font size (CSS line-height); 0 = ctx default
+	maxLn   int     // line_clamp: 0 = unlimited
+	noEll   bool    // clamp by clipping instead of ellipsizing
+	natW    float32 // longest line, unwrapped — QML implicitWidth
+	natH    float32
 	// wrapAt is the width a row settled on for this paragraph (see
 	// heightFor): the paint wraps at it, so measure and paint agree on the
 	// very first frame of a rebuilt tree.

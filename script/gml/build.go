@@ -3657,6 +3657,11 @@ func declareProps(n *node, env *Env, doc *docState) error {
 		if isScrollType(n.typeName) && idObj.scroll == nil {
 			idObj.scroll = doc.scrollFor(doc.idKey(id))
 		}
+		// A ListView is a Flickable too: its id reads the list's own scroll
+		// state (contentY, contentHeight, atYEnd, visibleArea …).
+		if n.typeName == "ListView" && idObj.scroll == nil {
+			idObj.scroll = listStateFor(n, doc).Scroll()
+		}
 		seedCanvasMethods(n, env, idObj)
 		doc.seedSettingsMethods(n, env, idObj)
 		seedSystemPalette(n, env, idObj)

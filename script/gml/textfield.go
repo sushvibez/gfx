@@ -13,6 +13,8 @@ func inputMember(in *ui.InputState, name string) (any, bool) {
 		return in.Text.Get(), true
 	case "length":
 		return float64(len([]rune(in.Text.Get()))), true
+	case "lineCount":
+		return float64(in.LineCount()), true
 	case "activeFocus", "focus":
 		return in.HasFocus(), true
 	case "acceptableInput":

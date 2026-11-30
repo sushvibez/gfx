@@ -140,6 +140,10 @@ func (s *ListState) ScrollToRow(i int) {
 // Offset is the current scroll offset in pixels (0 = top).
 func (s *ListState) Offset() float32 { return s.scroll.Y }
 
+// Scroll is the list's scroll state (its offsets, content and view sizes),
+// for what reads it like a Flickable's (QML ListView.contentY).
+func (s *ListState) Scroll() *ScrollState { return &s.scroll }
+
 // SetOffset scrolls to y, clamped to the content (app-drawn scrollbars).
 func (s *ListState) SetOffset(y float32) {
 	s.scroll.Y = min(max(y, 0), s.scroll.maxY())
