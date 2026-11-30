@@ -160,7 +160,7 @@ Queue note (2026-11-30): eighth batch at the user's request, with every round-1/
 | G3-08 | review | 1 | 2f1a2a0 | `Renderer3D.Cull` + `CullStats`: conservative AABB-vs-frustum per Begin, main pass only (shadows/picking keep every draw), static only; slice `-cull`: identical checkpoint frames, 41% of route draws culled; built on G-04/G3-07 (in review) |
 
 Queue note (2026-11-30): ninth batch at the user's request, with no verdicts outstanding: the next rows that run headless here — moving platforms, pixel-art presentation, a second 2D level, save versioning, a GPU-free multiplayer server, mesh LODs, streaming budgets and the GML diagnostics CLI. Rows needing named hardware, OS bridges, IME or Godot/Unreal comparisons stay out.
-| G2-20 | queued | 0 | | moving platforms with explicit passenger ownership: follow, detach on jump, survive despawn |
+| G2-20 | review | 1 | 4344ac6 | `p2.AddPlatform` + `Character.Carrier`: follow swept before own motion, attach when ending on one, detach on jump/walk-off/stale handle; no rider list; built on G2-13 (in review) |
 | G2-23 | queued | 0 | | pixel-art sampling, optional pixel snapping, integer-scale presentation; probes at two output sizes |
 | G2-19 | queued | 0 | | second 2D level with another tileset: transitions, respawn, per-level state, save/load, bounded resources |
 | G-16 | queued | 0 | | save versioning and migration; prior fixture loads to a checkpoint; interrupted writes keep the last valid save |
