@@ -1,6 +1,7 @@
 package scene2d
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -114,5 +115,26 @@ func TestTilemapInvalidTilesNameTheCell(t *testing.T) {
 	}
 	if def, ok := tileset().Tile(2); !ok || !def.Solid {
 		t.Fatal("Tile(2)")
+	}
+}
+
+// The extreme representable chunks round-trip; one past them is an error
+// naming the chunk (review G2-05 r1).
+func TestTilemapExtremeChunks(t *testing.T) {
+	set := &Tileset{Name: "test", Tiles: []TileDef{{Name: "tile"}}}
+	m := NewTilemap(set)
+	for _, xy := range [][2]int{{math.MaxInt, 0}, {math.MinInt, 0}, {0, math.MaxInt}, {0, math.MinInt}} {
+		if err := m.Set(xy[0], xy[1], 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	back, err := DecodeTilemap(m.Encode(), set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, xy := range [][2]int{{math.MaxInt, 0}, {math.MinInt, 0}, {0, math.MaxInt}, {0, math.MinInt}} {
+		if back.Get(xy[0], xy[1]) != 1 {
+			t.Errorf("cell %v did not round-trip", xy)
+		}
 	}
 }

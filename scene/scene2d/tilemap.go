@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/sushvibez/gfx/physics/p2"
@@ -187,6 +188,12 @@ func (m *Tilemap) Encode() []byte {
 	return b
 }
 
+// chunkRepresentable reports whether chunk coordinate c's cells are all
+// representable: c*ChunkSize .. c*ChunkSize+ChunkSize-1 within an int.
+func chunkRepresentable(c int) bool {
+	return c >= math.MinInt/ChunkSize && c <= (math.MaxInt-(ChunkSize-1))/ChunkSize
+}
+
 // DecodeTilemap reads a map written by Encode against a tileset; a tile the
 // set does not have is an error naming its cell.
 func DecodeTilemap(b []byte, set *Tileset) (*Tilemap, error) {
@@ -206,6 +213,11 @@ func DecodeTilemap(b []byte, set *Tileset) (*Tilemap, error) {
 	for _, sc := range s.Chunks {
 		if len(sc.Cells) != ChunkSize*ChunkSize {
 			return nil, fmt.Errorf("scene2d: tilemap chunk (%d, %d) has %d cells", sc.X, sc.Y, len(sc.Cells))
+		}
+		// Every cell of the chunk must be an int: chunk*ChunkSize and the
+		// last cell after it, without wrapping into another chunk's range.
+		if !chunkRepresentable(sc.X) || !chunkRepresentable(sc.Y) {
+			return nil, fmt.Errorf("scene2d: tilemap chunk (%d, %d) is outside the cell coordinates an int holds", sc.X, sc.Y)
 		}
 		for i, id := range sc.Cells {
 			x, y := CellOf(ChunkCoord{sc.X, sc.Y}, i%ChunkSize, i/ChunkSize)
