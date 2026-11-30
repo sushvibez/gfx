@@ -224,9 +224,18 @@ func (c Camera) PixelView() render.Affine2 {
 
 // WorldToScreen and ScreenToWorld convert between world space and logical
 // screen pixels.
+//
+// Both work relative to the camera — the offset from Pos first, then the
+// turn and scale, then the viewport centre — so a point near a camera far
+// from the origin keeps its precision: View's matrix folds Pos and the
+// centre into one float32 translation, which at a large Pos·zoom rounds
+// the half-pixel centre away. Draw through these (SpriteQueue and
+// TilemapView do), not through View, when the world is large.
 func (c Camera) WorldToScreen(p core.Vec2) core.Vec2 {
-	x, y := c.View().Apply(p.X, p.Y)
-	return core.V2(x, y)
+	k := one(c.PixelsPerUnit) * one(c.Zoom)
+	s, co := math32.Sincos(-c.Rot)
+	dx, dy := p.X-c.Pos.X, p.Y-c.Pos.Y
+	return core.V2(co*k*dx-s*k*dy+c.Width/2, -s*k*dx-co*k*dy+c.Height/2)
 }
 
 // ScreenToWorld inverts View analytically — un-centre, divide by the
@@ -244,8 +253,7 @@ func (c Camera) ScreenToWorld(p core.Vec2) core.Vec2 {
 // WorldToPixel and PixelToWorld convert between world space and physical
 // framebuffer pixels.
 func (c Camera) WorldToPixel(p core.Vec2) core.Vec2 {
-	x, y := c.PixelView().Apply(p.X, p.Y)
-	return core.V2(x, y)
+	return c.WorldToScreen(p).Scale(one(c.Scale))
 }
 
 func (c Camera) PixelToWorld(p core.Vec2) core.Vec2 {

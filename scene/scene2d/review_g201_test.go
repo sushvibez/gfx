@@ -23,3 +23,17 @@ func TestReviewG201CameraRoundTripWithRepresentableExtremeZoom(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewG201CameraPositionMapsToViewportCenter(t *testing.T) {
+	cam := Camera{
+		Pos: core.V2(1_048_576, -1_048_576), Zoom: 32,
+		Width: 801, Height: 601, Scale: 1.25,
+	}
+	want := core.V2(cam.Width/2, cam.Height/2)
+	if got := cam.WorldToScreen(cam.Pos); !near(got, want, 0.01) {
+		t.Errorf("logical center = %v, want %v", got, want)
+	}
+	if got, want := cam.WorldToPixel(cam.Pos), want.Scale(cam.Scale); !near(got, want, 0.01) {
+		t.Errorf("physical center = %v, want %v", got, want)
+	}
+}
