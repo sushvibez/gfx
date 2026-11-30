@@ -49,6 +49,9 @@ type TileEditor struct {
 	Map   *Tilemap
 	Tool  TileTool
 	Brush TileID
+	// Terrain, when set, re-tiles every changed cell and its neighbours
+	// within the same transaction (terrain.go).
+	Terrain *Autotiler
 
 	open       *tileTx
 	press      Cell
@@ -156,8 +159,22 @@ func (e *TileEditor) stroke() TileID {
 	return e.Brush
 }
 
-// set changes one cell inside the open transaction.
+// set changes one cell inside the open transaction, and with a terrain
+// re-tiles it and its neighbours.
 func (e *TileEditor) set(c Cell, id TileID) error {
+	if err := e.setRaw(c, id); err != nil || e.Terrain == nil {
+		return err
+	}
+	for _, n := range affected(c) {
+		if err := e.setRaw(n, e.Terrain.Variant(e.Map, n)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// setRaw changes one cell inside the open transaction.
+func (e *TileEditor) setRaw(c Cell, id TileID) error {
 	before := e.Map.Get(c.X, c.Y)
 	if before == id {
 		return nil
