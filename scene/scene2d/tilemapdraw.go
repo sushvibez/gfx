@@ -10,7 +10,10 @@ import (
 // Drawing a tilemap (roadmap G2-06). A TilemapView draws only the chunks
 // the camera sees, and keeps each chunk's tile quads from frame to frame,
 // rebuilding a chunk's only when its Version changed (an edit to one cell
-// rebuilds one chunk). Stats says what the last frame did.
+// rebuilds one chunk) or it is no longer the same chunk — Map replaced by
+// another map (a level switch), or the map's Tileset replaced — so
+// replacing Map rebuilds what the new map shows. Stats says what the last
+// frame did.
 //
 // Cell (x, y) covers world [x, x+1)×[y, y+1) times TileUnit; tiles are
 // drawn axis-aligned in the camera's view (y up), each at its atlas
@@ -27,6 +30,8 @@ type TilemapStats struct {
 }
 
 type chunkQuads struct {
+	chunk   *Chunk   // the chunk built from: another map's chunk at the same coordinate is not it
+	tileset *Tileset // the tileset its regions came from
 	version uint64
 	tiles   []tileQuad
 }
@@ -73,7 +78,7 @@ func (v *TilemapView) Prepare(cam Camera) []ChunkCoord {
 			v.Stats.Visible++
 			v.visible = append(v.visible, c)
 			q := v.cache[c]
-			if q == nil || q.version != ch.Version {
+			if q == nil || q.chunk != ch || q.version != ch.Version || q.tileset != v.Map.Tileset {
 				if q == nil {
 					q = &chunkQuads{}
 					v.cache[c] = q
@@ -94,7 +99,7 @@ func (v *TilemapView) Prepare(cam Camera) []ChunkCoord {
 }
 
 func (v *TilemapView) rebuild(c ChunkCoord, ch *Chunk, q *chunkQuads) {
-	q.version = ch.Version
+	q.chunk, q.tileset, q.version = ch, v.Map.Tileset, ch.Version
 	q.tiles = q.tiles[:0]
 	for i, id := range ch.Cells {
 		if id == 0 {
