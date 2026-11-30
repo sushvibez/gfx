@@ -1,10 +1,12 @@
 // Package frametrace records per-frame timing and work for profiling and
 // budgets (roadmap G-04): CPU phases, Go garbage collection, draw calls,
-// uploaded bytes, submits and the interval between presents, written as a
+// uploaded bytes, submits and the interval between presents (or, for a
+// loop with no swapchain, between submissions), written as a
 // versioned JSON Lines trace that tools and tests can read back.
 //
 // A frame loop calls BeginFrame, wraps its phases in Phase (or Begin and
-// End), marks Present when it presents, and EndFrame:
+// End), marks Present when it presents (or Submitted when it renders
+// offscreen and submits without presenting), and EndFrame:
 //
 //	rec := frametrace.New(frametrace.Options{Build: "abc123", Profile: "desktop"})
 //	for ... {
@@ -18,7 +20,9 @@
 //
 // Units: every duration is in nanoseconds (fields end in "Ns"), counts are
 // plain integers. Data that does not exist is null, never 0: the first
-// frame has no present interval, a frame that did not present has none,
+// frame has no present interval, a frame that did not present has none
+// (an offscreen loop's frames never do: their cadence is the separate
+// submit interval),
 // and GPU pass timing is null on every frame with the header saying why
 // ("gpuTiming": "unsupported" — this build's gpu wrapper has no timestamp
 // queries). Zero means measured as zero.
@@ -37,7 +41,7 @@ import (
 )
 
 // Version is the trace format this package writes.
-const Version = 1
+const Version = 2 // 2: submitIntervalNs
 
 // GPUTiming states whether GPU pass timestamps are in the trace.
 const GPUTimingUnsupported = "unsupported"
@@ -70,11 +74,14 @@ type Frame struct {
 	// null for the first presented frame and for a frame that did not
 	// present.
 	PresentIntervalNs *int64 `json:"presentIntervalNs"`
-	GCCycles          uint64 `json:"gcCycles"`  // collections that finished during the frame
-	GCPauseNs         int64  `json:"gcPauseNs"` // their stop-the-world time
-	Draws             uint64 `json:"draws"`
-	UploadBytes       uint64 `json:"uploadBytes"`
-	Submits           uint64 `json:"submits"`
+	// SubmitIntervalNs is the time since the previous frame's Submitted
+	// (an offscreen loop's cadence); null like the present interval.
+	SubmitIntervalNs *int64 `json:"submitIntervalNs"`
+	GCCycles         uint64 `json:"gcCycles"`  // collections that finished during the frame
+	GCPauseNs        int64  `json:"gcPauseNs"` // their stop-the-world time
+	Draws            uint64 `json:"draws"`
+	UploadBytes      uint64 `json:"uploadBytes"`
+	Submits          uint64 `json:"submits"`
 	// GPUPasses is per-pass GPU time; null while GPU timing is unsupported.
 	GPUPasses []Phase `json:"gpuPasses"`
 }
@@ -106,6 +113,9 @@ type Recorder struct {
 	presented  bool
 	lastPres   time.Duration
 	hasPres    bool
+	submitted  bool
+	lastSub    time.Duration
+	hasSub     bool
 	frameStart time.Duration
 	gc0        GCStats
 	cnt0       gpu.Counters
@@ -135,7 +145,7 @@ func (r *Recorder) BeginFrame() {
 	r.frames = append(r.frames, Frame{Index: len(r.frames), StartNs: int64(now)})
 	r.cur = &r.frames[len(r.frames)-1]
 	r.frameStart = now
-	r.presented = false
+	r.presented, r.submitted = false, false
 	r.gc0 = r.o.GC()
 	r.cnt0 = r.o.Counters()
 	clear(r.open)
@@ -179,6 +189,21 @@ func (r *Recorder) Present() {
 		r.cur.PresentIntervalNs = &iv
 	}
 	r.lastPres, r.hasPres, r.presented = now, true, true
+}
+
+// Submitted marks that the frame's work was submitted without a present
+// (offscreen rendering): it records the submit interval and leaves the
+// present interval null.
+func (r *Recorder) Submitted() {
+	if r.cur == nil || r.submitted {
+		return
+	}
+	now := r.o.Clock()
+	if r.hasSub {
+		iv := int64(now - r.lastSub)
+		r.cur.SubmitIntervalNs = &iv
+	}
+	r.lastSub, r.hasSub, r.submitted = now, true, true
 }
 
 // EndFrame closes the frame.
@@ -245,6 +270,14 @@ func ReadJSONL(rd io.Reader) (Header, []Frame, error) {
 		}
 		frames = append(frames, f)
 	}
+	// Only the end of the input may follow the frames: dec.More stops at a
+	// stray top-level ']' or '}' as well as at EOF.
+	if tok, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			err = fmt.Errorf("unexpected %v", tok)
+		}
+		return h, nil, fmt.Errorf("frametrace: after frame %d: %w", len(frames), err)
+	}
 	if len(frames) != h.Frames {
 		return h, nil, fmt.Errorf("frametrace: header says %d frames, read %d", h.Frames, len(frames))
 	}
@@ -271,6 +304,17 @@ func Summarize(values []int64) Percentiles {
 		return v[max(0, min(i, len(v)-1))]
 	}
 	return Percentiles{N: len(v), P50: rank(0.50), P95: rank(0.95), P99: rank(0.99), Max: v[len(v)-1]}
+}
+
+// SubmitIntervals is every recorded submit interval (see PresentIntervals).
+func SubmitIntervals(frames []Frame) []int64 {
+	var out []int64
+	for _, f := range frames {
+		if f.SubmitIntervalNs != nil {
+			out = append(out, *f.SubmitIntervalNs)
+		}
+	}
+	return out
 }
 
 // PresentIntervals is every recorded present interval, skipping the

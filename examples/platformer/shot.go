@@ -124,7 +124,7 @@ func traceRoute(r *route, path string) error {
 		end := rec.Phase("render")
 		ferr = o.frame(v)
 		end()
-		rec.Present()
+		rec.Submitted() // offscreen: no swapchain, nothing presents
 		rec.EndFrame()
 	})
 	if err == nil {

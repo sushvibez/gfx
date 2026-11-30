@@ -87,8 +87,10 @@ func TestFPSTraceReplay(t *testing.T) {
 		if fr.Draws == 0 || fr.Submits != 1 || fr.CPUNs <= 0 || len(fr.Phases) != 2 {
 			t.Fatalf("frame %d: %+v", i, fr)
 		}
-		if (i == 0) != (fr.PresentIntervalNs == nil) {
-			t.Fatalf("frame %d present interval %v", i, fr.PresentIntervalNs)
+		// Offscreen: nothing presents, so the cadence is the submit
+		// interval and the present interval is null on every frame.
+		if fr.PresentIntervalNs != nil || (i == 0) != (fr.SubmitIntervalNs == nil) {
+			t.Fatalf("frame %d present interval %v, submit interval %v", i, fr.PresentIntervalNs, fr.SubmitIntervalNs)
 		}
 	}
 }

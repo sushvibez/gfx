@@ -111,7 +111,7 @@ func TestSimulatedFramesUnitsAndMissingData(t *testing.T) {
 	if err != nil || h.Frames != 3 || len(back) != 3 || *back[1].PresentIntervalNs != 16700000 || back[0].PresentIntervalNs != nil {
 		t.Fatalf("read back: %v %+v", err, back)
 	}
-	if _, _, err := ReadJSONL(strings.NewReader(strings.Replace(b.String(), `"version":1`, `"version":2`, 1))); err == nil {
+	if _, _, err := ReadJSONL(strings.NewReader(strings.Replace(b.String(), `"version":2`, `"version":3`, 1))); err == nil {
 		t.Fatal("a future version was read")
 	}
 	if _, _, err := ReadJSONL(strings.NewReader(strings.Replace(b.String(), `"frames":3`, `"frames":4`, 1))); err == nil {
@@ -147,5 +147,31 @@ func TestRealGCSource(t *testing.T) {
 	b := readGC()
 	if b.Cycles <= a.Cycles || b.Pause < a.Pause {
 		t.Fatalf("GC stats did not advance: %+v → %+v", a, b)
+	}
+}
+
+// An offscreen loop marks Submitted: the submit interval is recorded, the
+// present interval stays null, and the two are independent (review G-04 r1).
+func TestSubmittedIsNotAPresent(t *testing.T) {
+	now := time.Duration(0)
+	r := New(Options{Clock: func() time.Duration { return now }})
+	for i := 0; i < 3; i++ {
+		r.BeginFrame()
+		now += 5 * time.Millisecond
+		r.Submitted()
+		r.Submitted() // once per frame
+		r.EndFrame()
+	}
+	fs := r.Frames()
+	for i, f := range fs {
+		if f.PresentIntervalNs != nil {
+			t.Errorf("frame %d has a present interval", i)
+		}
+	}
+	if fs[0].SubmitIntervalNs != nil || fs[1].SubmitIntervalNs == nil || *fs[1].SubmitIntervalNs != int64(5*time.Millisecond) {
+		t.Errorf("submit intervals %v %v", fs[0].SubmitIntervalNs, fs[1].SubmitIntervalNs)
+	}
+	if got := SubmitIntervals(fs); len(got) != 2 || len(PresentIntervals(fs)) != 0 {
+		t.Errorf("SubmitIntervals %v, PresentIntervals %v", got, PresentIntervals(fs))
 	}
 }

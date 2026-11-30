@@ -158,8 +158,8 @@ func runReplay(path string, every uint64, shot string) error {
 
 // traceReplay is -replay with -trace: the replay at one tick per frame,
 // each tick simulated and rendered offscreen, every frame recorded (CPU
-// phases "sim" and "render", GC, draws, uploads, submits; "present" is
-// the moment the frame's work was submitted, as there is no swapchain),
+// phases "sim" and "render", GC, draws, uploads, submits; with no
+// swapchain there is no present, so the cadence is the submit interval),
 // then the trace written and its frame-time percentiles printed.
 func traceReplay(path, tracePath, build, shot string) error {
 	rp, err := replay.Load(path)
@@ -188,7 +188,7 @@ func traceReplay(path, tracePath, build, shot string) error {
 		if err != nil {
 			return err
 		}
-		rec.Present()
+		rec.Submitted()
 		rec.EndFrame()
 	}
 	f, err := os.Create(tracePath)
@@ -206,8 +206,8 @@ func traceReplay(path, tracePath, build, shot string) error {
 	for _, fr := range rec.Frames() {
 		cpu = append(cpu, fr.CPUNs)
 	}
-	c, p := frametrace.Summarize(cpu), frametrace.Summarize(frametrace.PresentIntervals(rec.Frames()))
-	fmt.Printf("trace %s: %d frames; cpu p50 %.2f p95 %.2f p99 %.2f max %.2f ms; present p50 %.2f p99 %.2f ms; gpu timing %s\n",
+	c, p := frametrace.Summarize(cpu), frametrace.Summarize(frametrace.SubmitIntervals(rec.Frames()))
+	fmt.Printf("trace %s: %d frames; cpu p50 %.2f p95 %.2f p99 %.2f max %.2f ms; submit p50 %.2f p99 %.2f ms (offscreen: no present); gpu timing %s\n",
 		tracePath, len(rec.Frames()), ms(c.P50), ms(c.P95), ms(c.P99), ms(c.Max), ms(p.P50), ms(p.P99), rec.Header().GPUTiming)
 	if shot != "" {
 		return o.png(shot)

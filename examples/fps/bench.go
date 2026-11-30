@@ -195,7 +195,7 @@ func runBench(dir, tracePath, shots, build string) error {
 		end := rec.Phase("render")
 		err := o.render(s)
 		end()
-		rec.Present()
+		rec.Submitted() // offscreen: no swapchain, nothing presents
 		rec.EndFrame()
 		if err != nil {
 			return err
