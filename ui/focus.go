@@ -210,19 +210,23 @@ func (u *UI) setFocusIdx(i int) {
 
 // resolveFocusRequests runs after layout: a RequestFocus takes focus (the
 // last one built wins), then every OnFocusChange hears the outcome.
+// While a blocking modal is open, a request for something outside it is
+// dropped: the modal owns focus (roadmap UI-08).
 func (u *UI) resolveFocusRequests() {
 	for _, el := range u.ctx.focusMetas {
 		if m := metaOf(el); m != nil && m.request {
 			m.request = false // one-shot: an element kept across frames asks once
-			if i := u.target(el, m); i >= 0 {
+			if i := u.target(el, m); i >= 0 && u.inTopModal(i) {
 				u.focusIdx = i
 			}
 		}
 	}
 	for i, f := range u.ctx.focusables {
 		if in, ok := f.(*InputEl); ok && in.state != nil && in.state.focusReq {
-			u.focusIdx = i
 			in.state.focusReq = false
+			if u.inTopModal(i) {
+				u.focusIdx = i
+			}
 		}
 	}
 	for _, el := range u.ctx.focusMetas {
@@ -234,6 +238,17 @@ func (u *UI) resolveFocusRequests() {
 			m.onChange(in)
 		}
 	}
+}
+
+// inTopModal reports whether focusable i may hold focus: anywhere when no
+// blocking modal is open, else inside the top one.
+func (u *UI) inTopModal(i int) bool {
+	n := len(u.ctx.modals)
+	if n == 0 {
+		return true
+	}
+	top := u.ctx.modals[n-1]
+	return i >= top.start && i < top.end
 }
 
 // keyNav moves focus by the focused element's KeyNav for ev, reporting

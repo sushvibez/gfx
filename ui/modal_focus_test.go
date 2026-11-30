@@ -162,3 +162,22 @@ func TestMenuSelectionFiresOnce(t *testing.T) {
 		t.Fatalf("picked %d dismissed %d, want 1 and 0", picked, dismissed)
 	}
 }
+
+// A text field asking for focus behind a blocking modal does not get it,
+// and focus callbacks report the modal's control as focused (review
+// UI-08 r1).
+func TestModalKeepsFocusFromOutsideRequests(t *testing.T) {
+	field := NewInput("")
+	var outsideFocused, insideFocused bool
+	u := New(nil, nil, func() Element {
+		in := Input(field, 100)
+		inside := Div().Size(60, 20).Focusable().FocusID("inside").OnFocusChange(func(f bool) { insideFocused = f })
+		outside := Div().Size(60, 20).Focusable().FocusID("outside").OnFocusChange(func(f bool) { outsideFocused = f })
+		return Div().Children(in, outside, Modal(inside, RGBA{A: 0.4}, func() {}))
+	})
+	field.RequestFocus()
+	u.Layout(400, 300)
+	if u.FocusedID() != "inside" || outsideFocused || !insideFocused {
+		t.Errorf("focus %q (outside %v, inside %v)", u.FocusedID(), outsideFocused, insideFocused)
+	}
+}

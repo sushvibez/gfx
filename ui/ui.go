@@ -253,7 +253,7 @@ func (u *UI) build(width, height float32) {
 	// nothing is focused yet.
 	if u.focusIdx < 0 {
 		for i, f := range u.ctx.focusables {
-			if wf, ok := f.(interface{ wantsInitialFocus() bool }); ok && wf.wantsInitialFocus() {
+			if wf, ok := f.(interface{ wantsInitialFocus() bool }); ok && wf.wantsInitialFocus() && u.inTopModal(i) {
 				u.focusIdx = i
 				break
 			}
