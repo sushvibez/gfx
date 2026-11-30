@@ -21,6 +21,9 @@ import (
 //     the earlier focusable. No candidate: focus stays.
 //   - With nothing focused, any direction focuses the first enabled
 //     control in Tab order.
+//   - Left and Right on a focused slider step its value (it takes the
+//     horizontal arrows) instead of moving focus; Up and Down move focus
+//     from it as from anything else.
 //   - Confirm activates the focused control exactly as a click on it does
 //     (the same handler, the same click hook); Cancel is the Escape key
 //     (it closes the top overlay).
@@ -55,6 +58,24 @@ func (u *UI) Navigate(n Nav) bool {
 		return true
 	case NavCancel:
 		return u.Key(app.KeyEvent{Down: true, Key: app.KeyEscape})
+	}
+	// Left and Right adjust a focused control that takes the horizontal
+	// arrows (a slider) instead of leaving it, as a game's settings menu
+	// does; Up and Down still move focus.
+	if n == NavPadLeft || n == NavPadRight {
+		if el, ok := u.focusedEl().(interface {
+			takesHorizontalArrows() bool
+			handleKey(app.KeyEvent) bool
+		}); ok && el.takesHorizontalArrows() {
+			k := app.KeyLeft
+			if n == NavPadRight {
+				k = app.KeyRight
+			}
+			if el.handleKey(app.KeyEvent{Down: true, Key: k}) {
+				u.focusVisible = true
+				return true
+			}
+		}
 	}
 	dir := map[Nav]NavDir{NavPadUp: NavUp, NavPadDown: NavDown, NavPadLeft: NavLeft, NavPadRight: NavRight}[n]
 	order := u.tabOrder() // enabled, inside the top modal

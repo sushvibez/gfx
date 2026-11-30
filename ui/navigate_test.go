@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/core"
 )
 
 // grid: two columns of three buttons; "b2" (right, middle) is disabled.
@@ -128,5 +129,34 @@ func TestGamepadEdges(t *testing.T) {
 	poll()
 	if p.clicks["a2"] != 1 {
 		t.Fatalf("A held over two polls activated %d times, want 1", p.clicks["a2"])
+	}
+}
+
+// Left and Right on a focused slider step it; Up and Down leave it
+// (UI-19's reference app: a settings menu driven by a pad).
+func TestNavigateSliderTakesLeftRight(t *testing.T) {
+	var v core.Property[float32]
+	v.Set(50)
+	u := New(nil, nil, func() Element {
+		return Div().Col().Gap(8).Children(
+			Slider(&v, 200).Range(0, 100).Step(10, false),
+			Div().Size(100, 30).Focusable().FocusID("below"),
+		)
+	})
+	u.Layout(300, 200)
+	u.Navigate(NavPadDown) // nothing focused: the first control, the slider
+	u.Navigate(NavPadRight)
+	u.Navigate(NavPadRight)
+	u.Layout(300, 200)
+	if v.Get() != 70 {
+		t.Errorf("two rights: %v, want 70", v.Get())
+	}
+	u.Navigate(NavPadLeft)
+	if v.Get() != 60 {
+		t.Errorf("then left: %v, want 60", v.Get())
+	}
+	u.Navigate(NavPadDown)
+	if u.FocusedID() != "below" {
+		t.Errorf("down from the slider focused %q", u.FocusedID())
 	}
 }

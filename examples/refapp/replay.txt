@@ -1,0 +1,25 @@
+# The reference app's replay: both views must pass it with the same
+# checkpoints (refapp_test.go). Controller input only, after the pause.
+checkpoint start
+key Escape
+checkpoint paused
+pad down
+checkpoint on-subtitles
+pad confirm
+checkpoint subtitles-on
+pad down
+checkpoint on-volume
+pad right
+pad right
+checkpoint volume-70
+pad down
+pad down
+pad down
+checkpoint on-camera
+pad confirm
+checkpoint camera-selected
+pad up
+pad up
+checkpoint on-resume
+pad confirm
+checkpoint resumed

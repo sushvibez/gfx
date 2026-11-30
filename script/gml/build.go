@@ -7177,15 +7177,16 @@ func buildSwitch(n *node, env *Env, doc *docState) (ui.Element, error) {
 		return nil, fmt.Errorf("gml:%d: Switch checked wants a bool property", n.line)
 	}
 	run := doc.handlerRunner(env)
-	track := ui.SwitchOpts{Disabled: !enabledAttr(n, env)}.Build(pr.p, "", func(v bool) {
+	// Built with its label, so the labelled row is the one focusable,
+	// named switch (as Qt's Switch is), not a bare track beside a text.
+	return ui.SwitchOpts{Disabled: !enabledAttr(n, env)}.Build(pr.p, label, func(v bool) {
 		if broke != "" {
 			doc.assigned[broke] = true
 		}
 		if onToggled != nil {
 			withScope(env, "checked", v, func() { run(onToggled, "onToggled") })
 		}
-	})
-	return withLabel(track, label), nil
+	}), nil
 }
 
 // buildRadioButton is a Qt Quick Controls RadioButton: a ring with a center

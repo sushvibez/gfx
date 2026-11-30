@@ -5,7 +5,7 @@
  {"name":"typed-name","step":3,"focus":"textbox \"\"","objects":[
   {"name":"summary","text":"user=Ada notify=false volume=50 theme=Dark selected=-","bounds":[0,190,200,0],"visible":true},
   {"name":"outliner","text":"World Camera Light Player","bounds":[216,0,160,360],"visible":true}]},
- {"name":"switch-on","step":6,"focus":"","objects":[
+ {"name":"switch-on","step":6,"focus":"switch \"Notify\"","objects":[
   {"name":"summary","text":"user=Ada notify=true volume=50 theme=Dark selected=-","bounds":[0,190,200,0],"visible":true},
   {"name":"outliner","text":"World Camera Light Player","bounds":[216,0,160,360],"visible":true}]},
  {"name":"slider-stepped","step":10,"focus":"slider \"\"","objects":[

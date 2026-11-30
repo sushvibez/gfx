@@ -31,6 +31,8 @@ import (
 //	wheel 200,300 -120     scroll (positive scrolls content down)
 //	key Enter             a named key (or space, or one rune), optionally ctrl+/shift+/alt+ prefixed
 //	type hello            each rune as a key event
+//	pad down              a controller input: up, down, left, right (focus
+//	                      moves that way), confirm (activates), cancel (Escape)
 //	wait [MS]             no input, just settle (MS more of animation time) and capture
 //	checkpoint NAME       no input: record the semantic state here (SemanticReplay)
 //
@@ -212,6 +214,17 @@ func parseStep(line string) (step, error) {
 			off.Down = false
 			u.Key(off)
 		}}, nil
+	case "pad":
+		navs := map[string]ui.Nav{"up": ui.NavPadUp, "down": ui.NavPadDown, "left": ui.NavPadLeft,
+			"right": ui.NavPadRight, "confirm": ui.NavConfirm, "cancel": ui.NavCancel}
+		if len(args) != 1 {
+			return step{}, fmt.Errorf("pad wants one of up, down, left, right, confirm, cancel")
+		}
+		n, ok := navs[strings.ToLower(args[0])]
+		if !ok {
+			return step{}, fmt.Errorf("unknown pad input %q (up, down, left, right, confirm, cancel)", args[0])
+		}
+		return step{line: line, run: func(u *ui.UI) { u.Navigate(n) }}, nil
 	case "type":
 		text := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
 		if text == "" {

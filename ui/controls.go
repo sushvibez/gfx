@@ -198,9 +198,12 @@ func (o SwitchOpts) build(checked *core.Property[bool], label string, onToggle [
 		return track
 	}
 	// Labelled, the whole row is the switch: the label clicks it too (as
-	// in Qt), and assistive technology sees one switch named by it.
+	// in Qt), and assistive technology sees one switch named by it — the
+	// row is also what takes focus, so the focused element is the named
+	// switch (focus on the bare track was focus on nothing accessible).
 	row := Div().Row().ItemsCenter().Gap(8).Children(track, Text(label, tm.Text))
 	row.acc, track.acc = track.acc, nil
+	row.focusable, track.focusable = true, false
 	if c := track.onClick(); c != nil {
 		row.OnClick(c)
 	}

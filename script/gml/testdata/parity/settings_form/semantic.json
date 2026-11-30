@@ -5,9 +5,9 @@
   {"name":"summary","text":"user=- notify=false volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
  {"name":"02 type Ada","step":2,"focus":"textbox \"name\"","objects":[
   {"name":"summary","text":"user=Ada notify=false volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
- {"name":"03 key Tab","step":3,"focus":"switch \"\"","objects":[
+ {"name":"03 key Tab","step":3,"focus":"switch \"Notify\"","objects":[
   {"name":"summary","text":"user=Ada notify=false volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
- {"name":"04 key space","step":4,"focus":"switch \"\"","objects":[
+ {"name":"04 key space","step":4,"focus":"switch \"Notify\"","objects":[
   {"name":"summary","text":"user=Ada notify=true volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},
  {"name":"05 key Tab","step":5,"focus":"slider \"\"","objects":[
   {"name":"summary","text":"user=Ada notify=true volume=50 theme=Dark","bounds":[20,280,0,0],"visible":true}]},

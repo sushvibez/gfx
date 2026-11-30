@@ -177,6 +177,9 @@ func (e *SliderEl) focusDisabled() bool { return e.disabled }
 // handleKey steps a focused slider as Qt's does: Right and Up increase,
 // Left and Down decrease by stepSize (a tenth of the range when it has
 // none), Home and End go to the ends. The user moved it, so OnMoved runs.
+// takesHorizontalArrows: a slider steps on Left and Right (Navigate).
+func (e *SliderEl) takesHorizontalArrows() bool { return !e.disabled }
+
 func (e *SliderEl) handleKey(ev app.KeyEvent) bool {
 	if !ev.Down || e.disabled || e.value == nil {
 		return false
