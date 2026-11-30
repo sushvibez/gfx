@@ -17,7 +17,8 @@ type Cell struct {
 // is acquired when the viewer comes within Enter of its footprint and
 // released when it is farther than Leave (Leave > Enter, so walking along
 // a boundary does not load and unload it every step). Its resources are
-// acquired with the distance as priority, nearer first.
+// acquired with the distance as priority, nearer first, and while held a
+// resource's priority follows the distance of the nearest cell holding it.
 type Cells struct {
 	Stream       *Streamer
 	Cells        []Cell
@@ -44,6 +45,22 @@ func (c *Cells) Update(x, z float64) {
 				c.Stream.Release(id)
 			}
 		}
+	}
+	// Held resources take the distance of the nearest cell holding them.
+	near := map[content.ID]int{}
+	for i, cell := range c.Cells {
+		if !c.active[i] {
+			continue
+		}
+		d := int(cell.distance(x, z))
+		for _, id := range cell.Resources {
+			if p, ok := near[id]; !ok || d < p {
+				near[id] = d
+			}
+		}
+	}
+	for id, d := range near {
+		c.Stream.SetPriority(id, d)
 	}
 }
 

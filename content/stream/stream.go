@@ -23,7 +23,22 @@
 //     at most once per load: a resource requested again while on its way
 //     joins that load.
 //   - A loaded resource whose last reference goes is released through
-//     the Loader at once.
+//     the Loader at once (unless Limits.Cache keeps it).
+//   - Residency (roadmap G3-17): a Loader that is a Classifier sorts
+//     resources into classes ("mesh", "texture"); Limits.Budgets bounds
+//     each class's resident bytes (uploaded, cached included). After every
+//     Pump each class is within its budget. To make room for an upload the
+//     streamer evicts, in order, cached resources of the class (least
+//     recently released first) and then loaded ones of the class that
+//     something still holds but at a worse (higher) priority — those go
+//     back to the queue and load again when room allows. What still does
+//     not fit stays decoded and deferred, Get showing its fallback; one
+//     larger than its whole budget fails. Residency reports it all.
+//   - With Limits.Cache, a loaded resource whose last reference goes is
+//     kept (resident, counted) instead of freed, so a revisit needs no
+//     load; budget pressure evicts it.
+//   - SetPriority changes a held resource's priority (Cells refreshes its
+//     cells' priorities, by distance, on every Update).
 //   - Work runs on an Executor: goroutines (Go), or, in tests, a fake
 //     that runs tasks only when told, so every interleaving is
 //     reproducible. On js/wasm, which has no threads, Inline runs work
@@ -59,6 +74,12 @@ type Loader interface {
 // Executor runs a task somewhere.
 type Executor interface{ Go(task func()) }
 
+// Classifier is an optional Loader interface sorting resources into
+// budget classes.
+type Classifier interface {
+	Class(id content.ID) string
+}
+
 // Go runs each task on its own goroutine.
 type Go struct{}
 
@@ -75,6 +96,12 @@ type Limits struct {
 	Reads       int   // reads in flight (0: 2)
 	Decodes     int   // decodes in flight (0: 2)
 	UploadBytes int64 // upload bytes a Pump may spend (0: 4 MiB)
+	// Budgets bounds each class's resident bytes (a missing class or 0:
+	// unbounded).
+	Budgets map[string]int64
+	// Cache keeps released resources resident until budget pressure
+	// evicts them.
+	Cache bool
 }
 
 // State is where a resource is.
@@ -101,6 +128,16 @@ type Stats struct {
 	Cancelled                      int   // loads dropped before they were ready
 	UploadedBytes                  int64 // in all
 	PumpBytes                      int64 // in the last Pump
+	Evicted, Demoted, CacheHits    int   // cached resources freed for room; held ones sent back to the queue; revisits served from the cache
+}
+
+// Resident is one class's residency.
+type Resident struct {
+	Bytes    int64 // uploaded and cached
+	Count    int   // resources resident
+	Cached   int   // of those, held by nothing
+	Budget   int64 // 0: unbounded
+	Deferred int   // decoded but waiting for room
 }
 
 type entry struct {
@@ -116,6 +153,8 @@ type entry struct {
 	size     int64
 	resource any
 	err      error
+	class    string
+	cachedAt int // when its last reference went (Cache), for least-recently-released eviction
 }
 
 type result struct {
@@ -170,6 +209,10 @@ func (s *Streamer) Acquire(id content.ID, priority int) {
 	if e.prio > priority || e.refs == 1 {
 		e.prio = priority
 	}
+	if e.refs == 1 && e.state == Ready && e.cachedAt != 0 {
+		e.cachedAt = 0
+		s.stats.CacheHits++
+	}
 	if e.state == Absent {
 		s.seq++
 		// seq is unique per load, so a result from a cancelled load can
@@ -191,6 +234,11 @@ func (s *Streamer) Release(id content.ID) {
 	}
 	switch e.state {
 	case Ready:
+		if s.limits.Cache {
+			s.seq++
+			e.cachedAt = s.seq
+			return
+		}
 		s.loader.Free(id, e.resource)
 		s.stats.Frees++
 	case Queued, Reading, ReadDone, Decoding, Decoded:
@@ -206,6 +254,125 @@ func (s *Streamer) Release(id content.ID) {
 		}
 	}
 	delete(s.entries, id)
+}
+
+// classOf is a resource's budget class.
+func (s *Streamer) classOf(id content.ID) string {
+	if c, ok := s.loader.(Classifier); ok {
+		return c.Class(id)
+	}
+	return ""
+}
+
+// resident is a class's resident bytes.
+func (s *Streamer) resident(class string) int64 {
+	var n int64
+	for _, e := range s.entries {
+		if e.state == Ready && e.class == class {
+			n += e.size
+		}
+	}
+	return n
+}
+
+// makeRoom frees budget for e's upload (see the rules); it reports whether
+// e fits now. One larger than its whole budget fails.
+func (s *Streamer) makeRoom(e *entry) bool {
+	e.class = s.classOf(e.id)
+	budget := s.limits.Budgets[e.class]
+	if budget <= 0 {
+		return true
+	}
+	if e.size > budget {
+		e.state, e.decoded = Failed, nil
+		e.err = fmt.Errorf("stream: %s needs %d bytes, more than the %q budget of %d", e.id, e.size, e.class, budget)
+		return false
+	}
+	need := s.resident(e.class) + e.size - budget
+	if need <= 0 {
+		return true
+	}
+	// Candidates: cached first (oldest release first), then held ones of
+	// worse priority (worst first, newest request first).
+	var cached, held []*entry
+	for _, o := range s.entries {
+		if o == e || o.state != Ready || o.class != e.class {
+			continue
+		}
+		switch {
+		case o.refs == 0:
+			cached = append(cached, o)
+		case o.prio > e.prio:
+			held = append(held, o)
+		}
+	}
+	sort.Slice(cached, func(i, j int) bool { return cached[i].cachedAt < cached[j].cachedAt })
+	sort.Slice(held, func(i, j int) bool {
+		if held[i].prio != held[j].prio {
+			return held[i].prio > held[j].prio
+		}
+		return held[i].seq > held[j].seq
+	})
+	var freeable int64
+	for _, o := range append(cached, held...) {
+		freeable += o.size
+	}
+	if freeable < need {
+		return false // nothing evicted for an upload that would not fit anyway
+	}
+	for _, o := range append(cached, held...) {
+		if need <= 0 {
+			break
+		}
+		s.loader.Free(o.id, o.resource)
+		s.stats.Frees++
+		need -= o.size
+		if o.refs == 0 {
+			s.stats.Evicted++
+			delete(s.entries, o.id)
+			continue
+		}
+		s.stats.Demoted++
+		s.seq++
+		o.state, o.resource, o.seq, o.gen = Queued, nil, s.seq, s.seq
+	}
+	return true
+}
+
+// SetPriority changes a held resource's priority.
+func (s *Streamer) SetPriority(id content.ID, priority int) {
+	if e := s.entries[id]; e != nil && e.refs > 0 {
+		e.prio = priority
+	}
+}
+
+// Residency reports each class's residency.
+func (s *Streamer) Residency() map[string]Resident {
+	out := map[string]Resident{}
+	for c, b := range s.limits.Budgets {
+		out[c] = Resident{Budget: b}
+	}
+	for _, e := range s.entries {
+		c := e.class
+		if e.state != Ready {
+			c = s.classOf(e.id)
+		}
+		r := out[c]
+		switch e.state {
+		case Ready:
+			r.Bytes += e.size
+			r.Count++
+			if e.refs == 0 {
+				r.Cached++
+			}
+		case Decoded:
+			r.Deferred++
+		default:
+			continue
+		}
+		out[c] = r
+	}
+	return out
 }
 
 // Get is the resource if ready, else the fallback (ok false).
@@ -330,6 +497,9 @@ func (s *Streamer) Pump() {
 	for _, e := range waiting(Decoded) {
 		if s.stats.PumpBytes > 0 && s.stats.PumpBytes+e.size > s.limits.UploadBytes {
 			break
+		}
+		if !s.makeRoom(e) {
+			continue // deferred: Get shows the fallback
 		}
 		res, err := s.loader.Upload(e.id, e.decoded)
 		e.decoded = nil
