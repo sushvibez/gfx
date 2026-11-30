@@ -240,7 +240,7 @@ func (l *diskLoader) Decode(_ content.ID, data []byte) (any, int64, error) {
 }
 
 func (l *diskLoader) Upload(_ content.ID, dec any) (any, error) { return dec, nil }
-func (l *diskLoader) Free(id content.ID, _ any)                { l.freed = append(l.freed, l.names[id]) }
+func (l *diskLoader) Free(id content.ID, _ any)                 { l.freed = append(l.freed, l.names[id]) }
 func (l *diskLoader) Fallback(content.ID) any                   { return nil }
 
 // TestStreamTraversal: a viewer walks from cell A across cell B and back,
