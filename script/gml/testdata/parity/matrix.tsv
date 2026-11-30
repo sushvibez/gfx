@@ -26,7 +26,7 @@ behavior	property bindings across items	supported	replay:settings_form@2 replay:
 behavior	Tab focus order	supported	replay:settings_form@4 replay:settings_form@6 test:TestTabOrderSkipsDisabledAndNests test:TestKeyNavigationAndFocus	
 behavior	Space activates the focused control	supported	replay:settings_form@4	
 behavior	focus leaves a control that becomes disabled	supported	replay:settings_form@7 test:TestFocusLeavesDisabledControl	
-behavior	Escape closes one overlay layer	supported	test:TestPopupOverlayAndDismiss test:TestNestedModalsEscapeOneLayer	
+behavior	Escape closes one overlay layer	supported	test:TestNestedModalsEscapeOneLayer	
 behavior	modal popup consumes the outside press	supported	test:TestPopupOverlayAndDismiss test:TestModalOutsideClickConsumed	
 behavior	echoMode Password	supported	test:TestEchoModeReadsTextInputEnum	
 behavior	ListView.contentY	unsupported		no member; virtual_list's summary reads it
