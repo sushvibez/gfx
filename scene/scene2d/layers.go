@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"slices"
 
+	"github.com/chewxy/math32"
+
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/render"
 )
@@ -53,7 +55,10 @@ type SpriteItem struct {
 // SpriteQueue collects a frame's sprites.
 type SpriteQueue struct {
 	Layers map[int]Layer
-	items  []SpriteItem
+	// PixelSnap rounds each sprite's screen position to a whole pixel
+	// (pixel art, pixelart.go).
+	PixelSnap bool
+	items     []SpriteItem
 }
 
 // Add submits a sprite.
@@ -107,6 +112,9 @@ func (q *SpriteQueue) Draw(r *render.Renderer2D, cam Camera) {
 	k := one(cam.PixelsPerUnit) * one(cam.Zoom)
 	for _, it := range q.Sorted() {
 		p := q.ScreenPos(it, cam)
+		if q.PixelSnap {
+			p = core.V2(math32.Round(p.X), math32.Round(p.Y))
+		}
 		s := it.Sprite
 		scale := it.Scale
 		if scale == 0 {

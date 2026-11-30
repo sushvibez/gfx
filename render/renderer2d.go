@@ -52,6 +52,7 @@ type Renderer2D struct {
 	spritePipeline *gpu.RenderPipeline
 	spriteLayout   *gpu.BindGroupLayout
 	sampler        *gpu.Sampler
+	nearestSampler *gpu.Sampler // made on first use (pixel art)
 	spriteBuf      *gpu.Buffer
 	glyphInstBuf   *gpu.Buffer
 	verts          []float32 // 8 floats per vertex
@@ -320,6 +321,7 @@ type Image struct {
 	// borrowed: the texture and view belong to someone else (see
 	// ImageFromView) — Release frees only what this Image made.
 	borrowed bool
+	nearest  bool // sampled nearest-texel (pixel art, NewImageNearest)
 	bind     *gpu.BindGroup
 	// cbind is the same texture bound for the COLORIZE pipeline. wgpu
 	// treats an auto-derived pipeline layout as exclusive to its pipeline,
@@ -1518,6 +1520,9 @@ func (r *Renderer2D) Release() {
 	if r.sampler != nil {
 		r.sampler.Release()
 	}
+	if r.nearestSampler != nil {
+		r.nearestSampler.Release()
+	}
 	if r.spriteLayout != nil {
 		r.spriteLayout.Release()
 	}
@@ -1587,6 +1592,42 @@ func (r *Renderer2D) NewImage(w, h int, rgba []byte) *Image {
 		gpu.BindGroupEntry{Binding: 1, TextureView: view},
 	)
 	return &Image{tex: tex, view: view, bind: bind, W: w, H: h}
+}
+
+// NewImageNearest is NewImage sampled nearest-texel, not filtered: pixel
+// art keeps hard texel edges at any whole-number scale (roadmap G2-23).
+func (r *Renderer2D) NewImageNearest(w, h int, rgba []byte) *Image {
+	tex := r.device.CreateTexture2D(w, h, gpu.FormatRGBA8Unorm, gpu.TextureBinding|gpu.TextureCopyDst)
+	r.queue.WriteTexture(tex, w, h, rgba)
+	view := tex.CreateView()
+	img := &Image{tex: tex, view: view, nearest: true, W: w, H: h}
+	img.bind = r.device.CreateBindGroup(r.spriteLayout,
+		gpu.BindGroupEntry{Binding: 0, Sampler: r.samplerOf(img)},
+		gpu.BindGroupEntry{Binding: 1, TextureView: view},
+	)
+	return img
+}
+
+// ImageFromViewNearest is ImageFromView sampled nearest-texel: a
+// low-resolution pixel-art target presented at an integer scale.
+func (r *Renderer2D) ImageFromViewNearest(view *gpu.TextureView, w, h int) *Image {
+	img := &Image{view: view, borrowed: true, nearest: true, W: w, H: h}
+	img.bind = r.device.CreateBindGroup(r.spriteLayout,
+		gpu.BindGroupEntry{Binding: 0, Sampler: r.samplerOf(img)},
+		gpu.BindGroupEntry{Binding: 1, TextureView: view},
+	)
+	return img
+}
+
+// samplerOf is the sampler an image is bound with.
+func (r *Renderer2D) samplerOf(img *Image) *gpu.Sampler {
+	if !img.nearest {
+		return r.sampler
+	}
+	if r.nearestSampler == nil {
+		r.nearestSampler = r.device.CreateSampler(false)
+	}
+	return r.nearestSampler
 }
 
 // ImageFromView wraps an existing texture view (a render-graph texture,
@@ -2125,7 +2166,7 @@ func (r *Renderer2D) premulBind(img *Image) *gpu.BindGroup {
 		return nil
 	}
 	img.pbind = r.device.CreateBindGroup(r.premulLayout,
-		gpu.BindGroupEntry{Binding: 0, Sampler: r.sampler},
+		gpu.BindGroupEntry{Binding: 0, Sampler: r.samplerOf(img)},
 		gpu.BindGroupEntry{Binding: 1, TextureView: img.view},
 	)
 	return img.pbind
@@ -2155,7 +2196,7 @@ func (r *Renderer2D) stencilBind(img *Image) *gpu.BindGroup {
 		return nil
 	}
 	img.sbind = r.device.CreateBindGroup(r.stencilLayout,
-		gpu.BindGroupEntry{Binding: 0, Sampler: r.sampler},
+		gpu.BindGroupEntry{Binding: 0, Sampler: r.samplerOf(img)},
 		gpu.BindGroupEntry{Binding: 1, TextureView: img.view},
 	)
 	return img.sbind
@@ -2183,7 +2224,7 @@ func (r *Renderer2D) premulAddBind(img *Image) *gpu.BindGroup {
 		return nil
 	}
 	img.abind = r.device.CreateBindGroup(r.premulAddLayout,
-		gpu.BindGroupEntry{Binding: 0, Sampler: r.sampler},
+		gpu.BindGroupEntry{Binding: 0, Sampler: r.samplerOf(img)},
 		gpu.BindGroupEntry{Binding: 1, TextureView: img.view},
 	)
 	return img.abind
@@ -2199,7 +2240,7 @@ func (r *Renderer2D) colorizeBind(img *Image) *gpu.BindGroup {
 		return nil
 	}
 	img.cbind = r.device.CreateBindGroup(r.colorizeLayout,
-		gpu.BindGroupEntry{Binding: 0, Sampler: r.sampler},
+		gpu.BindGroupEntry{Binding: 0, Sampler: r.samplerOf(img)},
 		gpu.BindGroupEntry{Binding: 1, TextureView: img.view},
 	)
 	return img.cbind

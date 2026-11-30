@@ -87,9 +87,16 @@ func (r *Renderer2D) DrawSprite(s Sprite, x, y float32) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	// Half a texel in from each edge: see Sprite's region isolation.
-	u0, v0 := (float32(s.Region.X)+0.5)/float32(a.w), (float32(s.Region.Y)+0.5)/float32(a.h)
-	u1, v1 := (float32(s.Region.X+s.Region.W)-0.5)/float32(a.w), (float32(s.Region.Y+s.Region.H)-0.5)/float32(a.h)
+	// Half a texel in from each edge: see Sprite's region isolation. A
+	// nearest-sampled atlas (pixel art) needs no inset — a pixel centre
+	// never samples past the region at a whole-number scale — and must
+	// not have one, which would move texel boundaries off whole pixels.
+	in := float32(0.5)
+	if a.img.nearest {
+		in = 0
+	}
+	u0, v0 := (float32(s.Region.X)+in)/float32(a.w), (float32(s.Region.Y)+in)/float32(a.h)
+	u1, v1 := (float32(s.Region.X+s.Region.W)-in)/float32(a.w), (float32(s.Region.Y+s.Region.H)-in)/float32(a.h)
 	if s.FlipX {
 		u0, u1 = u1, u0
 	}
