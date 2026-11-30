@@ -294,17 +294,61 @@ func (w *World) RayCast(origin, dir core.Vec2, maxDist float32, mask Layer) (Hit
 	best := Hit{Body: NilBody}
 	found := false
 	w.each(mask, func(id BodyID, b *body) {
-		t, n, inside, ok := rayBody(b, origin, dir, maxDist)
+		t, pt, n, inside, ok := rayBody(b, origin, dir, maxDist)
 		if !ok || (found && t >= best.T) {
 			return
 		}
-		best = Hit{Body: id, T: t, Point: origin.Add(dir.Scale(t)), Normal: n, Inside: inside}
+		best = Hit{Body: id, T: t, Point: pt, Normal: n, Inside: inside}
 		found = true
 	})
 	return best, found
 }
 
-func rayBody(b *body, o, d core.Vec2, maxT float32) (t float32, n core.Vec2, inside, ok bool) {
+// rayBody is where o + t·d first meets b: the distance, the contact point
+// and the normal (each computed where it is most exact), and whether o is
+// inside.
+func rayBody(b *body, o, d core.Vec2, maxT float32) (t float32, pt, n core.Vec2, inside, ok bool) {
+	t, n, inside, ok = rayBodyT(b, o, d, maxT)
+	if !ok {
+		return 0, core.Vec2{}, core.Vec2{}, false, false
+	}
+	if b.shape.Kind == KindCircle && !inside {
+		pt, n = circleContact(b, o, d)
+		return t, pt, n, false, true
+	}
+	return t, o.Add(d.Scale(t)), n, inside, true
+}
+
+// circleContact is the entry point and normal of a ray known to hit a
+// circle, in float64 from the inputs: o + s·d̂ with s the unrounded
+// distance, so a far ray's contact is not rebuilt from a float32 distance
+// that rounded it away (a ray from 2·10⁷ meets a unit circle exactly at
+// its edge, with an exact normal).
+func circleContact(b *body, o, d core.Vec2) (core.Vec2, core.Vec2) {
+	ux, uy, s := circleEntry(b, o, d)
+	px := float64(o.X) + ux*s
+	py := float64(o.Y) + uy*s
+	nx, ny := px-float64(b.pos.X), py-float64(b.pos.Y)
+	if l := math.Hypot(nx, ny); l > 0 {
+		nx, ny = nx/l, ny/l
+	}
+	return core.V2(float32(px), float32(py)), core.V2(float32(nx), float32(ny))
+}
+
+// circleEntry is the ray's direction normalised in float64 and the
+// distance along it to the circle's near side (a ray known to reach it).
+func circleEntry(b *body, o, d core.Vec2) (ux, uy, s float64) {
+	dl := math.Hypot(float64(d.X), float64(d.Y))
+	ux, uy = float64(d.X)/dl, float64(d.Y)/dl
+	mx, my := float64(o.X)-float64(b.pos.X), float64(o.Y)-float64(b.pos.Y)
+	bq := mx*ux + my*uy
+	hx, hy := mx-ux*bq, my-uy*bq
+	r := float64(b.shape.R)
+	disc := max(r*r-(hx*hx+hy*hy), 0)
+	return ux, uy, max(-bq-math.Sqrt(disc), 0)
+}
+
+func rayBodyT(b *body, o, d core.Vec2, maxT float32) (t float32, n core.Vec2, inside, ok bool) {
 	if _, in := b.closest(o); in {
 		return 0, core.Vec2{}, true, true
 	}
@@ -323,24 +367,24 @@ func rayBody(b *body, o, d core.Vec2, maxT float32) (t float32, n core.Vec2, ins
 		// distance are differences of large numbers far from the origin,
 		// and float32 loses the part that tells a near miss from a tangent
 		// (a radius-1 circle at 10000 seen from a diagonal ray 1.0002 away).
+		// The direction is normalised again in float64: a float32 unit
+		// vector is not of unit length promoted, and far away the
+		// difference reads as perpendicular distance.
+		dl := math.Hypot(float64(d.X), float64(d.Y))
+		ux, uy := float64(d.X)/dl, float64(d.Y)/dl
 		mx, my := float64(o.X)-float64(b.pos.X), float64(o.Y)-float64(b.pos.Y)
-		dx, dy := float64(d.X), float64(d.Y)
-		bq := mx*dx + my*dy
-		hx, hy := mx-dx*bq, my-dy*bq
+		bq := mx*ux + my*uy
+		hx, hy := mx-ux*bq, my-uy*bq
 		r := float64(b.shape.R)
 		disc := r*r - (hx*hx + hy*hy)
 		if disc < 0 || bq > 0 { // no root, or the circle is behind
 			return 0, core.Vec2{}, false, false
 		}
-		t = float32(max(-bq-math.Sqrt(disc), 0))
-		if t > maxT {
+		s := max(-bq-math.Sqrt(disc), 0) / dl // along d, as given
+		if s > float64(maxT) {
 			return 0, core.Vec2{}, false, false
 		}
-		p := o.Add(d.Scale(t)).Sub(b.pos)
-		if l := p.Length(); l > 0 {
-			n = p.Scale(1 / l)
-		}
-		return t, n, false, true
+		return float32(s), core.Vec2{}, false, true // the normal: circleContact
 	case KindBox:
 		lo, hi := b.pos.Sub(b.shape.Half), b.pos.Add(b.shape.Half)
 		tmin, tmax := float32(0), maxT
