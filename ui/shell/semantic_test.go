@@ -155,3 +155,21 @@ func TestSemanticFocusNamedCustomControlDiffs(t *testing.T) {
 		t.Errorf("diff %q", d)
 	}
 }
+
+// TestSemanticFocusUnnamedTabStops (roadmap UI-02 round 4): focused
+// controls with no name or accessibility role are identified by their
+// place in the tab order, so checkpoints tell no focus, the first and the
+// second apart.
+func TestSemanticFocusUnnamedTabStops(t *testing.T) {
+	view := func() ui.Element {
+		return ui.Div().Col().Children(ui.Div().Size(100, 30).Focusable(), ui.Div().Size(100, 30).Focusable())
+	}
+	r, err := SemanticReplay(view, "key Tab\ncheckpoint one\nkey Tab\ncheckpoint two", SemanticOptions{Width: 160, Height: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := []string{r.Checkpoints[0].Focus, r.Checkpoints[1].Focus, r.Checkpoints[2].Focus}
+	if got[0] != "" || got[1] != "tab-stop 0" || got[2] != "tab-stop 1" {
+		t.Errorf("focus at the checkpoints %q, want \"\", tab-stop 0, tab-stop 1", got)
+	}
+}

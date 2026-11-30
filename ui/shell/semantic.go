@@ -161,6 +161,15 @@ func capture(u *ui.UI, name string, step int) Checkpoint {
 			cp.Focus += "#" + o.Name
 		}
 	}
+	// A focused control with neither an accessibility node nor a name is
+	// still focus: it is identified by its place in the tab order, so a
+	// checkpoint tells it from no focus at all (and from another such
+	// control).
+	if cp.Focus == "" {
+		if i := u.FocusIndex(); i >= 0 {
+			cp.Focus = fmt.Sprintf("tab-stop %d", i)
+		}
+	}
 	return cp
 }
 

@@ -98,3 +98,20 @@ func TestReviewUI02FocusIdentifiesNamedCustomControl(t *testing.T) {
 		t.Errorf("checkpoint focus = %q, want named focus identity #custom", got.Focus)
 	}
 }
+
+func TestReviewUI02CheckpointDistinguishesUnnamedFocusFromNoFocus(t *testing.T) {
+	activations := 0
+	view := func() ui.Element {
+		return ui.Div().Size(100, 30).Focusable().OnClick(func() { activations++ })
+	}
+	result, err := SemanticReplay(view, "key Tab\ncheckpoint focused\nkey Enter", SemanticOptions{Width: 160, Height: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if activations != 1 {
+		t.Fatalf("Enter activated the focused control %d times, want once", activations)
+	}
+	if initial, focused := result.Checkpoints[0].Focus, result.Checkpoints[1].Focus; initial != "" || focused == "" {
+		t.Errorf("focus before Tab = %q, after Tab = %q, want only the latter to identify a control", initial, focused)
+	}
+}
