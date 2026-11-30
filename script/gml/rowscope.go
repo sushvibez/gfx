@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -23,13 +24,25 @@ import (
 // row-scoped itself when views nest). It returns a restore func undoing the
 // env bindings and the row prefix; docState-held row state persists.
 func enterRow(viewKey string, delegate *node, env *Env, doc *docState, row map[string]any, i int) func() {
+	return enterRowKeyed(viewKey, delegate, env, doc, row, i, 0)
+}
+
+// enterRowKeyed is enterRow for a row with an identity (a ListModel row's
+// uid, rowKeyAt): the instance's state is keyed by the identity instead
+// of the position, so it follows its row through inserts and removals
+// above it, and a removed row's instance is gone (roadmap UI-18).
+func enterRowKeyed(viewKey string, delegate *node, env *Env, doc *docState, row map[string]any, i int, uid uint64) func() {
 	// A trackable row binds its names through a token, so everything
 	// built under it can be cached (rowtoken.go); one that cannot be
 	// hashed falls back to the plain binding and stays uncacheable.
 	vals, tracked := doc.rowToken(viewKey, row, i)
 	restoreRow := bindRow(env, row, i, vals)
 	prevPrefix := doc.rowPrefix
-	doc.rowPrefix = viewKey + "#" + strconv.Itoa(i) + "/"
+	if uid != 0 {
+		doc.rowPrefix = viewKey + "#u" + strconv.FormatUint(uid, 10) + "/"
+	} else {
+		doc.rowPrefix = viewKey + "#" + strconv.Itoa(i) + "/"
+	}
 	if doc.rowDepth == 0 {
 		doc.topView, doc.topRow = viewKey, doc.rowPrefix
 	}
@@ -63,6 +76,71 @@ func enterRow(viewKey string, delegate *node, env *Env, doc *docState, row map[s
 		}
 		restoreRow()
 	}
+}
+
+// rowKeyAt is row i's identity in keys (0, positional, without one).
+func rowKeyAt(keys []uint64, i int) uint64 {
+	if i >= 0 && i < len(keys) {
+		return keys[i]
+	}
+	return 0
+}
+
+// retireRows notes a keyed view's current rows and drops the instance
+// state of rows that have left it since the last build: their property
+// refs (and the on<Prop>Changed handlers wired on them), broken-binding
+// marks and cached declarations. A row added again later is a new row
+// with a new identity, so it starts from its defaults.
+func (doc *docState) retireRows(viewKey string, keys []uint64) {
+	if keys == nil && doc.viewRows[viewKey] == nil {
+		return
+	}
+	now := make(map[uint64]bool, len(keys))
+	for _, k := range keys {
+		now[k] = true
+	}
+	var gone []string
+	for k := range doc.viewRows[viewKey] {
+		if !now[k] {
+			gone = append(gone, viewKey+"#u"+strconv.FormatUint(k, 10)+"/")
+		}
+	}
+	if doc.viewRows == nil {
+		doc.viewRows = map[string]map[uint64]bool{}
+	}
+	doc.viewRows[viewKey] = now
+	if len(gone) == 0 {
+		return
+	}
+	under := func(key string) bool {
+		for _, p := range gone {
+			if strings.HasPrefix(key, p) {
+				return true
+			}
+		}
+		return false
+	}
+	for k := range doc.synthRefs {
+		if under(k) {
+			delete(doc.synthRefs, k)
+		}
+	}
+	for k := range doc.assigned {
+		if under(k) {
+			delete(doc.assigned, k)
+		}
+	}
+	for k := range doc.rebound {
+		if under(k) {
+			delete(doc.rebound, k)
+		}
+	}
+	for k := range doc.rowDecls {
+		if under(k) {
+			delete(doc.rowDecls, k)
+		}
+	}
+	doc.retiredRows += len(gone)
 }
 
 // declareRowScope walks the delegate subtree (not descending into nested
@@ -294,7 +372,7 @@ func declareRowScope(delegate *node, env *Env, doc *docState, row map[string]any
 				// must follow the control it names). Writes go through the
 				// RAW ref so a binding update is not itself a break.
 				if _, isElem := d.def.(*elemExpr); !isElem {
-					if v, err := d.def.eval(env); err == nil {
+					if v, err := doc.bindingEval(rkey, d, env); err == nil {
 						if !sameValue(raw.get(), v) {
 							_ = raw.set(v)
 						}

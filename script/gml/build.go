@@ -1950,7 +1950,11 @@ type docState struct {
 	// rowDecls are the rows' cached scope declarations by row prefix,
 	// declRecord the bindings list a declaration in progress records into,
 	// rowDeclHits the declarations served from cache (rowdecl.go).
-	rowDecls    map[string]*rowDecl
+	rowDecls map[string]*rowDecl
+	// viewRows are each keyed view's row identities at its last build
+	// (retireRows); retiredRows counts the row instances dropped.
+	viewRows    map[string]map[uint64]bool
+	retiredRows int
 	declRecord  *[]rowKV
 	rowDeclHits int
 	hpRefs      ccol[hoverPress]             // per element key (see hoverPressRefs)
@@ -2015,6 +2019,8 @@ type docState struct {
 	// default expression stops re-evaluating.
 	propsRaw map[string]Ref
 	assigned map[string]bool
+	// rebound are bindings Qt.binding installed, by property key (binding.go).
+	rebound map[string]bindingValue
 
 	// pendingProps queues property defaults whose first evaluation failed
 	// (forward references to ids/properties declared later in the file);
@@ -2830,7 +2836,11 @@ type trackedRef struct {
 }
 
 func (t trackedRef) set(v any) error {
+	if b, ok := v.(bindingValue); ok {
+		return t.doc.installBinding(t.name, t.Ref, b) // Qt.binding (binding.go)
+	}
 	t.doc.assigned[t.name] = true
+	delete(t.doc.rebound, t.name)
 	return t.Ref.set(v)
 }
 
@@ -2891,7 +2901,7 @@ func rebindProps(n *node, env *Env, doc *docState) {
 		}
 		var v any
 		var err error
-		rs := core.TrackReads(func() { v, err = d.def.eval(env) })
+		rs := core.TrackReads(func() { v, err = doc.bindingEval(key, d, env) })
 		if err != nil {
 			continue
 		}
@@ -3707,7 +3717,7 @@ func declareProps(n *node, env *Env, doc *docState) error {
 			// a binding update must not mark the binding broken. Element
 			// defaults (FontLoader) are one-shot: never re-instantiated.
 			if _, isElem := d.def.(*elemExpr); !isElem {
-				if v, err := d.def.eval(env); err == nil {
+				if v, err := doc.bindingEval(key, d, env); err == nil {
 					if str(raw.get()) != str(v) {
 						_ = raw.set(v)
 					}
@@ -8431,6 +8441,7 @@ func buildGridView(n *node, env *Env, doc *docState) (ui.Element, error) {
 	var hasW, hasH bool
 	count := 0
 	var rows []map[string]any
+	var rowKeys []uint64 // ListModel row identities (rowKeyAt)
 	var gridHighlight *node
 	gridInitialCur, gridHasCur := -1, false
 	// `cellHeight: cellWidth` — a bare read of the view's OWN attribute
@@ -8465,11 +8476,11 @@ func buildGridView(n *node, env *Env, doc *docState) (ui.Element, error) {
 			}
 			cellH = f
 		case "count", "model":
-			r, c, err := resolveModel(a, env)
+			r, c, src, err := resolveModelSource(a, env)
 			if err != nil {
 				return nil, err
 			}
-			rows, count = r, c
+			rows, count, rowKeys = r, c, src.rowKeys()
 		case "highlight":
 			if a.elem != nil {
 				gridHighlight = unwrapComponent(a.elem)
@@ -8511,6 +8522,7 @@ func buildGridView(n *node, env *Env, doc *docState) (ui.Element, error) {
 	gridCurRef := doc.intProp(doc.key(n)+"|currentIndex", gseed)
 	doc.exposeIDProp(n, "currentIndex", gridCurRef)
 	viewKey := doc.key(n)
+	doc.retireRows(viewKey, rowKeys)
 	scrollKey := doc.rowPrefix + fmt.Sprintf("__grid%d", n.line)
 	scrollState := doc.scrolls[scrollKey]
 	if scrollState == nil {
@@ -8537,7 +8549,7 @@ func buildGridView(n *node, env *Env, doc *docState) (ui.Element, error) {
 		if rows != nil {
 			row = rows[i]
 		}
-		restore := enterRow(viewKey, delegate, env, doc, row, i)
+		restore := enterRowKeyed(viewKey, delegate, env, doc, row, i, rowKeyAt(rowKeys, i))
 		defer restore()
 		el, err := build(delegate, env, doc)
 		if err != nil {
@@ -8573,6 +8585,7 @@ func buildList(n *node, env *Env, doc *docState) (ui.Element, error) {
 	var sectionDelegate *node
 	count := 0
 	var rows []map[string]any
+	var rowKeys []uint64 // ListModel row identities (rowKeyAt)
 	var highlight *node
 	initialCur, hasCur := -1, false
 	var scrollEdge []attr // onAtYEndChanged / onAtYBeginningChanged
@@ -8592,11 +8605,11 @@ func buildList(n *node, env *Env, doc *docState) (ui.Element, error) {
 			}
 			rowHeight = f
 		case "count", "model":
-			r, c, err := resolveModel(a, env)
+			r, c, src, err := resolveModelSource(a, env)
 			if err != nil {
 				return nil, err
 			}
-			rows, count = r, c
+			rows, count, rowKeys = r, c, src.rowKeys()
 		case "highlight":
 			// The current item's backdrop component, layered behind it.
 			if a.elem != nil {
@@ -8714,6 +8727,7 @@ func buildList(n *node, env *Env, doc *docState) (ui.Element, error) {
 	// restored when its build returns, so the live chain would resolve the
 	// document-global objects instead (see Env.snapshot).
 	viewKey := doc.key(n)
+	doc.retireRows(viewKey, rowKeys)
 	// Memoized per view, not copied afresh: a row's cache entry guards on
 	// env IDENTITY, so a new snapshot every build of the list invalidated
 	// every row in it — 91 rebuilt subtrees a frame on the chat page,
@@ -8755,7 +8769,7 @@ func buildList(n *node, env *Env, doc *docState) (ui.Element, error) {
 			if rows != nil {
 				row = rows[sl.index]
 			}
-			restore := enterRow(viewKey, delegate, env, doc, row, sl.index)
+			restore := enterRowKeyed(viewKey, delegate, env, doc, row, sl.index, rowKeyAt(rowKeys, sl.index))
 			defer restore()
 			el, err := build(delegate, env, doc)
 			if err != nil {
@@ -8770,7 +8784,7 @@ func buildList(n *node, env *Env, doc *docState) (ui.Element, error) {
 			row = rows[i]
 		}
 		env := rowEnv
-		restore := enterRow(viewKey, delegate, env, doc, row, i)
+		restore := enterRowKeyed(viewKey, delegate, env, doc, row, i, rowKeyAt(rowKeys, i))
 		defer restore()
 		el, err := build(delegate, env, doc)
 		if err != nil {

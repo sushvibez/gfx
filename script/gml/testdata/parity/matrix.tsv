@@ -36,3 +36,6 @@ behavior	focus follows a control by identity across reorders	supported	test:Test
 behavior	a blocking modal holds focus and returns it on close	supported	test:TestModalHoldsAndReturnsFocus test:TestNestedModalsEscapeOneLayer	
 behavior	a menu selection fires once	supported	test:TestMenuSelectionFiresOnce	
 behavior	strict validation: unknown types, members and handlers with file, line and column (opt-in: Validate, LoadChecked)	supported	test:TestStrictDiagnostics test:TestStrictTable test:TestStrictParityCorpusClean	
+behavior	conditional binding dependencies (an inactive branch does not re-evaluate)	supported	test:TestBindingLifetimeConditionalDependencies	
+behavior	imperative assignment breaks a binding; Qt.binding installs one	supported	test:TestBindingLifetimeImperativeOverwrite	
+behavior	a removed delegate stops receiving updates; a re-added row is a new instance	supported	test:TestBindingLifetimeRemovedDelegates	

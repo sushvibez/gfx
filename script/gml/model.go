@@ -2,6 +2,7 @@ package gml
 
 import (
 	"github.com/sushvibez/gfx/core"
+	"sync/atomic"
 
 	"fmt"
 
@@ -28,6 +29,35 @@ type listModel struct {
 	// re-seeds only when the declarations themselves changed, so rows a
 	// handler appended at runtime survive the rebuild.
 	seeded []map[string]any
+	// uids give each row an identity for as long as it is in the model
+	// (roadmap UI-18): a delegate's instance state is keyed by it, so a
+	// removal destroys that row's instance and the rows after it keep
+	// theirs. Parallel to rows; rebuilt (fresh identities) whenever the
+	// rows are replaced wholesale.
+	uids []uint64
+}
+
+var rowUIDSeq atomic.Uint64
+
+// syncUIDs gives every row an identity, fresh ones when the slice no
+// longer matches the rows.
+func (m *listModel) syncUIDs() {
+	if len(m.uids) == len(m.rows) {
+		return
+	}
+	m.uids = make([]uint64, len(m.rows))
+	for i := range m.uids {
+		m.uids[i] = rowUIDSeq.Add(1)
+	}
+}
+
+// rowKeys is a snapshot of the rows' identities.
+func (m *listModel) rowKeys() []uint64 {
+	if m == nil {
+		return nil
+	}
+	m.syncUIDs()
+	return append([]uint64(nil), m.uids...)
 }
 
 // call dispatches QML ListModel's runtime-mutation methods. Mutations
@@ -57,10 +87,12 @@ func (m *listModel) invoke(name string, args []any, line int) (any, error) {
 		}
 		return map[string]any{"modelData": v}
 	}
+	m.syncUIDs()
 	switch name {
 	case "append":
 		if len(args) == 1 {
 			m.rows = append(m.rows, asRow(args[0]))
+			m.uids = append(m.uids, rowUIDSeq.Add(1))
 		}
 		core.BumpRevision()
 		return nil, nil
@@ -74,6 +106,7 @@ func (m *listModel) invoke(name string, args []any, line int) (any, error) {
 				i = len(m.rows)
 			}
 			m.rows = append(m.rows[:i], append([]map[string]any{asRow(args[1])}, m.rows[i:]...)...)
+			m.uids = append(m.uids[:i], append([]uint64{rowUIDSeq.Add(1)}, m.uids[i:]...)...)
 		}
 		core.BumpRevision()
 		return nil, nil
@@ -87,12 +120,13 @@ func (m *listModel) invoke(name string, args []any, line int) (any, error) {
 			if i >= 0 && i < len(m.rows) {
 				end := min(i+n, len(m.rows))
 				m.rows = append(m.rows[:i], m.rows[end:]...)
+				m.uids = append(m.uids[:i], m.uids[end:]...)
 			}
 		}
 		core.BumpRevision()
 		return nil, nil
 	case "clear":
-		m.rows = nil
+		m.rows, m.uids = nil, nil
 		core.BumpRevision()
 		return nil, nil
 	case "set":
@@ -142,7 +176,7 @@ func registerModel(n *node, env *Env, doc *docState) error {
 	m := doc.models[key]
 	if m != nil {
 		if !sameRows(m.seeded, rows) {
-			m.rows, m.seeded = rows, rows
+			m.rows, m.seeded, m.uids = rows, rows, nil
 		}
 	} else {
 		m = &listModel{rows: rows, seeded: rows}
@@ -173,7 +207,7 @@ func registerInlineModel(n *node, env *Env, doc *docState) *listModel {
 	m := doc.models[key]
 	if m != nil {
 		if !sameRows(m.seeded, rows) {
-			m.rows, m.seeded = rows, rows
+			m.rows, m.seeded, m.uids = rows, rows, nil
 		}
 	} else {
 		m = &listModel{rows: rows, seeded: rows}
@@ -324,10 +358,18 @@ func modelObject(a attr, env *Env) any {
 // element, an integer count (rows nil, bare index only), a JS array, or a
 // ListModel reference (rows + role binding).
 func resolveModel(a attr, env *Env) (rows []map[string]any, count int, err error) {
+	rows, count, _, err = resolveModelSource(a, env)
+	return rows, count, err
+}
+
+// resolveModelSource is resolveModel that also names the ListModel the
+// rows came from (nil for arrays, counts and object models), whose row
+// identities key the delegates' instances.
+func resolveModelSource(a attr, env *Env) (rows []map[string]any, count int, src *listModel, err error) {
 	// Inline element-valued model: `model: ListModel { ... }`.
 	if a.elem != nil {
 		if a.elem.typeName != "ListModel" {
-			return nil, 0, fmt.Errorf("gml:%d: model wants a ListModel element, got %s", a.line, a.elem.typeName)
+			return nil, 0, nil, fmt.Errorf("gml:%d: model wants a ListModel element, got %s", a.line, a.elem.typeName)
 		}
 		// The REGISTERED instance when there is one (see registerModel /
 		// registerInlineModel): its rows include whatever a handler
@@ -337,18 +379,18 @@ func resolveModel(a attr, env *Env) (rows []map[string]any, count int, err error
 		for _, name := range []string{inlineModelVar(a.elem), nodeID(a.elem)} {
 			if m := modelFromEnv(env, name); m != nil {
 				rows, n := m.tracked()
-				return rows, n, nil
+				return rows, n, m, nil
 			}
 		}
 		rows, err := listModelRows(a.elem, env)
-		return rows, len(rows), err
+		return rows, len(rows), nil, err
 	}
 	if a.expr == nil {
-		return nil, 0, nil
+		return nil, 0, nil, nil
 	}
 	v, err := resolveAny(a.expr, env)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	// A bare identifier bound to a declared `property var` resolves to the
 	// Ref itself (resolveAny intentionally doesn't dereference — callers
@@ -358,7 +400,7 @@ func resolveModel(a attr, env *Env) (rows []map[string]any, count int, err error
 	}
 	if m, ok := v.(*listModel); ok {
 		rows, n := m.tracked()
-		return rows, n, nil
+		return rows, n, m, nil
 	}
 	// A plain JS array: object elements expose their keys as roles AND the
 	// whole row object as `modelData` (QML: modelData is always available,
@@ -388,18 +430,18 @@ func resolveModel(a attr, env *Env) (rows []map[string]any, count int, err error
 				rows[i] = map[string]any{"modelData": item}
 			}
 		}
-		return rows, len(rows), nil
+		return rows, len(rows), nil, nil
 	}
 	if nullish(v) {
 		// `model: null` — or a `property var` holding the model that the
 		// backend has not filled yet. QML shows nothing; it is not an error.
-		return nil, 0, nil
+		return nil, 0, nil, nil
 	}
 	n, err := toInt(v)
 	if err != nil {
-		return nil, 0, fmt.Errorf("gml:%d: model wants a count or a ListModel: %v", a.line, err)
+		return nil, 0, nil, fmt.Errorf("gml:%d: model wants a count or a ListModel: %v", a.line, err)
 	}
-	return nil, n, nil
+	return nil, n, nil, nil
 }
 
 // bindRow injects row i's scope into env (index, model, and each role as a
@@ -602,20 +644,22 @@ func buildRepeaterRows(n *node, env *Env, doc *docState, each func(*node) (ui.El
 	if err != nil {
 		return nil, err
 	}
-	rows, count, err := resolveModel(*modelAttr, env)
+	rows, count, src, err := resolveModelSource(*modelAttr, env)
 	if err != nil {
 		return nil, err
 	}
+	keys := src.rowKeys()
 	// A Repeater's id exposes its count (`for (i = 0; i < rep.count; i++)`).
 	doc.exposeIDProp(n, "count", float64(count))
 	viewKey := doc.key(n)
+	doc.retireRows(viewKey, keys)
 	out := make([]ui.Element, 0, count)
 	for i := 0; i < count; i++ {
 		var row map[string]any
 		if rows != nil {
 			row = rows[i]
 		}
-		restore := enterRow(viewKey, delegate, env, doc, row, i)
+		restore := enterRowKeyed(viewKey, delegate, env, doc, row, i, rowKeyAt(keys, i))
 		var el ui.Element
 		var err error
 		if each != nil {

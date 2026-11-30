@@ -501,6 +501,7 @@ func registerQtFuncs(qt map[string]any) {
 			"nativeLanguageName": l.language,
 		}, nil
 	})
+	qt["binding"] = jsFunc(func(a []any) (any, error) { return qtBindingFunc(a) })
 	qt["rgba"] = jsFunc(func(a []any) (any, error) {
 		return colorVal(hex(argf(a, 0), argf(a, 1), argf(a, 2), argf(a, 3))), nil
 	})
