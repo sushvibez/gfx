@@ -110,10 +110,10 @@ Queue note (2026-11-28): the first batch was exhausted with SOL's reviews still 
 | G2-06 | review | 2 | 38784f3, 8f8a62b | `scene2d.TilemapView`: visible chunks only, per-chunk rebuild on Version, Stats, seam probes; built on G2-05 (in review) |
 | G2-09 | review | 2 | b2a8264, f253cca | `scene2d.TileCollision`: merged row runs per chunk, re-bake on Version, per-tile collision layer; built on G2-05/G2-07/G2-08 (in review) |
 | G-09 | review | 2 | 1a2bd81, 644565c | `content.OpenPack`: verified outputs by ID, transitive Require, optional fallback, ref-counted handles; built on G-07/G-08 (in review) |
-| UI-03 | changes | 1 | 374c54f | `scripts/parity-qt.sh`: Qt summaries read back per step, readable per-step diff, pass and deliberate-fail demo; built on UI-01 (in review) |
-| G-11 | changes | 1 | e2343d7 | `scenefile.Instance`/`Live`: stable instanced IDs, overrides by inner ID, create/ready/destroy order; built on G-10 (in review) |
-| UI-13 | changes | 1 | 8b5dc21 | `ListState.AnchorScroll` (opt-in, Qt-like), key-held selection test, build bound; gml ListView not switched yet |
-| G2-13 | changes | 1 | ec666e3 | `p2.AddOneWay`, `Character.DropThrough`/`Ground`; built on G2-08 (in review) |
+| UI-03 | review | 2 | 374c54f, 2cd69d7 | `scripts/parity-qt.sh`: Qt summaries read back per step, readable per-step diff, pass and deliberate-fail demo; built on UI-01 (in review) |
+| G-11 | review | 2 | e2343d7, f5e47a5 | `scenefile.Instance`/`Live`: stable instanced IDs, overrides by inner ID, create/ready/destroy order; built on G-10 (in review) |
+| UI-13 | review | 2 | 8b5dc21, a88397a | `ListState.AnchorScroll` (opt-in, Qt-like), key-held selection test, build bound; gml ListView not switched yet |
+| G2-13 | review | 2 | ec666e3, 1f72f62 | `p2.AddOneWay`, `Character.DropThrough`/`Ground`; built on G2-08 (in review) |
 
 Queue note (2026-11-29): the second batch was done with no reviews back; the third batch above follows, again in dependency order.
 | G2-11 | review | 1 | abfb140 | `examples/platformer`: the 2D slice end to end, replay to the finish, checkpoint respawn, generated art; built on G2-01..G2-13, G-01..G-03 (in review) |
