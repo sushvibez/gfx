@@ -14,4 +14,10 @@ if [ ! -x "$QTBIN/qmltestrunner" ]; then
   echo "parity-qt: no qmltestrunner in $QTBIN (set QTBIN)"; exit 2
 fi
 cd "$ROOT"
-GFX_QT_TESTRUNNER="$QTBIN/qmltestrunner" go test -count=1 -run 'TestParityQt' -v ./script/gml | grep -E '^(---|    ---|ok|FAIL|        )'
+# The output is filtered to the results and their diffs; the exit status
+# is go test's own (a mismatch fails the script), not the filter's.
+status=0
+out=$(GFX_QT_TESTRUNNER="$QTBIN/qmltestrunner" go test -count=1 -run 'TestParityQt' -v ./script/gml 2>&1) || status=$?
+printf '%s\n' "$out" | grep -E '^(---|    ---|ok|FAIL|        )' || true
+if [ "$status" -ne 0 ]; then echo "parity-qt: go test failed (exit $status)"; fi
+exit "$status"
