@@ -152,7 +152,7 @@ Queue note (2026-11-30): seventh batch at the user's request — the 3D slice (G
 Queue note (2026-11-30): eighth batch at the user's request, with every round-1/2 fix back in review: the next 2D rows that need no display or device (joints, tile painting and terrain rules, particles, slopes, grid navigation), grapheme editing, and frustum culling for the 3D slice. Platform bridges (UI-21..UI-23), IME, G-06 and the console/patch rows stay out: they need hardware or OS tools this loop does not have.
 | G2-15 | review | 1 | bebdbd7 | `p2.AddDistanceJoint`: JointID handles with generations, Baumgarte velocity + positional solve with the contacts, released with either endpoint; `JointLines` + `scene2d.DrawJoints` debug view; built on G2-14 (in review) |
 | G2-21 | review | 1 | 6687c82 | `p2.Slope`: triangle in every query, areas, contacts, character sweep/depenetration; `MaxSlope`, floor-following slide, steep = wall, end-of-move grounding, `SnapDown` (not on a jump); built on G2-08 (in review) |
-| G2-22 | queued | 0 | | grid navigation over the tilemap: shortest path, deterministic ties, updates after an edit, unreachable reported |
+| G2-22 | review | 1 | 549556f | `scene2d.NavGrid`: A* over tile cells, integer costs, fixed tie order, diagonals without corner cutting, reads edits live, ErrBlocked/ErrUnreachable/ErrSearchLimit; built on G2-05/G2-09 (in review) |
 | G2-18 | queued | 0 | | seeded 2D particles with an explicit draw layer; spawn/death events reproduce |
 | G2-16 | queued | 0 | | tile paint, erase, rectangle fill on an editor surface; one stroke is one undo; save/reopen round trip |
 | G2-17 | queued | 0 | | terrain neighbour rules; painting rebuilds affected neighbours across chunk boundaries deterministically |
