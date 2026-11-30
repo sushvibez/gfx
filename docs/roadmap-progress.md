@@ -155,6 +155,6 @@ Queue note (2026-11-30): eighth batch at the user's request, with every round-1/
 | G2-22 | review | 1 | 549556f | `scene2d.NavGrid`: A* over tile cells, integer costs, fixed tie order, diagonals without corner cutting, reads edits live, ErrBlocked/ErrUnreachable/ErrSearchLimit; built on G2-05/G2-09 (in review) |
 | G2-18 | review | 1 | c1540c5 | `scene2d.ParticleEmitter`: SplitMix64-seeded timers and lifetimes, deaths-then-spawns events, capped with counted drops, Restart replays; Submit onto an explicit SpriteQueue layer; layer probe; built on G2-04 (in review) |
 | G2-16 | review | 1 | 4e4397b | `scene2d.TileEditor`: paint/erase gestures with line fill, rect on release, one transaction per gesture (exact undo/redo), `SetTileMeta` + `TileDef.Props`, `EncodeLevel`/`DecodeLevel` with metadata; model only, no windowed surface; built on G2-05/G-13 (in review) |
-| G2-17 | queued | 0 | | terrain neighbour rules; painting rebuilds affected neighbours across chunk boundaries deterministically |
+| G2-17 | review | 1 | edad46c | `scene2d.Autotiler`: 4-neighbour 16-variant terrain masks, order- and chunk-independent; `TileEditor.Terrain` re-tiles neighbours in the same transaction; `Retile`; built on G2-16 (in review) |
 | UI-24 | queued | 0 | | grapheme boundaries for caret, delete and selection over a pinned Unicode fixture |
 | G3-08 | queued | 0 | | per-view frustum culling for static draws with an on/off switch, cost and image compared on the slice route |
