@@ -24,3 +24,22 @@ func TestReviewG02OrbitCancelEndsDrag(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewG02OrbitStartsNewDragAfterCancel(t *testing.T) {
+	cam := New(core.Vec3{}, 5)
+	cam.Handle([]app.MouseEvent{
+		{Kind: app.MouseDown, Button: 1, X: 10, Y: 10},
+		{Kind: app.MouseCancel, Button: 1},
+		{Kind: app.MouseMove, X: 100, Y: 100},
+		{Kind: app.MouseDown, Button: 1, X: 100, Y: 100},
+		{Kind: app.MouseMove, X: 105, Y: 105},
+	})
+	want := New(core.Vec3{}, 5)
+	want.Handle([]app.MouseEvent{
+		{Kind: app.MouseDown, Button: 1, X: 100, Y: 100},
+		{Kind: app.MouseMove, X: 105, Y: 105},
+	})
+	if cam.Yaw != want.Yaw || cam.Pitch != want.Pitch {
+		t.Fatalf("new drag started from stale coordinates: got (%v, %v), want (%v, %v)", cam.Yaw, cam.Pitch, want.Yaw, want.Pitch)
+	}
+}

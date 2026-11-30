@@ -86,16 +86,16 @@ respected. The queue is reordered only here, with a line in Notes.
 | G-02 | approved | 8 | 5ce5b99, 349eec0, a7566d7, 89f1570, d7ec5a7, 23db881, c9d5739, 6f90da5 | `app/action`: input action map; rounds 2-5 also change app key releases and focus loss (see the replies) |
 | UI-01 | approved | 2 | 3f35bff, 4563ba4 | `script/gml/testdata/parity`: five fixtures, corpus.json, recorded results |
 | G-03 | approved | 2 | 4aecd47, b801746 | `app/replay` + `fps -replay`; built on G-02 (in review). Live `-record` waits for G3-01's fixed-tick loop |
-| UI-02 | changes | 2 | e2a3a01, 7237a45 | `shell.SemanticReplay`, objectName, fixture semantic.json goldens; built on UI-01 (in review) |
-| G-07 | changes | 1 | a476c2e | `content`: IDs in .meta sidecars, manifest, dependency hashes, image/glTF/blob cookers; new top-level package at layering rank 2 |
-| G2-01 | changes | 1 | ca1f4b2 | `scene/scene2d`: Tree (ecs nodes, Affine2 world transforms), Camera with documented units, y axis and DPI mapping |
-| G2-07 | changes | 1 | 1ba47e3 | `physics/p2`: circles, AABBs, handles, masks, overlap and ray queries |
-| UI-06 | changes | 1 | 2e2a213 | `testdata/parity/matrix.tsv` + TestParitySupportMatrix + how to add a case; built on UI-01/UI-02 (in review) |
-| G-04 | changes | 1 | 4563fac | `render/frametrace` + `gpu.ReadCounters` + `fps -replay -trace`; GPU pass timing explicitly unsupported; built on G-03 (in review) |
-| UI-07 | review | 1 | 936e7c6 | focus by identity across rebuilds, disabled skipped and dropped, Slider is a Tab stop with keys; settings_form now matches Qt; built on UI-01/02/06 (in review) |
-| G-05 | review | 1 | a016762 | `fps -bench`: generated level, route replay + named checkpoints, telemetry and frames; also fixes the sim not re-posing colliders without rendering (G-03) |
-| G-10 | review | 1 | e33c077 | `scene/scenefile`: IDs, parents, typed components, validation before publish, v1→v2 migration fixture; built on G-07 (in review) |
-| G2-02 | review | 1 | 4978550 | `render.Atlas`/`Sprite`: pivot, rotation, tint, flips, call-order blending; pixel tests |
+| UI-02 | review | 3 | e2a3a01, 7237a45, 31a7690 | `shell.SemanticReplay`, objectName, fixture semantic.json goldens; built on UI-01 (in review) |
+| G-07 | review | 2 | a476c2e, 0877dfa | `content`: IDs in .meta sidecars, manifest, dependency hashes, image/glTF/blob cookers; new top-level package at layering rank 2 |
+| G2-01 | review | 2 | ca1f4b2, 5484dfb | `scene/scene2d`: Tree (ecs nodes, Affine2 world transforms), Camera with documented units, y axis and DPI mapping |
+| G2-07 | review | 2 | 1ba47e3, ff86401 | `physics/p2`: circles, AABBs, handles, masks, overlap and ray queries |
+| UI-06 | review | 2 | 2e2a213, bf4e940 | `testdata/parity/matrix.tsv` + TestParitySupportMatrix + how to add a case; built on UI-01/UI-02 (in review) |
+| G-04 | review | 2 | 4563fac, 1860de7 | `render/frametrace` + `gpu.ReadCounters` + `fps -replay -trace`; GPU pass timing explicitly unsupported; built on G-03 (in review) |
+| UI-07 | review | 2 | 936e7c6, 22b9db2 | focus by identity across rebuilds, disabled skipped and dropped, Slider is a Tab stop with keys; settings_form now matches Qt; built on UI-01/02/06 (in review) |
+| G-05 | approved | 1 | a016762 | `fps -bench`: generated level, route replay + named checkpoints, telemetry and frames; also fixes the sim not re-posing colliders without rendering (G-03) |
+| G-10 | review | 2 | e33c077, 5113db9 | `scene/scenefile`: IDs, parents, typed components, validation before publish, v1→v2 migration fixture; built on G-07 (in review) |
+| G2-02 | review | 2 | 4978550, 43852e8 | `render.Atlas`/`Sprite`: pivot, rotation, tint, flips, call-order blending; pixel tests |
 | UI-04 | review | 1 | 2b21c8e | `ui.Work`, `shell.IdleFrame` + `Driver`, stress fixture, BenchmarkParityListScroll; built on UI-02 (in review) |
 | G2-03 | review | 1 | 8e26412 | `render.Clip`/`ClipPlayer`: exact boundaries, ordered events, non-looping end; built on G2-02 (in review) |
 | G2-04 | review | 1 | 0a034bc | `scene2d.SpriteQueue`: layers, y-sort, total order with ID tie-break, parallax; pixel probes; built on G2-01/G2-02 (in review) |
@@ -131,7 +131,7 @@ Queue note (2026-11-29): fourth batch, again with no reviews back; it starts wit
 
 Queue note (2026-11-29): fifth batch, with 34 rows still unreviewed; it packages the 2D slice and continues P1's editor and text rows.
 | UI-17 | review | 1 | ea40406 | `gml.Validate`/`LoadChecked`: opt-in diagnostics (unknown-type, unknown-member, bad-handler, parse) with file, line, column through inline, file and module components; lenient loaders unchanged |
-| UI-18 | queued | 0 | | QML binding lifetimes: conditional dependencies, imperative overwrite, destroyed and re-created delegates |
+| UI-18 | review | 1 | 657351e | binding lifetimes: delegate instances keyed by ListModel row identity (removed rows destroyed, re-added rows new), `Qt.binding`, conditional dependencies pinned by an evaluation-counting replay |
 | G-12 | queued | 0 | | inspector/outliner selecting by stable ID, one transform edited through the 3D viewport, preview and saved data agree |
 | G-13 | queued | 0 | | command undo/redo for transforms, a drag as one transaction, one reimport keeping references and overrides |
 | G3-01 | queued | 0 | | FPS at fixed ticks with interpolated rendering, doors, triggers, respawn checkpoints |
