@@ -175,6 +175,6 @@ Queue note (2026-11-30): tenth batch at the user's request, nothing in changes: 
 | G3-19 | review | 1 | 09914d5 | p3 swept fast spheres/boxes (CCD), `AddBallJoint` (velocity + position passes), RemoveBody drops joints and cached contacts; tunnelling control test; built on G3-07 (in review) |
 | G3-20 | review | 1 | 0128ca3 | `audio.Spatialize`/`Voice.Place` (clamped inverse distance, listener-right pan), `Device.Stream` chunked WAV/Ogg/MP3 with Seek/Loop/Stop, decoders released on end/stop/device close (`OpenStreams`), `OpenOffline` + `Mix`; built on G3-07 (in review) |
 | UI-29 | review | 1 | 0f351e7 | `ui.Trace` (binding sites via `core.SetBindingTrace`, build cause, layout, paint damage, present from shell), JSONL; off-path allocation baseline; built on UI-04 (in review) |
-| UI-31 | queued | 0 | | optimise the costliest measured list/binding path with before/after tail latency, work counts, allocations |
+| UI-31 | review | 1 | e6ed94e | list scroll: DivEl 968→576 B (rare fields lazily allocated); p50 −11%, bytes/frame −31%, same work counts; replays green; built on UI-29 (in review) |
 | G3-11 | queued | 0 | | HDR/depth/buffer resources and lifetimes in the render graph; one real post chain migrated with pixel parity |
 | UI-33 | queued | 0 | | the next QML behaviour family from the ledger: reference input, expectations, regressions, matrix update |
