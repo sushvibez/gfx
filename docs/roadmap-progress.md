@@ -139,7 +139,7 @@ Queue note (2026-11-29): fifth batch, with 34 rows still unreviewed; it packages
 
 Queue note (2026-11-30): sixth batch, queued at the user's request with 39 rows still unreviewed: the rest of UI P1 and the editor and 3D rows that follow it. G-06 is left out: it needs a named desktop PC and a portable profile to record on, which this loop does not have.
 | G3-02 | review | 1 | 9a4594f | generated `render/fbx/testdata/chain.fbx` + `chain.glb` (rights: written by fixture_test.go), `fbx.Doc.Encode`, import validation (corrupt files fail whole); import/retarget/animation tests with no external paths |
-| G3-03 | queued | 0 | | unified material path for slice draws, distinct alpha-mask case, legacy entry points kept |
+| G3-03 | review | 1 | 697500b | `Material.AlphaCutoff`, glTF MASK cutoff through Model, `SceneFrame.DrawMaterials` for the FPS slice; opaque/cutout/HDR offscreen tests; built on G3-02 (in review) |
 | G3-04 | queued | 0 | | idle/walk animation state machine with clip events on the existing player, crossfade replay |
 | G3-05 | queued | 0 | | two scene cells loaded through bounded request/decode/upload queues, cancellation, fallback, release |
 | G3-06 | queued | 0 | | material pipelines warmed from the cooked manifest, pipeline creations recorded in replay |
