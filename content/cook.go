@@ -127,6 +127,9 @@ type srcAsset struct {
 	dhash   Hash
 	state   int // 0 unvisited, 1 visiting, 2 done (dependency-hash walk)
 	depRels []string
+	// resolved is each reference as the cooker resolved it ("path\x00id"),
+	// in the order the cooker named them.
+	resolved []string
 }
 
 // Cook reads every source under root that a cooker matches, cooks it into
@@ -225,6 +228,11 @@ func cook(root, out string, o Options, rep *Report) (*Manifest, error) {
 			if dep == nil {
 				return nil, fmt.Errorf("content: %s depends on %s, which is not a cookable source", a.Source, d)
 			}
+			// The resolution itself, in reference order: a cooker writes
+			// "this path is that ID" into its output (a glTF's buffer URIs),
+			// so two dependencies trading IDs must change the digest even
+			// though the set of IDs does not.
+			a.resolved = append(a.resolved, d+"\x00"+dep.ID.String())
 			if !slices.Contains(a.deps, dep.ID) {
 				a.deps = append(a.deps, dep.ID)
 			}
@@ -252,6 +260,10 @@ func cook(root, out string, o Options, rep *Report) (*Manifest, error) {
 		// sidecar — so the digest must change with it.
 		h.Write(a.ID[:])
 		h.Write(a.hash[:])
+		for _, r := range a.resolved {
+			h.Write([]byte(r))
+			h.Write([]byte{0})
+		}
 		for _, d := range a.deps {
 			dep := byIDAsset[d]
 			if err := depsHash(dep); err != nil {
