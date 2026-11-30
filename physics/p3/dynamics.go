@@ -179,6 +179,7 @@ func (w *World) Step(dt float32) {
 		for i := range manifolds {
 			solveManifold(&manifolds[i])
 		}
+		w.solveJoints(dt)
 	}
 	for it := 0; it < posIterations; it++ {
 		for i := range manifolds {
@@ -197,7 +198,7 @@ func (w *World) Step(dt float32) {
 		if l := d.angVel.Length(); l > maxAngVel {
 			d.angVel = d.angVel.Scale(maxAngVel / l)
 		}
-		pos := b.pos.Add(d.vel.Add(d.pvel).Scale(dt))
+		pos := b.pos.Add(w.sweepFast(b, d.vel.Add(d.pvel).Scale(dt)))
 		rot := integrateRot(b.rot, d.angVel, dt)
 		d.pvel = core.Vec3{}
 		w.setPose(b, pos, rot)
@@ -211,6 +212,7 @@ func (w *World) Step(dt float32) {
 		}
 	}
 
+	w.correctJoints()
 	w.sleepIslands(manifolds)
 }
 

@@ -61,6 +61,13 @@ type World struct {
 	// Scratch for island-based sleeping (dynamics.go), reused per step.
 	islandParent []int32
 	islandBusy   []bool
+
+	joints    []joint // joints.go
+	jointFree []int32
+	castSkip  *body // a body CastSphere ignores (its own sweep)
+	noCCD     bool  // tests: the plain step, to show what the sweep prevents
+	// Swept counts the steps' continuous-collision stops (joints.go).
+	Swept int
 }
 
 // NewWorld returns an empty world.
@@ -101,6 +108,14 @@ func (w *World) add(shape Shape, pos core.Vec3, rot core.Quat, layer Layer, trig
 // RemoveBody deletes a body (stale handles are ignored).
 func (w *World) RemoveBody(id BodyID) {
 	if b := w.get(id); b != nil {
+		w.releaseJoints(id)
+		// Its cached contacts go too: a body reusing the slot must not be
+		// warm-started with this one's impulses.
+		for k := range w.contactIdx {
+			if int32(k>>32) == id.index || int32(k&0xffffffff) == id.index {
+				delete(w.contactIdx, k)
+			}
+		}
 		b.live = false
 		w.free = append(w.free, id.index)
 		w.dirty = true

@@ -239,7 +239,7 @@ func (w *World) CastSphere(origin core.Vec3, r float32, dir core.Vec3, maxDist f
 			return aabbDist(center, bmin, bmax) <= math32.Min(bestD, reach)
 		}, func(bi int32) {
 			b := &w.bodies[bi]
-			if b.trigger || b.layer&mask == 0 {
+			if b.trigger || b.layer&mask == 0 || b == w.castSkip {
 				return
 			}
 			q := b.toWorld(b.shape.closestLocal(b.toLocal(center)))
