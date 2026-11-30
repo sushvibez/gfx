@@ -130,6 +130,11 @@ const postBloomMips = 6
 type Post struct {
 	// Settings is the look, read each Render.
 	Settings PostSettings
+	// UseGraph records the bloom chain through a render Graph (roadmap
+	// G3-11): its targets imported, its passes ordered and validated by
+	// what they read and write. The picture is the same either way.
+	UseGraph bool
+	graph    *Graph
 	// Projection is the camera's projection matrix (perspective, depth 0…1)
 	// for the frame in the scene target: ambient occlusion rebuilds
 	// positions from depth with it. Zero disables the depth-based passes.
@@ -453,15 +458,17 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	if p.AfterLight != nil {
 		p.AfterLight(enc, p.lit.view, p.depthView)
 	}
-	for i := range p.down {
-		pl := p.plDown
-		if i == 0 {
-			pl = p.plDownFirst
+	if !p.UseGraph || p.bloomGraph(enc) != nil {
+		for i := range p.down {
+			pl := p.plDown
+			if i == 0 {
+				pl = p.plDownFirst
+			}
+			pass(p.down[i].view, pl, p.bgDown[i])
 		}
-		pass(p.down[i].view, pl, p.bgDown[i])
-	}
-	for i := len(p.up) - 1; i >= 0; i-- {
-		pass(p.up[i].view, p.plUp, p.bgUp[i])
+		for i := len(p.up) - 1; i >= 0; i-- {
+			pass(p.up[i].view, p.plUp, p.bgUp[i])
+		}
 	}
 	if p.aoOn() {
 		white := gpu.Color{R: 1, G: 1, B: 1, A: 1}
@@ -480,6 +487,46 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	pass(p.ldr.view, p.plComposite, p.bgComposite[k])
 	pass(dst, p.plFinal, p.bgFinal)
 	p.frame++
+}
+
+// bloomGraph records the bloom chain through the graph: the lit picture
+// and the chain's targets imported, each pass declaring what it reads.
+func (p *Post) bloomGraph(enc *gpu.CommandEncoder) error {
+	if p.graph == nil {
+		p.graph = NewGraph(p.device, p.queue)
+	}
+	g := p.graph
+	hdr := gpu.FormatRGBA16Float
+	full := func(pl *gpu.RenderPipeline, bg *gpu.BindGroup) func(*gpu.RenderPass) {
+		return func(rp *gpu.RenderPass) {
+			rp.SetPipeline(pl)
+			rp.SetBindGroup(0, bg)
+			rp.Draw(3, 1, 0, 0)
+		}
+	}
+	src := g.Import("lit", p.lit.view, p.w, p.h, hdr)
+	down := make([]*GraphTexture, len(p.down))
+	for i, d := range p.down {
+		down[i] = g.Import(fmt.Sprintf("bloom.down%d", i), d.view, d.w, d.h, hdr)
+		pl := p.plDown
+		if i == 0 {
+			pl = p.plDownFirst
+		}
+		g.AddPass(fmt.Sprintf("bloom down %d", i), PassDesc{Color: down[i], Reads: []*GraphTexture{src}}, full(pl, p.bgDown[i]))
+		src = down[i]
+	}
+	up := make([]*GraphTexture, len(p.up))
+	for i := range p.up {
+		up[i] = g.Import(fmt.Sprintf("bloom.up%d", i), p.up[i].view, p.up[i].w, p.up[i].h, hdr)
+	}
+	for i := len(p.up) - 1; i >= 0; i-- {
+		low := down[len(down)-1]
+		if i+1 < len(up) {
+			low = up[i+1]
+		}
+		g.AddPass(fmt.Sprintf("bloom up %d", i), PassDesc{Color: up[i], Reads: []*GraphTexture{low, down[i]}}, full(p.plUp, p.bgUp[i]))
+	}
+	return g.ExecuteInto(enc, nil)
 }
 
 // postUniformSize is the uniform block: ten vec4f.
@@ -581,6 +628,9 @@ func (p *Post) releaseTargets() {
 
 // Release frees everything Post made.
 func (p *Post) Release() {
+	if p.graph != nil {
+		p.graph.Release()
+	}
 	p.releaseTargets()
 	p.temporalRelease()
 	p.bounceRelease()
