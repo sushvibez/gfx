@@ -35,3 +35,4 @@ behavior	ListView keyNavigationEnabled and isCurrentItem	experimental		used by v
 behavior	focus follows a control by identity across reorders	supported	test:TestFocusFollowsIdentity	
 behavior	a blocking modal holds focus and returns it on close	supported	test:TestModalHoldsAndReturnsFocus test:TestNestedModalsEscapeOneLayer	
 behavior	a menu selection fires once	supported	test:TestMenuSelectionFiresOnce	
+behavior	strict validation: unknown types, members and handlers with file, line and column (opt-in: Validate, LoadChecked)	supported	test:TestStrictDiagnostics test:TestStrictTable test:TestStrictParityCorpusClean	

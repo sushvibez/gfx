@@ -12,6 +12,7 @@ import (
 type node struct {
 	typeName string
 	line     int
+	col      int // 1-based column of the type name (diagnostics)
 	// ord numbers the elements that start on the same source line (0 for
 	// the first), so `Row { Rectangle {} Label {} }` written on one line
 	// gives its three items three keys (elemKey).
@@ -22,6 +23,7 @@ type node struct {
 	funcs    []funcDecl   // `function name(params) { ... }` declarations
 	signals  []signalDecl // `signal name(params)` declarations
 	onTarget string       // `Type on <prop>` clause (Behavior on x, NumberAnimation on y)
+	inline   string       // a Component synthesized from `component <Name>: ...`: the name
 	// owner is the element this node was declared inside, filled in as the
 	// tree is parsed. A non-visual child sometimes has to know it: an
 	// animation written `SequentialAnimation on opacity` drives the OWNER's
@@ -93,6 +95,7 @@ type propDecl struct {
 type attr struct {
 	name string
 	line int
+	col  int    // 1-based column of the name (diagnostics)
 	expr expr   // value attribute
 	stmt []stmt // handler attribute (on*)
 	elem *node  // element-valued attribute, e.g. `gradient: Gradient { ... }`
@@ -292,7 +295,7 @@ func (p *parser) element() (*node, error) {
 	if p.cur().kind != tokIdent {
 		return nil, fmt.Errorf("gml:%d:%d: expected element name, got %q", p.cur().line, p.cur().col, p.cur().text)
 	}
-	n := &node{typeName: p.cur().text, line: p.cur().line}
+	n := &node{typeName: p.cur().text, line: p.cur().line, col: p.cur().col}
 	if p.lineSeen == nil {
 		p.lineSeen = map[int]int{}
 	}
@@ -355,7 +358,7 @@ func (p *parser) element() (*node, error) {
 		// existing component registry (Loader, type resolution) serves it.
 		if p.cur().text == "component" && p.toks[p.pos+1].kind == tokIdent &&
 			p.toks[p.pos+2].kind == tokPunct && p.toks[p.pos+2].text == ":" {
-			line := p.cur().line
+			line, col := p.cur().line, p.cur().col
 			p.pos++ // "component"
 			name := p.next().text
 			p.pos++ // ":"
@@ -367,6 +370,8 @@ func (p *parser) element() (*node, error) {
 			n.children = append(n.children, &node{
 				typeName: "Component",
 				line:     line,
+				col:      col,
+				inline:   name,
 				attrs:    []attr{{name: "id", expr: &identExpr{name: name, line: line}, line: line}},
 				children: []*node{inner},
 			})
@@ -558,7 +563,7 @@ func (p *parser) attr() (attr, error) {
 	if err := p.expect(":"); err != nil {
 		return attr{}, err
 	}
-	a := attr{name: name.text, line: name.line}
+	a := attr{name: name.text, line: name.line, col: name.col}
 	// An on-handler: the name (or its last dotted segment, e.g.
 	// Component.onCompleted, Keys.onPressed) starts with "on".
 	last := name.text
