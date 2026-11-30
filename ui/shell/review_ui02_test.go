@@ -115,3 +115,52 @@ func TestReviewUI02CheckpointDistinguishesUnnamedFocusFromNoFocus(t *testing.T) 
 		t.Errorf("focus before Tab = %q, after Tab = %q, want only the latter to identify a control", initial, focused)
 	}
 }
+
+func TestReviewUI02FocusDiffDistinguishesDuplicateAccessibleLabels(t *testing.T) {
+	replay := func(firstID string) *Semantic {
+		t.Helper()
+		activated := ""
+		view := func() ui.Element {
+			editButton := func(id string) ui.Element {
+				rank := 1
+				if id == firstID {
+					rank = 0
+				}
+				return ui.Div().Size(100, 30).Focusable().FocusID(id).TabIndex(rank).
+					Role(ui.RoleButton, "Edit").OnClick(func() { activated = id })
+			}
+			return ui.Div().Col().Children(editButton("edit-first"), editButton("edit-second"))
+		}
+		result, err := SemanticReplay(view, "key Tab\ncheckpoint focused\nkey Enter", SemanticOptions{Width: 160, Height: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if activated != firstID {
+			t.Fatalf("Enter activated %q, want %q", activated, firstID)
+		}
+		return result
+	}
+	want := replay("edit-first")
+	got := replay("edit-second")
+	if diff := got.Diff(want); !strings.Contains(diff, `"focused"`) || !strings.Contains(diff, "focus is") {
+		t.Errorf("moving focus between two Edit buttons produced diff %q, want a focus mismatch at the focused checkpoint", diff)
+	}
+}
+
+func TestReviewUI02UnnamedFocusUsesTabTraversalOrder(t *testing.T) {
+	view := func() ui.Element {
+		return ui.Div().Col().Children(
+			ui.Div().Size(100, 30).Focusable().TabIndex(1),
+			ui.Div().Size(100, 30).Focusable().TabIndex(0),
+		)
+	}
+	result, err := SemanticReplay(view, "key Tab\ncheckpoint first\nkey Tab\ncheckpoint second", SemanticOptions{Width: 160, Height: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"tab-stop 0", "tab-stop 1"} {
+		if got := result.Checkpoints[i+1].Focus; got != want {
+			t.Errorf("checkpoint %d focus = %q, want %q", i+1, got, want)
+		}
+	}
+}

@@ -197,14 +197,20 @@ func (u *UI) FocusedID() string {
 	return ""
 }
 
-// FocusIndex is the focused element's place in the last layout's tab
-// order (0 first), or -1 when nothing holds focus: an identity for a
-// focused control that has no name and no accessibility role.
+// FocusIndex is the focused element's place in the last layout's Tab
+// traversal order — explicit TabIndex ranks first, as Tab visits them (0
+// first) — or -1 when nothing holds focus: an identity for a focused
+// control that has no name and no accessibility role.
 func (u *UI) FocusIndex() int {
 	if u.focusedEl() == nil {
 		return -1
 	}
-	return u.focusIdx
+	for k, i := range u.tabOrder() {
+		if i == u.focusIdx {
+			return k
+		}
+	}
+	return -1
 }
 
 // setFocusIdx moves focus to focusable i, keeping a text field's caret

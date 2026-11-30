@@ -129,9 +129,25 @@ func capture(u *ui.UI, name string, step int) Checkpoint {
 	cp := Checkpoint{Name: name, Step: step}
 	objs := u.Objects()
 	var walk func(n *ui.AccessNode)
+	labels := map[string]int{}
+	var count func(n *ui.AccessNode)
+	count = func(n *ui.AccessNode) {
+		labels[describe(n)]++
+		for _, c := range n.Children {
+			count(c)
+		}
+	}
+	tree := u.AccessTree()
+	count(tree)
 	walk = func(n *ui.AccessNode) {
 		if n.Focused && cp.Focus == "" {
 			cp.Focus = describe(n)
+			// When its role and name do not single it out (two "Edit"
+			// buttons), the focus identity the page gave it does — not a
+			// generated one ("__el7"), which says nothing stable.
+			if id := u.FocusedID(); labels[cp.Focus] > 1 && id != "" && !strings.HasPrefix(id, "__") {
+				cp.Focus += " @" + id
+			}
 		}
 		if n.Selected {
 			cp.Selected = append(cp.Selected, describe(n))
@@ -140,7 +156,7 @@ func capture(u *ui.UI, name string, step int) Checkpoint {
 			walk(c)
 		}
 	}
-	walk(u.AccessTree())
+	walk(tree)
 	for _, o := range objs {
 		s := ObjectState{
 			Name: o.Name, Text: o.Text, Value: o.Value, Visible: o.Visible, Focused: o.Focused,
