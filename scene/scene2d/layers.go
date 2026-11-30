@@ -117,7 +117,10 @@ func (q *SpriteQueue) Draw(r *render.Renderer2D, cam Camera) {
 			w, h = float32(s.Region.W), float32(s.Region.H)
 		}
 		s.W, s.H = w*scale*k, h*scale*k
-		s.Rot -= cam.Rot // the view turns, the sprite turns with it
+		// The view turns the world by Rot one way on screen (y down: world
+		// +X goes to (cos Rot, sin Rot)); the sprite's own axes turn with
+		// it, which for Sprite.Rot (clockwise on screen) is +Rot.
+		s.Rot += cam.Rot
 		r.DrawSprite(s, p.X, p.Y)
 	}
 }
