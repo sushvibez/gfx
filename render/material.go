@@ -98,6 +98,13 @@ type Material struct {
 	DoubleSided bool    // draw back faces too, with flipped normals
 	Alpha       float32 // 1 (or 0) = opaque; <1 = alpha-blended, drawn after opaques back-to-front
 
+	// AlphaCutoff is an opaque material's alpha mask (glTF alphaMode
+	// MASK): a texel whose alpha (texture times Color.A) is below it is
+	// discarded, the rest drawn fully opaque. 0 means the default cutout
+	// at 0.5 (foliage, grates); a negative value draws every texel (no
+	// mask). Blended materials (Alpha < 1) are not masked.
+	AlphaCutoff float32
+
 	// Cached GPU bind groups for this texture set, one per material
 	// pipeline variant (an "auto" pipeline layout is only compatible with
 	// the pipeline that derived it), rebuilt when the maps change. Not
@@ -232,6 +239,8 @@ type resolved struct {
 	// Macro variation: strength and noise frequency (per metre); zeros
 	// when off.
 	macro [2]float32
+	// cutoff is the alpha mask threshold (0.5 unless set; 0: none).
+	cutoff float32
 }
 
 func (m *Material) resolve() resolved {
@@ -248,6 +257,12 @@ func (m *Material) resolve() resolved {
 	}
 	if r.antiRot == 0 {
 		r.antiRot = 1
+	}
+	switch {
+	case m.AlphaCutoff == 0:
+		r.cutoff = 0.5
+	case m.AlphaCutoff > 0:
+		r.cutoff = m.AlphaCutoff
 	}
 	if r.color == (RGBA{}) {
 		r.color = RGBA{R: 1, G: 1, B: 1, A: 1}

@@ -58,6 +58,72 @@ type SceneFrame struct {
 	Draws    []SceneDraw
 	Models   []SceneModelDraw
 	LightDir core.Vec3
+
+	mats *sceneMats // the view's material cache (DrawMaterials)
+}
+
+// sceneMats caches one render.Material per distinct surface, so the
+// material path's bind groups are built once, not per frame.
+type sceneMats struct {
+	byKey map[sceneMatKey]*render.Material
+}
+
+type sceneMatKey struct {
+	img                 *render.Image3D
+	color               render.RGBA
+	metallic, roughness float32
+}
+
+// DrawMaterials queues the frame through the material pipeline
+// (Renderer3D.DrawMaterial) — the one path the 3D slice draws through,
+// shared with mapped and alpha-masked model materials and with HDR
+// targets (roadmap G3-03). Draw is the older base-colour path, kept.
+func (f *SceneFrame) DrawMaterials(r3 *render.Renderer3D) {
+	for i := range f.Models {
+		md := &f.Models[i]
+		if md.cell.ensure(r3) {
+			md.cell.model.Draw(r3, md.Transform)
+		}
+	}
+	if f.mats == nil {
+		f.mats = &sceneMats{}
+	}
+	if f.mats.byKey == nil {
+		f.mats.byKey = map[sceneMatKey]*render.Material{}
+	}
+	for i := range f.Draws {
+		d := &f.Draws[i]
+		mesh, img := f.meshAndImage(r3, d)
+		k := sceneMatKey{img: img, color: d.Color, metallic: d.Metallic, roughness: d.Roughness}
+		m := f.mats.byKey[k]
+		if m == nil {
+			m = &render.Material{Albedo: img, Color: d.Color, Metallic: d.Metallic, Roughness: d.Roughness}
+			if m.Roughness == 0 {
+				m.Roughness = 0.5 // an unset roughness is a matte default, not a mirror
+			}
+			f.mats.byKey[k] = m
+		}
+		r3.DrawMaterial(mesh, d.Transform, m)
+	}
+}
+
+func (f *SceneFrame) meshAndImage(r3 *render.Renderer3D, d *SceneDraw) (*render.Mesh, *render.Image3D) {
+	var mesh *render.Mesh
+	var img *render.Image3D
+	switch d.Kind {
+	case DrawSphere:
+		mesh = r3.SphereMesh()
+	case DrawCylinder:
+		mesh = r3.CylinderMesh()
+	default:
+		mesh = r3.CubeMesh()
+	}
+	if d.tex != nil {
+		if img = d.tex.ensure(r3); img != nil && d.boxMesh != nil {
+			mesh = d.boxMesh.ensure(r3) // tiled UVs (missing texture keeps the plain cube)
+		}
+	}
+	return mesh, img
 }
 
 // Draw queues the frame into the 3D renderer using its shared unit meshes;
@@ -113,8 +179,9 @@ type SceneView struct {
 	models    map[string]*sceneModel
 	texes     map[string]*sceneTex
 	boxMeshes map[boxMeshKey]*sceneBoxMesh
-	baseDir   string    // MeshInstance source resolution root
-	doc       *docState // timers/animators declared in the scene
+	mats      *sceneMats // materials for SceneFrame.DrawMaterials
+	baseDir   string     // MeshInstance source resolution root
+	doc       *docState  // timers/animators declared in the scene
 
 	cached *SceneFrame
 	rev    uint64
@@ -208,7 +275,10 @@ func (v *SceneView) Frame() (*SceneFrame, error) {
 	if rev := core.Revision(); v.have && rev == v.rev {
 		return v.cached, nil
 	}
-	f := &SceneFrame{LightDir: core.V3(-0.5, -1, -0.35)}
+	if v.mats == nil {
+		v.mats = &sceneMats{}
+	}
+	f := &SceneFrame{LightDir: core.V3(-0.5, -1, -0.35), mats: v.mats}
 	for _, sb := range v.bodies {
 		sb.seen = false
 	}

@@ -66,10 +66,11 @@ type modelItem struct {
 	color     RGBA
 	metallic  float32
 	roughness float32
-	material  int  // glTF material index, -1 if none
-	double    bool // glTF doubleSided
-	blend     bool // glTF alphaMode BLEND
-	node      int  // owning node (world recomputed from the hierarchy)
+	material  int     // glTF material index, -1 if none
+	double    bool    // glTF doubleSided
+	blend     bool    // glTF alphaMode BLEND
+	cutoff    float32 // glTF alphaMode MASK's alphaCutoff (0: not a mask)
+	node      int     // owning node (world recomputed from the hierarchy)
 	world     core.Mat4
 
 	// Skinning (skin >= 0): bind-pose copy + per-vertex joint data; the
@@ -148,6 +149,7 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 		material  int
 		double    bool
 		blend     bool
+		cutoff    float32
 		verts     []Vertex3D
 		joints    [][4]uint16
 		weights   [][4]float32
@@ -175,6 +177,12 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 			if p.Material >= 0 && p.Material < len(doc.Materials) {
 				mat := doc.Materials[p.Material]
 				pr.material, pr.double, pr.blend = p.Material, mat.DoubleSided, mat.AlphaMode == "BLEND"
+				if mat.AlphaMode == "MASK" {
+					pr.cutoff = mat.AlphaCutoff
+					if pr.cutoff <= 0 {
+						pr.cutoff = 1e-6 // glTF: cutoff 0 keeps every texel; still a mask
+					}
+				}
 				pr.color = RGBA{mat.BaseColor[0], mat.BaseColor[1], mat.BaseColor[2], mat.BaseColor[3]}
 				pr.metallic, pr.roughness = mat.Metallic, mat.Roughness
 				mi := images[p.Material]
@@ -204,7 +212,7 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 					normal: p.normal, arm: p.arm, emissive: p.emissive,
 					nscale: p.nscale, emission: p.emission,
 					metallic: p.metallic, roughness: p.roughness,
-					material: p.material, double: p.double, blend: p.blend,
+					material: p.material, double: p.double, blend: p.blend, cutoff: p.cutoff,
 					node: idx, skin: -1,
 				}
 				if n.Skin >= 0 && n.Skin < len(m.skins) &&
@@ -531,7 +539,9 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 		case blend:
 			m.one[0] = world
 			r.drawInstanced(it.mesh, m.one[:], it.fadeMaterial(c, fade), it.attrs, it.pal)
-		case (it.mapped() || r.settings.Tonemap == TonemapHDR) && (it.pal != nil || it.skin < 0):
+		case (it.mapped() || it.cutoff > 0 || r.settings.Tonemap == TonemapHDR) && (it.pal != nil || it.skin < 0):
+			// (An alpha-masked material too: its cutoff is the material
+			// pipeline's; the base path cuts at a fixed 0.5.)
 			// Normal / ARM / emissive maps: the material pipeline. So is
 			// every item under an HDR camera (render.Post): the base path
 			// tone maps and gamma-encodes with its own fixed light, which
@@ -563,6 +573,7 @@ func (it *modelItem) mappedMaterial(c RGBA) *Material {
 			Albedo: it.img, Normal: it.normal, ARM: it.arm, Emissive: it.emissive,
 			Metallic: it.metallic, Roughness: it.roughness,
 			NormalScale: it.nscale, Emission: it.emission, DoubleSided: it.double,
+			AlphaCutoff: it.cutoff,
 		}
 	}
 	f := it.mat
@@ -660,6 +671,9 @@ type ModelPrimitive struct {
 	// alphaMode BLEND, for callers drawing through DrawMaterial.
 	DoubleSided bool
 	Blend       bool
+	// AlphaCutoff is the glTF MASK material's cutoff, for
+	// Material.AlphaCutoff (0: not a mask).
+	AlphaCutoff float32
 	// Skinned marks a primitive deformed by a joint palette. Mesh holds
 	// its BIND POSE (the GPU path never rewrites it, and the CPU path
 	// writes only the GPU buffer), and the palette belongs to this model
@@ -680,7 +694,7 @@ func (m *Model) Primitives() []ModelPrimitive {
 			Metallic: it.metallic, Roughness: it.roughness, Albedo: it.img,
 			Normal: it.normal, ARM: it.arm, Emissive: it.emissive,
 			NormalScale: it.nscale, Emission: it.emission,
-			Node: it.node, Material: it.material, DoubleSided: it.double, Blend: it.blend,
+			Node: it.node, Material: it.material, DoubleSided: it.double, Blend: it.blend, AlphaCutoff: it.cutoff,
 			Skinned: it.skin >= 0 && it.skin < len(m.skins),
 		})
 	}

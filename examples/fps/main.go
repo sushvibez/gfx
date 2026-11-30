@@ -158,7 +158,7 @@ func (l *level) draw(r3 *render.Renderer3D) error {
 	if err != nil {
 		return err
 	}
-	f.Draw(r3)
+	f.DrawMaterials(r3) // the material pipeline: one path for the slice (G3-03)
 	return nil
 }
 

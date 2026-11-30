@@ -1006,7 +1006,7 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		r.mdata = append(r.mdata, res.antiRot, res.splatP2[0], res.splatP2[1], res.splatP2[2])
 		r.mdata = append(r.mdata, res.splatColor.R, res.splatColor.G, res.splatColor.B, res.splatColor.A)
 		r.mdata = append(r.mdata, res.splatP4[:]...)
-		r.mdata = append(r.mdata, res.macro[0], res.macro[1], 0, 0)
+		r.mdata = append(r.mdata, res.macro[0], res.macro[1], res.cutoff, 0)
 	}
 	blend := res.alpha < 1
 	if spal != nil && !r.ensureMatSkin(matVariant(blend, m.DoubleSided, true)) {

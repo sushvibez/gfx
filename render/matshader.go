@@ -44,7 +44,7 @@ struct MDraw {
     p2 : vec4f,   // x hex-tiling rotation scale; splat: y cos(slope threshold), z softness, w jitter
     p3 : vec4f,   // splat: the steep layer's colour
     p4 : vec4f,   // splat: metallic, roughness, normal scale, jitter noise frequency (per metre)
-    p5 : vec4f,   // macro: strength, noise frequency (per metre)
+    p5 : vec4f,   // macro: strength, noise frequency (per metre); z alpha cutoff (0: none)
 }
 struct Light {
     pos_range : vec4f,  // xyz position, w range
@@ -597,8 +597,8 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     }
 
     let alpha = d.color.a * d.p1.z * texel.a;
-    if (d.p1.z >= 1.0 && alpha < 0.5) {
-        discard; // alpha cutout for opaque materials (foliage, grates)
+    if (d.p1.z >= 1.0 && alpha < d.p5.z) {
+        discard; // alpha mask for opaque materials (foliage, grates; glTF MASK)
     }
 
     if ((flags & F_UNLIT) != 0u) {
