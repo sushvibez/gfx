@@ -769,7 +769,7 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 			if m.Button == 3 {
 				// A secondary click: press and release on the same element.
 				if d := u.secondaryTarget(m.X, m.Y); d != nil && u.secPress != (Rect{}) && d.rect == u.secPress {
-					d.secFn()
+					d.ro().secFn()
 				}
 				u.secPress = Rect{}
 				continue

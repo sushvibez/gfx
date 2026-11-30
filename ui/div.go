@@ -49,46 +49,17 @@ type DivEl struct {
 	hasBg                  bool
 	hoverBg                RGBA
 	hasHover               bool
-	pressBg                RGBA
-	hasPress               bool
-	gradC0                 RGBA
-	gradC1                 RGBA
-	gradAng                float32
-	gradS0                 float32 // ramp stop positions (0..1); equal = hard split
-	gradS1                 float32
-	gradRadial             bool
-	hasGrad                bool
-	gradRamp               *render.Ramp                          // multi-stop/colorspace ramp; nil = 2-stop fields
-	gradStops              []render.GradientStop                 // more than four stops (drawn as bands)
-	swipeFn                func(dir int)                         // horizontal swipe: -1 left, +1 right
-	dragFn                 func(dx, dy float32, phase DragPhase) // press-drag-release
-	pointerFn              func(x, y float32, phase DragPhase)   // the same, in window coordinates
-	pressX, pressY         float32                               // where the press of the drag under way landed
-	flingFn                func(vx, vy float32)                  // release velocity, px/s
+	pressX, pressY         float32 // where the press of the drag under way landed
 	radius                 float32
 	borderW                float32
 	borderC                RGBA
-	borderDashed           bool
-	sideW                  [4]float32 // per-side border widths (top,right,bottom,left); QML border_*_1
-	sideC                  [4]RGBA    // per-side border colours
-	hasSide                bool
-	shadows                []boxShadow // drop shadows, painted underneath in reverse order (CSS: first = topmost)
-	opacity                float32     // subtree opacity; applies when hasOpacity
-	hasOpacity             bool        // Opacity() was called: 0 means invisible, not unset
+	opacity                float32 // subtree opacity; applies when hasOpacity
+	hasOpacity             bool    // Opacity() was called: 0 means invisible, not unset
 	focusable              bool
-	focusW                 float32 // border shown while focused (GPUI .focus style)
-	focusC                 RGBA
-	focusVisW              float32 // border shown only for keyboard focus (.focus_visible)
-	focusVisC              RGBA
-	focusSlot              int                       // 1-based index into ctx.focusables this frame; 0 = none
-	tabIdx                 int                       // Tab traversal rank (GPUI tab_index); ties resolve in layout order
-	wantFocus              bool                      // requests initial keyboard focus (QML focus: true)
-	fm                     focusMeta                 // FocusID, KeyNav, RequestFocus, OnFocusChange (focus.go)
-	keyFn                  func(app.KeyEvent)        // raw key handler (QML Keys.onPressed/onReleased)
-	keyAccept              func(app.KeyEvent) bool   // OnKeyAccept: the handler says whether it took the key
-	shortcutFns            []func(app.KeyEvent) bool // OnShortcut: window-wide key shortcut handlers
-	actions                []actionHandler           // Action: scoped actions (actions.go)
-	pinchFn                func(PinchEvent)          // OnPinch
+	focusSlot              int       // 1-based index into ctx.focusables this frame; 0 = none
+	tabIdx                 int       // Tab traversal rank (GPUI tab_index); ties resolve in layout order
+	wantFocus              bool      // requests initial keyboard focus (QML focus: true)
+	fm                     focusMeta // FocusID, KeyNav, RequestFocus, OnFocusChange (focus.go)
 	cursor                 app.Cursor
 	justify                Align   // main axis
 	items                  Align   // cross axis
@@ -101,18 +72,75 @@ type DivEl struct {
 	pressFn                func(bool) // reports live press state every paint (QML MouseArea.pressed / Control.down)
 	// Pointer gestures (pointer.go): double-click, press-and-hold, wheel,
 	// hover position.
-	dblFn, holdFn func()
 	// secFn runs on a secondary (right) button click (OnSecondaryClick).
-	secFn       func()
-	wheelFn     func(dx, dy float32) bool
-	hoverMoveFn func(x, y float32)
-	children    []Element
+	children []Element
 
 	rect Rect // assigned by layout
 	// measure memo (see measure)
 	mFrame uint64
 	mAvail float32
 	mW, mH float32
+	// rare holds what most boxes never set (gradients, per-side borders,
+	// shadows, gesture and key handlers, focus styling): allocated on first
+	// use, so a plain box is small (roadmap UI-31). Write through rr(), read
+	// through ro().
+	rare *divRare
+}
+
+// divRare is the part of a DivEl few boxes use.
+type divRare struct {
+	pressBg       RGBA
+	hasPress      bool
+	gradC0        RGBA
+	gradC1        RGBA
+	gradAng       float32
+	gradS0        float32 // ramp stop positions (0..1); equal = hard split
+	gradS1        float32
+	gradRadial    bool
+	hasGrad       bool
+	gradRamp      *render.Ramp                          // multi-stop/colorspace ramp; nil = 2-stop fields
+	gradStops     []render.GradientStop                 // more than four stops (drawn as bands)
+	swipeFn       func(dir int)                         // horizontal swipe: -1 left, +1 right
+	dragFn        func(dx, dy float32, phase DragPhase) // press-drag-release
+	pointerFn     func(x, y float32, phase DragPhase)   // the same, in window coordinates
+	flingFn       func(vx, vy float32)                  // release velocity, px/s
+	borderDashed  bool
+	sideW         [4]float32 // per-side border widths (top,right,bottom,left); QML border_*_1
+	sideC         [4]RGBA    // per-side border colours
+	hasSide       bool
+	shadows       []boxShadow // drop shadows, painted underneath in reverse order (CSS: first = topmost)
+	focusW        float32     // border shown while focused (GPUI .focus style)
+	focusC        RGBA
+	focusVisW     float32 // border shown only for keyboard focus (.focus_visible)
+	focusVisC     RGBA
+	keyFn         func(app.KeyEvent)        // raw key handler (QML Keys.onPressed/onReleased)
+	keyAccept     func(app.KeyEvent) bool   // OnKeyAccept: the handler says whether it took the key
+	shortcutFns   []func(app.KeyEvent) bool // OnShortcut: window-wide key shortcut handlers
+	actions       []actionHandler           // Action: scoped actions (actions.go)
+	pinchFn       func(PinchEvent)          // OnPinch
+	dblFn, holdFn func()
+	secFn         func()
+	wheelFn       func(dx, dy float32) bool
+	hoverMoveFn   func(x, y float32)
+}
+
+// noRare is what ro() reads for a box with none: never written.
+var noRare divRare
+
+// rr is the rare part, made on first write.
+func (d *DivEl) rr() *divRare {
+	if d.rare == nil {
+		d.rare = &divRare{}
+	}
+	return d.rare
+}
+
+// ro is the rare part for reading (the zero one when unset).
+func (d *DivEl) ro() *divRare {
+	if d.rare == nil {
+		return &noRare
+	}
+	return d.rare
 }
 
 // Div starts a container; children stack vertically until Row is called.
@@ -469,9 +497,9 @@ func CornerRadius(e Element) float32 {
 // Gradient fills the box with a linear gradient from c0 to c1 along
 // angleRad (0 = left→right, π/2 = top→bottom); overrides Bg.
 func (d *DivEl) Gradient(c0, c1 RGBA, angleRad float32) *DivEl {
-	d.gradC0, d.gradC1, d.gradAng, d.hasGrad = c0, c1, angleRad, true
-	d.gradS0, d.gradS1 = 0, 1
-	d.gradRadial = false
+	d.rr().gradC0, d.rr().gradC1, d.rr().gradAng, d.rr().hasGrad = c0, c1, angleRad, true
+	d.rr().gradS0, d.rr().gradS1 = 0, 1
+	d.rr().gradRadial = false
 	return d
 }
 
@@ -479,29 +507,29 @@ func (d *DivEl) Gradient(c0, c1 RGBA, angleRad float32) *DivEl {
 // c1 from s1 on (0..1 along the axis). Equal stops give a hard color split.
 func (d *DivEl) GradientStops(c0, c1 RGBA, angleRad, s0, s1 float32) *DivEl {
 	d.Gradient(c0, c1, angleRad)
-	d.gradS0, d.gradS1 = s0, s1
+	d.rr().gradS0, d.rr().gradS1 = s0, s1
 	return d
 }
 
 // GradientStopsN is a linear gradient of any number of positioned stops —
 // QML puts no limit on a Gradient's stops, and a quad's ramp holds four.
 func (d *DivEl) GradientStopsN(stops []render.GradientStop, angleRad float32) *DivEl {
-	d.gradStops, d.gradAng, d.hasGrad = stops, angleRad, true
+	d.rr().gradStops, d.rr().gradAng, d.rr().hasGrad = stops, angleRad, true
 	return d
 }
 
 // GradientRamp is the full-fidelity linear gradient: up to 4 positioned
 // stops, optionally blended in a non-default color space; overrides Bg.
 func (d *DivEl) GradientRamp(ramp render.Ramp, angleRad float32) *DivEl {
-	d.gradRamp = &ramp
-	d.gradAng, d.hasGrad, d.gradRadial = angleRad, true, false
+	d.rr().gradRamp = &ramp
+	d.rr().gradAng, d.rr().hasGrad, d.rr().gradRadial = angleRad, true, false
 	return d
 }
 
 // RadialGradient fills the box with a radial gradient from c0 at the center to
 // c1 at the corners; overrides Bg.
 func (d *DivEl) RadialGradient(c0, c1 RGBA) *DivEl {
-	d.gradC0, d.gradC1, d.hasGrad, d.gradRadial = c0, c1, true, true
+	d.rr().gradC0, d.rr().gradC1, d.rr().hasGrad, d.rr().gradRadial = c0, c1, true, true
 	return d
 }
 
@@ -523,7 +551,7 @@ const (
 // (uniform, SDF-evaluated, rounds with the corner) this paints a flat strip,
 // so it composes with the uniform border and is meant for dividers/grid lines.
 func (d *DivEl) BorderSide(s Side, w float32, c RGBA) *DivEl {
-	d.sideW[s], d.sideC[s], d.hasSide = w, c, true
+	d.rr().sideW[s], d.rr().sideC[s], d.rr().hasSide = w, c, true
 	return d
 }
 
@@ -535,7 +563,7 @@ func (d *DivEl) BorderLeft(w float32, c RGBA) *DivEl   { return d.BorderSide(Sid
 
 // BorderDashed makes the border dashed (GPUI border_style: dashed); the dash
 // size scales with the border width.
-func (d *DivEl) BorderDashed() *DivEl { d.borderDashed = true; return d }
+func (d *DivEl) BorderDashed() *DivEl { d.rr().borderDashed = true; return d }
 
 // Clip clips this box's children to its bounds (CSS overflow: hidden, GPUI
 // overflow_hidden) — content wider/taller than the box is cut, not painted
@@ -546,7 +574,7 @@ func (d *DivEl) Clip() *DivEl { d.clip = true; return d }
 func (d *DivEl) HoverBg(c RGBA) *DivEl { d.hoverBg = c; d.hasHover = true; return d }
 
 // PressBg swaps the background while the element is being pressed.
-func (d *DivEl) PressBg(c RGBA) *DivEl { d.pressBg = c; d.hasPress = true; return d }
+func (d *DivEl) PressBg(c RGBA) *DivEl { d.rr().pressBg = c; d.rr().hasPress = true; return d }
 
 // boxShadow is one entry of a CSS-style box-shadow list.
 type boxShadow struct {
@@ -565,7 +593,7 @@ func (d *DivEl) Shadow(blur, offsetX, offsetY float32, c RGBA) *DivEl {
 // the shadow shape is grown by spread on every side before blurring, so the
 // halo reads larger/darker than blur alone. Negative spread shrinks it.
 func (d *DivEl) ShadowSpread(blur, offsetX, offsetY, spread float32, c RGBA) *DivEl {
-	d.shadows = append(d.shadows, boxShadow{blur, offsetX, offsetY, spread, c})
+	d.rr().shadows = append(d.ro().shadows, boxShadow{blur, offsetX, offsetY, spread, c})
 	return d
 }
 
@@ -584,7 +612,7 @@ func (d *DivEl) Focusable() *DivEl { d.focusable = true; return d }
 // focus arrived (GPUI's .focus(|s| s.border...), CSS :focus). Implies
 // Focusable and replaces the UI's generic focus ring.
 func (d *DivEl) FocusBorder(w float32, c RGBA) *DivEl {
-	d.focusW, d.focusC, d.focusable = w, c, true
+	d.rr().focusW, d.rr().focusC, d.focusable = w, c, true
 	return d
 }
 
@@ -593,13 +621,13 @@ func (d *DivEl) FocusBorder(w float32, c RGBA) *DivEl {
 // clicking focuses without showing it. Implies Focusable and replaces the
 // UI's generic focus ring.
 func (d *DivEl) FocusVisibleBorder(w float32, c RGBA) *DivEl {
-	d.focusVisW, d.focusVisC, d.focusable = w, c, true
+	d.rr().focusVisW, d.rr().focusVisC, d.focusable = w, c, true
 	return d
 }
 
 // hasFocusStyle reports whether this element paints its own focus state (so
 // the UI's generic blue ring should not also be drawn).
-func (d *DivEl) hasFocusStyle() bool { return d.focusW > 0 || d.focusVisW > 0 }
+func (d *DivEl) hasFocusStyle() bool { return d.ro().focusW > 0 || d.ro().focusVisW > 0 }
 
 // TabIndex ranks this element in Tab traversal (GPUI tab_index): lower
 // indices focus first, ties fall back to layout order (elements without an
@@ -615,7 +643,7 @@ func (d *DivEl) tabIndex() int { return d.tabIdx }
 // element becomes focusable and receives key events while focused. The handler
 // gets every event; its Down field distinguishes press from release.
 func (d *DivEl) OnKey(fn func(app.KeyEvent)) *DivEl {
-	d.keyFn = fn
+	d.rr().keyFn = fn
 	d.focusable = true
 	return d
 }
@@ -625,7 +653,7 @@ func (d *DivEl) OnKey(fn func(app.KeyEvent)) *DivEl {
 // default handling (Enter/Space activation), as an unaccepted QML key
 // event propagates.
 func (d *DivEl) OnKeyAccept(fn func(app.KeyEvent) bool) *DivEl {
-	d.keyAccept = fn
+	d.rr().keyAccept = fn
 	d.focusable = true
 	return d
 }
@@ -638,7 +666,7 @@ func (d *DivEl) OnKeyAccept(fn func(app.KeyEvent) bool) *DivEl {
 // does not make the element focusable, and each call adds a handler. See
 // Shortcut for one given as a key sequence.
 func (d *DivEl) OnShortcut(fn func(app.KeyEvent) bool) *DivEl {
-	d.shortcutFns = append(d.shortcutFns, fn)
+	d.rr().shortcutFns = append(d.ro().shortcutFns, fn)
 	return d
 }
 
@@ -646,11 +674,11 @@ func (d *DivEl) OnShortcut(fn func(app.KeyEvent) bool) *DivEl {
 // it consumed the event (false when there's no key handler, so the UI can fall
 // through to default Enter/Space activation).
 func (d *DivEl) handleKey(ev app.KeyEvent) bool {
-	if d.keyAccept != nil {
-		return d.keyAccept(ev)
+	if d.ro().keyAccept != nil {
+		return d.ro().keyAccept(ev)
 	}
-	if d.keyFn != nil {
-		d.keyFn(ev)
+	if d.ro().keyFn != nil {
+		d.ro().keyFn(ev)
 		return true
 	}
 	return false
@@ -663,31 +691,31 @@ func (d *DivEl) Focus() *DivEl { d.wantFocus = true; d.focusable = true; return 
 // a leftward swipe (next page) and +1 for rightward (previous page). A press
 // that travels ≥48px mostly-horizontally before release is a swipe; it then
 // does not also click.
-func (d *DivEl) OnSwipe(fn func(dir int)) *DivEl { d.swipeFn = fn; return d }
+func (d *DivEl) OnSwipe(fn func(dir int)) *DivEl { d.rr().swipeFn = fn; return d }
 
 // OnDrag installs a press-drag-release handler: fn gets the movement since
 // the press in pixels, and the phase. Unlike OnSwipe (one flip per gesture)
 // it fires continuously, which is what a control that FOLLOWS the pointer
 // needs — a tumbler's wheel, a scrubber, a pan surface.
 func (d *DivEl) OnDrag(fn func(dx, dy float32, phase DragPhase)) *DivEl {
-	d.dragFn = fn
+	d.rr().dragFn = fn
 	return d
 }
 
 // swipeRegion / dragRegion implementation.
 func (d *DivEl) contains(x, y float32) bool { return d.rect.contains(x, y) }
 func (d *DivEl) swipe(dir int) {
-	if d.swipeFn != nil {
-		d.swipeFn(dir)
+	if d.ro().swipeFn != nil {
+		d.ro().swipeFn(dir)
 	}
 }
 
 func (d *DivEl) drag(dx, dy float32, phase DragPhase) {
-	if d.dragFn != nil {
-		d.dragFn(dx, dy, phase)
+	if d.ro().dragFn != nil {
+		d.ro().dragFn(dx, dy, phase)
 	}
-	if d.pointerFn != nil {
-		d.pointerFn(d.pressX+dx, d.pressY+dy, phase)
+	if d.ro().pointerFn != nil {
+		d.ro().pointerFn(d.pressX+dx, d.pressY+dy, phase)
 	}
 }
 
@@ -697,7 +725,7 @@ func (d *DivEl) drag(dx, dy float32, phase DragPhase) {
 // in a page of text, a link in it. A release close to the press is a
 // click; telling the two apart is the handler's business.
 func (d *DivEl) OnPointer(fn func(x, y float32, phase DragPhase)) *DivEl {
-	d.pointerFn = fn
+	d.rr().pointerFn = fn
 	return d
 }
 
@@ -708,11 +736,11 @@ func (d *DivEl) pressAt(x, y float32) { d.pressX, d.pressY = x, y }
 // OnFling installs a release-velocity handler (pixels per second, positive
 // down and right): the kinetic half of a drag. It fires on release, after
 // the last OnDrag call, and only when the pointer was still moving.
-func (d *DivEl) OnFling(fn func(vx, vy float32)) *DivEl { d.flingFn = fn; return d }
+func (d *DivEl) OnFling(fn func(vx, vy float32)) *DivEl { d.rr().flingFn = fn; return d }
 
 func (d *DivEl) fling(vx, vy float32) {
-	if d.flingFn != nil {
-		d.flingFn(vx, vy)
+	if d.ro().flingFn != nil {
+		d.ro().flingFn(vx, vy)
 	}
 }
 
@@ -723,14 +751,14 @@ func (d *DivEl) fling(vx, vy float32) {
 // not just a palette mismatch — the content inside it is written for the
 // dark ground, so its light text lands on white and vanishes.
 func (d *DivEl) DarkPopupSkin() *DivEl {
-	if !d.hasBg && !d.hasGrad {
+	if !d.hasBg && !d.ro().hasGrad {
 		d.bg, d.hasBg = RGB(0x2a2d35), true
 		d.borderC, d.borderW = RGB(0x3a3d47), 1
 		d.radius = 8
 		if d.pad == 0 {
 			d.pad = 16
 		}
-		d.shadows = []boxShadow{{blur: 24, oy: 6, c: RGBA{A: 0.5}}}
+		d.rr().shadows = []boxShadow{{blur: 24, oy: 6, c: RGBA{A: 0.5}}}
 	}
 	return d
 }
@@ -746,13 +774,13 @@ func (d *DivEl) PopupSkin() *DivEl {
 }
 
 func (d *DivEl) popupSkin(surface RGBA) *DivEl {
-	if !d.hasBg && !d.hasGrad {
+	if !d.hasBg && !d.ro().hasGrad {
 		d.bg, d.hasBg = surface, true
 		d.radius = 8
 		if d.pad == 0 {
 			d.pad = 16
 		}
-		d.shadows = []boxShadow{{blur: 24, oy: 6, c: RGBA{A: 0.4}}}
+		d.rr().shadows = []boxShadow{{blur: 24, oy: 6, c: RGBA{A: 0.4}}}
 	}
 	return d
 }
@@ -1154,10 +1182,10 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 	// tree out — headless renders, tooling, tests — not only to a frame
 	// that reaches the renderer. (The hover/press VISUALS still resolve at
 	// paint time, from the same rect.)
-	if d.hoverMoveFn != nil && r.contains(ctx.MouseX, ctx.MouseY) {
-		d.hoverMoveFn(ctx.MouseX-r.X, ctx.MouseY-r.Y)
+	if d.ro().hoverMoveFn != nil && r.contains(ctx.MouseX, ctx.MouseY) {
+		d.ro().hoverMoveFn(ctx.MouseX-r.X, ctx.MouseY-r.Y)
 	}
-	if d.wheelFn != nil {
+	if d.ro().wheelFn != nil {
 		ctx.scrolls = append(ctx.scrolls, wheelTarget{d})
 	}
 	if d.hoverFn != nil || d.pressFn != nil {
@@ -1169,8 +1197,8 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 			d.pressFn(hovered && ctx.MousePressed && r.contains(ctx.pressX, ctx.pressY))
 		}
 	}
-	ctx.shortcuts = append(ctx.shortcuts, d.shortcutFns...)
-	if len(d.actions) > 0 {
+	ctx.shortcuts = append(ctx.shortcuts, d.ro().shortcutFns...)
+	if len(d.ro().actions) > 0 {
 		ctx.actionScopes = append(ctx.actionScopes, d) // outer before inner
 	}
 	// This element's run of focusables, itself and everything inside it
@@ -1180,13 +1208,13 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 		d.focusSlot = len(ctx.focusables) + 1
 		ctx.focusables = append(ctx.focusables, d)
 	}
-	if d.swipeFn != nil {
+	if d.ro().swipeFn != nil {
 		ctx.swipes = append(ctx.swipes, d)
 	}
-	if d.dragFn != nil || d.flingFn != nil || d.pointerFn != nil {
+	if d.ro().dragFn != nil || d.ro().flingFn != nil || d.ro().pointerFn != nil {
 		ctx.drags = append(ctx.drags, d)
 	}
-	if d.pinchFn != nil {
+	if d.ro().pinchFn != nil {
 		ctx.pinches = append(ctx.pinches, d)
 	}
 	if len(d.children) == 0 {
@@ -1629,8 +1657,8 @@ func (d *DivEl) paint(ctx *Context) {
 		defer func() { ctx.opacity, ctx.opacityInit = prev, prevInit }()
 	}
 	// CSS paints the first shadow of the list topmost, so emit in reverse.
-	for i := len(d.shadows) - 1; i >= 0; i-- {
-		sh := d.shadows[i]
+	for i := len(d.ro().shadows) - 1; i >= 0; i-- {
+		sh := d.ro().shadows[i]
 		if sh.c.A <= 0 {
 			continue
 		}
@@ -1644,36 +1672,36 @@ func (d *DivEl) paint(ctx *Context) {
 	if d.hasHover && hovered && !ctx.MousePressed {
 		bg, has = d.hoverBg, true
 	}
-	if d.hasPress && pressed {
-		bg, has = d.pressBg, true
+	if d.ro().hasPress && pressed {
+		bg, has = d.ro().pressBg, true
 	}
 	switch {
-	case d.hasGrad && !(d.hasHover && hovered) && !(d.hasPress && ctx.MousePressed && hovered):
+	case d.ro().hasGrad && !(d.hasHover && hovered) && !(d.ro().hasPress && ctx.MousePressed && hovered):
 		switch {
-		case d.gradRadial:
+		case d.ro().gradRadial:
 			ctx.R.RadialGradientQuad(d.rect.X, d.rect.Y, d.rect.W, d.rect.H,
-				ctx.color(d.gradC0), ctx.color(d.gradC1), d.radius, d.borderW, ctx.color(d.borderC))
-		case len(d.gradStops) > 0:
-			stops := make([]render.GradientStop, len(d.gradStops))
-			for i, st := range d.gradStops {
+				ctx.color(d.ro().gradC0), ctx.color(d.ro().gradC1), d.radius, d.borderW, ctx.color(d.borderC))
+		case len(d.ro().gradStops) > 0:
+			stops := make([]render.GradientStop, len(d.ro().gradStops))
+			for i, st := range d.ro().gradStops {
 				stops[i] = render.GradientStop{Pos: st.Pos, Col: ctx.color(st.Col)}
 			}
 			ctx.R.GradientQuadStopsN(d.rect.X, d.rect.Y, d.rect.W, d.rect.H,
-				stops, d.gradAng, d.radius, d.borderW, ctx.color(d.borderC))
-		case d.gradRamp != nil:
-			ramp := *d.gradRamp
+				stops, d.ro().gradAng, d.radius, d.borderW, ctx.color(d.borderC))
+		case d.ro().gradRamp != nil:
+			ramp := *d.ro().gradRamp
 			for i := range ramp.Colors {
 				ramp.Colors[i] = ctx.color(ramp.Colors[i])
 			}
 			ctx.R.GradientQuadRamp(d.rect.X, d.rect.Y, d.rect.W, d.rect.H,
-				ramp, d.gradAng, d.radius, d.borderW, ctx.color(d.borderC))
+				ramp, d.ro().gradAng, d.radius, d.borderW, ctx.color(d.borderC))
 		default:
 			ctx.R.GradientQuadStops(d.rect.X, d.rect.Y, d.rect.W, d.rect.H,
-				ctx.color(d.gradC0), ctx.color(d.gradC1), d.gradAng, d.radius, d.borderW, ctx.color(d.borderC),
-				d.gradS0, d.gradS1)
+				ctx.color(d.ro().gradC0), ctx.color(d.ro().gradC1), d.ro().gradAng, d.radius, d.borderW, ctx.color(d.borderC),
+				d.ro().gradS0, d.ro().gradS1)
 		}
 	case has || d.borderW > 0:
-		if d.borderDashed && d.borderW > 0 {
+		if d.ro().borderDashed && d.borderW > 0 {
 			ctx.R.DashedQuad(d.rect.X, d.rect.Y, d.rect.W, d.rect.H, ctx.color(bg), d.radius, d.borderW, ctx.color(d.borderC))
 		} else {
 			ctx.R.Quad(d.rect.X, d.rect.Y, d.rect.W, d.rect.H, ctx.color(bg), d.radius, d.borderW, ctx.color(d.borderC))
@@ -1682,26 +1710,26 @@ func (d *DivEl) paint(ctx *Context) {
 	// Custom focus styling (GPUI .focus / .focus_visible): an inside border
 	// painted over the background while this element holds focus.
 	if d.focusSlot > 0 && d.focusSlot-1 == ctx.curFocus {
-		if d.focusW > 0 {
-			ctx.R.Quad(d.rect.X, d.rect.Y, d.rect.W, d.rect.H, RGBA{}, d.radius, d.focusW, ctx.color(d.focusC))
+		if d.ro().focusW > 0 {
+			ctx.R.Quad(d.rect.X, d.rect.Y, d.rect.W, d.rect.H, RGBA{}, d.radius, d.ro().focusW, ctx.color(d.ro().focusC))
 		}
-		if d.focusVisW > 0 && ctx.focusVisible {
-			ctx.R.Quad(d.rect.X, d.rect.Y, d.rect.W, d.rect.H, RGBA{}, d.radius, d.focusVisW, ctx.color(d.focusVisC))
+		if d.ro().focusVisW > 0 && ctx.focusVisible {
+			ctx.R.Quad(d.rect.X, d.rect.Y, d.rect.W, d.rect.H, RGBA{}, d.radius, d.ro().focusVisW, ctx.color(d.ro().focusVisC))
 		}
 	}
-	if d.hasSide {
+	if d.ro().hasSide {
 		r := d.rect
-		if w := d.sideW[SideTop]; w > 0 {
-			ctx.R.FillRect(r.X, r.Y, r.W, w, ctx.color(d.sideC[SideTop]))
+		if w := d.ro().sideW[SideTop]; w > 0 {
+			ctx.R.FillRect(r.X, r.Y, r.W, w, ctx.color(d.ro().sideC[SideTop]))
 		}
-		if w := d.sideW[SideBottom]; w > 0 {
-			ctx.R.FillRect(r.X, r.Y+r.H-w, r.W, w, ctx.color(d.sideC[SideBottom]))
+		if w := d.ro().sideW[SideBottom]; w > 0 {
+			ctx.R.FillRect(r.X, r.Y+r.H-w, r.W, w, ctx.color(d.ro().sideC[SideBottom]))
 		}
-		if w := d.sideW[SideLeft]; w > 0 {
-			ctx.R.FillRect(r.X, r.Y, w, r.H, ctx.color(d.sideC[SideLeft]))
+		if w := d.ro().sideW[SideLeft]; w > 0 {
+			ctx.R.FillRect(r.X, r.Y, w, r.H, ctx.color(d.ro().sideC[SideLeft]))
 		}
-		if w := d.sideW[SideRight]; w > 0 {
-			ctx.R.FillRect(r.X+r.W-w, r.Y, w, r.H, ctx.color(d.sideC[SideRight]))
+		if w := d.ro().sideW[SideRight]; w > 0 {
+			ctx.R.FillRect(r.X+r.W-w, r.Y, w, r.H, ctx.color(d.ro().sideC[SideRight]))
 		}
 	}
 	if d.clip {
@@ -1728,7 +1756,7 @@ func (d *DivEl) bounds() Rect { return d.rect }
 // for any rotation about its centre (see damage.go).
 func (d *DivEl) paintBounds() Rect {
 	r := d.rect
-	for _, sh := range d.shadows {
+	for _, sh := range d.ro().shadows {
 		by := sh.spread + 3*sh.blur + max(abs32(sh.ox), abs32(sh.oy))
 		r = unionRect(r, inflate(d.rect, by))
 	}
@@ -1762,30 +1790,30 @@ func (d *DivEl) paintSig() uint64 {
 	h.col(d.bg)
 	h.b(d.hasHover)
 	h.col(d.hoverBg)
-	h.b(d.hasPress)
-	h.col(d.pressBg)
-	h.b(d.hasGrad)
-	h.b(d.gradRadial)
-	h.col(d.gradC0)
-	h.col(d.gradC1)
-	h.f32(d.gradAng)
-	h.f32(d.gradS0)
-	h.f32(d.gradS1)
-	h.ptr(unsafe.Pointer(d.gradRamp))
-	for _, st := range d.gradStops {
+	h.b(d.ro().hasPress)
+	h.col(d.ro().pressBg)
+	h.b(d.ro().hasGrad)
+	h.b(d.ro().gradRadial)
+	h.col(d.ro().gradC0)
+	h.col(d.ro().gradC1)
+	h.f32(d.ro().gradAng)
+	h.f32(d.ro().gradS0)
+	h.f32(d.ro().gradS1)
+	h.ptr(unsafe.Pointer(d.ro().gradRamp))
+	for _, st := range d.ro().gradStops {
 		h.f32(st.Pos)
 		h.col(st.Col)
 	}
 	h.f32(d.radius)
 	h.f32(d.borderW)
 	h.col(d.borderC)
-	h.b(d.borderDashed)
-	h.b(d.hasSide)
-	for i := range d.sideW {
-		h.f32(d.sideW[i])
-		h.col(d.sideC[i])
+	h.b(d.ro().borderDashed)
+	h.b(d.ro().hasSide)
+	for i := range d.ro().sideW {
+		h.f32(d.ro().sideW[i])
+		h.col(d.ro().sideC[i])
 	}
-	for _, sh := range d.shadows {
+	for _, sh := range d.ro().shadows {
 		h.f32(sh.ox)
 		h.f32(sh.oy)
 		h.f32(sh.blur)
@@ -1795,10 +1823,10 @@ func (d *DivEl) paintSig() uint64 {
 	h.b(d.hasOpacity)
 	h.f32(d.opacity)
 	h.i(d.focusSlot)
-	h.f32(d.focusW)
-	h.col(d.focusC)
-	h.f32(d.focusVisW)
-	h.col(d.focusVisC)
+	h.f32(d.ro().focusW)
+	h.col(d.ro().focusC)
+	h.f32(d.ro().focusVisW)
+	h.col(d.ro().focusVisC)
 	h.b(d.clip)
 	if m, ok := d.xform(); ok {
 		h.f32(m.A)

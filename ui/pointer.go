@@ -36,7 +36,7 @@ func gestureNow() time.Time {
 // Qt's double-click interval of the first. Both clicks still run OnClick,
 // as QML's MouseArea emits clicked for each before doubleClicked.
 func (d *DivEl) OnDoubleClick(fn func()) *DivEl {
-	d.dblFn = fn
+	d.rr().dblFn = fn
 	if d.click == nil {
 		d.click = func() {} // the element must be a click target to see clicks
 	}
@@ -47,7 +47,7 @@ func (d *DivEl) OnDoubleClick(fn func()) *DivEl {
 // for Qt's press-and-hold delay; the release that follows is then not a
 // click (MouseArea.onPressAndHold).
 func (d *DivEl) OnPressAndHold(fn func()) *DivEl {
-	d.holdFn = fn
+	d.rr().holdFn = fn
 	if d.click == nil {
 		d.click = func() {}
 	}
@@ -58,7 +58,7 @@ func (d *DivEl) OnPressAndHold(fn func()) *DivEl {
 // pixels (positive down and right, see app.MouseEvent) and reports whether
 // it used it; a delta it leaves bubbles to the scroll region around it.
 func (d *DivEl) OnWheel(fn func(dx, dy float32) bool) *DivEl {
-	d.wheelFn = fn
+	d.rr().wheelFn = fn
 	return d
 }
 
@@ -66,7 +66,7 @@ func (d *DivEl) OnWheel(fn func(dx, dy float32) bool) *DivEl {
 // coordinates, each layout while it hovers (MouseArea.mouseX/mouseY with
 // hoverEnabled; during a press OnPointer gives the same in window terms).
 func (d *DivEl) OnHoverMove(fn func(x, y float32)) *DivEl {
-	d.hoverMoveFn = fn
+	d.rr().hoverMoveFn = fn
 	return d
 }
 
@@ -75,8 +75,8 @@ func (d *DivEl) OnHoverMove(fn func(x, y float32)) *DivEl {
 type wheelTarget struct{ d *DivEl }
 
 func (w wheelTarget) contains(x, y float32) bool { return w.d.rect.contains(x, y) }
-func (w wheelTarget) scroll(dy float32) bool     { return w.d.wheelFn(0, dy) }
-func (w wheelTarget) scrollX(dx float32) bool    { return w.d.wheelFn(dx, 0) }
+func (w wheelTarget) scroll(dy float32) bool     { return w.d.ro().wheelFn(0, dy) }
+func (w wheelTarget) scrollX(dx float32) bool    { return w.d.ro().wheelFn(dx, 0) }
 func (w wheelTarget) thumbRect() Rect            { return Rect{} }
 func (w wheelTarget) scrollToY(float32)          {}
 func (w wheelTarget) viewRect() Rect             { return w.d.rect }
@@ -94,7 +94,7 @@ type gestureState struct {
 // pressed records a press for press-and-hold.
 func (g *gestureState) pressed(el Element) {
 	g.holdEl, g.holdFired = nil, false
-	if d, ok := el.(*DivEl); ok && d.holdFn != nil {
+	if d, ok := el.(*DivEl); ok && d.ro().holdFn != nil {
 		g.holdEl, g.holdAt = d, nowFn()
 	}
 }
@@ -113,7 +113,7 @@ func (g *gestureState) tick(u *UI, x, y float32) bool {
 		return false
 	}
 	g.holdFired = true
-	g.holdEl.holdFn()
+	g.holdEl.ro().holdFn()
 	return true
 }
 
@@ -121,14 +121,14 @@ func (g *gestureState) tick(u *UI, x, y float32) bool {
 // it is the second one in time.
 func (g *gestureState) clicked(el Element) {
 	d, ok := el.(*DivEl)
-	if !ok || d.dblFn == nil {
+	if !ok || d.ro().dblFn == nil {
 		g.lastClick = time.Time{}
 		return
 	}
 	now := nowFn()
 	if !g.lastClick.IsZero() && g.lastClickAt == d.rect && now.Sub(g.lastClick) <= doubleClickInterval {
 		g.lastClick = time.Time{} // a third click starts a new pair
-		d.dblFn()
+		d.ro().dblFn()
 		return
 	}
 	g.lastClick, g.lastClickAt = now, d.rect
@@ -145,7 +145,7 @@ func (g *gestureState) holding(u *UI) bool {
 // acceptedButtons including Qt.RightButton, or a context menu. The
 // element becomes a hit target, as for OnClick.
 func (d *DivEl) OnSecondaryClick(fn func()) *DivEl {
-	d.secFn = fn
+	d.rr().secFn = fn
 	if d.click == nil {
 		d.click = func() {}
 	}
@@ -155,7 +155,7 @@ func (d *DivEl) OnSecondaryClick(fn func()) *DivEl {
 // secondaryTarget is the element under (x, y) that takes secondary
 // clicks, or nil.
 func (u *UI) secondaryTarget(x, y float32) *DivEl {
-	if d, ok := u.hitTest(x, y).(*DivEl); ok && d.secFn != nil {
+	if d, ok := u.hitTest(x, y).(*DivEl); ok && d.ro().secFn != nil {
 		return d
 	}
 	return nil
@@ -169,7 +169,7 @@ func (u *UI) SecondaryClick(x, y float32) bool {
 		return false
 	}
 	if d := u.secondaryTarget(x, y); d != nil {
-		d.secFn()
+		d.ro().secFn()
 		return true
 	}
 	return false

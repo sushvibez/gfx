@@ -74,7 +74,7 @@ type actionHandler struct {
 // Action registers fn for the named action on this element's subtree. fn
 // reports whether it acted; false passes the key to an enclosing scope.
 func (d *DivEl) Action(name string, fn func() bool) *DivEl {
-	d.actions = append(d.actions, actionHandler{name, fn})
+	d.rr().actions = append(d.ro().actions, actionHandler{name, fn})
 	if d.fm.id == "" && !d.fm.scope {
 		d.fm.actionScope = true // so its focus range is recorded (focus.go)
 	}
@@ -129,7 +129,7 @@ func (u *UI) dispatchAction(ev app.KeyEvent) bool {
 		if u.focusIdx >= 0 && (u.focusIdx < d.fm.start || u.focusIdx >= d.fm.end) {
 			continue
 		}
-		for _, a := range d.actions {
+		for _, a := range d.ro().actions {
 			if u.keymap.Bound(a.name, ev) && a.fn() {
 				return true
 			}

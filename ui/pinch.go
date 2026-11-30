@@ -36,13 +36,13 @@ const PinchStepPerNotch = 1.15
 
 // OnPinch installs a pinch handler (see above).
 func (d *DivEl) OnPinch(fn func(PinchEvent)) *DivEl {
-	d.pinchFn = fn
+	d.rr().pinchFn = fn
 	return d
 }
 
 func (d *DivEl) pinch(e PinchEvent) {
-	if d.pinchFn != nil {
-		d.pinchFn(e)
+	if d.ro().pinchFn != nil {
+		d.ro().pinchFn(e)
 	}
 }
 
