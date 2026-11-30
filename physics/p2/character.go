@@ -51,8 +51,14 @@ type Character struct {
 	WallNormal       float32 // +1 a wall to the left (pushing right), -1 to the right
 	Ground           BodyID  // what it stood on after the last move (NilBody: nothing)
 
-	dropping BodyID    // a one-way platform being dropped through (DropThrough)
-	groundN  core.Vec2 // the ground's normal after the last move
+	// Carrier is the moving platform the character rides (platforms.go):
+	// set when it ends a move standing on one, cleared when it does not.
+	Carrier BodyID
+
+	dropping  BodyID    // a one-way platform being dropped through (DropThrough)
+	carrierAt core.Vec2 // the carrier's position when last followed
+	ignore    BodyID    // a body sweeps skip (the carrier while following it)
+	groundN   core.Vec2 // the ground's normal after the last move
 }
 
 // AddOneWay inserts a one-way platform: a box a character lands on from
@@ -94,6 +100,7 @@ func (c *Character) MoveAndSlide(vel core.Vec2, dt float32) core.Vec2 {
 	if b := c.World.get(c.dropping); b == nil || !c.overlapsBox(b) && c.Pos.Y < b.pos.Y {
 		c.dropping = NilBody // fallen clear (below it) or the platform is gone
 	}
+	c.follow()
 	c.depenetrate()
 	motion := vel.Scale(dt)
 	for iter := 0; iter < 4 && motion.Dot(motion) > 1e-12; iter++ {
@@ -134,6 +141,7 @@ func (c *Character) MoveAndSlide(vel core.Vec2, dt float32) core.Vec2 {
 			vel = core.V2(vel.X, -vel.X*n.X/n.Y) // along the new ground
 		}
 	}
+	c.attach()
 	return vel
 }
 
@@ -179,6 +187,9 @@ func (c *Character) sweep(motion core.Vec2) (t float32, n core.Vec2, hitID BodyI
 	t = 2
 	feet := c.Pos.Y - c.Half.Y
 	c.World.each(c.mask(), func(id BodyID, b *body) {
+		if id == c.ignore {
+			return
+		}
 		if b.oneWay {
 			// Solid only to a box moving down whose feet start at or above
 			// its top, and not the platform being dropped through.
