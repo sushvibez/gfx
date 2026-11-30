@@ -268,10 +268,21 @@ func TestListVariableLayoutMatchesLinearWalk(t *testing.T) {
 				off := min(max(st.Offset(), 0), max(ref.content()-view, 0))
 				first, last := ref.visible(off, view)
 				if mode == "measured" {
-					for i := first; i < last; i++ {
-						ref.known[i] = sizes[i]
+					// Built rows are measured; the clamp and the range are
+					// taken again with what was learned, and rows it newly
+					// reaches are built too, until the range holds (UI-13
+					// round 2: rows measured smaller leave no gap).
+					for {
+						for i := first; i < last; i++ {
+							ref.known[i] = sizes[i]
+						}
+						off = min(max(off, 0), max(ref.content()-view, 0))
+						f2, l2 := ref.visible(off, view)
+						if f2 >= first && l2 <= last {
+							break
+						}
+						first, last = min(first, f2), max(last, l2)
 					}
-					off = min(max(off, 0), max(ref.content()-view, 0))
 				}
 
 				el := mk()

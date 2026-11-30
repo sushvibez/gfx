@@ -437,24 +437,27 @@ func (e *ListEl) layout(ctx *Context, r Rect) {
 	rowsOff := off - e.headSz // the scroll offset within the rows
 
 	// Visible row range, with one row of overscan each side.
-	first := max(int(rowsOff/pitch)-1, 0)
-	last := min(int((rowsOff+view)/pitch)+1, e.count)
-	if variable {
-		// Rows differ in size, so the range comes from the index: the rows
-		// that end above the offset are skipped, and the range stops at the
-		// first row that starts below the view. A measured list answers on
-		// what it has learned so far (the estimate for rows it has never
-		// built).
-		ix := &e.st.rows
-		first = ix.find(float64(rowsOff)+float64(e.gap), false, e.rowH, e.gap)
-		last = 0
-		if bottom := float64(rowsOff + view); bottom >= 0 {
-			last = min(ix.find(bottom, true, e.rowH, e.gap)+1, e.count)
+	span := func(rowsOff float32) (first, last int) {
+		first = max(int(rowsOff/pitch)-1, 0)
+		last = min(int((rowsOff+view)/pitch)+1, e.count)
+		if variable {
+			// Rows differ in size, so the range comes from the index: the
+			// rows that end above the offset are skipped, and the range
+			// stops at the first row that starts below the view. A measured
+			// list answers on what it has learned so far (the estimate for
+			// rows it has never built).
+			ix := &e.st.rows
+			first = ix.find(float64(rowsOff)+float64(e.gap), false, e.rowH, e.gap)
+			last = 0
+			if bottom := float64(rowsOff + view); bottom >= 0 {
+				last = min(ix.find(bottom, true, e.rowH, e.gap)+1, e.count)
+			}
+			first = max(first-1, 0)
+			last = min(last+1, e.count)
 		}
-		first = max(first-1, 0)
-		last = min(last+1, e.count)
+		return min(first, max(last, 0)), last
 	}
-	first = min(first, max(last, 0))
+	first, last := span(rowsOff)
 
 	e.first = first
 	// Before the rows: see ScrollEl.layout — regions register
@@ -462,9 +465,8 @@ func (e *ListEl) layout(ctx *Context, r Rect) {
 	ctx.scrolls = append(ctx.scrolls, e)
 	e.rows = e.rows[:0]
 	built := make([]Element, 0, max(last-first, 0))
-	for i := first; i < last; i++ {
+	buildRow := func(i int) Element {
 		row := e.build(i)
-		built = append(built, row)
 		if e.measure_ {
 			// Learn this row's own size BEFORE anything is positioned, so
 			// the rows after it land where they belong on this very frame
@@ -475,16 +477,40 @@ func (e *ListEl) layout(ctx *Context, r Rect) {
 				e.st.measured = true
 			}
 		}
+		return row
 	}
-	if e.measure_ {
-		// The content length and the scroll clamp move with what was just
-		// measured — and the anchor holds through it: an overscan row above
-		// the view measured taller must not push what is on screen down.
+	for i := first; i < last; i++ {
+		built = append(built, buildRow(i))
+	}
+	// A measured list: what was just measured moves the content length,
+	// the scroll clamp and (through the anchor) the offset — an overscan
+	// row above the view measured taller must not push what is on screen
+	// down — and so the range. Rows that measured smaller than estimated
+	// leave the view uncovered, so the range is taken again and the rows
+	// it now reaches are built (and measured) too, until it holds: the
+	// view is covered on this very frame, with the same one-row overscan.
+	// Rows built are kept, so this only grows and ends within the count.
+	for pass := 0; e.measure_; pass++ {
 		rowsLen = e.contentHeight()
 		e.setExtent(e.headSz+rowsLen+e.footSz, r)
 		e.anchor()
 		off = e.offset()
+		f2, l2 := span(off - e.headSz)
+		if pass >= e.count || (f2 >= first && l2 <= last) {
+			break
+		}
+		if f2 < first {
+			pre := make([]Element, 0, first-f2+len(built))
+			for i := f2; i < first; i++ {
+				pre = append(pre, buildRow(i))
+			}
+			built, first = append(pre, built...), f2
+		}
+		for ; last < l2; last++ {
+			built = append(built, buildRow(last))
+		}
 	}
+	e.first = first
 	e.recordAnchor(view)
 	st := e.st
 	st.variable, st.horiz, st.est, st.gap = variable, e.horiz, e.rowH, e.gap
