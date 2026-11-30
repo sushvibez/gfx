@@ -53,15 +53,16 @@ type game struct {
 	events   []p2.AreaEvent
 	pbody    p2.BodyID   // the player's presence for the areas, moved each tick
 	oneways  []core.Vec2 // one-way platform centres, for drawing
+	taken    []core.Vec2 // coins collected this visit (campaign.go keeps them)
 }
 
 // newGame builds the level; regions, when given, are the atlas regions
 // the tiles and the player's clip draw with (nil for a sim-only run).
 func newGame(lv *level, regions *atlasRegions) (*game, error) {
 	g := &game{world: p2.NewWorld(), coins: map[p2.BodyID]core.Vec2{}, checks: map[p2.BodyID]core.Vec2{}, facing: 1}
-	set := &scene2d.Tileset{Name: "platformer", TileW: 16, TileH: 16, Tiles: []scene2d.TileDef{{Name: "wall", Solid: true}}}
-	if regions != nil {
-		set.Tiles[0].Region = regions.wall
+	set, err := tilesetFor(lv.Tileset, regions)
+	if err != nil {
+		return nil, err
 	}
 	g.tiles = scene2d.NewTilemap(set)
 	hasStart, hasFinish := false, false
@@ -123,6 +124,27 @@ func newGame(lv *level, regions *atlasRegions) (*game, error) {
 	return g, nil
 }
 
+// tilesetFor is a level's tileset: each has one solid tile, tile 1, drawn
+// from its own atlas region.
+func tilesetFor(name string, regions *atlasRegions) (*scene2d.Tileset, error) {
+	var set *scene2d.Tileset
+	switch name {
+	case "", "platformer":
+		set = &scene2d.Tileset{Name: "platformer", TileW: 16, TileH: 16, Tiles: []scene2d.TileDef{{Name: "wall", Solid: true}}}
+		if regions != nil {
+			set.Tiles[0].Region = regions.wall
+		}
+	case "ice":
+		set = &scene2d.Tileset{Name: "ice", TileW: 16, TileH: 16, Tiles: []scene2d.TileDef{{Name: "ice", Solid: true}}}
+		if regions != nil {
+			set.Tiles[0].Region = regions.ice
+		}
+	default:
+		return nil, fmt.Errorf("unknown tileset %q", name)
+	}
+	return set, nil
+}
+
 // step runs one fixed tick on one tick's input.
 func (g *game) step(in action.Input) {
 	dt := float32(1) / tickHz
@@ -160,7 +182,8 @@ func (g *game) step(in action.Input) {
 		case e.Area == g.finish:
 			g.finished = true
 		default:
-			if _, ok := g.coins[e.Area]; ok {
+			if p, ok := g.coins[e.Area]; ok {
+				g.taken = append(g.taken, p)
 				g.score++
 				delete(g.coins, e.Area)
 				g.world.Remove(e.Area)

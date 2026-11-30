@@ -28,8 +28,10 @@ import (
 var devContent embed.FS
 
 type level struct {
-	Name string   `json:"name"`
-	Rows []string `json:"rows"`
+	Name    string   `json:"name"`
+	Tileset string   `json:"tileset,omitempty"` // "" or "platformer": brick; "ice"
+	Next    string   `json:"next,omitempty"`    // the level the finish leads to (campaign.go)
+	Rows    []string `json:"rows"`
 }
 
 func parseLevel(b []byte) (*level, error) {

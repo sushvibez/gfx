@@ -128,36 +128,34 @@ func play(maxFrames int) error {
 	if err != nil {
 		return err
 	}
-	lb, err := d.read("level.json")
-	if err != nil {
-		return err
-	}
-	lv, err := parseLevel(lb)
-	if err != nil {
-		return err
-	}
 	clock := core.NewFixedStepHz(tickHz, 0)
-	var g *game
+	var c *campaign
+	var regions *atlasRegions
 	var v *view
 	last := time.Now()
 	return shell.RunGame(shell.Options{Title: "platformer", Width: 960, Height: 540, MaxFrames: maxFrames}, func(f *shell.Frame) bool {
-		if v == nil {
-			regions, e := makeAtlas(f.G)
-			if e != nil {
+		if c == nil {
+			var e error
+			if regions, e = makeAtlas(f.G); e != nil {
 				err = e
 				return false
 			}
-			if g, e = newGame(lv, regions); e != nil {
+			if c, e = newCampaign(d.read, regions, "level.json"); e != nil {
 				err = e
 				return false
 			}
-			v = newView(g, regions, f.G, f.Font)
+		}
+		if v == nil || v.g != c.g { // a new level: a view of it
+			v = newView(c.g, regions, f.G, f.Font)
 		}
 		now := time.Now()
 		pads := app.Gamepads()
 		in := action.Input{Keys: f.In.Events(), Pads: pads[:], Focused: true}
 		for n := clock.Advance(now.Sub(last)); n > 0; n-- {
-			g.step(in)
+			if e := c.step(in); e != nil {
+				err = e
+				return false
+			}
 			in.Keys = nil // a frame's events belong to its first tick
 		}
 		last = now

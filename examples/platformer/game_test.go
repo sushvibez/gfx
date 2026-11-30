@@ -220,8 +220,8 @@ func TestPackagedRouteRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(m.Entries) != 3 {
-		t.Fatalf("cooked %d assets, want level, route and states", len(m.Entries))
+	if len(m.Entries) != 4 {
+		t.Fatalf("cooked %d assets, want the two levels, route and states", len(m.Entries))
 	}
 	examples, _ := filepath.Abs("..")
 	pkg := filepath.Join(tmp, "pkg")

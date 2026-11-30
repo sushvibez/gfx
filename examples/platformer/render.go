@@ -13,8 +13,8 @@ import (
 // run frames, a coin, a flag and a platform plank. Nothing is
 // downloaded.
 type atlasRegions struct {
-	wall, plank, coin, flag, check render.AtlasRegion
-	run                            [4]render.AtlasRegion
+	wall, plank, coin, flag, check, ice render.AtlasRegion
+	run                                 [4]render.AtlasRegion
 }
 
 const cell = 16
@@ -22,7 +22,7 @@ const cell = 16
 func makeAtlas(r *render.Renderer2D) (*atlasRegions, error) {
 	// Cells sit 2 px apart with transparent gutters: a filtered sample at a
 	// region's edge then reads empty space, not the next cell's colour.
-	const cols, gap = 10, 2
+	const cols, gap = 11, 2
 	stride := cell + gap
 	w, h := cols*stride, cell+gap
 	pix := make([]byte, w*h*4)
@@ -78,6 +78,15 @@ func makeAtlas(r *render.Renderer2D) (*atlasRegions, error) {
 			return [4]byte{}
 		})
 	}
+	fill(9, func(x, y int) [4]byte { // ice block (the second level's tileset)
+		if edge(x, y) {
+			return [4]byte{60, 110, 160, 255}
+		}
+		if x == y || x == y+1 {
+			return [4]byte{230, 245, 255, 255}
+		}
+		return [4]byte{150, 200, 235, 255}
+	})
 	a := render.NewAtlas(r.NewImage(w, h, pix), w, h)
 	var out atlasRegions
 	var err error
@@ -94,6 +103,7 @@ func makeAtlas(r *render.Renderer2D) (*atlasRegions, error) {
 	for i := range out.run {
 		add(&out.run[i], "run"+string(rune('0'+i)), 5+i)
 	}
+	add(&out.ice, "ice", 9)
 	return &out, err
 }
 

@@ -141,6 +141,9 @@ func (w *World) get(id BodyID) *body {
 	return b
 }
 
+// Count is the number of live bodies (areas and platforms included).
+func (w *World) Count() int { return len(w.bodies) - len(w.free) }
+
 // Valid reports whether the handle refers to a live body.
 func (w *World) Valid(id BodyID) bool { return w.get(id) != nil }
 
