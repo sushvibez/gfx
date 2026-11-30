@@ -79,11 +79,18 @@ func TestClipEventsInOrder(t *testing.T) {
 	if got := r.Advance(0, nil); len(got) != 0 {
 		t.Fatalf("second zero advance fired %v", got)
 	}
-	// A huge step is bounded, and lands where it should.
+	// A huge step delivers every entry, as the same time in small steps
+	// does, and lands on the same frame.
 	h := NewClipPlayer(clip(t, true))
 	ev := h.Advance(time.Hour+100*ms, nil)
-	if len(ev) > maxClipEvents || h.Frame() != 1 {
-		t.Fatalf("an hour: %d events, frame %d", len(ev), h.Frame())
+	g := NewClipPlayer(clip(t, true))
+	var small2 []ClipEvent
+	for i := 0; i < 3600; i++ {
+		small2 = g.Advance(time.Second, small2)
+	}
+	small2 = g.Advance(100*ms, small2)
+	if !reflect.DeepEqual(ev, small2) || h.Frame() != g.Frame() || h.Frame() != 1 {
+		t.Fatalf("an hour: %d events (small steps %d), frame %d (%d)", len(ev), len(small2), h.Frame(), g.Frame())
 	}
 }
 

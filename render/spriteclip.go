@@ -3,6 +3,7 @@ package render
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -37,10 +38,6 @@ type Clip struct {
 	total  time.Duration
 }
 
-// maxClipEvents bounds the events one Advance fires (a huge step over a
-// looping clip of short frames would otherwise fire without end).
-const maxClipEvents = 4096
-
 // NewClip validates frames (at least one, every duration positive).
 func NewClip(loop bool, frames ...ClipFrame) (*Clip, error) {
 	if len(frames) == 0 {
@@ -50,6 +47,9 @@ func NewClip(loop bool, frames ...ClipFrame) (*Clip, error) {
 	for i, f := range frames {
 		if f.Dur <= 0 {
 			return nil, fmt.Errorf("render: clip frame %d has duration %v", i, f.Dur)
+		}
+		if total > math.MaxInt64-f.Dur {
+			return nil, fmt.Errorf("render: clip frames from 0 to %d last longer than a time.Duration holds", i)
 		}
 		total += f.Dur
 	}
@@ -99,10 +99,13 @@ func (p *ClipPlayer) Frame() int { return p.frame }
 func (p *ClipPlayer) Region() AtlasRegion { return p.clip.Frames[p.frame].Region }
 
 // Advance moves playback dt forward, appending the events of every frame
-// entered to events (which it returns; pass nil to allocate).
+// entered to events (which it returns; pass nil to allocate). Every entry
+// fires, in order, however large dt is: whole passes through a looping
+// clip are counted rather than stepped, so the work is in the events
+// delivered, not in the frames crossed.
 func (p *ClipPlayer) Advance(dt time.Duration, events []ClipEvent) []ClipEvent {
 	fire := func(i int) {
-		if e := p.clip.Frames[i].Event; e != "" && len(events) < maxClipEvents {
+		if e := p.clip.Frames[i].Event; e != "" {
 			events = append(events, ClipEvent{Frame: i, Name: e})
 		}
 	}
@@ -114,22 +117,50 @@ func (p *ClipPlayer) Advance(dt time.Duration, events []ClipEvent) []ClipEvent {
 		return events
 	}
 	fs := p.clip.Frames
-	// Skip whole cycles past the event cap in one step: their events
-	// would be dropped anyway, and stepping through them is wasted work.
-	if p.clip.Loop && dt > p.clip.total*time.Duration(maxClipEvents) {
-		dt %= p.clip.total
-		dt += p.clip.total * time.Duration(maxClipEvents) // keep the cycles that still fire
-	}
-	p.into += dt
-	for p.into >= fs[p.frame].Dur {
-		if p.frame == len(fs)-1 && !p.clip.Loop {
-			p.into = fs[p.frame].Dur
-			p.done = true
-			return events
+	// step crosses frame boundaries while dt lasts; with stopAtCycle it
+	// returns on re-entering frame 0. It never adds to into past a
+	// frame's duration, so nothing overflows.
+	step := func(stopAtCycle bool) {
+		for dt > 0 {
+			left := fs[p.frame].Dur - p.into
+			if dt < left {
+				p.into += dt
+				dt = 0
+				return
+			}
+			if p.frame == len(fs)-1 && !p.clip.Loop {
+				p.into = fs[p.frame].Dur
+				p.done = true
+				dt = 0
+				return
+			}
+			dt -= left
+			p.into = 0
+			p.frame = (p.frame + 1) % len(fs)
+			fire(p.frame)
+			if stopAtCycle && p.frame == 0 {
+				return
+			}
 		}
-		p.into -= fs[p.frame].Dur
-		p.frame = (p.frame + 1) % len(fs)
-		fire(p.frame)
 	}
+	if !p.clip.Loop {
+		step(false)
+		return events
+	}
+	step(true)
+	if n := int64(dt / p.clip.total); n > 0 {
+		// n whole passes from frame 0: frames 1..last then 0 again, each.
+		var pass []ClipEvent
+		for i := 1; i <= len(fs); i++ {
+			if e := fs[i%len(fs)].Event; e != "" {
+				pass = append(pass, ClipEvent{Frame: i % len(fs), Name: e})
+			}
+		}
+		for ; n > 0 && len(pass) > 0; n-- {
+			events = append(events, pass...)
+		}
+		dt %= p.clip.total
+	}
+	step(false)
 	return events
 }
