@@ -96,14 +96,14 @@ respected. The queue is reordered only here, with a line in Notes.
 | G-05 | approved | 1 | a016762 | `fps -bench`: generated level, route replay + named checkpoints, telemetry and frames; also fixes the sim not re-posing colliders without rendering (G-03) |
 | G-10 | review | 2 | e33c077, 5113db9 | `scene/scenefile`: IDs, parents, typed components, validation before publish, v1→v2 migration fixture; built on G-07 (in review) |
 | G2-02 | review | 2 | 4978550, 43852e8 | `render.Atlas`/`Sprite`: pivot, rotation, tint, flips, call-order blending; pixel tests |
-| UI-04 | review | 1 | 2b21c8e | `ui.Work`, `shell.IdleFrame` + `Driver`, stress fixture, BenchmarkParityListScroll; built on UI-02 (in review) |
-| G2-03 | review | 1 | 8e26412 | `render.Clip`/`ClipPlayer`: exact boundaries, ordered events, non-looping end; built on G2-02 (in review) |
-| G2-04 | review | 1 | 0a034bc | `scene2d.SpriteQueue`: layers, y-sort, total order with ID tie-break, parallax; pixel probes; built on G2-01/G2-02 (in review) |
-| UI-08 | review | 1 | aaf1085 | blocking modals hold and return focus, nested Escape, outside click consumed, menu selection once; built on UI-07 (in review) |
-| G2-10 | review | 1 | f5feb3f | `p2.AddArea`/`Areas`: enter once, quiet stay, Gone exits on removal, mask exits, stable order; built on G2-07 (in review) |
-| G-08 | review | 1 | 26421ae | `content.CookReport` incremental + all-or-nothing, image decode; `script/cmd/cook` CLI with render/gltf validation; built on G-07 (in review) |
-| G2-05 | review | 1 | 3ae4df3 | `scene2d.Tileset`/`Tilemap`: floor-division chunks, per-chunk versions, coordinates in errors, sparse save; built on G2-01/G2-02 (in review) |
-| G2-08 | review | 1 | ee5dad5 | `p2.Character`: swept MoveAndSlide, ground/wall, depenetration, platformer Step; built on G2-07 (in review) |
+| UI-04 | review | 2 | 2b21c8e, e4fd34f | `ui.Work`, `shell.IdleFrame` + `Driver`, stress fixture, BenchmarkParityListScroll; built on UI-02 (in review) |
+| G2-03 | review | 2 | 8e26412, a397eab | `render.Clip`/`ClipPlayer`: exact boundaries, ordered events, non-looping end; built on G2-02 (in review) |
+| G2-04 | review | 2 | 0a034bc, 6accf8b | `scene2d.SpriteQueue`: layers, y-sort, total order with ID tie-break, parallax; pixel probes; built on G2-01/G2-02 (in review) |
+| UI-08 | review | 2 | aaf1085, 6530cdd | blocking modals hold and return focus, nested Escape, outside click consumed, menu selection once; built on UI-07 (in review) |
+| G2-10 | review | 2 | f5feb3f, 22e7248 | `p2.AddArea`/`Areas`: enter once, quiet stay, Gone exits on removal, mask exits, stable order; built on G2-07 (in review) |
+| G-08 | review | 2 | 26421ae, fa412a8 | `content.CookReport` incremental + all-or-nothing, image decode; `script/cmd/cook` CLI with render/gltf validation; built on G-07 (in review) |
+| G2-05 | review | 2 | 3ae4df3, 38ea9bc | `scene2d.Tileset`/`Tilemap`: floor-division chunks, per-chunk versions, coordinates in errors, sparse save; built on G2-01/G2-02 (in review) |
+| G2-08 | review | 2 | ee5dad5, 3d91279 | `p2.Character`: swept MoveAndSlide, ground/wall, depenetration, platformer Step; built on G2-07 (in review) |
 | UI-05 | review | 1 | 1a08498 | Go settings/outliner fixture, GML fixture in check.sh smoke, $GFX_ARTIFACTS + CI upload on failure; built on UI-02 (in review) |
 
 Queue note (2026-11-28): the first batch was exhausted with SOL's reviews still pending; the next batch above was added in priority order, each ticket after its dependencies.
@@ -138,3 +138,13 @@ Queue note (2026-11-29): fifth batch, with 34 rows still unreviewed; it packages
 | UI-19 | review | 1 | 72657aa | `examples/refapp`: Go view + refapp.gml over one model, one controller-driven replay with identical checkpoints; labelled Switch focus/name fixes, pad steps a slider, script `pad` step; built on UI-02/08/10/13 (in review) |
 
 Queue note (2026-11-30): sixth batch, queued at the user's request with 39 rows still unreviewed: the rest of UI P1 and the editor and 3D rows that follow it. G-06 is left out: it needs a named desktop PC and a portable profile to record on, which this loop does not have.
+| G3-02 | review | 1 | 9a4594f | generated `render/fbx/testdata/chain.fbx` + `chain.glb` (rights: written by fixture_test.go), `fbx.Doc.Encode`, import validation (corrupt files fail whole); import/retarget/animation tests with no external paths |
+| G3-03 | queued | 0 | | unified material path for slice draws, distinct alpha-mask case, legacy entry points kept |
+| G3-04 | queued | 0 | | idle/walk animation state machine with clip events on the existing player, crossfade replay |
+| G3-05 | queued | 0 | | two scene cells loaded through bounded request/decode/upload queues, cancellation, fallback, release |
+| G3-06 | queued | 0 | | material pipelines warmed from the cooked manifest, pipeline creations recorded in replay |
+| G3-07 | queued | 0 | | the cooked FPS slice end to end: prop change, reimport, preview, package, fixed-route checks from the package |
+| UI-20 | queued | 0 | | stable accessibility IDs and one ordered notification per semantic change |
+| G2-14 | queued | 0 | | dynamic 2D bodies: impulses, friction, restitution, stack stability |
+
+Queue note (2026-11-30): seventh batch at the user's request — the 3D slice (G3-02..G3-07) in order, then UI-20 and G2-14. G-06 stays out (it needs named hardware).
