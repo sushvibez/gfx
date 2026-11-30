@@ -2,6 +2,7 @@ package scenefile
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 
 	"github.com/sushvibez/gfx/content"
@@ -47,6 +48,18 @@ type Override struct {
 }
 
 func (Instance) Kind() string { return "instance" }
+
+func (i Instance) validate() error {
+	if i.Scene.IsZero() {
+		return errors.New("instance names no scene")
+	}
+	for _, o := range i.Overrides {
+		if o.Node.IsZero() {
+			return errors.New("an override names no node")
+		}
+	}
+	return nil
+}
 
 func init() { registry["instance"] = func() Component { return &Instance{} } }
 

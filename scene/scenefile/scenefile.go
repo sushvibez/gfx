@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 
 	"github.com/sushvibez/gfx/content"
@@ -75,6 +76,48 @@ type Collider struct {
 	Shape   string     `json:"shape"` // "box", "sphere", "capsule"
 	Size    [3]float32 `json:"size"`
 	Trigger bool       `json:"trigger,omitempty"`
+}
+
+// isNilPointer reports a typed nil (a nil *Mesh in the interface).
+func isNilPointer(c Component) bool {
+	v := reflect.ValueOf(c)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+// The built-in payloads' own rules, checked by Validate.
+func (m Mesh) validate() error {
+	if m.Asset.IsZero() {
+		return errors.New("mesh has no asset")
+	}
+	return nil
+}
+
+func (l Light) validate() error {
+	switch l.Type {
+	case "point", "spot", "sun":
+	default:
+		return fmt.Errorf("light type %q (want point, spot or sun)", l.Type)
+	}
+	for _, v := range []float32{l.Color[0], l.Color[1], l.Color[2], l.Intensity, l.Range} {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 {
+			return errors.New("light color, intensity and range must be finite and not negative")
+		}
+	}
+	return nil
+}
+
+func (c Collider) validate() error {
+	switch c.Shape {
+	case "box", "sphere", "capsule":
+	default:
+		return fmt.Errorf("collider shape %q (want box, sphere or capsule)", c.Shape)
+	}
+	for _, v := range c.Size {
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) || v < 0 {
+			return errors.New("collider size must be finite and not negative")
+		}
+	}
+	return nil
 }
 
 func (Mesh) Kind() string     { return "mesh" }
@@ -225,6 +268,9 @@ func Decode(b []byte) (*Doc, error) {
 			if !ok {
 				return nil, fmt.Errorf("%w %q on node %d (%s)", ErrComponent, wc.Type, i, wn.ID)
 			}
+			if d := bytes.TrimSpace(wc.Data); len(d) == 0 || bytes.Equal(d, []byte("null")) {
+				return nil, fmt.Errorf("%w: node %d (%s) component %d (%s) has no data", ErrInvalid, i, wn.ID, j, wc.Type)
+			}
 			c := mk()
 			cd := json.NewDecoder(bytes.NewReader(wc.Data))
 			cd.DisallowUnknownFields()
@@ -276,9 +322,17 @@ func (d *Doc) Validate() error {
 		if q := n.Rot; math.Abs(float64(q.X*q.X+q.Y*q.Y+q.Z*q.Z+q.W*q.W)-1) > 1e-3 {
 			return fmt.Errorf("%w: node %s's rotation is not a unit quaternion", ErrInvalid, n.ID)
 		}
-		for _, c := range n.Components {
+		for j, c := range n.Components {
+			if c == nil || isNilPointer(c) {
+				return fmt.Errorf("%w: node %s component %d is nil", ErrInvalid, n.ID, j)
+			}
 			if _, ok := registry[c.Kind()]; !ok {
 				return fmt.Errorf("%w %q on node %s", ErrComponent, c.Kind(), n.ID)
+			}
+			if v, ok := c.(interface{ validate() error }); ok {
+				if err := v.validate(); err != nil {
+					return fmt.Errorf("%w: node %s component %d (%s): %v", ErrInvalid, n.ID, j, c.Kind(), err)
+				}
 			}
 		}
 	}

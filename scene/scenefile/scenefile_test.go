@@ -214,3 +214,24 @@ func TestRegisteredComponent(t *testing.T) {
 	}()
 	Register("test.marker", func() Component { return &marker{} })
 }
+
+// Each built-in payload is checked before a document is published: a
+// mesh with no asset, an unknown light type, a negative collider size and
+// an instance with no scene are errors naming the node and component
+// (review G-10 r1).
+func TestDecodeRejectsInvalidPayloads(t *testing.T) {
+	id := content.PathID("payload-node").String()
+	for name, comp := range map[string]string{
+		"empty mesh":       `{"type":"mesh","data":{}}`,
+		"null mesh":        `{"type":"mesh","data":null}`,
+		"bad light":        `{"type":"light","data":{"type":"laser","color":[1,1,1],"intensity":1}}`,
+		"negative size":    `{"type":"collider","data":{"shape":"box","size":[1,-1,1]}}`,
+		"instance noscene": `{"type":"instance","data":{}}`,
+	} {
+		data := `{"version":2,"nodes":[{"id":"` + id + `","pos":[0,0,0],"rot":[0,0,0,1],"scale":[1,1,1],"components":[` + comp + `]}]}`
+		doc, err := Decode([]byte(data))
+		if doc != nil || !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), id) {
+			t.Errorf("%s: doc %v, err %v", name, doc, err)
+		}
+	}
+}
