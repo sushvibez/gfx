@@ -141,8 +141,8 @@ Queue note (2026-11-30): sixth batch, queued at the user's request with 39 rows 
 | G3-02 | review | 1 | 9a4594f | generated `render/fbx/testdata/chain.fbx` + `chain.glb` (rights: written by fixture_test.go), `fbx.Doc.Encode`, import validation (corrupt files fail whole); import/retarget/animation tests with no external paths |
 | G3-03 | review | 1 | 697500b | `Material.AlphaCutoff`, glTF MASK cutoff through Model, `SceneFrame.DrawMaterials` for the FPS slice; opaque/cutout/HDR offscreen tests; built on G3-02 (in review) |
 | G3-04 | review | 1 | 9a1c625 | `render.AnimStates` over AnimationPlayer, clip events in passing order, Weights, frozen-pose fade on interruption; tick replay test; built on G3-02 (in review) |
-| G3-05 | review | 1 | cecf3ec | `content/stream`: Streamer (ref-counted, bounded read/decode, byte-budget upload, cancel, fallback, free) + Cells with hysteresis; fake-scheduler and real two-cell traversal tests |
-| G3-06 | queued | 0 | | material pipelines warmed from the cooked manifest, pipeline creations recorded in replay |
+| G3-05 | review | 1 | cecf3ec, 3b579c8 | `content/stream`: Streamer (ref-counted, bounded read/decode, byte-budget upload, cancel, fallback, free) + Cells with hysteresis; fake-scheduler and real two-cell traversal tests |
+| G3-06 | review | 1 | de03ac5 | `Renderer3D.WarmFromManifest`/`WarmMaterials`, `OnPipeline` events naming undeclared variants, frametrace events (v3) in FPS traces; built on G3-02/G3-03 (in review) |
 | G3-07 | queued | 0 | | the cooked FPS slice end to end: prop change, reimport, preview, package, fixed-route checks from the package |
 | UI-20 | queued | 0 | | stable accessibility IDs and one ordered notification per semantic change |
 | G2-14 | queued | 0 | | dynamic 2D bodies: impulses, friction, restitution, stack stability |
