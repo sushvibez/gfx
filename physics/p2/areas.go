@@ -63,6 +63,7 @@ func (w *World) IsArea(id BodyID) bool {
 
 // Areas appends the events since the last call to events and returns it.
 func (w *World) Areas(events []AreaEvent) []AreaEvent {
+	base := len(events) // what the caller passed in stays as it is
 	now := map[areaPair]bool{}
 	for ai := range w.bodies {
 		a := &w.bodies[ai]
@@ -91,7 +92,7 @@ func (w *World) Areas(events []AreaEvent) []AreaEvent {
 		}
 	}
 	w.overlapping = now
-	slices.SortFunc(events, func(x, y AreaEvent) int {
+	slices.SortFunc(events[base:], func(x, y AreaEvent) int {
 		if x.Enter != y.Enter {
 			if !x.Enter {
 				return -1
