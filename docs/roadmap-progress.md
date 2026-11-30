@@ -173,7 +173,7 @@ Queue note (2026-11-30): tenth batch at the user's request, nothing in changes: 
 | G2-24 | review | 1 | 02a647e | `scene2d.Lighting`: radius-bounded visibility polygons, multiply group (HUD after is unlit), `LightStats`, `TileOccluders`; lights do not add; built on G2-04/G2-09 (in review) |
 | G3-18 | review | 1 | 1333b75 | `physics/nav`: grid bake → rectangle regions + portals, door regions toggled by name, A* + funnel, Agent replans on door change (reroute / ErrNoPath in place); fixture-level, not wired into the slice yet; built on G3-07 (in review) |
 | G3-19 | review | 1 | 09914d5 | p3 swept fast spheres/boxes (CCD), `AddBallJoint` (velocity + position passes), RemoveBody drops joints and cached contacts; tunnelling control test; built on G3-07 (in review) |
-| G3-20 | queued | 0 | | 3D spatial audio and streamed music over the software mixer; pan/distance response; seek/loop/stop release resources |
+| G3-20 | review | 1 | 0128ca3 | `audio.Spatialize`/`Voice.Place` (clamped inverse distance, listener-right pan), `Device.Stream` chunked WAV/Ogg/MP3 with Seek/Loop/Stop, decoders released on end/stop/device close (`OpenStreams`), `OpenOffline` + `Mix`; built on G3-07 (in review) |
 | UI-29 | queued | 0 | | trace of dirty bindings, view build, layout, paint, present; rebuild vs damage-only distinguishable; tracing-off overhead baseline |
 | UI-31 | queued | 0 | | optimise the costliest measured list/binding path with before/after tail latency, work counts, allocations |
 | G3-11 | queued | 0 | | HDR/depth/buffer resources and lifetimes in the render graph; one real post chain migrated with pixel parity |
