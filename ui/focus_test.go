@@ -114,3 +114,26 @@ func TestFocusScope(t *testing.T) {
 		t.Errorf("RequestFocus on the scope focused %q, want in2", got)
 	}
 }
+
+// A focus scope sent focus goes to its first ENABLED control, and FocusID
+// on a disabled control refuses (review UI-07 r1).
+func TestFocusTargetsSkipDisabled(t *testing.T) {
+	u := New(nil, nil, func() Element {
+		return Div().Col().Children(
+			Div().FocusScope().FocusID("group").Children(
+				Div().Size(40, 20).Focusable().FocusID("off").Access(Access{Role: RoleButton, Name: "Off", Disabled: true}),
+				Div().Size(40, 20).Focusable().FocusID("on"),
+			),
+		)
+	})
+	u.Layout(100, 80)
+	if !u.FocusID("group") || u.FocusedID() != "on" {
+		t.Errorf("scope focus went to %q, want on", u.FocusedID())
+	}
+	if u.FocusID("off") {
+		t.Error("FocusID focused a disabled control")
+	}
+	if u.FocusedID() != "on" {
+		t.Errorf("focus %q after the refused request", u.FocusedID())
+	}
+}

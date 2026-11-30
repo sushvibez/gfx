@@ -146,20 +146,32 @@ func noFocusEnd() {}
 
 // target is the focusable index focus sent to m goes to, or -1: the
 // element itself, else (a scope) what asked for the initial focus inside
-// it, else its first focusable.
+// it, else its first focusable. Only an enabled focusable qualifies (QML:
+// a disabled item cannot hold activeFocus) — a disabled element asking
+// for focus is ignored, and a scope falls back to its first enabled one;
+// a hidden element is not laid out, so never a focusable at all.
 func (u *UI) target(el Element, m *focusMeta) int {
 	if m.start >= m.end || m.end > len(u.ctx.focusables) {
 		return -1
 	}
 	if u.ctx.focusables[m.start] == el {
+		if focusDisabled(el) {
+			return -1
+		}
 		return m.start
 	}
 	for i := m.start; i < m.end; i++ {
-		if wf, ok := u.ctx.focusables[i].(interface{ wantsInitialFocus() bool }); ok && wf.wantsInitialFocus() {
+		f := u.ctx.focusables[i]
+		if wf, ok := f.(interface{ wantsInitialFocus() bool }); ok && wf.wantsInitialFocus() && !focusDisabled(f) {
 			return i
 		}
 	}
-	return m.start
+	for i := m.start; i < m.end; i++ {
+		if !focusDisabled(u.ctx.focusables[i]) {
+			return i
+		}
+	}
+	return -1
 }
 
 // FocusID focuses the element named id in the last layout (or, for a
