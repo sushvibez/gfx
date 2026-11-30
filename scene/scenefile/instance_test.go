@@ -179,3 +179,47 @@ func TestInstanceCycleRejected(t *testing.T) {
 		t.Fatalf("cycle: %v (live %d)", err, live.Len())
 	}
 }
+
+// tagsComp is a registered component holding a slice: the case a shallow
+// copy would still share.
+type tagsComp struct {
+	Tags []string `json:"tags"`
+}
+
+func (*tagsComp) Kind() string { return "test-tags" }
+
+func init() { Register("test-tags", func() Component { return &tagsComp{} }) }
+
+// TestInstancePayloadsIndependent (roadmap G-11): every live node gets its
+// own deep copy of its components, so a Create hook editing one
+// instance's payload — even inside a slice — leaves its sibling and the
+// prefab Doc unchanged.
+func TestInstancePayloadsIndependent(t *testing.T) {
+	child := content.PathID("child")
+	src := &tagsComp{Tags: []string{"a"}}
+	prefab := &Doc{Nodes: []Node{{ID: child, Rot: core.QuatIdentity(), Scale: core.V3(1, 1, 1), Components: []Component{src, Light{Type: "point", Intensity: 1}}}}}
+	live := NewLive(scene.NewTree(), func(content.ID) (*Doc, error) { return prefab, nil })
+	one, two := content.PathID("one"), content.PathID("two")
+	live.Hooks.Create = func(id content.ID, n *Node) {
+		if id == InstanceNodeID(one, child) {
+			n.Components[0].(*tagsComp).Tags[0] = "edited"
+		}
+	}
+	inst := func(id content.ID) Node {
+		return Node{ID: id, Rot: core.QuatIdentity(), Scale: core.V3(1, 1, 1), Components: []Component{Instance{Scene: content.PathID("prefab")}}}
+	}
+	if err := live.Add(&Doc{Nodes: []Node{inst(one), inst(two)}}, content.ID{}); err != nil {
+		t.Fatal(err)
+	}
+	a, _, _ := live.Node(InstanceNodeID(one, child))
+	b, _, _ := live.Node(InstanceNodeID(two, child))
+	if got := a.Components[0].(*tagsComp).Tags[0]; got != "edited" {
+		t.Fatalf("the hook's edit was lost: %q", got)
+	}
+	if got := b.Components[0].(*tagsComp).Tags[0]; got != "a" || src.Tags[0] != "a" {
+		t.Errorf("sibling %q, prefab %q; want both unchanged", got, src.Tags[0])
+	}
+	if _, ok := b.Components[1].(Light); !ok {
+		t.Errorf("a value component came back as %T, want Light", b.Components[1])
+	}
+}

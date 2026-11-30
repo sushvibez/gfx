@@ -2,8 +2,10 @@ package scenefile
 
 import (
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"github.com/sushvibez/gfx/content"
 	"github.com/sushvibez/gfx/core"
@@ -31,6 +33,10 @@ import (
 //     calling Destroy exactly once per node.
 //   - An instance that, directly or through others, instances itself is
 //     an error.
+//   - Payloads are per node: every live node holds its own deep copy of
+//     its components (a JSON round trip through the registered type), so
+//     editing one instance's light, in a Create hook or later, changes
+//     neither its siblings nor the loaded prefab Doc.
 
 // Instance pulls a scene document in under its node.
 type Instance struct {
@@ -180,7 +186,7 @@ func (l *Live) expand(d *Doc, instance, parent content.ID, stack []content.ID, p
 			case *Instance:
 				inst = v
 			default:
-				out.Components = append(out.Components, c)
+				out.Components = append(out.Components, cloneComponent(c))
 			}
 		}
 		*plan = append(*plan, out)
@@ -266,4 +272,40 @@ func (l *Live) Remove(id content.ID) {
 	if l.Hooks.Destroy != nil {
 		l.Hooks.Destroy(id)
 	}
+}
+
+// cloneComponent is a deep copy of a component for one live node, so
+// instances of a prefab (and the prefab's Doc itself) never share a
+// mutable payload: a Create hook editing one instance's light leaves the
+// sibling and the source alone. A component is what it serializes to (the
+// registry's contract), so the copy is a JSON round trip through a fresh
+// value of its registered type, in the same form (value or pointer) as
+// the original. An unregistered or unencodable payload is copied
+// shallowly (one level, by reflection).
+func cloneComponent(c Component) Component {
+	if c == nil || isNilPointer(c) {
+		return c
+	}
+	ptr := reflect.ValueOf(c).Kind() == reflect.Pointer
+	if mk, ok := registry[c.Kind()]; ok {
+		if data, err := json.Marshal(c); err == nil {
+			fresh := mk()
+			if err := json.Unmarshal(data, fresh); err == nil {
+				fv := reflect.ValueOf(fresh)
+				switch {
+				case ptr && fv.Type() == reflect.TypeOf(c):
+					return fresh
+				case !ptr && fv.Kind() == reflect.Pointer && fv.Elem().Type() == reflect.TypeOf(c):
+					return fv.Elem().Interface().(Component)
+				}
+			}
+		}
+	}
+	v := reflect.ValueOf(c)
+	if ptr {
+		cp := reflect.New(v.Elem().Type())
+		cp.Elem().Set(v.Elem())
+		return cp.Interface().(Component)
+	}
+	return c // a value: the interface already holds its own copy
 }
