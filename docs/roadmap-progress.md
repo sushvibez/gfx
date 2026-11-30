@@ -153,7 +153,7 @@ Queue note (2026-11-30): eighth batch at the user's request, with every round-1/
 | G2-15 | review | 1 | bebdbd7 | `p2.AddDistanceJoint`: JointID handles with generations, Baumgarte velocity + positional solve with the contacts, released with either endpoint; `JointLines` + `scene2d.DrawJoints` debug view; built on G2-14 (in review) |
 | G2-21 | review | 1 | 6687c82 | `p2.Slope`: triangle in every query, areas, contacts, character sweep/depenetration; `MaxSlope`, floor-following slide, steep = wall, end-of-move grounding, `SnapDown` (not on a jump); built on G2-08 (in review) |
 | G2-22 | review | 1 | 549556f | `scene2d.NavGrid`: A* over tile cells, integer costs, fixed tie order, diagonals without corner cutting, reads edits live, ErrBlocked/ErrUnreachable/ErrSearchLimit; built on G2-05/G2-09 (in review) |
-| G2-18 | queued | 0 | | seeded 2D particles with an explicit draw layer; spawn/death events reproduce |
+| G2-18 | review | 1 | c1540c5 | `scene2d.ParticleEmitter`: SplitMix64-seeded timers and lifetimes, deaths-then-spawns events, capped with counted drops, Restart replays; Submit onto an explicit SpriteQueue layer; layer probe; built on G2-04 (in review) |
 | G2-16 | queued | 0 | | tile paint, erase, rectangle fill on an editor surface; one stroke is one undo; save/reopen round trip |
 | G2-17 | queued | 0 | | terrain neighbour rules; painting rebuilds affected neighbours across chunk boundaries deterministically |
 | UI-24 | queued | 0 | | grapheme boundaries for caret, delete and selection over a pinned Unicode fixture |
