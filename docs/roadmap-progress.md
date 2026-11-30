@@ -156,5 +156,5 @@ Queue note (2026-11-30): eighth batch at the user's request, with every round-1/
 | G2-18 | review | 1 | c1540c5 | `scene2d.ParticleEmitter`: SplitMix64-seeded timers and lifetimes, deaths-then-spawns events, capped with counted drops, Restart replays; Submit onto an explicit SpriteQueue layer; layer probe; built on G2-04 (in review) |
 | G2-16 | review | 1 | 4e4397b | `scene2d.TileEditor`: paint/erase gestures with line fill, rect on release, one transaction per gesture (exact undo/redo), `SetTileMeta` + `TileDef.Props`, `EncodeLevel`/`DecodeLevel` with metadata; model only, no windowed surface; built on G2-05/G-13 (in review) |
 | G2-17 | review | 1 | edad46c | `scene2d.Autotiler`: 4-neighbour 16-variant terrain masks, order- and chunk-independent; `TileEditor.Terrain` re-tiles neighbours in the same transaction; `Retile`; built on G2-16 (in review) |
-| UI-24 | queued | 0 | | grapheme boundaries for caret, delete and selection over a pinned Unicode fixture |
+| UI-24 | review | 1 | a004a37 | UAX #29 grapheme clusters pinned to Unicode 15.0.0 (generated table + 602-case conformance file); caret/delete/selection, `hitBoundary` for field and area hit tests, wrap and Up/Down on boundaries; built on UI-14 (in review) |
 | G3-08 | queued | 0 | | per-view frustum culling for static draws with an on/off switch, cost and image compared on the slice route |
