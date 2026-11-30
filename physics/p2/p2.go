@@ -288,10 +288,15 @@ func rayBody(b *body, o, d core.Vec2, maxT float32) (t float32, n core.Vec2, ins
 	switch b.shape.Kind {
 	case KindCircle:
 		// |o + t d - c|² = r², d unit: t² + 2 t (m·d) + m·m - r² = 0.
+		// The discriminant (m·d)² - (m·m - r²) is r² - |h|², h the offset
+		// of the centre from the ray's closest approach. Computed as the
+		// difference of two squares it cancels away the offset and the
+		// radius far from the origin (both terms near 1e8 at 10000), so
+		// it is taken from h directly.
 		m := o.Sub(b.pos)
 		bq := m.Dot(d)
-		c := m.Dot(m) - b.shape.R*b.shape.R
-		disc := bq*bq - c
+		h := m.Sub(d.Scale(bq))
+		disc := b.shape.R*b.shape.R - h.Dot(h)
 		if disc < 0 || bq > 0 { // no root, or the circle is behind
 			return 0, core.Vec2{}, false, false
 		}

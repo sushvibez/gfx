@@ -215,9 +215,15 @@ func rayRoundedBox(o, d, c, h core.Vec2, r float32) (float32, core.Vec2, bool) {
 		m := o.Sub(cc)
 		a := d.Dot(d)
 		bq := m.Dot(d)
-		cq := m.Dot(m) - r*r
-		disc := bq*bq - a*cq
-		if a == 0 || disc < 0 || bq >= 0 {
+		if a == 0 || bq >= 0 {
+			continue
+		}
+		// a·(r² - |h|²), h the corner's offset from the path's closest
+		// approach: stable far from the origin, unlike bq² - a(m·m - r²)
+		// (see rayBody).
+		h := m.Sub(d.Scale(bq / a))
+		disc := a * (r*r - h.Dot(h))
+		if disc < 0 {
 			continue
 		}
 		t := (-bq - math32.Sqrt(disc)) / a
