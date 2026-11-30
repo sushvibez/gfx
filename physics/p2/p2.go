@@ -25,6 +25,8 @@
 package p2
 
 import (
+	"math"
+
 	"github.com/chewxy/math32"
 
 	"github.com/sushvibez/gfx/core"
@@ -314,17 +316,20 @@ func rayBody(b *body, o, d core.Vec2, maxT float32) (t float32, n core.Vec2, ins
 		// difference of two squares it cancels away the offset and the
 		// radius far from the origin (both terms near 1e8 at 10000), so
 		// it is taken from h directly.
-		m := o.Sub(b.pos)
-		bq := m.Dot(d)
-		h := m.Sub(d.Scale(bq))
-		disc := b.shape.R*b.shape.R - h.Dot(h)
+		// In float64, from the inputs: the offset and the perpendicular
+		// distance are differences of large numbers far from the origin,
+		// and float32 loses the part that tells a near miss from a tangent
+		// (a radius-1 circle at 10000 seen from a diagonal ray 1.0002 away).
+		mx, my := float64(o.X)-float64(b.pos.X), float64(o.Y)-float64(b.pos.Y)
+		dx, dy := float64(d.X), float64(d.Y)
+		bq := mx*dx + my*dy
+		hx, hy := mx-dx*bq, my-dy*bq
+		r := float64(b.shape.R)
+		disc := r*r - (hx*hx + hy*hy)
 		if disc < 0 || bq > 0 { // no root, or the circle is behind
 			return 0, core.Vec2{}, false, false
 		}
-		t = -bq - math32.Sqrt(disc)
-		if t < 0 {
-			t = 0
-		}
+		t = float32(max(-bq-math.Sqrt(disc), 0))
 		if t > maxT {
 			return 0, core.Vec2{}, false, false
 		}

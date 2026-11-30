@@ -24,3 +24,14 @@ func TestReviewG207DistantCircleDistinguishesMissTangentAndHit(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewG207DistantDiagonalRayDoesNotHitOutsideCircle(t *testing.T) {
+	w := NewWorld()
+	w.Add(Circle(1), core.V2(10_000, 10_000), LayerAll)
+	dir := core.V2(1, 1).Normalize()
+	// The ray follows y = x + 1.4145. Its distance from the center is
+	// 1.4145/sqrt(2), which is strictly bigger than the radius.
+	if got, ok := w.RayCast(core.V2(0, 1.4145), dir, 20_000, LayerAll); ok {
+		t.Errorf("diagonal ray outside the circle reported %+v", got)
+	}
+}
