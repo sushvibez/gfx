@@ -170,7 +170,7 @@ Queue note (2026-11-30): ninth batch at the user's request, with no verdicts out
 | UI-28 | review | 1 | 1f9ba18 | `script/cmd/gmlcheck`: text/-json findings with locations, exit 0/1/2, deduped, valid/invalid fixtures, check.sh step; quoted dir imports unsupported (noted); built on UI-17 (in review) |
 
 Queue note (2026-11-30): tenth batch at the user's request, nothing in changes: the remaining rows that run headless here — a bounded 2D light, a 3D navmesh agent, rigid-body validation, spatial audio, frame tracing and the optimisation it measures, render-graph resources, and the next QML behaviour family. UI-25/26/27/34 (shaping, IME, locales, rich text) wait on shaping; hardware, OS-bridge and engine-comparison rows stay out.
-| G2-24 | queued | 0 | | one bounded 2D light and occluder path; front/back occlusion and HUD isolation probes; light count and cost visible |
+| G2-24 | review | 1 | 02a647e | `scene2d.Lighting`: radius-bounded visibility polygons, multiply group (HUD after is unlit), `LightStats`, `TileOccluders`; lights do not add; built on G2-04/G2-09 (in review) |
 | G3-18 | queued | 0 | | navmesh bake and query; one agent through a door transition; reroute or clear failure on closure |
 | G3-19 | queued | 0 | | rigid-body validation fixture: fast object vs collision contract (CCD if needed), one joint within tolerance, removal cleans constraints |
 | G3-20 | queued | 0 | | 3D spatial audio and streamed music over the software mixer; pan/distance response; seek/loop/stop release resources |
