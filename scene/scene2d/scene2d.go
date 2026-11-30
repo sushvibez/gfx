@@ -229,10 +229,16 @@ func (c Camera) WorldToScreen(p core.Vec2) core.Vec2 {
 	return core.V2(x, y)
 }
 
+// ScreenToWorld inverts View analytically — un-centre, divide by the
+// scale, turn back, add the position — rather than through the matrix
+// determinant, which is the scale squared and underflows (or overflows)
+// for zooms whose mapping is perfectly representable (1e-24).
 func (c Camera) ScreenToWorld(p core.Vec2) core.Vec2 {
-	inv, _ := c.View().Invert() // a camera always inverts: k is never 0
-	x, y := inv.Apply(p.X, p.Y)
-	return core.V2(x, y)
+	k := one(c.PixelsPerUnit) * one(c.Zoom)
+	s, co := math32.Sincos(-c.Rot)
+	ux := (p.X - c.Width/2) / k
+	uy := -(p.Y - c.Height/2) / k
+	return core.V2(c.Pos.X+co*ux+s*uy, c.Pos.Y-s*ux+co*uy)
 }
 
 // WorldToPixel and PixelToWorld convert between world space and physical
@@ -243,9 +249,8 @@ func (c Camera) WorldToPixel(p core.Vec2) core.Vec2 {
 }
 
 func (c Camera) PixelToWorld(p core.Vec2) core.Vec2 {
-	inv, _ := c.PixelView().Invert()
-	x, y := inv.Apply(p.X, p.Y)
-	return core.V2(x, y)
+	d := one(c.Scale)
+	return c.ScreenToWorld(core.V2(p.X/d, p.Y/d))
 }
 
 // VisibleBounds is the world-space axis-aligned box that covers the
