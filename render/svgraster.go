@@ -429,7 +429,6 @@ func (m *strokeMask) take() (*image.Alpha, image.Rectangle) {
 	return out, r
 }
 
-
 // simplifyPolyline drops the points of a flattened curve that lie within
 // tol pixels of the chord past them (Douglas–Peucker), keeping both ends.
 // Curves are flattened for any size — a quarter of a 2-unit corner arc is
