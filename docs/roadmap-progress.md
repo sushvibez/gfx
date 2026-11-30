@@ -104,12 +104,12 @@ respected. The queue is reordered only here, with a line in Notes.
 | G-08 | review | 2 | 26421ae, fa412a8 | `content.CookReport` incremental + all-or-nothing, image decode; `script/cmd/cook` CLI with render/gltf validation; built on G-07 (in review) |
 | G2-05 | review | 2 | 3ae4df3, 38ea9bc | `scene2d.Tileset`/`Tilemap`: floor-division chunks, per-chunk versions, coordinates in errors, sparse save; built on G2-01/G2-02 (in review) |
 | G2-08 | review | 2 | ee5dad5, 3d91279 | `p2.Character`: swept MoveAndSlide, ground/wall, depenetration, platformer Step; built on G2-07 (in review) |
-| UI-05 | review | 1 | 1a08498 | Go settings/outliner fixture, GML fixture in check.sh smoke, $GFX_ARTIFACTS + CI upload on failure; built on UI-02 (in review) |
+| UI-05 | review | 2 | 1a08498, ed29581 | Go settings/outliner fixture, GML fixture in check.sh smoke, $GFX_ARTIFACTS + CI upload on failure; built on UI-02 (in review) |
 
 Queue note (2026-11-28): the first batch was exhausted with SOL's reviews still pending; the next batch above was added in priority order, each ticket after its dependencies.
-| G2-06 | review | 1 | 38784f3 | `scene2d.TilemapView`: visible chunks only, per-chunk rebuild on Version, Stats, seam probes; built on G2-05 (in review) |
-| G2-09 | review | 1 | b2a8264 | `scene2d.TileCollision`: merged row runs per chunk, re-bake on Version, per-tile collision layer; built on G2-05/G2-07/G2-08 (in review) |
-| G-09 | review | 1 | 1a2bd81 | `content.OpenPack`: verified outputs by ID, transitive Require, optional fallback, ref-counted handles; built on G-07/G-08 (in review) |
+| G2-06 | review | 2 | 38784f3, 8f8a62b | `scene2d.TilemapView`: visible chunks only, per-chunk rebuild on Version, Stats, seam probes; built on G2-05 (in review) |
+| G2-09 | review | 2 | b2a8264, f253cca | `scene2d.TileCollision`: merged row runs per chunk, re-bake on Version, per-tile collision layer; built on G2-05/G2-07/G2-08 (in review) |
+| G-09 | review | 2 | 1a2bd81, 644565c | `content.OpenPack`: verified outputs by ID, transitive Require, optional fallback, ref-counted handles; built on G-07/G-08 (in review) |
 | UI-03 | review | 1 | 374c54f | `scripts/parity-qt.sh`: Qt summaries read back per step, readable per-step diff, pass and deliberate-fail demo; built on UI-01 (in review) |
 | G-11 | review | 1 | e2343d7 | `scenefile.Instance`/`Live`: stable instanced IDs, overrides by inner ID, create/ready/destroy order; built on G-10 (in review) |
 | UI-13 | review | 1 | 8b5dc21 | `ListState.AnchorScroll` (opt-in, Qt-like), key-held selection test, build bound; gml ListView not switched yet |
