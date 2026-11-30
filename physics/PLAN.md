@@ -4,7 +4,11 @@
 below). **2D (2026-11-28):** `physics/p2` has circle and
 axis-aligned box bodies with generation handles, layer masks, and point,
 circle, box and ray queries with closed-shape and start-inside rules
-(roadmap G2-07). There are no dynamics or broad phase yet;
+(roadmap G2-07), a swept character controller (G2-08), areas (G2-10),
+dynamic bodies with impulses, friction and restitution (G2-14, no warm
+starting, no rotation) and distance joints with stable handles, released
+with either endpoint, drawn by `scene2d.DrawJoints` (G2-15, 2026-11-30).
+There is no broad phase yet;
 [docs/roadmap-godot-unreal.md](../docs/roadmap-godot-unreal.md) G2-08 to
 G2-22 order the rest. This is the roadmap for the Godot-parity physics track, written so
 execution is a selection problem, not a research problem.

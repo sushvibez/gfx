@@ -89,6 +89,8 @@ type World struct {
 	bodies      []body
 	free        []int32
 	overlapping map[areaPair]bool // the area-body pairs as of the last Areas call
+	joints      []joint           // joints.go
+	jointFree   []int32
 	// Gravity accelerates dynamic bodies (Step); zero by default.
 	Gravity core.Vec2
 	// Work counts what queries cost since it was last zeroed, so a level
@@ -138,9 +140,10 @@ func (w *World) get(id BodyID) *body {
 // Valid reports whether the handle refers to a live body.
 func (w *World) Valid(id BodyID) bool { return w.get(id) != nil }
 
-// Remove deletes a body; a stale handle is ignored.
+// Remove deletes a body, releasing its joints; a stale handle is ignored.
 func (w *World) Remove(id BodyID) {
 	if b := w.get(id); b != nil {
+		w.releaseJoints(id)
 		b.live = false
 		w.free = append(w.free, id.index)
 	}

@@ -170,13 +170,15 @@ func (w *World) Step(dt float32) {
 			c.a.vel = c.a.vel.Sub(t.Scale(jt * c.a.invMass))
 			c.b.vel = c.b.vel.Add(t.Scale(jt * c.b.invMass))
 		}
+		w.solveJointVelocities(dt)
 	}
 	for i := range w.bodies {
 		if b := &w.bodies[i]; b.live && b.dynamic {
 			b.pos = b.pos.Add(b.vel.Scale(dt))
 		}
 	}
-	// Positional correction: push what still overlaps apart.
+	// Positional correction: push what still overlaps apart and pull
+	// joints back to length.
 	for pass := 0; pass < 8; pass++ {
 		for _, c := range w.contacts() {
 			if c.depth <= contactSlop {
@@ -186,6 +188,7 @@ func (w *World) Step(dt float32) {
 			c.a.pos = c.a.pos.Sub(push.Scale(c.a.invMass))
 			c.b.pos = c.b.pos.Add(push.Scale(c.b.invMass))
 		}
+		w.correctJointPositions()
 	}
 }
 
