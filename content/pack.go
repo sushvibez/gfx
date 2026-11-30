@@ -136,11 +136,14 @@ func chain2(chain []string, e *Entry) []string {
 
 // Handle is a reference to a loaded output.
 type Handle struct {
-	p    *Pack
-	key  string
-	Data []byte
-	done bool
+	p     *Pack
+	key   string
+	Data  []byte
+	lease *lease // shared by copies of the handle, so a copy cannot release twice
 }
+
+// lease is one acquisition.
+type lease struct{ done bool }
 
 // Acquire loads an output of an asset (name "" for an asset with exactly
 // one output) and holds it until the handle is released.
@@ -159,15 +162,16 @@ func (p *Pack) Acquire(id ID, name string) (*Handle, error) {
 		p.held[o.Path] = h
 	}
 	h.refs++
-	return &Handle{p: p, key: o.Path, Data: h.data}, nil
+	return &Handle{p: p, key: o.Path, Data: h.data, lease: &lease{}}, nil
 }
 
-// Release drops the handle's reference; releasing twice is a no-op.
+// Release drops the handle's reference; releasing the same acquisition
+// again — through the handle or a copy of it — is a no-op.
 func (h *Handle) Release() {
-	if h == nil || h.done {
+	if h == nil || h.lease == nil || h.lease.done {
 		return
 	}
-	h.done = true
+	h.lease.done = true
 	if x := h.p.held[h.key]; x != nil {
 		if x.refs--; x.refs <= 0 {
 			delete(h.p.held, h.key)
