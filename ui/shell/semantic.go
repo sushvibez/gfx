@@ -151,9 +151,14 @@ func capture(u *ui.UI, name string, step int) Checkpoint {
 		}
 		cp.Objects = append(cp.Objects, s)
 		// The focused control's own name, when the page gave it one: the
-		// element itself, not one that merely describes the same way.
-		if o.HasFocus && cp.Focus != "" {
-			cp.Focus += " #" + o.Name
+		// element itself, not one that merely describes the same way. A
+		// named control with no accessibility node is identified by the
+		// name alone.
+		if o.HasFocus {
+			if cp.Focus != "" {
+				cp.Focus += " "
+			}
+			cp.Focus += "#" + o.Name
 		}
 	}
 	return cp

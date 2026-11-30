@@ -127,3 +127,31 @@ func TestSemanticDiffNamesTheCheckpoint(t *testing.T) {
 		t.Error("wait x was accepted")
 	}
 }
+
+// A named custom control with no accessibility node is the checkpoint's
+// focus by its name, and a different expectation is a focus diff
+// (review UI-02 r2).
+func TestSemanticFocusNamedCustomControlDiffs(t *testing.T) {
+	view := func() ui.Element {
+		return ui.Div().Children(
+			ui.Div().Size(100, 30).Focusable().ObjectName("first"),
+			ui.Div().Size(100, 30).Focusable().ObjectName("second"),
+		)
+	}
+	got, err := SemanticReplay(view, "key Tab\ncheckpoint one", SemanticOptions{Width: 160, Height: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := got.Checkpoints[1].Focus; f != "#first" {
+		t.Fatalf("focus %q, want #first", f)
+	}
+	want := *got
+	want.Checkpoints = append([]Checkpoint(nil), got.Checkpoints...)
+	want.Checkpoints[1].Focus = "#second"
+	if d := got.Diff(got); d != "" {
+		t.Errorf("a run differs from itself: %s", d)
+	}
+	if d := got.Diff(&want); !strings.Contains(d, "focus is #first, want #second") {
+		t.Errorf("diff %q", d)
+	}
+}

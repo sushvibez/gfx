@@ -81,3 +81,20 @@ func TestReviewUI02VirtualWaitFiresPressAndHold(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewUI02FocusIdentifiesNamedCustomControl(t *testing.T) {
+	view := func() ui.Element {
+		return ui.Div().Size(100, 30).Focusable().ObjectName("custom")
+	}
+	result, err := SemanticReplay(view, "key Tab\ncheckpoint focused", SemanticOptions{Width: 160, Height: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := result.Checkpoints[1]
+	if len(got.Objects) != 1 || !got.Objects[0].Focused {
+		t.Fatalf("custom control did not receive focus: %+v", got.Objects)
+	}
+	if !strings.Contains(got.Focus, "#custom") {
+		t.Errorf("checkpoint focus = %q, want named focus identity #custom", got.Focus)
+	}
+}
