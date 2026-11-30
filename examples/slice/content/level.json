@@ -1,0 +1,22 @@
+{
+  "comment": "The G3-07 slice: an interior (a roofed room) opening east onto an exterior yard. Cells stream their props; boxes are level geometry. Units are metres, y up.",
+  "sun": [-0.4, -1, -0.3],
+  "boxes": [
+    {"name": "yard",       "pos": [23, -0.25, 0],  "size": [34, 0.5, 20], "color": [0.42, 0.45, 0.36, 1]},
+    {"name": "room floor", "pos": [0, -0.25, 0],   "size": [12, 0.5, 8],  "color": [0.45, 0.42, 0.4, 1]},
+    {"name": "west wall",  "pos": [-6.1, 1.6, 0],  "size": [0.2, 3.2, 8], "color": [0.7, 0.68, 0.62, 1]},
+    {"name": "north wall", "pos": [0, 1.6, -4.1],  "size": [12, 3.2, 0.2], "color": [0.7, 0.68, 0.62, 1]},
+    {"name": "south wall", "pos": [0, 1.6, 4.1],   "size": [12, 3.2, 0.2], "color": [0.7, 0.68, 0.62, 1]},
+    {"name": "roof",       "pos": [0, 3.3, 0],     "size": [12.4, 0.2, 8.4], "color": [0.35, 0.33, 0.32, 1]}
+  ],
+  "cells": [
+    {"name": "interior", "min": [-6, -4], "max": [6, 4],
+     "props": [{"name": "crate-1", "mesh": "props/crate.gltf", "pos": [2, 0.5, -2.5], "scale": [1, 1, 1]}]},
+    {"name": "exterior", "min": [6, -10], "max": [40, 10],
+     "props": [{"name": "lamp-1", "mesh": "props/lamp.gltf", "pos": [20, 1.5, 3], "scale": [0.3, 3, 0.3]},
+               {"name": "crate-2", "mesh": "props/crate.gltf", "pos": [30, 0.5, -3], "scale": [1, 1, 1]}]}
+  ],
+  "enter": 4,
+  "leave": 8,
+  "walker": {"mesh": "chars/walker.gltf", "pos": [-2, 0, 1], "near": 4}
+}

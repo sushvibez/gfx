@@ -1,0 +1,318 @@
+{
+ "accessors": [
+  {
+   "bufferView": 0,
+   "componentType": 5126,
+   "count": 16,
+   "max": [
+    0.1,
+    1.5,
+    0.1
+   ],
+   "min": [
+    -0.1,
+    0,
+    -0.1
+   ],
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 1,
+   "componentType": 5126,
+   "count": 16,
+   "type": "VEC3"
+  },
+  {
+   "bufferView": 2,
+   "componentType": 5123,
+   "count": 16,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 3,
+   "componentType": 5126,
+   "count": 16,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 4,
+   "componentType": 5123,
+   "count": 72,
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 5,
+   "componentType": 5126,
+   "count": 3,
+   "type": "MAT4"
+  },
+  {
+   "bufferView": 6,
+   "componentType": 5126,
+   "count": 3,
+   "max": [
+    2
+   ],
+   "min": [
+    0
+   ],
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 7,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 8,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 9,
+   "componentType": 5126,
+   "count": 3,
+   "max": [
+    1
+   ],
+   "min": [
+    0
+   ],
+   "type": "SCALAR"
+  },
+  {
+   "bufferView": 10,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC4"
+  },
+  {
+   "bufferView": 11,
+   "componentType": 5126,
+   "count": 3,
+   "type": "VEC4"
+  }
+ ],
+ "animations": [
+  {
+   "channels": [
+    {
+     "sampler": 0,
+     "target": {
+      "node": 2,
+      "path": "rotation"
+     }
+    },
+    {
+     "sampler": 1,
+     "target": {
+      "node": 3,
+      "path": "rotation"
+     }
+    }
+   ],
+   "name": "Idle",
+   "samplers": [
+    {
+     "input": 6,
+     "output": 7
+    },
+    {
+     "input": 6,
+     "output": 8
+    }
+   ]
+  },
+  {
+   "channels": [
+    {
+     "sampler": 0,
+     "target": {
+      "node": 2,
+      "path": "rotation"
+     }
+    },
+    {
+     "sampler": 1,
+     "target": {
+      "node": 3,
+      "path": "rotation"
+     }
+    }
+   ],
+   "name": "Walk",
+   "samplers": [
+    {
+     "input": 9,
+     "output": 10
+    },
+    {
+     "input": 9,
+     "output": 11
+    }
+   ]
+  }
+ ],
+ "asset": {
+  "generator": "gfx examples/slice gen_test.go",
+  "version": "2.0"
+ },
+ "bufferViews": [
+  {
+   "buffer": 0,
+   "byteLength": 192,
+   "byteOffset": 0
+  },
+  {
+   "buffer": 0,
+   "byteLength": 192,
+   "byteOffset": 192
+  },
+  {
+   "buffer": 0,
+   "byteLength": 128,
+   "byteOffset": 384
+  },
+  {
+   "buffer": 0,
+   "byteLength": 256,
+   "byteOffset": 512
+  },
+  {
+   "buffer": 0,
+   "byteLength": 144,
+   "byteOffset": 768
+  },
+  {
+   "buffer": 0,
+   "byteLength": 192,
+   "byteOffset": 912
+  },
+  {
+   "buffer": 0,
+   "byteLength": 12,
+   "byteOffset": 1104
+  },
+  {
+   "buffer": 0,
+   "byteLength": 48,
+   "byteOffset": 1116
+  },
+  {
+   "buffer": 0,
+   "byteLength": 48,
+   "byteOffset": 1164
+  },
+  {
+   "buffer": 0,
+   "byteLength": 12,
+   "byteOffset": 1212
+  },
+  {
+   "buffer": 0,
+   "byteLength": 48,
+   "byteOffset": 1224
+  },
+  {
+   "buffer": 0,
+   "byteLength": 48,
+   "byteOffset": 1272
+  }
+ ],
+ "buffers": [
+  {
+   "byteLength": 1320,
+   "uri": "walker.bin"
+  }
+ ],
+ "materials": [
+  {
+   "name": "Walker",
+   "pbrMetallicRoughness": {
+    "baseColorFactor": [
+     0.85,
+     0.75,
+     0.3,
+     1
+    ],
+    "metallicFactor": 0,
+    "roughnessFactor": 0.6
+   }
+  }
+ ],
+ "meshes": [
+  {
+   "name": "Walker",
+   "primitives": [
+    {
+     "attributes": {
+      "JOINTS_0": 2,
+      "NORMAL": 1,
+      "POSITION": 0,
+      "WEIGHTS_0": 3
+     },
+     "indices": 4,
+     "material": 0
+    }
+   ]
+  }
+ ],
+ "nodes": [
+  {
+   "mesh": 0,
+   "name": "Walker",
+   "skin": 0
+  },
+  {
+   "children": [
+    2
+   ],
+   "name": "Hips",
+   "translation": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "children": [
+    3
+   ],
+   "name": "Spine",
+   "translation": [
+    0,
+    0.5,
+    0
+   ]
+  },
+  {
+   "name": "Head",
+   "translation": [
+    0,
+    0.5,
+    0
+   ]
+  }
+ ],
+ "scene": 0,
+ "scenes": [
+  {
+   "nodes": [
+    0,
+    1
+   ]
+  }
+ ],
+ "skins": [
+  {
+   "inverseBindMatrices": 5,
+   "joints": [
+    1,
+    2,
+    3
+   ]
+  }
+ ]
+}

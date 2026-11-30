@@ -1,0 +1,17 @@
+{
+  "comment": "The fixed route: east through the room and the yard, then back. Checkpoints wait for streaming to settle, then check the cells held, the props ready and the walker's state.",
+  "tickHz": 60,
+  "keys": [
+    {"tick": 0,    "pos": [-4, 0],  "yaw": 0},
+    {"tick": 600,  "pos": [34, 0],  "yaw": 0},
+    {"tick": 640,  "pos": [34, 0],  "yaw": 3.14159265},
+    {"tick": 1240, "pos": [-4, 0],  "yaw": 3.14159265}
+  ],
+  "checkpoints": [
+    {"tick": 30,   "name": "room",          "cells": ["interior"],             "ready": ["crate-1"],                     "walker": "walk"},
+    {"tick": 150,  "name": "doorway",       "cells": ["interior", "exterior"], "ready": ["crate-1", "lamp-1", "crate-2"], "walker": "idle"},
+    {"tick": 300,  "name": "yard",          "cells": ["exterior"],             "ready": ["lamp-1", "crate-2"],           "walker": "idle"},
+    {"tick": 620,  "name": "turn",          "cells": ["exterior"],             "ready": ["lamp-1", "crate-2"],           "walker": "idle"},
+    {"tick": 1240, "name": "back-in-room",  "cells": ["interior"],             "ready": ["crate-1"],                     "walker": "walk"}
+  ]
+}

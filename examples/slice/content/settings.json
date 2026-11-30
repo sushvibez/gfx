@@ -1,0 +1,5 @@
+{
+  "comment": "Player settings the slice ships with; -fov overrides the field of view.",
+  "fov": 1.05,
+  "eyeHeight": 1.6
+}
