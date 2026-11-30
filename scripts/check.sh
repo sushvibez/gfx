@@ -48,9 +48,9 @@ if [ -f "build/wgpu/libwgpu_native.so" ] || [ -f "build/wgpu/wgpu_native.dll" ] 
   (cd examples && go run $TF ./frost -screenshot "$tmp/frost.png" >/dev/null)
   # controls is the controls kit on one page, through the Go API, with a popup open.
   (cd examples && go run $TF ./controls -theme dark -open menu -screenshot "$tmp/controls.png" >/dev/null)
-  # The parity reference fixture (roadmap UI-05): the GML settings form
-  # played through its interaction script natively, one PNG per step. Its
-  # semantic checks (and the Go settings/outliner fixture's) run CPU-only
+  # The parity reference fixtures (roadmap UI-05): the GML settings form
+  # and the Go settings/outliner fixture, each played through its
+  # interaction script natively, one PNG per step. Their semantic checks run CPU-only
   # in the go test above; on a failure they leave the actual result and the
   # diff under $GFX_ARTIFACTS/parity/<fixture>/, naming the checkpoint.
   parity="$tmp/parity"
@@ -58,8 +58,16 @@ if [ -f "build/wgpu/libwgpu_native.so" ] || [ -f "build/wgpu/wgpu_native.dll" ] 
   mkdir -p "$parity"
   (cd examples && go run $TF ./qml -file ../script/gml/testdata/parity/settings_form/Main.qml -w 900 -h 700 \
     -script @../script/gml/testdata/parity/settings_form/steps.txt -screenshot "$parity/settings_form.png" >/dev/null)
-  test -s "$parity/settings_form.png" && test -s "$parity/settings_form-07-click-190-226.png"
-  test -s "$tmp/settings.png" && test -s "$tmp/kitchensink.png" && test -s "$tmp/frost.png" && test -s "$tmp/controls.png"
+  # The Go settings/outliner fixture through the same native path (its
+  # semantic checks stay CPU-only, in the go test above).
+  (GFX_PARITY_SHOTS="$parity" go test $TF -count=1 -run '^TestParityGoSettingsNative$' ./ui/shell >/dev/null)
+  # Each artifact checked on its own: under errexit only a list's last
+  # command fails the script.
+  for f in "$parity/settings_form.png" "$parity/settings_form-07-click-190-226.png" \
+    "$parity/go_settings.png" "$parity/go_settings-18-checkpoint-outliner-row.png" \
+    "$tmp/settings.png" "$tmp/kitchensink.png" "$tmp/frost.png" "$tmp/controls.png"; do
+    if [ ! -s "$f" ]; then echo "smoke: $f is missing or empty"; exit 1; fi
+  done
   rm -rf "$tmp"
   echo "screenshots ok"
 else

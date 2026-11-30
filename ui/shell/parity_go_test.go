@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/sushvibez/gfx/core"
@@ -121,5 +122,44 @@ func TestParityGoSettingsSemantic(t *testing.T) {
 		WriteArtifact("parity/go_settings", "actual.semantic.json", a.JSON())
 		p := WriteArtifact("parity/go_settings", "diff.txt", []byte("go settings fixture: "+d+"\n"))
 		t.Fatalf("go settings fixture: %s (artifact: %s)", d, p)
+	}
+}
+
+// TestParityGoSettingsNative (roadmap UI-05): the same Go fixture played
+// through the native headless render path, one PNG per step, as the smoke
+// in scripts/check.sh runs it (GFX_PARITY_SHOTS names the directory the
+// PNGs go to; a temporary one otherwise). The semantic checks stay in the
+// CPU-only test above; this one asserts every step rendered.
+func TestParityGoSettingsNative(t *testing.T) {
+	needGPU(t)
+	dir := os.Getenv("GFX_PARITY_SHOTS")
+	if dir == "" {
+		dir = t.TempDir()
+	} else if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const script = "testdata/parity_go/settings.steps"
+	raw, err := os.ReadFile(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps, err := ParseScript(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(dir, "go_settings.png")
+	view := newGoSettings().view
+	err = RunScript(Options{Width: 760, Height: 360}, Hooks{Init: func(*App) (func() ui.Element, error) { return view, nil }}, "@"+script, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shots, _ := filepath.Glob(filepath.Join(dir, "go_settings*.png"))
+	if len(shots) != len(steps)+1 {
+		t.Fatalf("go settings fixture: %d PNGs for %d steps (want the page plus one per step): %v", len(shots), len(steps), shots)
+	}
+	for _, p := range shots {
+		if fi, err := os.Stat(p); err != nil || fi.Size() == 0 {
+			t.Errorf("go settings fixture: %s is missing or empty", p)
+		}
 	}
 }
