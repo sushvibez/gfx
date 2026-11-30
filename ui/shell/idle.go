@@ -56,9 +56,9 @@ func (d *Driver) Frame(keys []app.KeyEvent, mouse []app.MouseEvent, resized bool
 	for _, k := range keys {
 		d.UI.Key(k)
 	}
-	if len(mouse) > 0 {
-		d.UI.Mouse(mouse)
-	}
+	// Always, as the live loop does: an empty pointer frame is how a
+	// stationary press's timers (press-and-hold) mature.
+	d.UI.Mouse(mouse)
 	if IdleFrame(FrameInputs{Rendered: d.Presented, Events: len(keys) + len(mouse), Resized: resized,
 		TimeDriven: d.UI.WantsFrame(), LastRevision: d.lastRev}) {
 		return false
