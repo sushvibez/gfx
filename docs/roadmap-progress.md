@@ -148,3 +148,13 @@ Queue note (2026-11-30): sixth batch, queued at the user's request with 39 rows 
 | G2-14 | review | 1 | d540968 | `p2.AddDynamic`/`Step`: sequential impulses with friction and restitution, contacts rebuilt each step (no stale contacts), stack stability measured (sag without warm starting: ~2 cm at 4 boxes, ~10 cm at 10); built on G2-07 (in review) |
 
 Queue note (2026-11-30): seventh batch at the user's request — the 3D slice (G3-02..G3-07) in order, then UI-20 and G2-14. G-06 stays out (it needs named hardware).
+
+Queue note (2026-11-30): eighth batch at the user's request, with every round-1/2 fix back in review: the next 2D rows that need no display or device (joints, tile painting and terrain rules, particles, slopes, grid navigation), grapheme editing, and frustum culling for the 3D slice. Platform bridges (UI-21..UI-23), IME, G-06 and the console/patch rows stay out: they need hardware or OS tools this loop does not have.
+| G2-15 | queued | 0 | | stable joint handles; distance joint with debug lines; deleting an endpoint releases it |
+| G2-21 | queued | 0 | | slope collision in queries and MoveAndSlide: climb within the limit, reject past it, no spurious grounding off a ledge |
+| G2-22 | queued | 0 | | grid navigation over the tilemap: shortest path, deterministic ties, updates after an edit, unreachable reported |
+| G2-18 | queued | 0 | | seeded 2D particles with an explicit draw layer; spawn/death events reproduce |
+| G2-16 | queued | 0 | | tile paint, erase, rectangle fill on an editor surface; one stroke is one undo; save/reopen round trip |
+| G2-17 | queued | 0 | | terrain neighbour rules; painting rebuilds affected neighbours across chunk boundaries deterministically |
+| UI-24 | queued | 0 | | grapheme boundaries for caret, delete and selection over a pinned Unicode fixture |
+| G3-08 | queued | 0 | | per-view frustum culling for static draws with an on/off switch, cost and image compared on the slice route |
