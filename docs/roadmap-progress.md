@@ -150,7 +150,7 @@ Queue note (2026-11-30): sixth batch, queued at the user's request with 39 rows 
 Queue note (2026-11-30): seventh batch at the user's request — the 3D slice (G3-02..G3-07) in order, then UI-20 and G2-14. G-06 stays out (it needs named hardware).
 
 Queue note (2026-11-30): eighth batch at the user's request, with every round-1/2 fix back in review: the next 2D rows that need no display or device (joints, tile painting and terrain rules, particles, slopes, grid navigation), grapheme editing, and frustum culling for the 3D slice. Platform bridges (UI-21..UI-23), IME, G-06 and the console/patch rows stay out: they need hardware or OS tools this loop does not have.
-| G2-15 | queued | 0 | | stable joint handles; distance joint with debug lines; deleting an endpoint releases it |
+| G2-15 | review | 1 | bebdbd7 | `p2.AddDistanceJoint`: JointID handles with generations, Baumgarte velocity + positional solve with the contacts, released with either endpoint; `JointLines` + `scene2d.DrawJoints` debug view; built on G2-14 (in review) |
 | G2-21 | queued | 0 | | slope collision in queries and MoveAndSlide: climb within the limit, reject past it, no spurious grounding off a ledge |
 | G2-22 | queued | 0 | | grid navigation over the tilemap: shortest path, deterministic ties, updates after an edit, unreachable reported |
 | G2-18 | queued | 0 | | seeded 2D particles with an explicit draw layer; spawn/death events reproduce |
