@@ -23,6 +23,10 @@ type Renderer3D struct {
 	// it, for what reads it afterwards (Post's ambient occlusion). The
 	// depth target then needs TextureBinding; View3D sets this for its Post.
 	KeepDepth bool
+	// Cull leaves static draws wholly outside the camera's frustum out of
+	// the main pass (cull.go); CullStats says what it saved. Off by
+	// default, so a frame can be compared with and without it.
+	Cull bool
 	// DeferRain leaves the rain (FrameSettings.Rain) out of Render: the
 	// caller draws it afterwards with RenderRain, over the finished picture.
 	DeferRain bool
@@ -53,8 +57,10 @@ type Renderer3D struct {
 
 	bind       *gpu.BindGroup
 	shadowBind *gpu.BindGroup
-	frame      *gpu.Buffer // per-frame uniforms
-	viewProj   core.Mat4   // the camera's, as given to Begin (Jitter offsets it)
+	frame      *gpu.Buffer   // per-frame uniforms
+	viewProj   core.Mat4     // the camera's, as given to Begin (Jitter offsets it)
+	frustum    [6][4]float32 // viewProj's planes, for culling (cull.go)
+	cullStats  CullStats
 	draws      *gpu.Buffer // per-draw array, instance-indexed
 	format     gpu.TextureFormat
 
@@ -189,6 +195,7 @@ type matItem struct {
 	depth   float32 // view depth of the first instance, for blend sorting
 	model   core.Mat4
 	tag     int
+	hidden  bool // outside the view's frustum: left out of the main pass (cull.go)
 
 	// GPU skinning: the primitive's joint/weight vertex buffer (slot 1)
 	// and the joint palette bound at group 2. nil = static geometry.
@@ -254,11 +261,12 @@ func (m *Mesh) Release() {
 }
 
 type drawItem struct {
-	mesh  *Mesh
-	img   *Image3D
-	model core.Mat4 // retained for ray picking
-	tag   int       // pick tag (SetPickTag); -1 = untagged
-	lines bool      // drawn with the line pipeline; never picked, never shadowed
+	mesh   *Mesh
+	img    *Image3D
+	model  core.Mat4 // retained for ray picking
+	tag    int       // pick tag (SetPickTag); -1 = untagged
+	lines  bool      // drawn with the line pipeline; never picked, never shadowed
+	hidden bool      // outside the view's frustum: left out of the main pass (cull.go)
 
 	// GPU skinning: the primitive's joint/weight vertex buffer (slot 1)
 	// and the joint palette bound at group 2. nil = static geometry.
@@ -953,6 +961,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	r.mitems = r.mitems[:0]
 	r.mdata = r.mdata[:0]
 	r.camPos = camPos
+	r.frustum, r.cullStats = frustumPlanes(viewProj), CullStats{}
 	r.pickTag = -1
 }
 
@@ -1031,6 +1040,9 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		sattrs:  sattrs,
 		spal:    spal,
 	}
+	if spal == nil {
+		it.hidden = r.culled(mesh, models)
+	}
 	if blend {
 		// Sort key: distance from the camera to the first instance's
 		// origin, so transparent surfaces composite back to front.
@@ -1108,7 +1120,7 @@ func (r *Renderer3D) pushSkin(mesh *Mesh, model core.Mat4, color RGBA, metallic,
 		img = r.white
 	}
 	r.items = append(r.items, drawItem{mesh: mesh, img: img, model: model, tag: r.pickTag,
-		sattrs: sattrs, spal: spal})
+		sattrs: sattrs, spal: spal, hidden: spal == nil && r.culled(mesh, []core.Mat4{model})})
 	r.data = append(r.data, model[:]...)
 	r.data = append(r.data, color.R, color.G, color.B, color.A)
 	r.data = append(r.data, metallic, roughness, unlit, ambient)
@@ -1224,6 +1236,9 @@ func (r *Renderer3D) drawItems(pass *gpu.RenderPass, main bool) {
 			}
 			k = 2
 		}
+		if main && it.hidden {
+			continue // outside the view (cull.go); shadows still drew it
+		}
 		if k != kind {
 			kind = k
 			switch {
@@ -1333,6 +1348,9 @@ func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 	var lastBind *gpu.BindGroup
 	for _, i := range r.order {
 		it := r.mitems[i]
+		if it.hidden {
+			continue // outside the view (cull.go); shadows still drew it
+		}
 		if it.variant != variant {
 			variant = it.variant
 			pass.SetPipeline(r.matPL[variant])

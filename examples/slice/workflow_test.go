@@ -222,3 +222,49 @@ func wgpuLib() string {
 	}
 	return ""
 }
+
+// TestSliceCullRoute (roadmap G3-08): the route rendered with frustum
+// culling and without gives the same picture at every checkpoint, and
+// culling leaves draws out of the main pass.
+func TestSliceCullRoute(t *testing.T) {
+	needGPU(t)
+	c, err := cookTo(t, "content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(cull bool) ([][]byte, *offscreen) {
+		cullDraws = cull
+		defer func() { cullDraws = false }()
+		o, s, err := startWith(c, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var shots [][]byte
+		for _, cp := range s.route.Checkpoints {
+			pix, err := frameAt(o, s, cp.Tick)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shots = append(shots, pix)
+		}
+		return shots, o
+	}
+	plain, po := run(false)
+	culled, co := run(true)
+	for i := range plain {
+		if !bytes.Equal(plain[i], culled[i]) {
+			n := 0
+			for k := range plain[i] {
+				if plain[i][k] != culled[i][k] {
+					n++
+				}
+			}
+			t.Errorf("checkpoint %d: the culled frame differs in %d bytes", i, n)
+		}
+	}
+	if po.culled != 0 || co.culled == 0 || co.queued != po.queued {
+		t.Errorf("draws: %d queued without culling (%d culled), %d with (%d culled)", po.queued, po.culled, co.queued, co.culled)
+	}
+	t.Logf("culling left %d of %d draws out of the main pass (%.0f%%) over %d checkpoint frames",
+		co.culled, co.queued, 100*float64(co.culled)/float64(co.queued), len(plain))
+}

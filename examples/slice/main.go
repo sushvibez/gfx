@@ -24,6 +24,10 @@ const shotW, shotH = 640, 400
 // streaming and first uploads happen there.
 const coldFrames = 30
 
+// cullDraws turns on frustum culling (roadmap G3-08) for every renderer
+// the program makes.
+var cullDraws bool
+
 func main() {
 	check := flag.Bool("check", false, "run the fixed route headlessly, checking its checkpoints; prints cold and warm frame times")
 	trace := flag.String("trace", "", "with -check: write the route's frame trace (JSON Lines)")
@@ -31,6 +35,7 @@ func main() {
 	at := flag.Int("at", 0, "with -screenshot: the route tick to render")
 	fov := flag.Float64("fov", 0, "field of view in radians (0: the settings')")
 	frames := flag.Int("frames", 0, "window: exit after N frames (0 = run the route until closed)")
+	flag.BoolVar(&cullDraws, "cull", false, "leave static draws outside the camera's frustum out of the main pass (render.Renderer3D.Cull)")
 	flag.Parse()
 	var err error
 	switch {
@@ -55,6 +60,8 @@ type offscreen struct {
 	view   *gpu.TextureView
 	dview  *gpu.TextureView
 	r3     *render.Renderer3D
+
+	queued, tested, culled int // draws over the frames rendered (culling, G3-08)
 }
 
 func newOffscreen() (*offscreen, error) {
@@ -78,11 +85,14 @@ func newOffscreen() (*offscreen, error) {
 		return nil, err
 	}
 	o.r3.SetShadowArea(core.V3(14, 0, 0), 30)
+	o.r3.Cull = cullDraws
 	return o, nil
 }
 
 func (o *offscreen) frame(s *slice) error {
 	s.draw(shotW, shotH)
+	cs := o.r3.CullStats()
+	o.queued, o.tested, o.culled = o.queued+o.r3.Draws(), o.tested+cs.Tested, o.culled+cs.Culled
 	enc := o.dev.CreateCommandEncoder()
 	if err := o.r3.Render(enc, o.view, o.dview, gpu.Color{R: 0.55, G: 0.68, B: 0.85, A: 1}); err != nil {
 		return err
@@ -197,6 +207,10 @@ func runCheck(tracePath string, fov float32) error {
 	warmed, onPath := o.r3.PipelineCounts()
 	fmt.Printf("frames: cold (first %d) p50 %.2f max %.2f ms; warm p50 %.2f p99 %.2f ms; pipelines %d warmed, %d on the render path\n",
 		coldFrames, ms(c.P50), ms(c.Max), ms(w.P50), ms(w.P99), warmed, onPath)
+	if o.r3.Cull {
+		fmt.Printf("culling: %d of %d draws left out of the main pass (%.0f%%; %d tested)\n",
+			o.culled, o.queued, 100*float64(o.culled)/float64(max(o.queued, 1)), o.tested)
+	}
 	fmt.Printf("route ok: %d checkpoints, %d ticks, walker steps %d, from %s\n", len(cps), s.route.length(), s.steps, from)
 	return nil
 }
@@ -254,6 +268,9 @@ func runWindow(maxFrames int, fov float32) error {
 	w, h := win.Size()
 	surface.Configure(dev, w, h, format)
 	r3, err := render.New3D(dev, q, format)
+	if r3 != nil {
+		r3.Cull = cullDraws
+	}
 	if err != nil {
 		return err
 	}
