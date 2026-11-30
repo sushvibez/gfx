@@ -183,3 +183,26 @@ func TestAtlasRegions(t *testing.T) {
 		t.Errorf("Region(a) = %+v %v", r, ok)
 	}
 }
+
+// A region between two others samples only itself at both edges, flipped
+// or not: the half-texel inset keeps linear filtering inside the region
+// (review G2-02 r1).
+func TestSpriteRegionIsolatedAtBothEdges(t *testing.T) {
+	for _, flip := range []bool{false, true} {
+		pix := drawClipped(t, spriteW, spriteH, func(r *Renderer2D) {
+			// green | red red | blue
+			img := r.NewImage(4, 1, []byte{0, 255, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 255})
+			a := NewAtlas(img, 4, 1)
+			region, err := a.Add("red", 1, 0, 2, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.DrawSprite(Sprite{Region: region, W: 80, H: 40, FlipX: flip}, 10, 10)
+		})
+		for _, x := range []int{11, 50, 88} {
+			if got := spx(pix, x, 30); !near3(got, red, 3) {
+				t.Errorf("flip %v: x=%d sampled %v, want red only", flip, x, got)
+			}
+		}
+	}
+}

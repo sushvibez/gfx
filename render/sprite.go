@@ -28,7 +28,8 @@ func NewAtlas(img *Image, w, h int) *Atlas {
 
 // Add names a region; it must lie inside the atlas and have an area.
 func (a *Atlas) Add(name string, x, y, w, h int) (AtlasRegion, error) {
-	if w <= 0 || h <= 0 || x < 0 || y < 0 || x+w > a.w || y+h > a.h {
+	// Each extent against the space left, so x+w cannot wrap around.
+	if w <= 0 || h <= 0 || x < 0 || y < 0 || w > a.w || h > a.h || x > a.w-w || y > a.h-h {
 		return AtlasRegion{}, fmt.Errorf("render: atlas region %q (%d,%d %dx%d) is outside the %dx%d atlas", name, x, y, w, h, a.w, a.h)
 	}
 	if _, dup := a.regions[name]; dup {
@@ -46,6 +47,12 @@ func (a *Atlas) Region(name string) (AtlasRegion, bool) {
 }
 
 // Sprite is how to draw an atlas region.
+//
+// Region isolation: a sprite samples only its own region. The texture
+// coordinates run between the centres of the region's edge texels (the
+// region inset by half a texel on each side), so linear filtering never
+// reaches a neighbouring region's texels, however far the sprite is
+// scaled; a 1x1 region draws as its one colour. Regions need no gutters.
 type Sprite struct {
 	Region AtlasRegion
 	// W, H is the drawn size in pixels (zero: the region's own size).
@@ -80,8 +87,9 @@ func (r *Renderer2D) DrawSprite(s Sprite, x, y float32) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	u0, v0 := float32(s.Region.X)/float32(a.w), float32(s.Region.Y)/float32(a.h)
-	u1, v1 := float32(s.Region.X+s.Region.W)/float32(a.w), float32(s.Region.Y+s.Region.H)/float32(a.h)
+	// Half a texel in from each edge: see Sprite's region isolation.
+	u0, v0 := (float32(s.Region.X)+0.5)/float32(a.w), (float32(s.Region.Y)+0.5)/float32(a.h)
+	u1, v1 := (float32(s.Region.X+s.Region.W)-0.5)/float32(a.w), (float32(s.Region.Y+s.Region.H)-0.5)/float32(a.h)
 	if s.FlipX {
 		u0, u1 = u1, u0
 	}
