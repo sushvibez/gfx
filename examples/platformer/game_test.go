@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"image/png"
 	"os"
 	"os/exec"
@@ -252,6 +253,24 @@ func TestPackagedRouteRuns(t *testing.T) {
 	if err != nil || !strings.Contains(out, "tick 883") || !strings.Contains(out, "FINISHED") ||
 		!strings.Contains(out, "15 states ok") || !strings.Contains(out, "from the package in") {
 		t.Fatalf("packaged replay: %v\n%s", err, out)
+	}
+	// Saves from the installed game (roadmap G-16): the version-1 fixture
+	// loads into its checkpoint, is written back at version 2 crash-safely,
+	// and that loads the same.
+	fixture, _ := filepath.Abs("testdata/save-v1.json")
+	saved := filepath.Join(t.TempDir(), "slot.save")
+	exe := filepath.Join(pkg, "bin", "platformer")
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	for i, args := range [][]string{{"-load", fixture, "-save", saved}, {"-load", saved}} {
+		run := exec.Command(exe, args...)
+		run.Dir, run.Env = t.TempDir(), []string{}
+		out, err := run.CombinedOutput()
+		want := "level level2.json score 2 falls 0 coins left 3 at (15.500, 3.451)"
+		if err != nil || !strings.Contains(string(out), want) || !strings.Contains(string(out), fmt.Sprintf("save version %d", i+1)) {
+			t.Fatalf("packaged %v: %v\n%s", args, err, out)
+		}
 	}
 	level := filepath.Join(pkg, "data", content.PathID("level.json").String())
 	if err := os.RemoveAll(level); err != nil {

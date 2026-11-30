@@ -3,6 +3,7 @@
 package main
 
 import (
+	"path/filepath"
 	"runtime"
 	"testing"
 	"weak"
@@ -158,5 +159,31 @@ func TestCampaignSaveLoad(t *testing.T) {
 	}
 	if _, err := loadCampaign([]byte(`{"version":9}`), devRead, nil); err == nil {
 		t.Error("a save of another version loaded")
+	}
+}
+
+// TestSaveFixtureV1 (roadmap G-16): the version-1 save written by G2-19
+// (testdata/save-v1.json, no envelope) loads into its known checkpoint —
+// the second level, at its checkpoint, score 2, one coin gone in each
+// level — and written back it is version 2 and loads the same.
+func TestSaveFixtureV1(t *testing.T) {
+	c, used, ver, err := readSave("testdata/save-v1.json", devRead, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "level level2.json score 2 falls 0 coins left 3 at (15.500, 3.451)"
+	if ver != 1 || used != "testdata/save-v1.json" || c.describe() != want {
+		t.Fatalf("v1 fixture: version %d from %s: %s; want %s", ver, used, c.describe(), want)
+	}
+	if st := c.states["level.json"]; st == nil || len(st.Taken) != 1 {
+		t.Errorf("level 1's taken coins: %+v", st)
+	}
+	path := filepath.Join(t.TempDir(), "slot.save")
+	if err := c.writeSave(path); err != nil {
+		t.Fatal(err)
+	}
+	d, _, ver, err := readSave(path, devRead, nil)
+	if err != nil || ver != 2 || d.describe() != want {
+		t.Errorf("written back: version %d: %v %v", ver, d, err)
 	}
 }

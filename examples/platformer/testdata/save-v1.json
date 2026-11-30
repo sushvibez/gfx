@@ -1,0 +1,27 @@
+{
+ "version": 1,
+ "level": "level2.json",
+ "score": 2,
+ "states": {
+  "level.json": {
+   "taken": [
+    {
+     "X": 14.5,
+     "Y": 4.5
+    }
+   ]
+  },
+  "level2.json": {
+   "taken": [
+    {
+     "X": 8.5,
+     "Y": 4.5
+    }
+   ],
+   "respawn": {
+    "X": 15.5,
+    "Y": 3.451
+   }
+  }
+ }
+}

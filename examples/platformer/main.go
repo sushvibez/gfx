@@ -24,6 +24,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/sushvibez/gfx/app"
@@ -43,9 +44,13 @@ func main() {
 	record := flag.String("record", "", "record the autopilot's run to this replay file (development)")
 	recordStates := flag.String("record-states", "", "with -replay: write the route's states to this file (development)")
 	frames := flag.Int("frames", 0, "exit after N frames (0 = until closed)")
+	load := flag.String("load", "", "load a campaign save (any version this build reads) and print where it stands (no window)")
+	save := flag.String("save", "", "with -load: write the loaded campaign to this save file (current version, crash-safe)")
 	flag.Parse()
 	var err error
 	switch {
+	case *load != "":
+		err = loadCmd(*load, *save)
 	case *record != "":
 		err = recordAutopilot(*record)
 	case *replaySpec != "":
@@ -57,6 +62,27 @@ func main() {
 		fmt.Fprintln(os.Stderr, "platformer:", err)
 		os.Exit(1)
 	}
+}
+
+// loadCmd loads a save and describes it; with out, writes it back at the
+// current version.
+func loadCmd(path, out string) error {
+	d, err := openData()
+	if err != nil {
+		return err
+	}
+	c, used, ver, err := readSave(path, d.read, nil)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("loaded %s (save version %d): %s\n", filepath.Base(used), ver, c.describe())
+	if out != "" {
+		if err := c.writeSave(out); err != nil {
+			return err
+		}
+		fmt.Printf("saved %s (version %d)\n", filepath.Base(out), saveFormat.Version)
+	}
+	return nil
 }
 
 func replayCmd(spec string, at uint64, shot, stats, trace, recStates string) error {
