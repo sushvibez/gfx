@@ -57,7 +57,8 @@ const (
 type Shape struct {
 	Kind ShapeKind
 	R    float32   // circle radius
-	Half core.Vec2 // box half extents
+	Half core.Vec2 // box (and slope) half extents
+	Dir  int8      // a slope's: +1 rising to the right, -1 to the left
 }
 
 // Circle is a circle of radius r.
@@ -210,6 +211,8 @@ func (b *body) closest(p core.Vec2) (core.Vec2, bool) {
 		lo, hi := b.pos.Sub(b.shape.Half), b.pos.Add(b.shape.Half)
 		q := core.V2(clamp(p.X, lo.X, hi.X), clamp(p.Y, lo.Y, hi.Y))
 		return q, q == p
+	case KindSlope:
+		return polyClosest(b.poly(), p)
 	}
 	return p, false
 }
@@ -235,7 +238,7 @@ func (w *World) OverlapCircle(c core.Vec2, r float32, mask Layer, visit func(Bod
 			if d.Dot(d) <= rr*rr {
 				visit(id)
 			}
-		case KindBox:
+		case KindBox, KindSlope:
 			q, _ := b.closest(c)
 			d := c.Sub(q)
 			if d.Dot(d) <= r*r {
@@ -260,6 +263,10 @@ func (w *World) OverlapBox(c, half core.Vec2, mask Layer, visit func(BodyID)) {
 		case KindBox:
 			blo, bhi := b.pos.Sub(b.shape.Half), b.pos.Add(b.shape.Half)
 			if lo.X <= bhi.X && blo.X <= hi.X && lo.Y <= bhi.Y && blo.Y <= hi.Y {
+				visit(id)
+			}
+		case KindSlope:
+			if d, _ := polyDepth(growBox(b.poly(), half), c); d >= 0 {
 				visit(id)
 			}
 		}
@@ -356,6 +363,10 @@ func rayBody(b *body, o, d core.Vec2, maxT float32) (t float32, n core.Vec2, ins
 			n = core.V2(0, sgn)
 		}
 		return tmin, n, false, true
+	case KindSlope:
+		if t, n, ok := rayPoly(o, d, b.poly(), maxT, true); ok {
+			return t, n, false, true
+		}
 	}
 	return 0, core.Vec2{}, false, false
 }

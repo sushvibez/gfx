@@ -7,7 +7,10 @@ circle, box and ray queries with closed-shape and start-inside rules
 (roadmap G2-07), a swept character controller (G2-08), areas (G2-10),
 dynamic bodies with impulses, friction and restitution (G2-14, no warm
 starting, no rotation) and distance joints with stable handles, released
-with either endpoint, drawn by `scene2d.DrawJoints` (G2-15, 2026-11-30).
+with either endpoint, drawn by `scene2d.DrawJoints` (G2-15, 2026-11-30). Right-triangle slopes
+(`Slope`) take part in every query, areas, contacts and the character
+controller, which has `MaxSlope`, floor-following motion and `SnapDown`
+(G2-21).
 There is no broad phase yet;
 [docs/roadmap-godot-unreal.md](../docs/roadmap-godot-unreal.md) G2-08 to
 G2-22 order the rest. This is the roadmap for the Godot-parity physics track, written so

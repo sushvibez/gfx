@@ -109,6 +109,17 @@ func (w *World) Areas(events []AreaEvent) []AreaEvent {
 
 // shapesOverlap is the closed overlap of two bodies' shapes.
 func shapesOverlap(a, b *body) bool {
+	if a.shape.Kind == KindSlope || b.shape.Kind == KindSlope {
+		switch {
+		case a.shape.Kind == KindCircle:
+			q, _ := b.closest(a.pos)
+			return a.pos.Sub(q).Dot(a.pos.Sub(q)) <= a.shape.R*a.shape.R
+		case b.shape.Kind == KindCircle:
+			q, _ := a.closest(b.pos)
+			return b.pos.Sub(q).Dot(b.pos.Sub(q)) <= b.shape.R*b.shape.R
+		}
+		return polysOverlap(a.poly(), b.poly())
+	}
 	switch {
 	case a.shape.Kind == KindCircle && b.shape.Kind == KindCircle:
 		d := a.pos.Sub(b.pos)

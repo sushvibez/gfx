@@ -16,10 +16,21 @@ import (
 //     body on Mask, stops a hair (Skin) before the first contact, removes
 //     the motion into that surface and goes on with the rest, up to four
 //     times a step. Areas are not solid.
-//   - A surface whose normal points mostly up (y > 0.7) is ground; mostly
-//     sideways is a wall. OnGround and OnWall say what the last step
-//     touched; OnGround is also true when the box rests on ground within
-//     Skin below it.
+//   - A surface whose normal is within MaxSlope of straight up is ground
+//     (zero MaxSlope: normal y > 0.7, about 45.6°); mostly sideways is a
+//     wall. OnWall says the last step touched a wall; OnGround and Ground
+//     say what ground lies within Skin below the box where the step ended
+//     (ground touched on the way and walked off does not count).
+//   - Motion into ground keeps its horizontal part and follows the
+//     surface (slopes.go): standing on a slope does not slide, walking up
+//     or down one keeps the horizontal speed. Motion into a steeper
+//     surface never gains height from it: a too-steep slope is slid down,
+//     not climbed.
+//   - With SnapDown set, a character that was on ground and is not moving
+//     away from it (a jump) keeps to ground up to SnapDown below it, its
+//     velocity turned along that ground: walking down a slope, or over
+//     the top of one onto a plateau, stays grounded; a bigger drop, off a
+//     ledge, is a fall.
 //   - A character that starts a step overlapping a solid is pushed out
 //     along the shortest way first.
 //   - Step is a platformer on top: run speed, gravity, a jump that leaves
@@ -33,11 +44,15 @@ type Character struct {
 
 	Speed, Gravity, JumpVel float32 // Step's tuning (Gravity negative: y is up)
 
+	MaxSlope float32 // the steepest ground, radians (zero: normal y > 0.7)
+	SnapDown float32 // how far below it the character keeps to ground (zero: off)
+
 	OnGround, OnWall bool
 	WallNormal       float32 // +1 a wall to the left (pushing right), -1 to the right
 	Ground           BodyID  // what it stood on after the last move (NilBody: nothing)
 
-	dropping BodyID // a one-way platform being dropped through (DropThrough)
+	dropping BodyID    // a one-way platform being dropped through (DropThrough)
+	groundN  core.Vec2 // the ground's normal after the last move
 }
 
 // AddOneWay inserts a one-way platform: a box a character lands on from
@@ -74,6 +89,7 @@ func (c *Character) mask() Layer {
 // MoveAndSlide moves by vel*dt, sliding, and returns the velocity left
 // after the surfaces it hit took their part.
 func (c *Character) MoveAndSlide(vel core.Vec2, dt float32) core.Vec2 {
+	wasGround, lastN := c.OnGround, c.groundN
 	c.OnGround, c.OnWall, c.WallNormal, c.Ground = false, false, 0, NilBody
 	if b := c.World.get(c.dropping); b == nil || !c.overlapsBox(b) && c.Pos.Y < b.pos.Y {
 		c.dropping = NilBody // fallen clear (below it) or the platform is gone
@@ -93,26 +109,58 @@ func (c *Character) MoveAndSlide(vel core.Vec2, dt float32) core.Vec2 {
 			c.Pos = c.Pos.Add(motion.Scale(t - back))
 		}
 		c.touch(n)
-		if n.Y > 0.7 {
+		if c.floor(n) {
 			c.Ground = id
 		}
 		// The rest of the motion, minus its part into the surface; the
 		// velocity loses that part too.
-		rest := motion.Scale(1 - t)
-		if d := rest.Dot(n); d < 0 {
-			rest = rest.Sub(n.Scale(d))
-		}
-		if d := vel.Dot(n); d < 0 {
-			vel = vel.Sub(n.Scale(d))
-		}
-		motion = rest
+		motion = c.slide(motion.Scale(1-t), n)
+		vel = c.slide(vel, n)
 	}
-	if !c.OnGround {
-		if _, n, id, hit := c.sweep(core.V2(0, -2*Skin)); hit && n.Y > 0.7 {
-			c.OnGround, c.Ground = true, id
+	// Ground is what is under the character where the move ended (a floor
+	// touched on the way, then walked off, is not).
+	c.OnGround, c.Ground, c.groundN = false, NilBody, core.Vec2{}
+	if _, n, id, hit := c.sweep(core.V2(0, -2*Skin)); hit && c.floor(n) {
+		c.OnGround, c.Ground, c.groundN = true, id, n
+	}
+	// Snap: not when moving away from the last ground (a jump).
+	if !c.OnGround && wasGround && c.SnapDown > 0 && vel.Dot(lastN) <= 1e-3 {
+		down := core.V2(0, -c.SnapDown)
+		if t, n, id, hit := c.sweep(down); hit && c.floor(n) {
+			if s := t - Skin/c.SnapDown; s > 0 {
+				c.Pos = c.Pos.Add(down.Scale(s))
+			}
+			c.OnGround, c.Ground, c.groundN = true, id, n
+			vel = core.V2(vel.X, -vel.X*n.X/n.Y) // along the new ground
 		}
 	}
 	return vel
+}
+
+// floor reports whether a surface of normal n is ground.
+func (c *Character) floor(n core.Vec2) bool {
+	if c.MaxSlope <= 0 {
+		return n.Y > 0.7
+	}
+	return n.Y >= math32.Cos(c.MaxSlope)-1e-5
+}
+
+// slide removes v's part into the surface of normal n. Into ground, the
+// horizontal part stays and the motion follows the surface; into a steep
+// surface facing up it may not gain height (it is treated as a wall).
+func (c *Character) slide(v, n core.Vec2) core.Vec2 {
+	d := v.Dot(n)
+	if d >= 0 {
+		return v
+	}
+	if c.floor(n) {
+		return core.V2(v.X, -v.X*n.X/n.Y)
+	}
+	out := v.Sub(n.Scale(d))
+	if n.Y > 0 && out.Y > math32.Max(v.Y, 0) {
+		out = core.V2(0, v.Y) // a wall: the horizontal part stops
+	}
+	return out
 }
 
 func (c *Character) touch(n core.Vec2) {
@@ -146,8 +194,10 @@ func (c *Character) sweep(motion core.Vec2) (t float32, n core.Vec2, hitID BodyI
 			bt, bn, ok = rayBox(c.Pos, motion, b.pos.Sub(b.shape.Half.Add(c.Half)), b.pos.Add(b.shape.Half.Add(c.Half)))
 		case KindCircle:
 			bt, bn, ok = rayRoundedBox(c.Pos, motion, b.pos, c.Half, b.shape.R)
+		case KindSlope:
+			bt, bn, ok = rayPoly(c.Pos, motion, growBox(b.poly(), c.Half), 1, false)
 		}
-		if ok && bt < t && (!b.oneWay || bn.Y > 0.7) {
+		if ok && bt < t && (!b.oneWay || c.floor(bn)) {
 			t, n, hitID, hit = bt, bn, id, true
 		}
 	})
@@ -249,6 +299,12 @@ func (c *Character) depenetrate() {
 			}
 			var push core.Vec2
 			switch b.shape.Kind {
+			case KindSlope:
+				d, n := polyDepth(growBox(b.poly(), c.Half), c.Pos)
+				if d <= 0 {
+					return
+				}
+				push = n.Scale(d + Skin)
 			case KindBox:
 				g := b.shape.Half.Add(c.Half)
 				d := c.Pos.Sub(b.pos)

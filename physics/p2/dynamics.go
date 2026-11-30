@@ -224,6 +224,13 @@ func (w *World) contacts() []contact {
 // the penetration depth.
 func collide(a, b *body) (core.Vec2, float32, bool) {
 	switch {
+	case a.shape.Kind == KindSlope && b.shape.Kind == KindSlope:
+		return core.Vec2{}, 0, false
+	case a.shape.Kind == KindSlope:
+		return slopeContact(a, b)
+	case b.shape.Kind == KindSlope:
+		n, depth, ok := slopeContact(b, a)
+		return n.Scale(-1), depth, ok
 	case a.shape.Kind == KindCircle && b.shape.Kind == KindCircle:
 		d := b.pos.Sub(a.pos)
 		r := a.shape.R + b.shape.R
