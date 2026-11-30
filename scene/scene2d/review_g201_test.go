@@ -1,6 +1,7 @@
 package scene2d
 
 import (
+	"math"
 	"testing"
 
 	"github.com/sushvibez/gfx/core"
@@ -35,5 +36,29 @@ func TestReviewG201CameraPositionMapsToViewportCenter(t *testing.T) {
 	}
 	if got, want := cam.WorldToPixel(cam.Pos), want.Scale(cam.Scale); !near(got, want, 0.01) {
 		t.Errorf("physical center = %v, want %v", got, want)
+	}
+}
+
+func TestReviewG201TranslatedCameraRotatesAndRoundTripsSpritePivot(t *testing.T) {
+	cam := Camera{
+		Pos: core.V2(1_048_576, -1_048_576), Zoom: 32, Rot: math.Pi / 2,
+		Width: 801, Height: 601, Scale: 1.25,
+	}
+	world := cam.Pos.Add(core.V2(0.25, -0.5))
+	wantScreen := core.V2(cam.Width/2-16, cam.Height/2+8)
+	queue := SpriteQueue{}
+	screen := queue.ScreenPos(SpriteItem{Pos: world}, cam)
+	if !near(screen, wantScreen, 0.001) {
+		t.Errorf("sprite projects to %v, want %v", screen, wantScreen)
+	}
+	if got := cam.ScreenToWorld(screen); got != world {
+		t.Errorf("sprite screen position unprojects to %v, want %v", got, world)
+	}
+	pixel := cam.WorldToPixel(world)
+	if wantPixel := wantScreen.Scale(cam.Scale); !near(pixel, wantPixel, 0.001) {
+		t.Errorf("sprite projects to physical %v, want %v", pixel, wantPixel)
+	}
+	if got := cam.PixelToWorld(pixel); got != world {
+		t.Errorf("sprite physical position unprojects to %v, want %v", got, world)
 	}
 }
