@@ -606,6 +606,15 @@ var wndProc = sync.OnceValue(func() uintptr {
 			// the native side, which keeps vet's unsafeptr check happy.
 			if w != nil {
 				w.scaleF = float32(wparam&0xFFFF) / 96
+				// A borderless fullscreen window is its monitor's rect in
+				// physical pixels whatever the scale: the suggested rect
+				// (the old size rescaled by the DPI ratio) would leave it
+				// covering part of a projector at another scale. Refit it
+				// to the monitor it is on instead.
+				if w.fullscreen {
+					w.refitFullscreen()
+					return 0
+				}
 				var sug winRect
 				if copyRect(&sug, lparam) != 0 {
 					setWindowPos(hwnd, 0, sug.left, sug.top,

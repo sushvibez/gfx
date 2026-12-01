@@ -175,15 +175,9 @@ func (w *Window) SetFullscreen(on bool) {
 		if err != nil || len(mons) == 0 {
 			return
 		}
-		i := w.MonitorIndex()
-		if i < 0 {
-			i = 0
-		}
-		m := mons[i]
 		setWindowLongPtrW(w.hwnd, gwlStyle, uintptr(wsPopup|wsVisible))
-		setWindowPos(w.hwnd, 0, int32(m.X), int32(m.Y), int32(m.Width), int32(m.Height),
-			swpNoZOrder|swpNoActivate|swpFrameChanged|swpNoOwnerZOrder)
 		w.fullscreen = true
+		w.fitMonitor(mons)
 		return
 	}
 	if w.savedStyle != 0 {
@@ -195,6 +189,29 @@ func (w *Window) SetFullscreen(on bool) {
 			swpNoZOrder|swpNoActivate|swpFrameChanged|swpNoOwnerZOrder)
 	}
 	w.fullscreen = false
+}
+
+// refitFullscreen sizes a fullscreen window to the monitor it is on again,
+// after a DPI change on that monitor or a move to another one.
+func (w *Window) refitFullscreen() {
+	if w.hwnd == 0 || loadMonitorAPI() != nil {
+		return
+	}
+	if mons, err := Monitors(); err == nil && len(mons) > 0 {
+		w.fitMonitor(mons)
+	}
+}
+
+// fitMonitor places the window over the whole rect of the monitor it is on
+// (the first one when that is unknown).
+func (w *Window) fitMonitor(mons []Monitor) {
+	i := w.MonitorIndex()
+	if i < 0 || i >= len(mons) {
+		i = 0
+	}
+	m := mons[i]
+	setWindowPos(w.hwnd, 0, int32(m.X), int32(m.Y), int32(m.Width), int32(m.Height),
+		swpNoZOrder|swpNoActivate|swpFrameChanged|swpNoOwnerZOrder)
 }
 
 // Fullscreen reports whether the window is in borderless fullscreen.
