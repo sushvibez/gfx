@@ -125,7 +125,14 @@ Keep page-specific issues in [the GML TODO](script/TODO.md).
 Android touch, Android audio and clipboard, and web audio and clipboard
 are compile-checked (NDK clang, js vet) and the Android pieces ran on
 one phone (2026-10-15); the web pieces have not been exercised in a
-real browser. Win32 `WM_TOUCH` is not handled.
+real browser. In headless Chrome (SwiftShader, 2026-12-02), `triangle`,
+`cubes`, `materials`, `model`, `particles`, `viewport3d`, `partviewer`
+and `fps` load and run their frame loops, and file loading and readback
+pass; headless Chrome blanks a presented WebGPU canvas. In desktop Chrome
+on an NVIDIA GPU (2026-12-02) `cubes`, `materials` and `fps` hold about
+60 fps without errors and `gfx.captureFrame()` works (`materials`, `fps`).
+Textures decode on the main thread, so the page freezes about 0.25 s per
+1K JPEG while a scene loads. Win32 `WM_TOUCH` is not handled.
 
 ## Missing features (DESIGN.md Phase 4 and the status notes)
 
@@ -237,8 +244,15 @@ lines of work; fix them as they are touched.
   of refitting. Contacts are cached for warm-starting. Measure stack
   stability before choosing solver changes.
 - **Examples and scripts**: the web builds of `fps`, `partviewer` and
-  `viewport3d` (and Pointer Lock in the browser) compile but have not
-  been opened in a browser. The macOS and Windows paths of
+  `viewport3d` run in headless Chrome, and `fps` in desktop Chrome on a
+  real GPU (2026-12-02); `partviewer`, `viewport3d` and Pointer Lock have
+  not been checked on screen. `fps`'s level
+  reads `../../build/textures/<name>_diff_1k.jpg`, which natively (run from
+  `examples/`) is the `build/` beside the repo, not the repo's own
+  `build/`; `fetch-assets.sh` writes `build/textures/<name>_1k/…` instead.
+  On the web both collapse to `/build/textures`, so a web build must
+  serve those flat files there (`GFX_WEB_FS` takes repo-relative
+  directories only). The macOS and Windows paths of
   `build-apk.sh`/`build-wgpu-android.sh` are untested (no SDK on the
   machine that wrote them), and `build-apk.sh` still needs `zip`, which
   Git Bash lacks. `devcheck` keeps `-frames` only: it is the on-device

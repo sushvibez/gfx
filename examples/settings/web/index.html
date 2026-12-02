@@ -13,13 +13,15 @@
   <canvas id="gfx-canvas"></canvas>
   <div id="status">loading wasm…</div>
   <script src="wasm_exec.js"></script>
+  <script src="gfxfs.js"></script>
   <script>
     const status = document.getElementById("status");
     if (!navigator.gpu) {
       status.textContent = "WebGPU is not available in this browser.";
     } else {
       const go = new Go();
-      WebAssembly.instantiateStreaming(fetch("main.wasm"), go.importObject)
+      gfxfs.ready()
+        .then(() => WebAssembly.instantiateStreaming(fetch("main.wasm"), go.importObject))
         .then((r) => { status.textContent = ""; return go.run(r.instance); })
         .then(() => { status.textContent = "exited."; })
         .catch((err) => { status.textContent = "failed: " + err; console.error(err); });

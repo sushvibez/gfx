@@ -45,10 +45,13 @@ no-op or returns an error.
 | `app.Asset` / `app.DataDir` | Error / `""` | Error / `""` | Error / `""` | APK assets copied into the data directory on demand / the activity's data path |
 | Audio (`audio/`) | ALSA via dlopen | winmm waveOut | Web Audio (compile-checked only) | AAudio (verified on a phone) |
 
-GPU readback (`Device.ReadTexture`, `Device.ReadBuffer`, in
-`gpu/resources_native.go` and `gpu/compute_native.go`) exists only on native
-builds; the web has no equivalent, so every screenshot path returns an error
-there (`ui/shell/screenshot_js.go`, `ui/shell/game_screenshot_js.go`).
+GPU readback (`Device.ReadTexture`, `Device.ReadBuffer`) exists on both
+sides: `gpu/resources_native.go` and `gpu/compute_native.go` natively,
+`gpu/readback_js.go` on the web, where it blocks the calling goroutine on
+`mapAsync`. The headless `shell` screenshot paths stay native-only
+(`ui/shell/screenshot_js.go`, `ui/shell/game_screenshot_js.go`); a running
+web build is captured with `gfx.captureFrame()` instead (see the web
+section).
 
 ## Linux
 
@@ -122,11 +125,12 @@ directly; there is no wgpu-native on the web (`plat.LibPaths()` returns nil).
 2. runs `GOOS=js GOARCH=wasm go build -ldflags="-s -w" -o examples/<name>/web/main.wasm ./<name>` from `examples/`,
 3. lists the directory.
 
-The script does not write an `index.html`; `counter`, `cubes`, `kitchensink`,
-`settings` and `triangle` ship one (`examples/counter/web/index.html` is the
-template: a `<canvas id="gfx-canvas">`, a WebGPU availability check, then
-`new Go()` and `WebAssembly.instantiateStreaming(fetch("main.wasm"), …)`).
-Other examples need a copy of that page. Serve the directory over HTTP, not
+`counter`, `cubes`, `kitchensink`, `settings` and `triangle` ship an
+`index.html`; for the others the script writes a copy of
+`examples/counter/web/index.html`, the template: a `<canvas id="gfx-canvas">`,
+a WebGPU availability check, `wasm_exec.js` and `gfxfs.js`, then
+`gfxfs.ready()`, `new Go()` and
+`WebAssembly.instantiateStreaming(fetch("main.wasm"), …)`. Serve the directory over HTTP, not
 `file://`, because `instantiateStreaming` fetches the module:
 
 ```bash
@@ -140,13 +144,48 @@ Examples build for the web when their `main.go` build tag includes `js`
 `kitchensink`, `materials`, `model`, `msdftext`, `overlays`, `paint`,
 `particles`, `pong`, `settings`, `sink2d`, `triangle`, and `qmlgo/*`).
 
+**Files on the web** (`scripts/web/gfxfs.js`, 2026-12-02). Go's js/wasm
+runtime sends `os.Open`, `os.ReadFile`, `os.Stat` and `os.ReadDir` to
+`globalThis.fs`; the stub `wasm_exec.js` installs answers ENOSYS, so every
+loader that reads a file failed in a browser. `gfxfs.js` replaces it with a
+read-only file system served over HTTP, so the same paths load on both
+sides without changes to Go code. The working directory is `/`, so
+`../build/x.glb` and `build/x.glb` both read `<base>build/x.glb`, with base
+`fs/` next to the page by default. `GFX_WEB_FS` makes `build-web.sh` symlink
+directories into `web/fs/` and write `web/fs/manifest.json` (path to size),
+which `Stat` and `ReadDir` on directories need:
+
+```bash
+GFX_WEB_FS="build/assets build/textures build/models" scripts/build-web.sh materials
+```
+
+Writes fail with `EROFS`; files are fetched whole on first open and cached.
+Verified in Chrome (SwiftShader) with `materials`, `model` and `fps`, which
+load their textures and glTF this way.
+
+**Readback and frame capture on the web** (`gpu/readback_js.go`,
+2026-12-02). `Device.ReadTexture` and `Device.ReadBuffer` work on js: they
+copy into a staging buffer and wait on `mapAsync`. That wait must not happen
+inside a `js.FuncOf` callback, where the promise can never settle; `main` and
+frame code under `app.Window.EachFrame` are fine. The canvas is configured
+with `COPY_SRC`, and `globalThis.gfx.captureFrame()` returns a promise of
+the next presented frame as `{width, height, data}`, with `data` an RGBA
+`Uint8ClampedArray` ready for `ImageData`. `Surface.Present` takes the copy,
+so a program that redraws only on input captures on its next redraw.
+`ReadTexture` and `ReadBuffer` were verified in headless Chrome against an
+offscreen target. Headless Chrome with SwiftShader cannot check
+`captureFrame` itself: once a canvas frame is presented, every later
+`mapAsync` on that device fails ("A valid external Instance reference no
+longer exists"), the canvas stays blank in screenshots, and the GPU process
+crashes on teardown. This happens even in a plain-JS page.
+
 What is different or stubbed on js:
 
-- **No GPU readback**: `Device.ReadTexture` and `Device.ReadBuffer` do not
-  exist, so `shell.Screenshot`, `shell.ScreenshotUI` and
-  `shell.ScreenshotGame` return errors and `-screenshot` is native-only.
-  Examples keep their screenshot code in `screenshot_native.go` /
-  `screenshot_js.go` pairs.
+- **Headless screenshots are native-only**: `shell.Screenshot`,
+  `shell.ScreenshotUI` and `shell.ScreenshotGame` return errors and
+  `-screenshot` is native-only. Examples keep their screenshot code in
+  `screenshot_native.go` / `screenshot_js.go` pairs. Use
+  `gfx.captureFrame()` for a running web build.
 - **No threads**: goroutines multiplex on one thread. Anything parallel in
   the framework must degrade to single-threaded as a scheduling policy, not a
   build variant; `shell` disables present-on-damage skipping on js.

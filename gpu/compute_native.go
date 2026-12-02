@@ -81,25 +81,30 @@ func (c *ComputePass) End() {
 
 // ReadBuffer copies size bytes of b back to the CPU, blocking until the
 // GPU is done — for tests and tools, not per-frame use. b needs
-// BufferCopySrc usage.
+// BufferCopySrc usage. WebGPU copies and maps whole 4-byte words, so the
+// copy is rounded up (within b) and the result trimmed to size.
 func (d *Device) ReadBuffer(q *Queue, b *Buffer, size int) ([]byte, error) {
-	staging := d.CreateBuffer(BufferMapRead|BufferCopyDst, size)
+	if size <= 0 || size > b.Size() {
+		return nil, fmt.Errorf("gpu: ReadBuffer size %d outside buffer of %d bytes", size, b.Size())
+	}
+	n := readSize(size, b.Size())
+	staging := d.CreateBuffer(BufferMapRead|BufferCopyDst, n)
 	defer staging.Release()
 
 	enc := d.CreateCommandEncoder()
-	wgpuCommandEncoderCopyBufferToBuffer(enc.h, b.h, 0, staging.h, 0, uint64(size))
+	wgpuCommandEncoderCopyBufferToBuffer(enc.h, b.h, 0, staging.h, 0, uint64(n))
 	q.Submit(enc.Finish())
 
 	mapResult.Lock()
 	defer mapResult.Unlock()
 	mapResult.fired = false
-	issueBufferMapAsync(staging.h, mapModeRead, 0, uintptr(size),
+	issueBufferMapAsync(staging.h, mapModeRead, 0, uintptr(n),
 		bufferMapCallbackInfo{mode: callbackModeAllowSpontaneous, callback: mapCallback()})
 	wgpuDevicePoll(d.h, 1, nil)
 	if !mapResult.fired || mapResult.status != 1 {
 		return nil, fmt.Errorf("gpu: buffer map failed (fired=%v status=%d)", mapResult.fired, mapResult.status)
 	}
-	ptr := wgpuBufferGetMappedRange(staging.h, 0, uintptr(size))
+	ptr := wgpuBufferGetMappedRange(staging.h, 0, uintptr(n))
 	if ptr == nil {
 		return nil, fmt.Errorf("gpu: GetMappedRange returned nil")
 	}

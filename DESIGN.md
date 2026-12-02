@@ -263,7 +263,8 @@ missing (Phase 4 scope along with the §6.3 Task API).
 wgpu-native **v29.x** ABI, upgraded from the original v0.19.4.1 pin) covers
 render + compute pipelines, depth/shadow, MSAA resolve, and offscreen
 texture/buffer readback; the browser backend mirrors the API surface except
-readback, `DualSrcBlend`, and MSAA textures. Two design points are not yet
+`DualSrcBlend` and MSAA textures (readback joined it 2026-12-02,
+`gpu/readback_js.go`). Two design points are not yet
 reality: WGSL-reflection codegen for bind group layouts (pipelines use
 auto-derived layouts instead; `gfx gen` covers the inverse Go→WGSL direction),
 and batched command recording on web (each encoder call is one JS call today).
@@ -558,7 +559,8 @@ and offscreen render + `ReadTexture` readback; `ui/headless_test.go` drives a
 real app headlessly and asserts on pixels, and `scripts/check.sh` screenshots
 two example apps as its smoke test. Deviations: screenshots are per-example
 `-screenshot` flags rather than a framework-level `gfx run --headless` CLI,
-readback is native-only (no js), and **the null-GPU level doesn't exist yet**
+the headless screenshot paths are native-only (js has readback since
+2026-12-02, and `gfx.captureFrame()` for a running page), and **the null-GPU level doesn't exist yet**
 — headless still requires the wgpu-native library.
 
 ## 9. Rendering

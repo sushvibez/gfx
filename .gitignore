@@ -6,6 +6,8 @@ build/
 *.log
 examples/*/web/main.wasm
 examples/*/web/wasm_exec.js
+examples/*/web/gfxfs.js
+examples/*/web/fs/
 # gml parity-check artifacts stay local (regenerate via scripts/), but
 # the corpus docs and the committed representative pairs are tracked.
 # (A dir excluded by `check/` cannot have children re-included, so the

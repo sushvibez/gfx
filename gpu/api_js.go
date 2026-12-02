@@ -621,6 +621,12 @@ type Surface struct {
 	gpu    js.Value
 	canvas js.Value
 	ctx    js.Value
+
+	// For frame capture (readback_js.go): the configured device and
+	// format, and the texture acquired this frame (nil once presented).
+	dev    *Device
+	format TextureFormat
+	cur    *Texture
 }
 
 func (s *Surface) Release() { s.ctx.Call("unconfigure") }
@@ -641,17 +647,28 @@ func (s *Surface) Configure(d *Device, width, height int, format TextureFormat) 
 		"device":    d.v,
 		"format":    string(format),
 		"alphaMode": "opaque",
+		"usage":     0x10 | 0x01, // RENDER_ATTACHMENT | COPY_SRC (frame capture)
 	})
+	s.dev, s.format = d, format
+	installCapture()
 }
 
 // CurrentTexture acquires this frame's texture. In the browser this cannot
 // go stale the way a native swap chain can, so ok is always true.
 func (s *Surface) CurrentTexture() (*Texture, bool) {
-	return &Texture{v: s.ctx.Call("getCurrentTexture"), bpt: 4}, true
+	s.cur = &Texture{v: s.ctx.Call("getCurrentTexture"), bpt: 4}
+	return s.cur, true
 }
 
-// Present is a no-op in the browser: returning to the event loop presents.
-func (s *Surface) Present() {}
+// Present hands the frame to the browser, which composites the canvas when
+// the frame returns to the event loop. It first answers any pending
+// gfx.captureFrame() requests from this frame's texture.
+func (s *Surface) Present() {
+	if len(captureQueue) > 0 && s.cur != nil && s.dev != nil {
+		s.captureFrame()
+	}
+	s.cur = nil
+}
 
 type Texture struct {
 	v js.Value
