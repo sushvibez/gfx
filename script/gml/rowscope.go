@@ -120,6 +120,11 @@ func (doc *docState) retireRows(viewKey string, keys []uint64) {
 		}
 		return false
 	}
+	for k := range doc.seeds {
+		if under(k) {
+			delete(doc.seeds, k)
+		}
+	}
 	for k := range doc.synthRefs {
 		if under(k) {
 			delete(doc.synthRefs, k)

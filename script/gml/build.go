@@ -2092,6 +2092,9 @@ type docState struct {
 	// `property` declaration in markup — e.g. a TabBar's implicit currentIndex.
 	// Keyed "elemKey|prop" so the backing value survives frames and reloads.
 	synthRefs map[string]Ref
+	// seeds holds what the expression behind a control's own state last gave
+	// (seeded), by the state's key.
+	seeds map[string]any
 
 	// navStacks holds StackView runtime stacks (push/pop/replace), keyed by the
 	// StackView's elemKey so navigation state persists across frames.
@@ -2936,6 +2939,7 @@ func newDocState() *docState {
 		components:  map[string]*node{},
 		connections: map[string]map[string]funcDecl{},
 		synthRefs:   map[string]Ref{},
+		seeds:       map[string]any{},
 		navStacks:   map[string]*navStack{},
 		slides:      map[string]*slideState{},
 		svgs:        map[string]*render.SVG{},
@@ -6929,6 +6933,20 @@ func buildSlider(n *node, env *Env, doc *docState) (ui.Element, error) {
 	return s, nil
 }
 
+// seeded keeps a control's own state with the expression it was seeded from:
+// when that gives something else (its row's data changed, or other data moved
+// into the row), the state follows; until then it is the user's. A literal
+// gives the same for ever.
+func (doc *docState) seeded(key string, ref Ref, v any) {
+	if v != v { // NaN: never the same, so it would be set in every frame
+		return
+	}
+	if last, seen := doc.seeds[key]; seen && last != v {
+		_ = ref.set(v)
+	}
+	doc.seeds[key] = v
+}
+
 // boolBinding resolves a control's bool attribute: a bound property (Ref, which
 // can be toggled) or a plain literal (display-only, ref nil). QML allows both
 // `checked: someProp` and `checked: true`.
@@ -6955,7 +6973,9 @@ func boolBinding(doc *docState, n *node, a attr, env *Env) (Ref, bool) {
 			def, _ = toBool(v)
 		}
 	}
-	ref := doc.boolProp(doc.key(n)+"."+a.name, def)
+	key := doc.key(n) + "." + a.name
+	ref := doc.boolProp(key, def)
+	doc.seeded(key, ref, def)
 	doc.exposeIDProp(n, a.name, ref)
 	b, _ := toBool(ref.get())
 	return ref, b
@@ -6975,7 +6995,9 @@ func floatBinding(doc *docState, n *node, a attr, env *Env) (Ref, float32) {
 			def, _ = toFloat32(v)
 		}
 	}
-	ref := doc.floatProp(doc.key(n)+"."+a.name, def)
+	key := doc.key(n) + "." + a.name
+	ref := doc.floatProp(key, def)
+	doc.seeded(key, ref, def)
 	doc.exposeIDProp(n, a.name, ref)
 	f, _ := toFloat32(ref.get())
 	return ref, f
