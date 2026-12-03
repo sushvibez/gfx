@@ -74,6 +74,10 @@ type Material struct {
 	// Roughness and FrameSettings.SkyReflection.
 	Water bool
 
+	// Sea makes it open water with real waves, foam and a ship's wake (see
+	// Sea). Nil costs a skipped branch.
+	Sea *Sea
+
 	// Splat blends a second texture set over this one by the surface's
 	// slope: the material reads as itself on the flats and as the splat
 	// layer on the steeps (grass and rock on a heightfield), with a soft
@@ -220,6 +224,7 @@ const (
 	matSplatNormal
 	matSplatARM
 	matMacro
+	matSea
 )
 
 // resolved is the material flattened to what the shader consumes, with
@@ -301,6 +306,16 @@ func (m *Material) resolve() resolved {
 	if m.Water && m.Normal != nil {
 		flags |= matWater
 	}
+	if s := m.Sea; s != nil {
+		// In the splat's and macro's places: a sea has neither.
+		flags |= matSea | matWater
+		flags &^= matHasNormal | matTriplanar
+		r.antiRot = s.Height
+		r.splatP2 = [3]float32{s.peak(), s.Heading, min(max(s.Choppy, 0), 1)}
+		r.splatColor = RGBA{R: s.DriftX, G: s.DriftZ, B: s.Speed, A: s.Foam}
+		r.splatP4 = [4]float32{s.HullLength / 2, s.HullBeam / 2, s.CutX, s.HullX}
+		r.macro = [2]float32{s.CutHalf}
+	}
 	if m.Emissive != nil {
 		flags |= matHasEmissive
 		if r.emission == 0 {
@@ -315,12 +330,12 @@ func (m *Material) resolve() resolved {
 	if flags&matHasARM != 0 && r.metallic == 0 {
 		r.metallic = 1
 	}
-	if m.Splat != nil {
+	if m.Splat != nil && m.Sea == nil {
 		var sf int
 		r.splatColor, r.splatP2, r.splatP4, sf = m.Splat.resolve()
 		flags |= sf
 	}
-	if m.Macro > 0 {
+	if m.Macro > 0 && m.Sea == nil {
 		flags |= matMacro
 		scale := m.MacroScale
 		if scale <= 0 {

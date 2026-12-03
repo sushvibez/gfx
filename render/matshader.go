@@ -35,7 +35,7 @@ struct Frame {
 }
 `
 
-const shaderMaterial = frameWGSL + traceWGSL + wgsl.Hash + wgsl.Noise + wgsl.Light + wgsl.Shadow + wgsl.Wet + `
+var shaderMaterial = frameWGSL + traceWGSL + wgsl.Hash + wgsl.Noise + wgsl.Light + wgsl.Shadow + wgsl.Wet + `
 struct MDraw {
     model : mat4x4f,
     color : vec4f,
@@ -88,7 +88,7 @@ const F_SPLAT = 256u;
 const F_SPLAT_NORMAL = 512u;
 const F_SPLAT_ARM = 1024u;
 const F_MACRO = 2048u;
-
+` + seaWGSL + `
 struct VSOut {
     @builtin(position) pos : vec4f,
     @location(0) world : vec3f,
@@ -123,13 +123,18 @@ fn vs(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : v
       @location(3) tangent : vec4f, @location(6) color : vec4f,
       @builtin(instance_index) iid : u32) -> VSOut {
     let m = draws[iid].model;
-    let world = m * vec4f(pos, 1.0);
+    var world = m * vec4f(pos, 1.0);
     var out : VSOut;
+    let sea = (u32(draws[iid].p1.x) & F_SEA) != 0u;
+    let flat = world.xz;
+    if (sea) {
+        world = vec4f(world.xyz + sea_sum(flat + draws[iid].p3.xy, uv.x, draws[iid]).d, 1.0);
+    }
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
     // Uniform-scale assumption, as in the base renderer.
     out.normal = (m * vec4f(normal, 0.0)).xyz;
-    out.uv = uv;
+    out.uv = select(uv, flat, sea); // a sea's pixels must know where they were in calm
     out.tangent = vec4f((m * vec4f(tangent.xyz, 0.0)).xyz, tangent.w);
     out.draw_id = iid;
     out.tint = vertex_tint(color);
@@ -139,6 +144,9 @@ fn vs(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : v
 @vertex
 fn vs_shadow(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : vec2f,
              @location(3) tangent : vec4f, @builtin(instance_index) iid : u32) -> @builtin(position) vec4f {
+    if ((u32(draws[iid].p1.x) & F_SEA) != 0u) {
+        return vec4f(0.0, 0.0, -1.0, 1.0); // the sea casts no shadow: clipped away
+    }
     return frame.light_vp * (draws[iid].model * vec4f(pos, 1.0));
 }
 
@@ -620,7 +628,29 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     // Water: the normal is two layers of the wave map, scrolling across each
     // other in the horizontal plane, so the surface moves and never repeats
     // the same crest twice.
-    if ((flags & F_WATER) != 0u) {
+    var sea : SeaShade;
+    var foam = 0.0;
+    if ((flags & F_SEA) != 0u) {
+        let q = in.uv;
+        if (abs(q.y) < sea_hull(q.x, d) - 0.6 || (d.p5.x > 0.0 && q.y > 0.0 && abs(q.x - d.p4.z) < d.p5.x)) {
+            discard; // inside the hull, or cut away
+        }
+        let fp = max(length(duvx), length(duvy)) / uvs;
+        sea = sea_shade(q, fp, in.world, d);
+        // The finest ripples from the map, gone where a pixel holds many.
+        let t = frame.env.y;
+        let r = (q + d.p3.xy) * uvs;
+        let w1 = textureSampleGrad(normal_tex, samp, r + vec2f(0.021, 0.013) * t, duvx, duvy).xyz * 2.0 - 1.0;
+        let w2 = textureSampleGrad(normal_tex, samp, r.yx * 2.7 + vec2f(-0.017, 0.031) * t, duvy * 2.7, duvx * 2.7).xyz * 2.0 - 1.0;
+        shaded_n = normalize(sea.n + vec3f(w1.x + w2.x * 0.5, 0.0, w1.y + w2.y * 0.5) * d.p0.z);
+        // Foam: the texture shows where there is enough of it, at two sizes
+        // so that it does not repeat.
+        let f1 = textureSampleGrad(albedo_tex, samp, r * 0.9, duvx * 0.9, duvy * 0.9).r;
+        let f2 = textureSampleGrad(albedo_tex, samp, r.yx * 0.23 + 0.4, duvy * 0.23, duvx * 0.23).r;
+        let lace = f1 * 0.6 + f2 * 0.4;
+        foam = clamp(smoothstep(1.0 - sea.foam, 1.35 - sea.foam, lace + 0.12) * min(sea.foam * 1.6, 1.0), 0.0, 1.0);
+        texel = vec4f(1.0);
+    } else if ((flags & F_WATER) != 0u) {
         let t = frame.env.y;
         let q = in.world.xz * uvs;
         let gx = dwx.xz * uvs;
@@ -702,6 +732,12 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     if (macro_on) {
         // Darker patches a little rougher (grime), lighter a little smoother.
         roughness = clamp(roughness * (1.0 - MACRO_ROUGH * d.p5.x * macro_v), 0.05, 1.0);
+    }
+    if ((flags & F_SEA) != 0u) {
+        // Waves too small to see make it rougher; foam is white and dull.
+        roughness = clamp(sqrt(roughness * roughness + sea.rough * 1.2), 0.05, 0.7);
+        albedo = mix(albedo, vec3f(0.78, 0.82, 0.84), foam);
+        roughness = mix(roughness, 0.85, foam);
     }
     // Traced occlusion: three short rays into the hemisphere over the
     // surface (cosine-weighted, turned per pixel); the ambient light dims by
@@ -810,6 +846,13 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     if ((u32(frame.rt.x) & 4u) != 0u && frame.view.x > 0.0) {
         c = c + albedo * textureSampleLevel(bounce_tex, samp, in.pos.xy / frame.view.xy, 0.0).rgb * (1.0 - metallic);
     }
+    if ((flags & F_SEA) != 0u) {
+        // Light that has come through the water: most through a crest with
+        // the sun behind it.
+        let through = pow(max(dot(v, normalize(vec3f(-l.x, 0.15, -l.z))), 0.0), 3.0) * clamp(sea.crest + 0.35, 0.0, 1.0);
+        let teal = vec3f(0.02, 0.20, 0.19);
+        c = c + teal * (sun * (0.05 + 0.5 * through) * max(l.y, 0.0) + frame.ambient.rgb * 0.15) * d.p1.y * (1.0 - foam);
+    }
     var mirror = 0.0; // how much of a sharp reflection this pixel shows
     // The sky reflected: what the surface mirrors of the environment, by
     // Fresnel (strong at grazing angles and on metal), sharp when glossy
@@ -827,7 +870,7 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     }
     if ((flags & F_EMISSIVE) != 0u) {
         c = c + pow(max(emis.rgb, vec3f(0.0)), vec3f(2.2)) * d.p1.y;
-    } else if (d.p1.y > 0.0) {
+    } else if (d.p1.y > 0.0 && (flags & F_SEA) == 0u) {
         c = c + albedo * d.p1.y;
     }
     c = apply_fog(c, in.world);
