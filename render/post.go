@@ -106,6 +106,10 @@ type PostSettings struct {
 	// Post.View and Post.Projection (unjittered) every frame; FXAA is
 	// skipped while it is on.
 	TAA bool
+	// TAAMovers is for scenes where things move by themselves (walking
+	// figures): what TAA remembers is always held to what is there now, so
+	// they leave no trail. Without it detail thinner than a pixel is steadier.
+	TAAMovers bool
 }
 
 // DefaultPostSettings is a gentle filmic look: mild bloom, eye

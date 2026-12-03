@@ -28,7 +28,9 @@ package render
 // from the whole neighbourhood, and clipping would wipe it each time. (A
 // drone leaving a pixel changes it once, and is still clipped away.)
 // Things that move by themselves have no motion vectors: the clip alone
-// keeps them from ghosting. The blend runs
+// keeps them from ghosting. A walking figure's outline changes pixels again
+// and again too, which is taken for such a needle and left to trail behind
+// it: PostSettings.TAAMovers clips always. The blend runs
 // on exposed, tone-compressed colour (c / (1 + luma)), so one hot sample
 // cannot dominate a pixel.
 //
@@ -213,7 +215,11 @@ func (p *Post) taaSetup(cam postCamera) {
 		limit = taaStillPx
 	}
 	t.moving = !cam.ok || taaScreenMotion(cam.reproj, p.Projection, p.w, p.h) > limit
-	u := taaUniforms{Reproj: cam.reproj, M: core.V4(0, cam.travel*p.Projection[5]*float32(p.h)*0.5, taaBlend, taaHold),
+	hold := float32(taaHold)
+	if p.Settings.TAAMovers {
+		hold = 0
+	}
+	u := taaUniforms{Reproj: cam.reproj, M: core.V4(0, cam.travel*p.Projection[5]*float32(p.h)*0.5, taaBlend, hold),
 		Ride: cam.ride, R: core.V4(max(p.RideRadius, 0), 0, 0, 0)}
 	if t.valid && cam.ok {
 		u.M.X = 1
