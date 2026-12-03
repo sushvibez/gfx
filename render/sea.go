@@ -41,6 +41,10 @@ type Sea struct {
 	// Cut takes the water away on the hull's +Z side, for CutHalf each way
 	// of CutX along it, so that a cutaway can be seen into.
 	CutX, CutHalf float32
+	// CutWide is how far out from the middle line it does so, so that beyond
+	// the cut there is sea again. Negative, the cut is on the -Z side. 0 is
+	// the +Z side as far as the sea goes.
+	CutWide float32
 }
 
 // seaWaves are the waves that make it up, against the dominant one.
@@ -134,7 +138,8 @@ func SeaGrid(half, fine float32, n int) ([]Vertex3D, []uint32) {
 // seaWGSL is the same sum for the GPU, and what is drawn on top of it. A
 // draw's parameters that a sea has no use for carry its own: p2 height,
 // length, heading, choppiness; p3 drift, speed, foam; p4 the hull's half
-// length and half beam, the cut's middle, the hull's; p5.x the cut's half length.
+// length and half beam, the cut's middle, the hull's; p5.x the cut's half
+// length, p5.y how wide it is and on which side.
 var seaWGSL = func() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "const SEA_WAVES = array<vec4f, %d>(\n", len(seaWaves))

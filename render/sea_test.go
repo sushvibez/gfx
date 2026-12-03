@@ -81,4 +81,21 @@ func TestSeaDrawn(t *testing.T) {
 	if same > 0 {
 		t.Errorf("%d pixels of water inside the hull", same)
 	}
+	// A cut takes away one side, or a strip of either.
+	wet := func(half, wide float32) (n int) {
+		px := shot(&Sea{Height: 0.001, CutHalf: half, CutWide: wide})
+		for i := 0; i < len(px); i += 4 {
+			if px[i+2] > 60 && px[i+2] > px[i]+30 {
+				n++
+			}
+		}
+		return n
+	}
+	all, side, near, far := wet(0, 0), wet(1000, 0), wet(1000, 0.5), wet(1000, -0.5)
+	if !(all > near && near > side && all > far) {
+		t.Errorf("water pixels: %d uncut, %d with a strip cut, %d on the other side, %d with a side cut", all, near, far, side)
+	}
+	if both := wet(1000, 1000); both != side {
+		t.Errorf("a strip as wide as the sea leaves %d, the whole side %d", both, side)
+	}
 }

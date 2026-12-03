@@ -314,7 +314,7 @@ func (m *Material) resolve() resolved {
 		r.splatP2 = [3]float32{s.peak(), s.Heading, min(max(s.Choppy, 0), 1)}
 		r.splatColor = RGBA{R: s.DriftX, G: s.DriftZ, B: s.Speed, A: s.Foam}
 		r.splatP4 = [4]float32{s.HullLength / 2, s.HullBeam / 2, s.CutX, s.HullX}
-		r.macro = [2]float32{s.CutHalf}
+		r.macro = [2]float32{s.CutHalf, s.CutWide}
 	}
 	if m.Emissive != nil {
 		flags |= matHasEmissive

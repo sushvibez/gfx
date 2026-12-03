@@ -632,7 +632,9 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     var foam = 0.0;
     if ((flags & F_SEA) != 0u) {
         let q = in.uv;
-        if (abs(q.y) < sea_hull(q.x, d) - 0.6 || (d.p5.x > 0.0 && q.y > 0.0 && abs(q.x - d.p4.z) < d.p5.x)) {
+        let out = q.y * select(1.0, -1.0, d.p5.y < 0.0);
+        if (abs(q.y) < sea_hull(q.x, d) - 0.6 ||
+            (d.p5.x > 0.0 && out > 0.0 && (d.p5.y == 0.0 || out < abs(d.p5.y)) && abs(q.x - d.p4.z) < d.p5.x)) {
             discard; // inside the hull, or cut away
         }
         let fp = max(length(duvx), length(duvy)) / uvs;
