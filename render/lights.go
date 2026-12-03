@@ -82,6 +82,13 @@ type FrameSettings struct {
 	// on rough ones. It is the environment's specular light; scene geometry
 	// is not reflected. 0 (the default) leaves materials as they were.
 	SkyReflection float32
+	// SkyAmbient (0…1) shapes the ambient light by direction: from above it
+	// is the sky's (SkyTop, SkyHorizon), from the side the horizon's, warmer
+	// toward the sun, and from below the sunlit ground's. Its strength,
+	// averaged over every direction, stays Ambient's. It is what gives the
+	// shaded side of a thing its form. 0 (the default) is Ambient alike from
+	// every side.
+	SkyAmbient float32
 	// SceneReflection (0…1) makes glossy surfaces mirror the scene itself:
 	// where the reflected ray meets something on screen, that replaces the
 	// sky's reflection (screen-space, traced by render.Post through the

@@ -304,7 +304,7 @@ type frameUniforms struct {
 	Ambient    core.Vec4 // rgb ambient radiance, w exposure
 	FogColor   core.Vec4 // rgb, w density
 	FogParams  core.Vec4 // height, height density, aerial perspective, enabled
-	SkyTop     core.Vec4
+	SkyTop     core.Vec4 // rgb, w how far the ambient light follows the sky
 	SkyHorizon core.Vec4
 	Misc       core.Vec4 // tonemap mode, light count
 	Sun        core.Vec4 // rgb the sun's radiance (colour times energy)
@@ -954,7 +954,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 		Ambient:    core.V4(fs.Ambient.R, fs.Ambient.G, fs.Ambient.B, fs.Exposure),
 		FogColor:   core.V4(fs.Fog.Color.R, fs.Fog.Color.G, fs.Fog.Color.B, fs.Fog.Density),
 		FogParams:  core.V4(fs.Fog.Height, fs.Fog.HeightDensity, fs.Fog.AerialPerspective, fogOn),
-		SkyTop:     core.V4(fs.SkyTop.R, fs.SkyTop.G, fs.SkyTop.B, 1),
+		SkyTop:     core.V4(fs.SkyTop.R, fs.SkyTop.G, fs.SkyTop.B, min(max(fs.SkyAmbient, 0), 1)),
 		SkyHorizon: core.V4(fs.SkyHorizon.R, fs.SkyHorizon.G, fs.SkyHorizon.B, 1),
 		Misc:       core.V4(float32(fs.Tonemap), float32(n), fs.SunSoftness*(4.5*s-0.1)/(2*s), 2*s/float32(r.shadowSize)),
 		Sun:        core.V4(fs.Sun.R, fs.Sun.G, fs.Sun.B, fs.Rain),

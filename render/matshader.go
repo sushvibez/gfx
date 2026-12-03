@@ -25,7 +25,7 @@ struct Frame {
     ambient : vec4f,     // rgb ambient radiance, w exposure
     fog_color : vec4f,   // rgb fog colour, w density
     fog_params : vec4f,  // x height, y height density, z aerial perspective, w enabled
-    sky_top : vec4f,
+    sky_top : vec4f,     // rgb, w how far ambient light follows the sky (SkyAmbient)
     sky_horizon : vec4f,
     misc : vec4f,        // x tonemap mode, y light count
     sun : vec4f,         // rgb the sun's radiance (colour times energy)
@@ -480,6 +480,29 @@ fn sky_env(dir : vec3f, to_sun : vec3f) -> vec3f {
     return mix(frame.sky_horizon.rgb * 0.25, c, smoothstep(-0.15, 0.05, dir.y));
 }
 
+// The ambient light on a surface facing n. FrameSettings.Ambient alone is the
+// same from every side; as sky_top.w rises it keeps that strength, averaged
+// over all directions, and takes the sky's shape and colour: the sky from
+// above, the horizon from the side (warmer toward the sun), and from below
+// what the sunlit ground sends back.
+fn ambient_light(n : vec3f, to_sun : vec3f) -> vec3f {
+    let k = frame.sky_top.w;
+    if (k <= 0.0) {
+        return frame.ambient.rgb;
+    }
+    let lum = vec3f(0.2126, 0.7152, 0.0722);
+    let above = frame.sky_top.rgb * 0.55 + frame.sky_horizon.rgb * 0.45;
+    let side = frame.sky_top.rgb * 0.2 + frame.sky_horizon.rgb * 0.45;
+    let sun_up = max(to_sun.y, 0.0);
+    let below = (frame.sun.rgb * sun_up + above) * vec3f(0.22, 0.20, 0.17);
+    let glow = frame.sun.rgb * 0.05;
+    var e = mix(side, select(below, above, n.y > 0.0), n.y * n.y);
+    e = e + glow * (0.5 + 0.5 * dot(n, to_sun));
+    let mean = (above + below + 4.0 * side) / 6.0 + glow * 0.5;
+    let shaped = e * dot(frame.ambient.rgb, lum) / max(dot(mean, lum), 1e-5);
+    return mix(frame.ambient.rgb, shaped, k);
+}
+
 // Exponential height fog: density falls off with world height, the optical
 // depth is taken at the midpoint of the view ray, and the fog colour may be
 // blended toward the sky gradient (aerial perspective).
@@ -780,7 +803,7 @@ fn fs(in : FSIn) -> @location(0) vec4f {
         lo = lo + brdf(shaded_n, v, ld, albedo, metallic, roughness) * li.color.rgb * att;
     }
 
-    var c = albedo * frame.ambient.rgb * ao + lo;
+    var c = albedo * ambient_light(shaded_n, l) * ao + lo;
     // One bounce: the light Post's bounce pass traced for this place on
     // screen last frame (a quarter of the resolution, read smoothly), times
     // this surface's colour.
