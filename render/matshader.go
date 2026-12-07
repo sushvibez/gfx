@@ -96,6 +96,7 @@ struct VSOut {
     @location(2) uv : vec2f,
     @location(3) tangent : vec4f,
     @location(4) @interpolate(flat) draw_id : u32,
+    @location(5) tint : vec3f,
 }
 
 struct FSIn {
@@ -106,11 +107,21 @@ struct FSIn {
     @location(2) uv : vec2f,
     @location(3) tangent : vec4f,
     @location(4) @interpolate(flat) draw_id : u32,
+    @location(5) tint : vec3f,
+}
+
+// A vertex's colour (Vertex3D.Color) as the linear tint it stands for: the
+// bytes hold the square root, so the darks keep their steps, and all four
+// zero is a vertex that was given none, which is white.
+fn vertex_tint(c : vec4f) -> vec3f {
+    if (c.a == 0.0) { return vec3f(1.0); }
+    return c.rgb * c.rgb;
 }
 
 @vertex
 fn vs(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : vec2f,
-      @location(3) tangent : vec4f, @builtin(instance_index) iid : u32) -> VSOut {
+      @location(3) tangent : vec4f, @location(6) color : vec4f,
+      @builtin(instance_index) iid : u32) -> VSOut {
     let m = draws[iid].model;
     let world = m * vec4f(pos, 1.0);
     var out : VSOut;
@@ -121,6 +132,7 @@ fn vs(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : v
     out.uv = uv;
     out.tangent = vec4f((m * vec4f(tangent.xyz, 0.0)).xyz, tangent.w);
     out.draw_id = iid;
+    out.tint = vertex_tint(color);
     return out;
 }
 
@@ -606,9 +618,9 @@ fn fs(in : FSIn) -> @location(0) vec4f {
             // HDR: an unlit surface is a light source — its colour as linear
             // radiance, times Emission (so lamps and signs can bloom).
             let e = select(1.0, d.p1.y, d.p1.y > 0.0);
-            return vec4f(pow(max(d.color.rgb * texel.rgb, vec3f(0.0)), vec3f(2.2)) * e, alpha);
+            return vec4f(pow(max(d.color.rgb * texel.rgb, vec3f(0.0)), vec3f(2.2)) * in.tint * e, alpha);
         }
-        return vec4f(d.color.rgb * texel.rgb, alpha);
+        return vec4f(d.color.rgb * texel.rgb * in.tint, alpha);
     }
 
     // Macro, first half: the same albedo map sampled again at about a
@@ -627,7 +639,7 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     }
 
     // Base colour maps are sRGB-encoded; shade in linear space.
-    var albedo = d.color.rgb * pow(max(texel.rgb, vec3f(0.0)), vec3f(2.2));
+    var albedo = d.color.rgb * in.tint * pow(max(texel.rgb, vec3f(0.0)), vec3f(2.2));
     if ((flags & F_SPLAT) != 0u) {
         albedo = mix(d.p3.rgb * pow(max(s_texel.rgb, vec3f(0.0)), vec3f(2.2)), albedo, splat_t);
     }
@@ -819,6 +831,7 @@ fn fs(in : FSIn) -> @location(0) vec4f {
 fn vs_skin(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : vec2f,
            @location(3) tangent : vec4f,
            @location(4) joints : vec4<u32>, @location(5) weights : vec4f,
+           @location(6) color : vec4f,
            @builtin(instance_index) iid : u32) -> VSOut {
     let s = skin_matrix(joints, weights);
     let m = draws[iid].model;
@@ -830,5 +843,6 @@ fn vs_skin(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) u
     out.uv = uv;
     out.tangent = vec4f((m * vec4f(skin_dir((s * vec4f(tangent.xyz, 0.0)).xyz), 0.0)).xyz, tangent.w);
     out.draw_id = iid;
+    out.tint = vertex_tint(color);
     return out;
 }`

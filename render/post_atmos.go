@@ -433,6 +433,8 @@ struct AtmU {
     refl : vec4f,      // a foreign renderer's reflections: x 1 = level mirrors, y 1 = sky map, z 1 = sky in the scene, w blur
     origin : vec4f,    // xyz the eye in a world-fixed frame (the ripples' phase)
 };
+// Density relative to sea level.
+fn shape(h : f32) -> f32 { return 0.28 + 0.72 * exp(-max(h, 0.0) / A.amb.w); }
 // The view distance (along -z) of a depth-buffer value.
 fn view_dist(d : f32) -> f32 {
     return depth_dist(d, A.depth.x, A.proj.z, A.proj.w); // A.depth.x > 0: logarithmic depth (Post.LogDepth)
@@ -573,8 +575,6 @@ fn lamp_light(p : vec3f) -> vec3f {
     }
     return sum * (A.lamps.y / 12.566371);
 }
-// The air's density relative to the ground's, thinning with height.
-fn shape(h : f32) -> f32 { return 0.28 + 0.72 * exp(-max(h, 0.0) / A.amb.w); }
 // Whether a point of air is in sunlight.
 fn sun_vis(p : vec3f) -> f32 {
     let sc = A.light_vp * vec4f(p, 1.0);
@@ -903,7 +903,7 @@ fn trace_reflection(c : vec2i, dims : vec2f, ripples : bool, strength : f32) -> 
         // this pixel, weighted by how close their depth is to ours.
         let vmax = vec2i(textureDimensions(vol)) - 1;
         let dmax = vec2i(textureDimensions(depth)) - 1;
-        let hp = (vec2f(c) + 0.5) * 0.5 - 0.5;
+        let hp = vec2f(c) * 0.5; // volume q was marched through full-res pixel 2*q
         let base = vec2i(floor(hp));
         let f = fract(hp);
         let z0 = min(view_dist(d), 400.0);
@@ -917,7 +917,20 @@ fn trace_reflection(c : vec2i, dims : vec2f, ripples : bool, strength : f32) -> 
             w = max(w, 1e-5);
             acc += textureLoad(vol, q, 0) * w; ws += w;
         }
-        let v = acc / ws;
+        var v = acc / ws;
+        if (!is_sky) {
+            // All four guides can miss a thin foreground surface. Bound
+            // extinction by the full-resolution ray length and the maximum
+            // air density on that ray. Keep the sampled scattering colour.
+            let vr = view_ray((vec2f(c) + 0.5) / vec2f(dmax + 1));
+            let dist = view_dist(d) * length(vr);
+            let reach = select(dist, min(dist, A.horizon.w), A.depth.y > 0.5);
+            let lowest = A.cam.y + min(0.0, world_dir(vr).y * reach);
+            let min_trans = exp(-A.sun.w * shape(lowest) * reach);
+            if (v.a < min_trans) {
+                v = vec4f(v.rgb * ((1.0 - min_trans) / max(1.0 - v.a, 1e-6)), min_trans);
+            }
+        }
         col = col * v.a + v.rgb;
     }
     if (A.rain.x > 0.0) {

@@ -61,8 +61,8 @@ type skinAttr struct {
 }
 
 // skinAttrLayout is slot 1's vertex layout. Locations 4 and 5 sit above
-// the highest Vertex3D location (3, the tangent), so the same numbering
-// works for both shader families.
+// the tangent's (3), so the same numbering works for both shader families;
+// Vertex3D's colour is at 6, above these.
 func skinAttrLayout() gpu.VertexLayout {
 	return gpu.VertexLayout{
 		Stride: int(unsafe.Sizeof(skinAttr{})),
@@ -362,7 +362,7 @@ func (r *Renderer3D) ensureMatSkin(variant int) bool {
 			Format: r.format, DepthTest: true,
 			CullBack:      variant&1 == 0,
 			AlphaBlend:    variant&2 != 0,
-			VertexLayouts: skinVertexLayouts(4),
+			VertexLayouts: skinVertexLayouts(5),
 		})
 		mod.Release()
 		if err != nil {

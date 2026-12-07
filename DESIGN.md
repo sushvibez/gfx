@@ -836,6 +836,12 @@ shader, not on an HDR target), local lights cast no shadows, there is no
 IBL/reflection probe, no clustered light culling, and the legacy `Draw*`
 path sees none of the new environment settings.
 
+*Status (2026-12-06)*: `Vertex3D` also carries `Color`, a per-vertex tint
+the material pipelines multiply into the base colour (`render.Tint`; zero
+is untinted; stored as square roots in four bytes, location 6 so the
+skinned pipelines keep 4 and 5). The shadow pass culls single-instance
+meshes outside the light's volume by their bounds.
+
 *Status (2026-11-23):* `Material.Splat` (a `SplatLayer`) blends a second
 texture set — albedo, normal, ARM and their factors — over the material by the
 surface's slope, for terrain that reads as grass on the flats and rock on the

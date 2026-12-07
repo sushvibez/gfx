@@ -130,6 +130,8 @@ const (
 type VertexFormat uint32
 
 const (
+	// Unorm8x4 is four bytes read as a vec4f in 0…1: a vertex colour.
+	VertexUnorm8x4 VertexFormat = 0x09
 	// Uint16x4 is the skinning joint-index format (four bone indices per
 	// vertex, read as vec4<u32> in WGSL).
 	VertexUint16x4  VertexFormat = 0x0F

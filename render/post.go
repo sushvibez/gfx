@@ -990,7 +990,13 @@ fn t(uv : vec2f) -> vec4f { return textureSampleLevel(src, samp, uv, 0.0); }
     } else {
         // sharpen only where FXAA left the pixel alone
         let blur = (NW.rgb + NE.rgb + SW.rgb + SE.rgb) * 0.25;
-        col = col + (col - blur) * U.p3.z;
+        // Keep the sharpened colour inside the sampled neighbourhood.
+        // An unbounded unsharp mask outlines a dark crown against a bright sky.
+        let lo = min(M.rgb, min(min(NW.rgb, NE.rgb), min(SW.rgb, SE.rgb)));
+        let hi = max(M.rgb, max(max(NW.rgb, NE.rgb), max(SW.rgb, SE.rgb)));
+        // Allow one display code of headroom so very faint, subpixel
+        // details surviving TAA can still gain contrast.
+        col = clamp(col + (col - blur) * U.p3.z, lo - 1.0/255.0, hi + 1.0/255.0);
     }
     // film grain: stronger in the mid tones, moving with time
     let n = hash12(in.pos.xy + vec2f(U.p3.x * 61.0, U.p3.x * 37.0)) - 0.5;

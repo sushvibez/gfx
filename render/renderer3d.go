@@ -228,11 +228,30 @@ func (i *Image3D) Release() {
 // parametrisation when a mesh source leaves it zero; a zero tangent is
 // legal and makes the material shader fall back to a screen-space
 // derivative frame.
+//
+// Color tints the vertex in the material pipelines (DrawMaterial,
+// DrawInstanced, models): the material's base colour is multiplied by it,
+// interpolated across the triangle, so one mesh and one draw can carry
+// many paints, a wall's grime toward its foot, a field's change from
+// grass to earth. Make it with Tint. The zero value is no tint (white), so
+// meshes that never set it draw as before; the plain pipelines (Draw,
+// DrawLambert, DrawPBR, …) ignore it.
 type Vertex3D struct {
 	Pos    core.Vec3
 	Normal core.Vec3
 	U, V   float32
 	Tan    core.Vec4
+	Color  [4]uint8
+}
+
+// Tint is a linear colour as a Vertex3D.Color. The bytes hold the square
+// root of each channel (the shader squares them), so dark tints keep their
+// steps in eight bits; alpha is 255, which marks the colour as set.
+func Tint(r, g, b float32) [4]uint8 {
+	q := func(v float32) uint8 {
+		return uint8(math32.Sqrt(min(max(v, 0), 1))*255 + 0.5)
+	}
+	return [4]uint8{q(r), q(g), q(b), 255}
 }
 
 // Mesh is GPU-resident indexed geometry; build with NewMesh. The CPU-side
@@ -464,7 +483,7 @@ func New3D(device *gpu.Device, queue *gpu.Queue, format gpu.TextureFormat) (*Ren
 	shadowPL, err := device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
 		Shader: m, VertexEntry: "vs_shadow",
 		DepthTest: true, CullBack: true,
-		VertexLayouts: layouts,
+		VertexLayouts: vertexLayout3D(4),
 	})
 	if err != nil {
 		return nil, err
@@ -512,14 +531,16 @@ func New3D(device *gpu.Device, queue *gpu.Queue, format gpu.TextureFormat) (*Ren
 }
 
 // vertexLayout3D is the full Vertex3D layout (position, normal, uv,
-// tangent). The legacy pipelines declare only the first three attributes;
-// the material pipelines take all four.
+// tangent, colour). The legacy pipelines declare only the first three
+// attributes; the material pipelines take all five. The colour is at
+// location 6: 4 and 5 are the skinned pipelines' joints and weights.
 func vertexLayout3D(attrs int) []gpu.VertexLayout {
 	all := []gpu.VertexAttr{
 		{Format: gpu.VertexFloat32x3, Offset: 0, Location: 0},
 		{Format: gpu.VertexFloat32x3, Offset: 12, Location: 1},
 		{Format: gpu.VertexFloat32x2, Offset: 24, Location: 2},
 		{Format: gpu.VertexFloat32x4, Offset: 32, Location: 3},
+		{Format: gpu.VertexUnorm8x4, Offset: 48, Location: 6},
 	}
 	return []gpu.VertexLayout{{Stride: int(unsafe.Sizeof(Vertex3D{})), Attrs: all[:attrs]}}
 }
@@ -533,7 +554,7 @@ func (r *Renderer3D) initMaterialPass(format gpu.TextureFormat) error {
 		return err
 	}
 	defer m.Release()
-	layouts := vertexLayout3D(4)
+	layouts := vertexLayout3D(5)
 	for v := range matSkinBit {
 		pl, err := r.device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
 			Shader: m, VertexEntry: "vs", FragmentEntry: "fs",
@@ -1163,12 +1184,12 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 	if len(r.mitems) > 0 {
 		for i := 0; i < r.spotShadows; i++ {
 			sp := enc.BeginShadowPass(r.spotViews[i])
-			r.drawMatShadows(sp, r.spotBinds[i])
+			r.drawMatShadows(sp, r.spotBinds[i], nil)
 			sp.End()
 		}
 		if r.skyOn {
 			sp := enc.BeginShadowPass(r.skyView)
-			r.drawMatShadows(sp, r.skyBind)
+			r.drawMatShadows(sp, r.skyBind, &r.lastRainVP)
 			sp.End()
 		}
 	}
@@ -1296,17 +1317,68 @@ func (r *Renderer3D) drawItems(pass *gpu.RenderPass, main bool) {
 
 // drawMatShadows records the unskinned opaque material draws into a spot
 // light's depth pass; frame is that light's group 0.
-func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup) {
+func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, vp *core.Mat4) {
 	pass.SetPipeline(r.matShadowPL)
 	pass.SetBindGroup(0, frame)
-	for _, it := range r.mitems {
+	for i := range r.mitems {
+		it := &r.mitems[i]
 		if it.variant&2 != 0 || it.spal != nil {
+			continue
+		}
+		if vp != nil && it.count == 1 && outsideLight(vp, it.mesh.bmin, it.mesh.bmax, &it.model) {
 			continue
 		}
 		pass.SetVertexBuffer(0, it.mesh.vbuf)
 		pass.SetIndexBuffer(it.mesh.ibuf)
 		pass.DrawIndexedInstanced(it.mesh.indices, it.count, it.base)
 	}
+}
+
+// outsideLight reports whether a mesh's bounds, placed by model, lie
+// wholly outside a light's clip volume: all eight corners beyond one of
+// its sides or past its far plane. The near side is not tested: what
+// stands between the light and its near plane is left to the pipeline. A
+// box that straddles a side is kept, so nothing that could cast is lost.
+func outsideLight(vp *core.Mat4, lo, hi core.Vec3, model *core.Mat4) bool {
+	m := vp.Mul(*model)
+	var out [5]int
+	for c := 0; c < 8; c++ {
+		p := core.V3(lo.X, lo.Y, lo.Z)
+		if c&1 != 0 {
+			p.X = hi.X
+		}
+		if c&2 != 0 {
+			p.Y = hi.Y
+		}
+		if c&4 != 0 {
+			p.Z = hi.Z
+		}
+		x := m[0]*p.X + m[4]*p.Y + m[8]*p.Z + m[12]
+		y := m[1]*p.X + m[5]*p.Y + m[9]*p.Z + m[13]
+		z := m[2]*p.X + m[6]*p.Y + m[10]*p.Z + m[14]
+		w := m[3]*p.X + m[7]*p.Y + m[11]*p.Z + m[15]
+		if x < -w {
+			out[0]++
+		}
+		if x > w {
+			out[1]++
+		}
+		if y < -w {
+			out[2]++
+		}
+		if y > w {
+			out[3]++
+		}
+		if z > w {
+			out[4]++
+		}
+	}
+	for _, n := range out {
+		if n == 8 {
+			return true
+		}
+	}
+	return false
 }
 
 // drawMatItems records the material draw list. In the main pass it walks
@@ -1316,9 +1388,16 @@ func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup) 
 func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 	if !textures {
 		kind := -1
-		for _, it := range r.mitems {
+		for i := range r.mitems {
+			it := &r.mitems[i]
 			if it.variant&2 != 0 {
 				continue // blended surfaces do not cast shadows
+			}
+			// What lies wholly outside the light's volume casts nothing
+			// into the map: a city queues thousands of meshes and the
+			// shadow area holds a street of them.
+			if it.count == 1 && it.spal == nil && outsideLight(&r.lastLightVP, it.mesh.bmin, it.mesh.bmax, &it.model) {
+				continue
 			}
 			k := 0
 			if it.spal != nil {

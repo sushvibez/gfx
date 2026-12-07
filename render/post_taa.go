@@ -108,6 +108,14 @@ type postTAA struct {
 	bgCopy [2]*gpu.BindGroup // hist[k] into p.lit
 }
 
+func (p *Post) taaCameraMoving(cam postCamera) bool {
+	limit := float32(taaMovingPx)
+	if p.taa.moving {
+		limit = taaStillPx
+	}
+	return !cam.ok || taaScreenMotion(cam.reproj, p.Projection, p.w, p.h) > limit
+}
+
 // Jitter is the offset, in NDC, to add to this frame's projection for
 // temporal anti-aliasing (PostSettings.TAA): x and y within half a pixel
 // of the scene target either way (a pixel is 2/w by 2/h in NDC). A
@@ -122,9 +130,9 @@ func (p *Post) Jitter() (dx, dy float32) {
 		p.taa.asked = false
 		return 0, 0
 	}
-	if p.taa.moving {
-		// The last frame moved: its history is mostly replaced, so jitter
-		// would only make every edge crawl. It resumes once still.
+	// Use this frame's camera before the scene is rasterised. Using the
+	// last frame's verdict offsets edges on the first frame of a pan.
+	if p.Projection[0] != 0 && p.taaCameraMoving(p.camera()) {
 		p.taa.next, p.taa.asked = [2]float32{}, true
 		return 0, 0
 	}
@@ -210,11 +218,7 @@ func (p *Post) taaSetup(cam postCamera) {
 		lc.Release()
 		t.valid = false
 	}
-	limit := float32(taaMovingPx)
-	if t.moving {
-		limit = taaStillPx
-	}
-	t.moving = !cam.ok || taaScreenMotion(cam.reproj, p.Projection, p.w, p.h) > limit
+	t.moving = p.taaCameraMoving(cam)
 	hold := float32(taaHold)
 	if p.Settings.TAAMovers {
 		hold = 0
