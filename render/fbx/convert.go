@@ -188,11 +188,18 @@ func modelNode(o *object) gltf.Node {
 		Skin:   -1,
 		HasTRS: true,
 		T:      core.V3(float32(t[0]), float32(t[1]), float32(t[2])),
-		R:      eulerXYZ(r[0], r[1], r[2]),
+		R:      preRotation(o).Mul(eulerXYZ(r[0], r[1], r[2])),
 		S:      core.V3(float32(s[0]), float32(s[1]), float32(s[2])),
 	}
 	n.RecomputeLocal()
 	return n
+}
+
+// preRotation is the fixed turn a Model has before its Lcl Rotation, animated
+// or not (Mixamo: half a turn on each thigh).
+func preRotation(o *object) core.Quat {
+	p := prop70(o.node)["PreRotation"]
+	return eulerXYZ(p[0], p[1], p[2])
 }
 
 // eulerXYZ builds a quaternion from FBX Euler degrees (XYZ order: apply X,

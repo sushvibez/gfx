@@ -12,6 +12,10 @@ import (
 // Rotation" AnimationCurveNode; we sample the union of key times and convert
 // to quaternions so the channel matches glTF's rotation path.
 func buildAnims(d *Doc, g *graph, doc *gltf.Document, idToNode map[int64]int) {
+	pre := map[int]core.Quat{}
+	for id, ni := range idToNode {
+		pre[ni] = preRotation(g.objs[id])
+	}
 	for _, stack := range g.objs {
 		if stack.node.Name != "AnimationStack" {
 			continue
@@ -34,6 +38,11 @@ func buildAnims(d *Doc, g *graph, doc *gltf.Document, idToNode map[int64]int) {
 				}
 				ch := buildChannel(g, cnID, bone, path)
 				if ch != nil {
+					if path == gltf.PathRotation { // the curves leave it out
+						for k := range ch.Rot {
+							ch.Rot[k] = pre[bone].Mul(ch.Rot[k])
+						}
+					}
 					clip.Channels = append(clip.Channels, *ch)
 					if end := ch.Times[len(ch.Times)-1]; end > clip.Duration {
 						clip.Duration = end
