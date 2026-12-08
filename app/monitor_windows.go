@@ -191,6 +191,36 @@ func (w *Window) SetFullscreen(on bool) {
 	w.fullscreen = false
 }
 
+// SetFullscreenOn turns borderless fullscreen on for monitor idx (an index
+// into Monitors()), wherever the window is now; an idx out of range is the
+// current monitor. See the X11 version for why this is not SetGeometry
+// then SetFullscreen(true).
+func (w *Window) SetFullscreenOn(idx int) {
+	if w.hwnd == 0 || loadMonitorAPI() != nil {
+		return
+	}
+	mons, err := Monitors()
+	if err != nil || len(mons) == 0 {
+		return
+	}
+	if idx < 0 || idx >= len(mons) {
+		w.SetFullscreen(true)
+		return
+	}
+	if !w.fullscreen {
+		var r winRect
+		if getWindowRect(w.hwnd, &r) != 0 {
+			w.savedRect = r
+			w.savedStyle = getWindowLongPtrW(w.hwnd, gwlStyle)
+		}
+		setWindowLongPtrW(w.hwnd, gwlStyle, uintptr(wsPopup|wsVisible))
+		w.fullscreen = true
+	}
+	m := mons[idx]
+	setWindowPos(w.hwnd, 0, int32(m.X), int32(m.Y), int32(m.Width), int32(m.Height),
+		swpNoZOrder|swpNoActivate|swpFrameChanged|swpNoOwnerZOrder)
+}
+
 // refitFullscreen sizes a fullscreen window to the monitor it is on again,
 // after a DPI change on that monitor or a move to another one.
 func (w *Window) refitFullscreen() {

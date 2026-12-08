@@ -74,3 +74,7 @@ func (w *Window) Fullscreen() bool {
 // MonitorIndex is always 0 on the web: there is only ever one reported
 // monitor (see Monitors).
 func (w *Window) MonitorIndex() int { return 0 }
+
+// SetFullscreenOn is SetFullscreen(true) on the web: the browser picks the
+// screen.
+func (w *Window) SetFullscreenOn(int) { w.SetFullscreen(true) }

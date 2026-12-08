@@ -286,6 +286,28 @@ func (w *Window) setFullscreenMonitors(idx int) {
 	xFlush(w.display)
 }
 
+// SetFullscreenOn turns borderless fullscreen on for monitor idx (an index
+// into Monitors()), wherever the window is now. SetGeometry followed by
+// SetFullscreen(true) is not the same: the move is asynchronous, so the
+// window can still be on its old monitor when fullscreen is asked and go
+// fullscreen there. An idx out of range is the current monitor.
+func (w *Window) SetFullscreenOn(idx int) {
+	if w.display == 0 || w.win == 0 {
+		return
+	}
+	mons, err := Monitors()
+	if err != nil || idx < 0 || idx >= len(mons) {
+		w.SetFullscreen(true)
+		return
+	}
+	m := mons[idx]
+	w.SetGeometry(m.X, m.Y, m.Width, m.Height) // where it lands if the WM ignores the hint
+	fs := xInternAtom(w.display, "_NET_WM_STATE_FULLSCREEN", 0)
+	w.netWMState(1, fs, 0)
+	w.setFullscreenMonitors(idx)
+	w.fullscreen = true
+}
+
 // SetFullscreen turns borderless fullscreen on or off for the monitor the
 // window currently sits on (EWMH _NET_WM_STATE_FULLSCREEN, plus
 // _NET_WM_FULLSCREEN_MONITORS to pin the head in a multi-head setup).

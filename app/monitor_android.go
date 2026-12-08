@@ -29,6 +29,9 @@ func Monitors() ([]Monitor, error) {
 // fullscreen (immersive-mode system bars are an activity-theme concern).
 func (w *Window) SetFullscreen(bool) {}
 
+// SetFullscreenOn is a no-op on Android: the window is always fullscreen.
+func (w *Window) SetFullscreenOn(int) {}
+
 // Fullscreen is always true on Android.
 func (w *Window) Fullscreen() bool { return true }
 
