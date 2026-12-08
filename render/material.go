@@ -127,6 +127,11 @@ type Material struct {
 	bind    [matVariants]*gpu.BindGroup
 	bindKey [7]*Image3D
 	bindOf  *Renderer3D
+	// maskBind is the base colour bound for the masked shadow pipeline
+	// (fs_shadow_mask), for maskKey on maskOf.
+	mask    *gpu.BindGroup
+	maskKey *Image3D
+	maskOf  *Renderer3D
 }
 
 // SplatLayer is a Material's steep layer: a second texture set sampled
@@ -212,6 +217,10 @@ func (s *SplatLayer) resolve() (color RGBA, p2 [3]float32, p4 [4]float32, flags 
 // Release frees the material's cached bind group. Textures are owned by the
 // caller and are not released.
 func (m *Material) Release() {
+	if m.mask != nil {
+		m.mask.Release()
+		m.mask = nil
+	}
 	for v := range m.bind {
 		if m.bind[v] != nil {
 			m.bind[v].Release()
@@ -408,6 +417,27 @@ func (r *Renderer3D) bindGroup(m *Material, variant int) *gpu.BindGroup {
 	return m.bind[variant]
 }
 
+// maskBind is a masked material's group 1 for the masked shadow pipeline:
+// its base colour and the sampler, which is all fs_shadow_mask reads.
+func (r *Renderer3D) maskBind(m *Material) *gpu.BindGroup {
+	albedo := m.Albedo
+	if albedo == nil {
+		albedo = r.white
+	}
+	if m.mask != nil && (m.maskKey != albedo || m.maskOf != r) {
+		m.mask.Release()
+		m.mask = nil
+	}
+	if m.mask == nil {
+		m.mask = r.device.CreateBindGroup(r.matMaskTex,
+			gpu.BindGroupEntry{Binding: 0, Sampler: r.mipSampler},
+			gpu.BindGroupEntry{Binding: 1, TextureView: albedo.view},
+		)
+		m.maskKey, m.maskOf = albedo, r
+	}
+	return m.mask
+}
+
 // ---- mipmapped textures ----------------------------------------------------
 
 // NewImage3DMipmapped uploads RGBA8 pixels as a 3D texture with a full mip
@@ -430,7 +460,7 @@ func (r *Renderer3D) NewImage3DMipmapped(w, h int, rgba []byte) *Image3D {
 		gpu.BindGroupEntry{Binding: 0, Sampler: r.sampler},
 		gpu.BindGroupEntry{Binding: 1, TextureView: view},
 	)
-	return &Image3D{tex: tex, view: view, bind: bind}
+	return &Image3D{tex: tex, view: view, bind: bind, holes: hasHoles(rgba)}
 }
 
 // downsampleRGBA box-filters one mip level to the next, halving each

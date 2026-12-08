@@ -66,6 +66,11 @@ type Atmosphere struct {
 	// far round the sun (0 = none; HaloG 0 = 0.3). The disc is unchanged.
 	Glow, GlowG, Aureole float32
 	Halo, HaloG          float32
+	// SkyGradient is how the sky turns from the horizon's colour to the
+	// zenith's: the zenith's share is the sine of the elevation to this
+	// power (0 = 0.42). A larger value holds the horizon's colour further
+	// up, as the low band of a hazy sky does.
+	SkyGradient float32
 	// ShadowedAir (0…1) is the share of the sunlight that air in a cast
 	// shadow still scatters toward the eye: in a thick haze the light
 	// scattered once already fills the shadow under a tree, so a shadow
@@ -97,7 +102,7 @@ type atmosUniforms struct {
 	Refl    core.Vec4 // a foreign renderer's reflections (UseReflection): x 1 = level mirrors, y 1 = a sky map, z 1 = the sky is in the scene, w blur
 	Origin  core.Vec4 // xyz the eye in a frame fixed to the world, for the ripples' phase
 	Glow    core.Vec4 // x the sky's wide glow round the sun, y its asymmetry g, z the aureole, w the broad halo
-	Halo    core.Vec4 // x the broad halo's asymmetry g, y the light shadowed air keeps
+	Halo    core.Vec4 // x the broad halo's asymmetry g, y the light shadowed air keeps, z the sky gradient's power
 }
 
 // Reflection asks Post to trace screen-space reflections of the scene for
@@ -378,7 +383,10 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	if a.Aureole != 0 {
 		u.Glow.Z = max(a.Aureole, 0)
 	}
-	u.Halo = core.V4(0.3, min(max(a.ShadowedAir, 0), 1), 0, 0)
+	u.Halo = core.V4(0.3, min(max(a.ShadowedAir, 0), 1), 0.42, 0)
+	if a.SkyGradient > 0 {
+		u.Halo.Z = a.SkyGradient
+	}
 	if a.HaloG > 0 {
 		u.Halo.X = min(a.HaloG, 0.99)
 	}
@@ -464,7 +472,7 @@ struct AtmU {
     refl : vec4f,      // a foreign renderer's reflections: x 1 = level mirrors, y 1 = sky map, z 1 = sky in the scene, w blur
     origin : vec4f,    // xyz the eye in a world-fixed frame (the ripples' phase)
     glow : vec4f,      // x the sky's wide glow round the sun, y its asymmetry g, z the aureole, w the broad halo
-    halo : vec4f,      // x the broad halo's asymmetry g, y the light shadowed air keeps
+    halo : vec4f,      // x the broad halo's asymmetry g, y the light shadowed air keeps, z the sky gradient's power
 };
 // Density relative to sea level.
 fn shape(h : f32) -> f32 { return 0.28 + 0.72 * exp(-max(h, 0.0) / A.amb.w); }
@@ -499,7 +507,7 @@ fn horizon_color(rd : vec3f) -> vec3f {
 // The sky in a direction: the gradient, the sun's glow and its disc.
 fn sky_color(rd : vec3f) -> vec3f {
     let up = max(rd.y, 0.0);
-    var c = mix(horizon_color(rd), A.zenith.rgb, pow(up, 0.42));
+    var c = mix(horizon_color(rd), A.zenith.rgb, pow(up, A.halo.z));
     // Below the horizon: the haze over the ground, a little darker.
     c = mix(c, horizon_color(rd) * 0.55, smoothstep(0.0, -0.25, rd.y));
     let mu = dot(rd, A.sun_dir.xyz);

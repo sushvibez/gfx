@@ -154,6 +154,63 @@ fn vs_shadow(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2)
     return frame.light_vp * (draws[iid].model * vec4f(pos, 1.0));
 }
 
+// The shadow of a masked material (foliage, grates: an alpha cutoff over
+// a base colour with holes): the depth pass runs a fragment stage that
+// reads the base colour's alpha the way fs does and discards the holes,
+// so light comes through a crown's gaps. Only draws that can have holes
+// take this pipeline (matItem.mask); the rest stay depth-only.
+struct ShadowMaskOut {
+    @builtin(position) pos : vec4f,
+    @location(0) world : vec3f,
+    @location(1) normal : vec3f,
+    @location(2) uv : vec2f,
+    @location(3) @interpolate(flat) draw_id : u32,
+}
+
+@vertex
+fn vs_shadow_mask(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : vec2f,
+                  @builtin(instance_index) iid : u32) -> ShadowMaskOut {
+    var out : ShadowMaskOut;
+    let m = draws[iid].model;
+    let world = m * vec4f(pos, 1.0);
+    out.pos = frame.light_vp * world;
+    if ((u32(draws[iid].p1.x) & F_SEA) != 0u) {
+        out.pos = vec4f(0.0, 0.0, -1.0, 1.0);
+    }
+    out.world = world.xyz;
+    out.normal = (m * vec4f(normal, 0.0)).xyz;
+    out.uv = uv;
+    out.draw_id = iid;
+    return out;
+}
+
+@fragment
+fn fs_shadow_mask(in : ShadowMaskOut) {
+    let d = draws[in.draw_id];
+    let flags = u32(d.p1.x);
+    let uvs = d.p0.w;
+    let uv = in.uv * uvs;
+    let wp = in.world * uvs;
+    let anti = (flags & F_ANTITILE) != 0u;
+    // The map's finest level, not the one the shadow texel's footprint
+    // would pick: a mip averages small holes into an alpha above the
+    // cutoff, and a crown would cast a solid shadow. Read at full
+    // resolution each shadow texel is a point sample of the leaves, so on
+    // average the map lets through its share of holes, and the shadow's
+    // filter spreads them into a dapple.
+    let z2 = vec2f(0.0);
+    let z3 = vec3f(0.0);
+    var a : f32;
+    if ((flags & F_TRIPLANAR) != 0u) {
+        a = tri_sample(albedo_tex, wp, z3, z3, tri_weights(normalize(in.normal)), anti, d.p2.x).a;
+    } else {
+        a = tex_sample(albedo_tex, uv, z2, z2, anti, d.p2.x).a;
+    }
+    if (d.p1.z >= 1.0 && d.color.a * d.p1.z * a < d.p5.z) {
+        discard;
+    }
+}
+
 // Interleaved gradient noise (Jimenez): a per-pixel rotation for the
 // shadow kernels, so undersampling shows as fine noise, not bands.
 // With a temporal filter behind it (frame.cam_pos.w > 0) the pattern moves

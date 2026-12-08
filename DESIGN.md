@@ -844,6 +844,13 @@ is untinted; stored as square roots in four bytes, location 6 so the
 skinned pipelines keep 4 and 5). The shadow pass culls single-instance
 meshes outside the light's volume by their bounds.
 
+*Status (2026-12-08)*: masked materials (an alpha cutoff over a base colour
+with holes, `Image3D` notes at upload whether any texel is below opaque)
+cast their shadows through the holes: such draws go through a second depth
+pipeline whose fragment stage reads the base colour's alpha as `fs` does and
+discards (at the map's finest level, since mips average small holes
+away); every other draw stays depth-only.
+
 *Status (2026-11-23):* `Material.Splat` (a `SplatLayer`) blends a second
 texture set — albedo, normal, ARM and their factors — over the material by the
 surface's slope, for terrain that reads as grass on the flats and rock on the

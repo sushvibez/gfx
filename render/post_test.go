@@ -360,6 +360,30 @@ func TestPostSky(t *testing.T) {
 	}
 }
 
+// SkyGradient holds the horizon's colour further up the sky: a little
+// above eye level a larger power leaves the sky warmer (less of the blue
+// zenith), and 0 is the old 0.42.
+func TestPostSkyGradient(t *testing.T) {
+	const w, h = 480, 300
+	atm := Atmosphere{Sky: true, Zenith: [3]float32{0.05, 0.10, 0.40}, Horizon: [3]float32{0.6, 0.4, 0.2},
+		SunDir: core.V3(0, -0.2, 1), Sun: [3]float32{4, 3, 2}}
+	x, y := w/2+170, h/2-30
+	warmth := func(g float32) float64 {
+		a := atm
+		a.SkyGradient = g
+		pix := atmosScene(t, w, h, a, math.Pi)
+		i := (y*w + x) * 4
+		return float64(pix[i]) - float64(pix[i+2])
+	}
+	def, old, band := warmth(0), warmth(0.42), warmth(1.2)
+	if def != old {
+		t.Fatalf("SkyGradient 0 is not the old 0.42: R−B %v against %v", def, old)
+	}
+	if band < old+15 {
+		t.Fatalf("a steeper gradient did not hold the horizon's colour: R−B %v against %v", band, old)
+	}
+}
+
 // atmosSceneSpots are the lamps atmosScene lights its frame with.
 var atmosSceneSpots []SpotLight
 

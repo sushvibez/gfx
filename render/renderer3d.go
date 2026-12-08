@@ -116,6 +116,14 @@ type Renderer3D struct {
 	matShadowPL            *gpu.RenderPipeline
 	matShLayout            *gpu.BindGroupLayout
 	matShadowBind          *gpu.BindGroup
+	// The masked shadow pipeline (vs_shadow_mask/fs_shadow_mask): its
+	// group 0 bound once per depth pass (the sun, each spot, the sky:
+	// maskSun, maskSpot+i, maskSky) and group 1 the material's base colour
+	// (Material.maskBind).
+	matMaskPL     *gpu.RenderPipeline
+	matMaskLayout *gpu.BindGroupLayout
+	matMaskTex    *gpu.BindGroupLayout
+	matMaskBinds  [maskSky + 1]*gpu.BindGroup
 	// Spot-light shadows: a depth map per slot, and for its pass a copy of
 	// the frame block whose light matrix is that spot's.
 	spotMaps    [MaxSpotShadows]*gpu.Texture
@@ -196,6 +204,7 @@ type matItem struct {
 	model   core.Mat4
 	tag     int
 	hidden  bool // outside the view's frustum: left out of the main pass (cull.go)
+	mask    bool // casts its shadow through its base colour's holes (fs_shadow_mask)
 
 	// GPU skinning: the primitive's joint/weight vertex buffer (slot 1)
 	// and the joint palette bound at group 2. nil = static geometry.
@@ -212,6 +221,19 @@ type Image3D struct {
 	// whose auto-derived group-1 layout is its own object. Built on demand
 	// (skinImageBind), nil until a skinned draw uses the image.
 	sbind *gpu.BindGroup
+	// holes: some texel's alpha is below 1, so a masked material over
+	// this map casts its shadow through the holes (matItem.mask).
+	holes bool
+}
+
+// hasHoles reports whether any texel of RGBA8 pixels is less than opaque.
+func hasHoles(rgba []byte) bool {
+	for i := 3; i < len(rgba); i += 4 {
+		if rgba[i] < 255 {
+			return true
+		}
+	}
+	return false
 }
 
 func (i *Image3D) Release() {
@@ -579,6 +601,17 @@ func (r *Renderer3D) initMaterialPass(format gpu.TextureFormat) error {
 		return err
 	}
 	r.matShLayout = r.matShadowPL.BindGroupLayout(0)
+	r.matMaskPL, err = r.device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
+		Shader: m, VertexEntry: "vs_shadow_mask", FragmentEntry: "fs_shadow_mask",
+		NoColorTarget: true, Format: format,
+		DepthTest: true, CullBack: true,
+		VertexLayouts: layouts,
+	})
+	if err != nil {
+		return err
+	}
+	r.matMaskLayout = r.matMaskPL.BindGroupLayout(0)
+	r.matMaskTex = r.matMaskPL.BindGroupLayout(1)
 	r.lightBuf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, int(unsafe.Sizeof(lightBlock{})))
 	for i := range r.spotMaps {
 		r.spotMaps[i] = r.device.CreateShadowMap(spotShadowSize)
@@ -608,6 +641,10 @@ func (r *Renderer3D) growMDraws(size int) {
 	}
 	if r.matShadowBind != nil {
 		r.matShadowBind.Release()
+	}
+	for i, b := range r.matMaskBinds {
+		rel(b)
+		r.matMaskBinds[i] = nil
 	}
 	for i, b := range r.spotBinds {
 		if b != nil {
@@ -642,6 +679,19 @@ func (r *Renderer3D) growMDraws(size int) {
 		gpu.BindGroupEntry{Binding: 0, Buffer: r.skyFrame},
 		gpu.BindGroupEntry{Binding: 1, Buffer: r.mdraws},
 	)
+	for i := range r.matMaskBinds {
+		frame := r.frame
+		switch {
+		case i == maskSky:
+			frame = r.skyFrame
+		case i >= maskSpot:
+			frame = r.spotFrames[i-maskSpot]
+		}
+		r.matMaskBinds[i] = r.device.CreateBindGroup(r.matMaskLayout,
+			gpu.BindGroupEntry{Binding: 0, Buffer: frame},
+			gpu.BindGroupEntry{Binding: 1, Buffer: r.mdraws},
+		)
+	}
 	r.rebuildMatSkinShadowBind()
 }
 
@@ -713,7 +763,7 @@ func (r *Renderer3D) NewImage3D(w, h int, rgba []byte) *Image3D {
 		gpu.BindGroupEntry{Binding: 0, Sampler: r.sampler},
 		gpu.BindGroupEntry{Binding: 1, TextureView: view},
 	)
-	return &Image3D{tex: tex, view: view, bind: bind}
+	return &Image3D{tex: tex, view: view, bind: bind, holes: hasHoles(rgba)}
 }
 
 func (r *Renderer3D) Release() {
@@ -740,6 +790,12 @@ func (r *Renderer3D) Release() {
 	rel(r.lightBuf)
 	rel(r.mdraws)
 	rel(r.matShadowBind)
+	for _, b := range r.matMaskBinds {
+		rel(b)
+	}
+	rel(r.matMaskLayout)
+	rel(r.matMaskTex)
+	rel(r.matMaskPL)
 	r.releaseRain()
 	r.releaseParticles()
 	rel(r.traceNodes)
@@ -1060,6 +1116,7 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		tag:     r.pickTag,
 		sattrs:  sattrs,
 		spal:    spal,
+		mask:    !blend && spal == nil && res.cutoff > 0 && int(res.flags)&(matSea|matWater) == 0 && (res.color.A < 1 || m.Albedo != nil && m.Albedo.holes),
 	}
 	if spal == nil {
 		it.hidden = r.culled(mesh, models)
@@ -1184,12 +1241,12 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 	if len(r.mitems) > 0 {
 		for i := 0; i < r.spotShadows; i++ {
 			sp := enc.BeginShadowPass(r.spotViews[i])
-			r.drawMatShadows(sp, r.spotBinds[i], nil)
+			r.drawMatShadows(sp, r.spotBinds[i], maskSpot+i, nil)
 			sp.End()
 		}
 		if r.skyOn {
 			sp := enc.BeginShadowPass(r.skyView)
-			r.drawMatShadows(sp, r.skyBind, &r.lastRainVP)
+			r.drawMatShadows(sp, r.skyBind, maskSky, &r.lastRainVP)
 			sp.End()
 		}
 	}
@@ -1315,9 +1372,18 @@ func (r *Renderer3D) drawItems(pass *gpu.RenderPass, main bool) {
 	}
 }
 
+// The masked shadow pipeline's group 0, one per depth pass.
+const (
+	maskSun  = 0
+	maskSpot = 1
+	maskSky  = maskSpot + MaxSpotShadows
+)
+
 // drawMatShadows records the unskinned opaque material draws into a spot
-// light's depth pass; frame is that light's group 0.
-func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, vp *core.Mat4) {
+// light's depth pass; frame is that light's group 0 and mask the index of
+// its masked twin (matMaskBinds).
+func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, mask int, vp *core.Mat4) {
+	masked := false
 	pass.SetPipeline(r.matShadowPL)
 	pass.SetBindGroup(0, frame)
 	for i := range r.mitems {
@@ -1327,6 +1393,19 @@ func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, 
 		}
 		if vp != nil && it.count == 1 && outsideLight(vp, it.mesh.bmin, it.mesh.bmax, &it.model) {
 			continue
+		}
+		if it.mask != masked {
+			masked = it.mask
+			if masked {
+				pass.SetPipeline(r.matMaskPL)
+				pass.SetBindGroup(0, r.matMaskBinds[mask])
+			} else {
+				pass.SetPipeline(r.matShadowPL)
+				pass.SetBindGroup(0, frame)
+			}
+		}
+		if masked {
+			pass.SetBindGroup(1, r.maskBind(it.mat))
 		}
 		pass.SetVertexBuffer(0, it.mesh.vbuf)
 		pass.SetIndexBuffer(it.mesh.ibuf)
@@ -1400,22 +1479,32 @@ func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 				continue
 			}
 			k := 0
-			if it.spal != nil {
+			switch {
+			case it.spal != nil:
 				k = 1
+			case it.mask:
+				k = 2
 			}
 			if k != kind {
 				kind = k
-				if k == 1 {
+				switch k {
+				case 1:
 					pass.SetPipeline(r.matSkinShadowPL)
 					pass.SetBindGroup(0, r.matSkinShadowBind)
-				} else {
+				case 2:
+					pass.SetPipeline(r.matMaskPL)
+					pass.SetBindGroup(0, r.matMaskBinds[maskSun])
+				default:
 					pass.SetPipeline(r.matShadowPL)
 					pass.SetBindGroup(0, r.matShadowBind)
 				}
 			}
-			if k == 1 {
+			switch k {
+			case 1:
 				pass.SetBindGroup(1, it.spal.group(r, palMatShadow, r.matSkinShPalLayout))
 				pass.SetVertexBuffer(1, it.sattrs)
+			case 2:
+				pass.SetBindGroup(1, r.maskBind(it.mat))
 			}
 			pass.SetVertexBuffer(0, it.mesh.vbuf)
 			pass.SetIndexBuffer(it.mesh.ibuf)
