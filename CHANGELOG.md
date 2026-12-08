@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `render`: `Atmosphere.Glow` and `Atmosphere.GlowG` set the strength and Henyey-Greenstein asymmetry of the sky's wide glow round the sun (0 keeps 0.55 and 0.80, as before); a higher g draws the compact glow of a thin haze. `Aureole` scales the tight ring at the disc (0 keeps 0.035, negative removes it), and `Halo`/`HaloG` add a broad second lobe (0, the default, is none), the whitish brightening far round the sun in a hazy sky. The disc is unchanged.
+- `render`: `Atmosphere.ShadowedAir` (0…1) lets air inside a cast shadow keep that share of its single-scattered sunlight, so in thick haze a shadow no longer cuts a dark tunnel through the veil (0, the default, keeps the march as it was).
+- `render`: `Material.Canopy` (0…1) shades a mass of leaves by view against sun: the direct sun is scaled by mix(1, (1 + v·l)/2, Canopy) and the shaded side gains 0.2 of the light passed through the leaves, strongest looking into the sun. 0, the default, is off; it rides in the material data's unused fourth slot.
 - `render.Vertex3D` gained `Color` (four bytes at location 6, `gpu.VertexUnorm8x4`) and `render.Tint(r, g, b)` makes one: the material pipelines (`DrawMaterial`, `DrawInstanced`, skinned models) multiply the base colour by it, interpolated across the triangle, so one mesh and one draw carry many paints (a city's walls, a field going from grass to earth). The zero value is untinted, so existing meshes draw as before; the plain pipelines ignore it. The vertex is 52 bytes, from 48.
 - The sun's shadow pass and the sky map's skip a single-instance mesh whose bounds lie wholly outside the light's volume (`outsideLight`): a scene that queues a city no longer rasterizes all of it into a map that covers one street. Instanced draws and skinned meshes are drawn as before. Tests: `TestOutsideLight`, `TestTint`.
 - Fixed: `render/svgraster.go` had a doubled blank line that failed the gofmt check.

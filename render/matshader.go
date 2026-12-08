@@ -35,7 +35,11 @@ struct Frame {
 }
 `
 
-var shaderMaterial = frameWGSL + traceWGSL + wgsl.Hash + wgsl.Noise + wgsl.Light + wgsl.Shadow + wgsl.Wet + `
+// canopyTransmit is the share of the sunlight a leaf passes on to the
+// shaded side of a canopy (Material.Canopy).
+const canopyTransmit = "const CANOPY_TRANSMIT = 0.2;\n"
+
+var shaderMaterial = canopyTransmit + frameWGSL + traceWGSL + wgsl.Hash + wgsl.Noise + wgsl.Light + wgsl.Shadow + wgsl.Wet + `
 struct MDraw {
     model : mat4x4f,
     color : vec4f,
@@ -44,7 +48,7 @@ struct MDraw {
     p2 : vec4f,   // x hex-tiling rotation scale; splat: y cos(slope threshold), z softness, w jitter
     p3 : vec4f,   // splat: the steep layer's colour
     p4 : vec4f,   // splat: metallic, roughness, normal scale, jitter noise frequency (per metre)
-    p5 : vec4f,   // macro: strength, noise frequency (per metre); z alpha cutoff (0: none)
+    p5 : vec4f,   // macro: strength, noise frequency (per metre); z alpha cutoff (0: none); w canopy
 }
 struct Light {
     pos_range : vec4f,  // xyz position, w range
@@ -795,6 +799,14 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     let ndl = max(dot(shaded_n, l), 0.0);
     let sun = max(frame.sun.rgb, vec3f(0.0));
     var lo = brdf(shaded_n, v, l, albedo, metallic, roughness) * sun * shadow_factor(in.world, shaded_n, ndl, in.pos.xy);
+    if (d.p5.w > 0.0) {
+        // A mass of leaves: only the sunward ones are lit, and seen toward
+        // the sun the shaded ones glow with what comes through them
+        // (Material.Canopy).
+        let vl = dot(v, l);
+        lo = lo * mix(1.0, 0.5 + 0.5 * vl, d.p5.w);
+        lo = lo + d.p5.w * CANOPY_TRANSMIT * albedo / PI * sun * max(-dot(shaded_n, l), 0.0) * (0.5 - 0.5 * vl);
+    }
 
     let count = u32(frame.misc.y);
     for (var i = 0u; i < count; i = i + 1u) {

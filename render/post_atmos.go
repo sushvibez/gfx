@@ -57,6 +57,21 @@ type Atmosphere struct {
 	SunDir  core.Vec3
 	Sun     [3]float32
 	Ambient [3]float32
+	// Glow is the strength of the sky's wide glow round the sun (the
+	// forward-scattering lobe; 0 = 0.55) and GlowG its Henyey-Greenstein
+	// asymmetry (0 = 0.80): nearer 1 draws a smaller, more compact glow, as
+	// a thin haze shows it. Aureole is the tight bright ring at the disc
+	// (Henyey-Greenstein g 0.965; 0 = 0.035, negative = none). Halo and
+	// HaloG add a second, broad lobe, the whitish brightening of a hazy sky
+	// far round the sun (0 = none; HaloG 0 = 0.3). The disc is unchanged.
+	Glow, GlowG, Aureole float32
+	Halo, HaloG          float32
+	// ShadowedAir (0…1) is the share of the sunlight that air in a cast
+	// shadow still scatters toward the eye: in a thick haze the light
+	// scattered once already fills the shadow under a tree, so a shadow
+	// does not cut a dark tunnel through the veil (0: none, the single
+	// scattering march as it was).
+	ShadowedAir float32
 	// NoFarHaze stops the haze at MaxDistance: past it the scene is left as
 	// it is instead of fading into the horizon colour. For a renderer that
 	// draws its own aerial perspective (a planet's), so the far field is
@@ -81,6 +96,8 @@ type atmosUniforms struct {
 	Depth   core.Vec4 // x log depth scale (0 = perspective), y 1 = no haze past the march, zw the projection's jitter (NDC)
 	Refl    core.Vec4 // a foreign renderer's reflections (UseReflection): x 1 = level mirrors, y 1 = a sky map, z 1 = the sky is in the scene, w blur
 	Origin  core.Vec4 // xyz the eye in a frame fixed to the world, for the ripples' phase
+	Glow    core.Vec4 // x the sky's wide glow round the sun, y its asymmetry g, z the aureole, w the broad halo
+	Halo    core.Vec4 // x the broad halo's asymmetry g, y the light shadowed air keeps
 }
 
 // Reflection asks Post to trace screen-space reflections of the scene for
@@ -351,6 +368,20 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		u.Refl = core.V4(b(f.Level), b(f.Sky != nil), b(f.SkyInScene), max(f.Blur, 0))
 		u.Origin = core.V4(f.Origin.X, f.Origin.Y, f.Origin.Z, 0)
 	}
+	u.Glow = core.V4(0.55, 0.80, 0.035, max(a.Halo, 0))
+	if a.Glow > 0 {
+		u.Glow.X = a.Glow
+	}
+	if a.GlowG > 0 {
+		u.Glow.Y = min(a.GlowG, 0.99)
+	}
+	if a.Aureole != 0 {
+		u.Glow.Z = max(a.Aureole, 0)
+	}
+	u.Halo = core.V4(0.3, min(max(a.ShadowedAir, 0), 1), 0, 0)
+	if a.HaloG > 0 {
+		u.Halo.X = min(a.HaloG, 0.99)
+	}
 	u.Depth.X = max(p.LogDepth, 0)
 	if a.NoFarHaze {
 		u.Depth.Y = 1
@@ -432,6 +463,8 @@ struct AtmU {
     depth : vec4f,     // x log depth scale (0 = perspective), y 1 = no haze past the march, zw the projection's jitter (NDC)
     refl : vec4f,      // a foreign renderer's reflections: x 1 = level mirrors, y 1 = sky map, z 1 = sky in the scene, w blur
     origin : vec4f,    // xyz the eye in a world-fixed frame (the ripples' phase)
+    glow : vec4f,      // x the sky's wide glow round the sun, y its asymmetry g, z the aureole, w the broad halo
+    halo : vec4f,      // x the broad halo's asymmetry g, y the light shadowed air keeps
 };
 // Density relative to sea level.
 fn shape(h : f32) -> f32 { return 0.28 + 0.72 * exp(-max(h, 0.0) / A.amb.w); }
@@ -471,7 +504,7 @@ fn sky_color(rd : vec3f) -> vec3f {
     c = mix(c, horizon_color(rd) * 0.55, smoothstep(0.0, -0.25, rd.y));
     let mu = dot(rd, A.sun_dir.xyz);
     // Forward-scattered glow round the sun, then the disc itself.
-    c += A.sun.rgb * (hg(mu, 0.80) * 0.55 + hg(mu, 0.965) * 0.035);
+    c += A.sun.rgb * (hg(mu, A.glow.y) * A.glow.x + hg(mu, 0.965) * A.glow.z + hg(mu, A.halo.x) * A.glow.w);
     c += A.sun.rgb * 60.0 * smoothstep(0.99975, 0.99991, mu);
     return c;
 }
@@ -617,7 +650,8 @@ fn sun_vis(p : vec3f) -> f32 {
         /*SUN*/
         let ext = sigma * shape(p.y);
         let Ti = exp(-ext * ds);
-        var src = A.sun.rgb * (ph * lit) + A.amb.rgb * (0.35 + 0.65 * lit);
+        let sl = mix(A.halo.y, 1.0, lit); // shadowed air keeps a share (ShadowedAir)
+        var src = A.sun.rgb * (ph * sl) + A.amb.rgb * (0.35 + 0.65 * sl);
         // The lamps are the march's dearest term (every light, every step):
         // they are read on every other step and held for the one between,
         // which the blur after this pass hides.

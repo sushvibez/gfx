@@ -109,6 +109,17 @@ type Material struct {
 	// mask). Blended materials (Alpha < 1) are not masked.
 	AlphaCutoff float32
 
+	// Canopy (0…1) shades the sunlight on a mass of leaves (a tree's
+	// crown, a hedge) as seen from where the camera stands: what is seen
+	// of a crown is leaves, and only the ones on the sun's side of it are
+	// lit, so a crown seen from the sun's side is bright and one seen
+	// toward the sun shows its shaded leaves. The direct sun is scaled by
+	// mix(1, (1 + v·l)/2, Canopy), v toward the eye and l toward the sun,
+	// and the shaded side gains what the leaves pass through, 0.2 of the
+	// light, Canopy · 0.2 · albedo/π · sun · max(−n·l, 0) · (1 − v·l)/2
+	// (strongest looking into the sun). 0 is off.
+	Canopy float32
+
 	// Cached GPU bind groups for this texture set, one per material
 	// pipeline variant (an "auto" pipeline layout is only compatible with
 	// the pipeline that derived it), rebuilt when the maps change. Not
@@ -246,6 +257,7 @@ type resolved struct {
 	macro [2]float32
 	// cutoff is the alpha mask threshold (0.5 unless set; 0: none).
 	cutoff float32
+	canopy float32
 }
 
 func (m *Material) resolve() resolved {
@@ -263,6 +275,7 @@ func (m *Material) resolve() resolved {
 	if r.antiRot == 0 {
 		r.antiRot = 1
 	}
+	r.canopy = min(max(m.Canopy, 0), 1)
 	switch {
 	case m.AlphaCutoff == 0:
 		r.cutoff = 0.5
