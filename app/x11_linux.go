@@ -341,6 +341,11 @@ type Window struct {
 	// it does not manage an unmapped window, so a _NET_WM_STATE request
 	// sent about one is simply dropped.
 	mapped  bool
+	// fsOn: SetFullscreenOn asked before the window was mapped; Show
+	// applies it to monitor fsMon (the WM ignores requests for an
+	// unmapped window and places it where it likes on map).
+	fsOn  bool
+	fsMon int
 	maxed   bool // last ToggleMaximize state (Maximized)
 	mouse   []MouseEvent
 	keys    []KeyEvent
@@ -973,6 +978,10 @@ func (w *Window) Show() {
 		xMapWindow(w.display, w.win)
 		w.mapped = true
 		xFlush(w.display)
+		if w.fsOn {
+			w.fsOn = false
+			w.SetFullscreenOn(w.fsMon)
+		}
 	}
 }
 

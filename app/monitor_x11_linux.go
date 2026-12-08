@@ -303,9 +303,15 @@ func (w *Window) SetFullscreenOn(idx int) {
 	m := mons[idx]
 	w.SetGeometry(m.X, m.Y, m.Width, m.Height) // where it lands if the WM ignores the hint
 	fs := xInternAtom(w.display, "_NET_WM_STATE_FULLSCREEN", 0)
+	w.fullscreen = true
+	if !w.mapped {
+		// Not managed yet: the requests below would be dropped and the WM
+		// would place the window where it likes on map. Show does them.
+		w.fsOn, w.fsMon = true, idx
+		return
+	}
 	w.netWMState(1, fs, 0)
 	w.setFullscreenMonitors(idx)
-	w.fullscreen = true
 }
 
 // SetFullscreen turns borderless fullscreen on or off for the monitor the
