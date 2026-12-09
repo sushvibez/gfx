@@ -75,8 +75,13 @@ type Atmosphere struct {
 	// shadow still scatters toward the eye: in a thick haze the light
 	// scattered once already fills the shadow under a tree, so a shadow
 	// does not cut a dark tunnel through the veil (0: none, the single
-	// scattering march as it was).
-	ShadowedAir float32
+	// scattering march as it was). ShadowedAirG is the Henyey-Greenstein
+	// asymmetry of that light (0: the lit air's own forward-peaked phase,
+	// as before): light scattered more than once has lost most of the
+	// sun's direction, so a smaller g keeps the air in a broad shadow
+	// near the eye (under a deck, looking toward the sun) from glowing as
+	// if it were sunlit.
+	ShadowedAir, ShadowedAirG float32
 	// NoFarHaze stops the haze at MaxDistance: past it the scene is left as
 	// it is instead of fading into the horizon colour. For a renderer that
 	// draws its own aerial perspective (a planet's), so the far field is
@@ -102,7 +107,7 @@ type atmosUniforms struct {
 	Refl    core.Vec4 // a foreign renderer's reflections (UseReflection): x 1 = level mirrors, y 1 = a sky map, z 1 = the sky is in the scene, w blur
 	Origin  core.Vec4 // xyz the eye in a frame fixed to the world, for the ripples' phase
 	Glow    core.Vec4 // x the sky's wide glow round the sun, y its asymmetry g, z the aureole, w the broad halo
-	Halo    core.Vec4 // x the broad halo's asymmetry g, y the light shadowed air keeps, z the sky gradient's power
+	Halo    core.Vec4 // x the broad halo's asymmetry g, y the light shadowed air keeps, z the sky gradient's power, w ShadowedAirG
 }
 
 // Reflection asks Post to trace screen-space reflections of the scene for
@@ -166,7 +171,7 @@ func (p *Post) UseShadow(r *Renderer3D) {
 		p.shadowView, p.lightBuf, p.lightCount, p.reflect = nil, nil, 0, false
 		p.skyView, p.rainVP, p.foreignRefl = nil, core.Mat4{}, nil
 		p.traceNodes, p.traceInsts, p.traceTris, p.bounceOn, p.reflectTraced = nil, nil, nil, false, false
-		p.hazeTraced = false
+		p.hazeTraced, p.sheenReach = false, 0
 		p.spotViews = [MaxSpotShadows]*gpu.TextureView{}
 		return
 	}
@@ -183,6 +188,15 @@ func (p *Post) UseShadow(r *Renderer3D) {
 	}
 	p.hazeTraced = r.settings.TracedHaze && r.traceShapes > 0
 	p.bounceOn = r.settings.TracedBounce && r.traceShapes > 0
+	p.sheenReach, p.sheenSun, p.sheenTemporal = 0, r.sunDir, r.settings.Temporal
+	if r.settings.SkySheen > 0 && r.settings.SkySheenTrace > 0 {
+		p.sheenReach = r.settings.SkySheenTrace
+		p.sheenBias = r.settings.SkySheenTraceBias
+		if p.sheenBias <= 0 {
+			p.sheenBias = 0.5
+		}
+		p.sheenBias = min(p.sheenBias, 1)
+	}
 	p.reflectTraced = r.settings.TracedReflections && r.traceShapes > 0 &&
 		r.settings.SceneReflection > 0 && r.settings.SkyReflection > 0
 	p.lightVP = r.lastLightVP
@@ -383,7 +397,7 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	if a.Aureole != 0 {
 		u.Glow.Z = max(a.Aureole, 0)
 	}
-	u.Halo = core.V4(0.3, min(max(a.ShadowedAir, 0), 1), 0.42, 0)
+	u.Halo = core.V4(0.3, min(max(a.ShadowedAir, 0), 1), 0.42, min(max(a.ShadowedAirG, 0), 0.99))
 	if a.SkyGradient > 0 {
 		u.Halo.Z = a.SkyGradient
 	}
@@ -472,7 +486,7 @@ struct AtmU {
     refl : vec4f,      // a foreign renderer's reflections: x 1 = level mirrors, y 1 = sky map, z 1 = sky in the scene, w blur
     origin : vec4f,    // xyz the eye in a world-fixed frame (the ripples' phase)
     glow : vec4f,      // x the sky's wide glow round the sun, y its asymmetry g, z the aureole, w the broad halo
-    halo : vec4f,      // x the broad halo's asymmetry g, y the light shadowed air keeps, z the sky gradient's power
+    halo : vec4f,      // x the broad halo's asymmetry g, y the light shadowed air keeps, z the sky gradient's power, w ShadowedAirG
 };
 // Density relative to sea level.
 fn shape(h : f32) -> f32 { return 0.28 + 0.72 * exp(-max(h, 0.0) / A.amb.w); }
@@ -642,6 +656,8 @@ fn sun_vis(p : vec3f) -> f32 {
     // Two lobes: a tight forward one (the glow looking toward the sun) and
     // a broad one, so shafts seen from the side still read.
     let ph = min(hg(mu, 0.76) * 0.6 + hg(mu, 0.2) * 0.4, 1.2);
+    // What shadowed air keeps scatters with a broader phase (ShadowedAirG).
+    let ph_sh = select(ph, hg(mu, A.halo.w), A.halo.w > 0.0);
     let jitter = fract(ign(in.pos.xy) + A.rain.w * 0.61803399);
     var acc = vec3f(0.0);
     var T = 1.0;
@@ -659,7 +675,7 @@ fn sun_vis(p : vec3f) -> f32 {
         let ext = sigma * shape(p.y);
         let Ti = exp(-ext * ds);
         let sl = mix(A.halo.y, 1.0, lit); // shadowed air keeps a share (ShadowedAir)
-        var src = A.sun.rgb * (ph * sl) + A.amb.rgb * (0.35 + 0.65 * sl);
+        var src = A.sun.rgb * (ph * lit + ph_sh * A.halo.y * (1.0 - lit)) + A.amb.rgb * (0.35 + 0.65 * sl);
         // The lamps are the march's dearest term (every light, every step):
         // they are read on every other step and held for the one between,
         // which the blur after this pass hides.

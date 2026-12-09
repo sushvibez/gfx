@@ -142,7 +142,8 @@ func (v *View3D) Render(enc *gpu.CommandEncoder, r3 *Renderer3D) error {
 		rw, rh := max(int(float32(v.pw)*s+0.5), 1), max(int(float32(v.ph)*s+0.5), 1)
 		v.Post.Resize(rw, rh)
 		r3.SetRenderSize(rw, rh)
-		r3.SetBounceLight(v.Post.BounceView()) // last frame's bounce pass
+		r3.SetBounceLight(v.Post.BounceView())    // last frame's bounce pass
+		r3.SetSheenVisibility(v.Post.SheenView()) // and its sheen pass
 		// The rain is drawn after the lit picture is finished, not into it.
 		r3.DeferRain = true
 		v.Post.AfterLight = r3.RenderRain

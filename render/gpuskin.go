@@ -236,6 +236,7 @@ struct Draw {
     p3 : vec4f,
     p4 : vec4f,
     p5 : vec4f,
+    p6 : vec4f,
 }
 `
 )

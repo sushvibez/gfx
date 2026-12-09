@@ -336,6 +336,35 @@ func TestPostLightShafts(t *testing.T) {
 	}
 }
 
+// ShadowedAirG gives the light shadowed air keeps its own phase: with
+// ShadowedAir 1 and the lit air's phase (0) the slab's shadow vanishes from
+// the haze; with a strongly forward g, seen square to the sun, the
+// shadowed air scatters little toward the eye, and the lit air beside it
+// is unchanged.
+func TestPostShadowedAirG(t *testing.T) {
+	const w, h = 480, 300
+	atm := Atmosphere{Shafts: 0.02, Falloff: 1000, MaxDistance: 140, SunDir: core.V3(0, -1, 0), Sun: [3]float32{3, 3, 3}, ShadowedAir: 1}
+	y := h/2 + 20
+	read := func(g float32) (under, beside float64) {
+		a := atm
+		a.ShadowedAirG = g
+		pix := atmosScene(t, w, h, a, 0)
+		return lumAt(pix, w, w/2, y), lumAt(pix, w, w/2+170, y)
+	}
+	u0, b0 := read(0)
+	u1, b1 := read(0.9)
+	t.Logf("ShadowedAirG 0: under %.1f beside %.1f; 0.9: under %.1f beside %.1f", u0, b0, u1, b1)
+	if u0 < b0*0.9 {
+		t.Errorf("ShadowedAir 1 with the lit phase should fill the shadow: under %.1f, beside %.1f", u0, b0)
+	}
+	if u1 > u0*0.7 {
+		t.Errorf("a forward ShadowedAirG seen square to the sun should darken the shadowed air: %.1f to %.1f", u0, u1)
+	}
+	if d := b1 - b0; d > 2 || d < -2 {
+		t.Errorf("ShadowedAirG should leave lit air alone: %.1f to %.1f", b0, b1)
+	}
+}
+
 // The sky: brighter toward the sun than away from it, and the zenith's
 // colour overhead where the horizon's is at eye level.
 func TestPostSky(t *testing.T) {

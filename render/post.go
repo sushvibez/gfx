@@ -216,6 +216,19 @@ type Post struct {
 	bounceOn, bounceDirty  bool
 	bframe                 int
 
+	// The sheen's visibility pass (post_sheen.go).
+	plSheen                *gpu.RenderPipeline
+	sheen                  postTex
+	bgSheen                *gpu.BindGroup
+	sheenUni               *gpu.Buffer
+	sheenReach             float32          // FrameSettings.SkySheenTrace (0: the pass is off)
+	sheenBias              float32          // FrameSettings.SkySheenTraceBias (0.5 when unset)
+	sheenSun               core.Vec3        // toward the sun
+	sheenTemporal          bool             // FrameSettings.Temporal: new noise each frame
+	sheenMap               *gpu.TextureView // the sun map the bind group holds (not owned)
+	sheenDirty, sheenDrawn bool
+	sframe                 int
+
 	// The traced reflection pass (post_reflect.go).
 	plReflect                [2]*gpu.RenderPipeline // without and with mesh traversal
 	refl                     postTex
@@ -313,6 +326,7 @@ func NewPost(device *gpu.Device, queue *gpu.Queue, format gpu.TextureFormat) (*P
 	p.atmosPipelines(mk)
 	p.temporalPipelines(mk)
 	p.bouncePipelines(mk)
+	p.sheenPipelines(mk)
 	p.reflectPipelines(mk)
 	p.motionPipelines(mk)
 	p.taaPipelines(mk)
@@ -376,6 +390,7 @@ func (p *Post) Resize(w, h int) {
 	p.atmosTargets(tex, w, h)
 	p.temporalTargets(tex, w, h)
 	p.bounceTargets(tex, w, h)
+	p.sheenTargets(tex, w, h)
 
 	// Bind groups. Each pipeline's layout is taken, used and released (a
 	// kept layout keeps its pipeline alive).
@@ -438,6 +453,7 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		rp.End()
 	}
 	p.bounceRender(enc) // the light this frame's surfaces bounce, for the next frame
+	p.sheenRender(enc)  // how much of the glow toward the sun they see, for the next frame
 	// The air and the sky, then temporal anti-aliasing, the camera's
 	// motion and the temporal filter: p.lit is what the camera sees.
 	k := p.frame & 1
@@ -607,6 +623,7 @@ func (p *Post) releaseTargets() {
 	p.atmosReleaseTargets()
 	p.temporalReleaseTargets()
 	p.bounceReleaseTargets()
+	p.sheenReleaseTargets()
 	p.reflectReleaseTargets()
 	p.motionReleaseTargets()
 	p.taaReleaseTargets()
@@ -638,6 +655,7 @@ func (p *Post) Release() {
 	p.releaseTargets()
 	p.temporalRelease()
 	p.bounceRelease()
+	p.sheenRelease()
 	p.reflectRelease()
 	p.adapt[0].release()
 	p.adapt[1].release()

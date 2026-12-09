@@ -145,6 +145,7 @@ type Renderer3D struct {
 	noiseFrame             int              // FrameSettings.Temporal's counter
 	renderW, renderH       int              // the target's size, when told (SetRenderSize)
 	bounceView             *gpu.TextureView // Post's bounce pass result (not owned)
+	sheenView              *gpu.TextureView // Post's sheen visibility pass result (not owned)
 	// The rain pass (rain.go), built the first time it rains.
 	rainPL     *gpu.RenderPipeline
 	rainBind   *gpu.BindGroup
@@ -331,8 +332,12 @@ type frameUniforms struct {
 	Misc       core.Vec4 // tonemap mode, light count
 	Sun        core.Vec4 // rgb the sun's radiance (colour times energy)
 	Env        core.Vec4 // sky reflection strength, time in seconds
-	View       core.Vec4 // x, y the render target's size in pixels (SetRenderSize; zero when not told)
+	View       core.Vec4 // x, y the render target's size in pixels (SetRenderSize; zero when not told), z snow, w SkyLightSide
 	RT         core.Vec4 // x what is traced (1 the sun's shadow, 2 the lights' shadows, added), y traced occlusion's strength, z its reach, w the sun jitter's half-angle
+	SkyLight   core.Vec4 // rgb the sky's light on an upward face (SkyLight), w SkyOcclusion
+	SkyOccl    core.Vec4 // x SkyOcclusion's reach in metres, y SunSpecular, z GroundReflection, w GroundRadiance
+	Sheen      core.Vec4 // x SkySheen, y SkySheenG, z SkySheenReach, w 1 when SkySheenTrace reads Post's sheen pass (white until it has drawn)
+	Glow       core.Vec4 // x GlowSkyLight, y SkyView, z SkyViewReach in metres, w the sky map's depth range in metres
 }
 
 // sunIntensity is the directional light's radiance, matching the constant
@@ -712,11 +717,16 @@ func (r *Renderer3D) matFrameEntries() []gpu.BindGroupEntry {
 	if bounce == nil {
 		bounce = r.black.view // no bounce pass: no bounced light
 	}
+	sheen := r.sheenView
+	if sheen == nil {
+		sheen = r.white.view // no sheen pass (yet): all of the glow seen
+	}
 	return append(e, gpu.BindGroupEntry{Binding: 9, TextureView: r.skyView},
 		gpu.BindGroupEntry{Binding: 10, Buffer: r.traceNodes},
 		gpu.BindGroupEntry{Binding: 11, Buffer: r.traceInsts},
 		gpu.BindGroupEntry{Binding: 12, TextureView: bounce},
-		gpu.BindGroupEntry{Binding: 13, Buffer: r.traceTris})
+		gpu.BindGroupEntry{Binding: 13, Buffer: r.traceTris},
+		gpu.BindGroupEntry{Binding: 14, TextureView: sheen})
 }
 
 func (r *Renderer3D) growDraws(size int) {
@@ -886,6 +896,21 @@ func (r *Renderer3D) SetBounceLight(view *gpu.TextureView) {
 	}
 }
 
+// SetSheenVisibility gives the renderer how much of the glow toward the
+// sun each pixel sees: the result of Post's sheen pass from the frame
+// before (nil: none). With FrameSettings.SkySheenTrace the sheen is
+// multiplied by it. View3D connects the two; the view is not owned, and
+// must be given again when Post is resized.
+func (r *Renderer3D) SetSheenVisibility(view *gpu.TextureView) {
+	if view == r.sheenView {
+		return
+	}
+	r.sheenView = view
+	if r.mdraws != nil {
+		r.growMDraws(r.mdraws.Size())
+	}
+}
+
 // SetRenderSize tells the renderer how many pixels the frame is drawn at.
 // What is sized in pixels needs it (rain streaks keep a pixel's width at
 // any resolution; screen-space lookups find their texel). View3D calls it;
@@ -896,8 +921,9 @@ func (r *Renderer3D) SetRenderSize(w, h int) {
 		return
 	}
 	r.renderW, r.renderH = w, h
-	// Into the frame block as it stands, so a frame already begun sees it.
-	v := core.V4(float32(w), float32(h), 0, 0)
+	// Into the frame block as it stands, so a frame already begun sees it
+	// (the size alone: the lanes after it are the frame's settings).
+	v := [2]float32{float32(w), float32(h)}
 	r.queue.WriteBuffer(r.frame, int(unsafe.Offsetof(frameUniforms{}.View)), unsafe.Slice((*byte)(unsafe.Pointer(&v)), unsafe.Sizeof(v)))
 }
 
@@ -961,13 +987,13 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	n := r.packLights(&r.lights)
 	// The sky map looks straight down on the camera's surroundings, snapped
 	// to its own texels so the edge of a roof's shelter holds still.
-	r.skyOn = fs.Wetness > 0 || fs.Rain > 0 || fs.Snow > 0
+	r.skyOn = fs.Wetness > 0 || fs.Rain > 0 || fs.Snow > 0 || ((fs.SkyOcclusion > 0 || fs.SkyView > 0) && fs.SkyLight != RGBA{})
 	r.lights.RainVP = core.Mat4{}
 	if r.skyOn {
 		const texel = 2.0 * skyMapRadius / skyMapSize
 		cx, cz := math32.Floor(camPos.X/texel)*texel, math32.Floor(camPos.Z/texel)*texel
 		top := math32.Floor(camPos.Y/8)*8 + 120
-		r.lights.RainVP = core.Mat4Ortho(-skyMapRadius, skyMapRadius, -skyMapRadius, skyMapRadius, 0.5, 320).
+		r.lights.RainVP = core.Mat4Ortho(-skyMapRadius, skyMapRadius, -skyMapRadius, skyMapRadius, skyMapNear, skyMapFar).
 			Mul(core.Mat4LookAt(core.V3(cx, top, cz), core.V3(cx, top-1, cz), core.V3(0, 0, -1)))
 	}
 	r.lastRainVP = r.lights.RainVP
@@ -1002,6 +1028,35 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	if aoReach <= 0 {
 		aoReach = 3
 	}
+	skyReach := fs.SkyOcclusionReach
+	if skyReach <= 0 {
+		skyReach = 3
+	}
+	sunSpec := fs.SunSpecular
+	if sunSpec <= 0 {
+		sunSpec = 1
+	}
+	groundRad := fs.GroundRadiance
+	if groundRad <= 0 {
+		groundRad = 0.25
+	}
+	sheenG := fs.SkySheenG
+	if sheenG <= 0 {
+		sheenG = 0.7
+	}
+	skySide := fs.SkyLightSide
+	if skySide <= 0 {
+		skySide = 0.5
+	}
+	skySide = min(skySide, 1)
+	viewReach := fs.SkyViewReach
+	if viewReach <= 0 {
+		viewReach = 30
+	}
+	sheenTrace := float32(0)
+	if fs.SkySheenTrace > 0 {
+		sheenTrace = 1
+	}
 	u := frameUniforms{
 		ViewProj:   viewProj,
 		LightVP:    lightProj.Mul(lightView),
@@ -1016,7 +1071,11 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 		Sun:        core.V4(fs.Sun.R, fs.Sun.G, fs.Sun.B, fs.Rain),
 		Env:        core.V4(fs.SkyReflection, fs.Time, fs.SceneReflection, fs.Wetness),
 		RT:         core.V4(traced, tracedAO, aoReach, fs.SunSoftness*0.6),
-		View:       core.V4(float32(r.renderW), float32(r.renderH), fs.Snow, 0),
+		View:       core.V4(float32(r.renderW), float32(r.renderH), fs.Snow, skySide),
+		SkyLight:   core.V4(fs.SkyLight.R, fs.SkyLight.G, fs.SkyLight.B, min(max(fs.SkyOcclusion, 0), 1)),
+		SkyOccl:    core.V4(skyReach, sunSpec, min(max(fs.GroundReflection, 0), 1), groundRad),
+		Sheen:      core.V4(max(fs.SkySheen, 0), min(sheenG, 0.99), max(fs.SkySheenReach, 0), sheenTrace),
+		Glow:       core.V4(max(fs.GlowSkyLight, 0), min(max(fs.SkyView, 0), 1), viewReach, skyMapDepth),
 	}
 	r.queue.WriteBuffer(r.frame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 	r.viewProj = viewProj
@@ -1098,6 +1157,7 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		r.mdata = append(r.mdata, res.splatColor.R, res.splatColor.G, res.splatColor.B, res.splatColor.A)
 		r.mdata = append(r.mdata, res.splatP4[:]...)
 		r.mdata = append(r.mdata, res.macro[0], res.macro[1], res.cutoff, res.canopy)
+		r.mdata = append(r.mdata, res.sunSpec, res.glowSky, res.transmit, 0)
 	}
 	blend := res.alpha < 1
 	if spal != nil && !r.ensureMatSkin(matVariant(blend, m.DoubleSided, true)) {
@@ -1131,8 +1191,8 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 }
 
 // matDrawFloats is the float count of one WGSL MDraw record: a mat4x4 plus
-// seven vec4s.
-const matDrawFloats = 16 + 7*4
+// eight vec4s.
+const matDrawFloats = 16 + 8*4
 
 // Draw queues one mesh with a model transform and base color
 // (non-metallic, mid roughness).

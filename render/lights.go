@@ -50,10 +50,15 @@ const MaxSpotShadows = 4
 
 // The sky map: a depth map looking straight down on skyMapRadius metres
 // round the camera, drawn when the frame is wet or rained on, so that
-// what has a roof over it stays dry.
+// what has a roof over it stays dry, or when a roof takes skylight
+// (FrameSettings.SkyOcclusion).
 const (
 	skyMapSize   = 1024
 	skyMapRadius = 64
+	skyMapNear   = 0.5
+	skyMapFar    = 320
+	// skyMapDepth is the metres one unit of the sky map's depth spans.
+	skyMapDepth = skyMapFar - skyMapNear
 )
 
 // spotShadowSize is the side of one spot light's shadow map.
@@ -89,6 +94,106 @@ type FrameSettings struct {
 	// shaded side of a thing its form. 0 (the default) is Ambient alike from
 	// every side.
 	SkyAmbient float32
+	// SkyLight is the open sky's diffuse light, in Ambient's units (colour
+	// times energy), on a surface that faces straight up: it is added to
+	// the ambient light, a surface facing sideways takes half of it and one
+	// facing down none (the share of the sky it can see), and the
+	// material's AO dims it as it dims Ambient. It sets the skylight apart
+	// from the sun, so a hazy day (a strong sky, a weak sun) can be lit
+	// without lifting downward faces. Material draws only; zero (the
+	// default) adds nothing.
+	SkyLight RGBA
+	// SkyLightSide (0…1; 0 = 0.5) is the share of SkyLight a vertical face
+	// takes; a face between up and sideways takes between it and all, one
+	// turned down from sideways toward none. 0.5 is a uniform sky over open
+	// ground. A hazy sky is far brighter overhead and round the sun than in
+	// the half turned from it, and a wall in a street sees buildings and
+	// crowns where the low sky would be, beyond what SkyView can reach, so
+	// a shaded facade takes well under half what the road does.
+	SkyLightSide float32
+	// SkyOcclusion (0…1) is how much of SkyLight a roof takes: a point with
+	// something drawn above it (by the sky map, a depth map looking down on
+	// 64 m round the camera; any opaque material draw, masked ones through
+	// their holes) keeps 1-SkyOcclusion of it. SkyOcclusionReach is the
+	// radius in metres (zero = 3) of the ring the map is read on round the
+	// point (moved out along a wall's normal, so a wall is not its own
+	// roof): the shade under a deck or a crown fades out past its edge over
+	// about that distance. 0 (the default) draws no sky map for it.
+	SkyOcclusion, SkyOcclusionReach float32
+	// SunSpecular scales the sun's specular reflection, not its diffuse
+	// light (zero = 1). A hazy sun is a glare several degrees across: its
+	// bright aureole, mirrored by rough ground at a grazing angle, is a
+	// sheen the point sun's lobe alone underestimates once Sun is the
+	// disc's weakened direct light. Material draws only.
+	SunSpecular float32
+	// GroundReflection (0…1) turns a rough surface's sky reflection
+	// toward the hemisphere it faces. SkyReflection mirrors the sky's
+	// average on anything rough, whichever way it faces, so the underside
+	// of a deck or a beam, which faces the ground, shows a sky it cannot
+	// see. At 1 a face turned straight down mirrors what a sharp
+	// reflection below the horizon shows (SkyHorizon / 4), a wall half
+	// that and half the sky, a face turned up the sky alone. 0 (the
+	// default) keeps the sky's average on every face. GroundRadiance is
+	// that ground's radiance as a fraction of SkyHorizon (0 = 0.25): set
+	// it near the real ground's (a shaded road reflects far less than a
+	// quarter of the horizon's light), so a soffit over it stays dark.
+	GroundReflection, GroundRadiance float32
+	// SkySheen is the bright sky round the sun as a rough surface mirrors
+	// it, in units of Sun: a Henyey-Greenstein lobe (asymmetry SkySheenG,
+	// 0 = 0.7) round the sun's direction, added to the sky's average in a
+	// rough reflection (a glossy one mirrors the sky itself), weighted by
+	// the surface's Fresnel; a face turned away from the sun gets none. A hazy sun's glow is tens of degrees wide, so
+	// a rough road in a cast shadow still shines toward the sun: the sun's
+	// shadow does not take this, a roof overhead does (the sky map's ring
+	// of SkyOcclusionReach, when SkyOcclusion draws it; see SkySheenReach). 0 (the default)
+	// adds nothing. Material draws only.
+	SkySheen, SkySheenG float32
+	// SkySheenReach (metres; 0 = off) hides the sheen behind what stands
+	// near the point toward the glow instead of under a roof only: the sky
+	// map is read on four steps out to this distance along the direction
+	// between the mirrored ray and the sun, and a step that passes below
+	// the top of something there (a row of crowns, a wall) hides it. The
+	// map cannot see under a deck, so keep it shorter than the distance to
+	// the nearest overhead structure that the low sky shows beneath.
+	SkySheenReach float32
+	// SkySheenTrace (metres; 0 = off) hides the sheen behind what the
+	// picture shows toward the glow: render.Post marches its depth buffer
+	// from each surface toward the lobe's centre (between the mirrored ray
+	// and the sun) on a few rays out to this distance, and the share that
+	// pass behind something (a deck overhead, crowns toward the sun) is
+	// taken off the sheen, the frame after. Unlike SkySheenReach it sees
+	// under a deck; what is off screen it does not see. It needs a Post
+	// connected through View3D (Renderer3D.SetSheenVisibility).
+	SkySheenTrace float32
+	// SkySheenTraceBias (0…1; 0 = 0.5) aims SkySheenTrace's rays between
+	// the mirrored ray (toward 0) and the sun (1): a hazy sun's glow is
+	// brightest near the sun, so what hides the sky beside it matters more
+	// than what stands in the mirror direction.
+	SkySheenTraceBias float32
+	// GlowSkyLight (in units of Sun; 0, the default, adds nothing) is the
+	// diffuse light of the low sky round a hazy sun on faces turned toward
+	// it: such a sky is far brighter there than overhead, so a shaded wall,
+	// kerb or hedge facing the sun's azimuth takes much more than the even
+	// half of SkyLight. A cosine to the sun's horizontal direction on the
+	// vertical part of the face (up and down faces get none; the ground's
+	// share stays in SkyLight), not taken by the sun's shadow; with
+	// SkySheenTrace, what that trace finds in the way (a deck, crowns)
+	// hides it as it hides the sheen. A material takes its Material.GlowSky
+	// share of it (none by default; a metal none).
+	GlowSkyLight float32
+	// SkyView (0…1; 0, the default, is off) dims SkyLight by the share of
+	// the sky a point sees past what stands round it out to SkyViewReach
+	// metres (zero = 30): the floor of a street between tall buildings, a
+	// hedge's foot or the lower part of a wall facing a row of trees take
+	// less of the sky's light than an open road or a roof, which the short
+	// ring of SkyOcclusion cannot tell. Rays in eight directions at three
+	// elevations are marched over the sky map (SkyOcclusion's, 64 m round
+	// the camera; drawn when this is on), each weighted by the light it
+	// would bring a face turned the point's way. SkyView mixes from no
+	// dimming (0) to the full sky-view factor (1), on top of SkyOcclusion.
+	// From under a roof only thin things (a deck's slab) block, since the
+	// map cannot see beneath it. Material draws only.
+	SkyView, SkyViewReach float32
 	// SceneReflection (0…1) makes glossy surfaces mirror the scene itself:
 	// where the reflected ray meets something on screen, that replaces the
 	// sky's reflection (screen-space, traced by render.Post through the

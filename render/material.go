@@ -119,6 +119,23 @@ type Material struct {
 	// light, Canopy · 0.2 · albedo/π · sun · max(−n·l, 0) · (1 − v·l)/2
 	// (strongest looking into the sun). 0 is off.
 	Canopy float32
+	// CanopyTransmit is the share of the sunlight a leaf of a Canopy
+	// material passes on (the 0.2 above; 0 = 0.2): what lights a crown
+	// seen toward the sun.
+	CanopyTransmit float32
+
+	// GlowSky (0…1) is the share of FrameSettings.GlowSkyLight this
+	// material takes: 0, the default, none. The glow round a hazy sun
+	// lights rough, matte things standing low in the street (a hedge, a
+	// kerb); glass and glossy facades mirror the sky instead, and a crown
+	// seen from its shaded side shows its own leaves' shade.
+	GlowSky float32
+
+	// SunSpecular scales the sun's specular lobe on this material, on top
+	// of FrameSettings.SunSpecular (0 = 1): leaves lit at a grazing angle
+	// shine more than the ground's sun lobe allows when that is set for
+	// the road.
+	SunSpecular float32
 
 	// Cached GPU bind groups for this texture set, one per material
 	// pipeline variant (an "auto" pipeline layout is only compatible with
@@ -265,8 +282,11 @@ type resolved struct {
 	// when off.
 	macro [2]float32
 	// cutoff is the alpha mask threshold (0.5 unless set; 0: none).
-	cutoff float32
-	canopy float32
+	cutoff   float32
+	canopy   float32
+	sunSpec  float32
+	glowSky  float32
+	transmit float32
 }
 
 func (m *Material) resolve() resolved {
@@ -285,6 +305,15 @@ func (m *Material) resolve() resolved {
 		r.antiRot = 1
 	}
 	r.canopy = min(max(m.Canopy, 0), 1)
+	r.glowSky = min(max(m.GlowSky, 0), 1)
+	r.transmit = m.CanopyTransmit
+	if r.transmit <= 0 {
+		r.transmit = canopyTransmitDefault
+	}
+	r.sunSpec = m.SunSpecular
+	if r.sunSpec <= 0 {
+		r.sunSpec = 1
+	}
 	switch {
 	case m.AlphaCutoff == 0:
 		r.cutoff = 0.5

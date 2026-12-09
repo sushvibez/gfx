@@ -30,16 +30,21 @@ struct Frame {
     misc : vec4f,        // x tonemap mode, y light count
     sun : vec4f,         // rgb the sun's radiance (colour times energy)
     env : vec4f,         // x sky reflection strength, y time in seconds
-    view : vec4f,        // x, y the render target's size in pixels (0: not told), z snow (0…1)
+    view : vec4f,        // x, y the render target's size in pixels (0: not told), z snow (0…1), w SkyLightSide (the share of SkyLight a vertical face takes)
     rt : vec4f,          // x what is traced (1 the sun's shadow + 2 the lights'), y traced occlusion's strength, z its reach, w the sun jitter's half-angle
+    sky_light : vec4f,   // rgb the sky's light on an upward face (SkyLight), w SkyOcclusion
+    sky_occl : vec4f,    // x SkyOcclusion's reach in metres, y SunSpecular (the sun's specular gain), z GroundReflection, w GroundRadiance (a share of SkyHorizon)
+    sheen : vec4f,       // x SkySheen (the sun's glow in a rough reflection, times the sun), y its asymmetry g, z SkySheenReach in metres, w 1: sheen_tex holds SkySheenTrace's visibility
+    glow : vec4f,        // x GlowSkyLight (the low sky round the sun's diffuse light on faces turned to it, times the sun), y SkyView, z SkyViewReach in metres, w the sky map's depth range in metres
 }
 `
 
-// canopyTransmit is the share of the sunlight a leaf passes on to the
-// shaded side of a canopy (Material.Canopy).
-const canopyTransmit = "const CANOPY_TRANSMIT = 0.2;\n"
+// canopyTransmitDefault is the share of the sunlight a leaf passes on to
+// the shaded side of a canopy (Material.Canopy) when its material's
+// CanopyTransmit is unset.
+const canopyTransmitDefault = 0.2
 
-var shaderMaterial = canopyTransmit + frameWGSL + traceWGSL + wgsl.Hash + wgsl.Noise + wgsl.Light + wgsl.Shadow + wgsl.Wet + `
+var shaderMaterial = frameWGSL + traceWGSL + wgsl.Hash + wgsl.Noise + wgsl.Light + wgsl.Shadow + wgsl.Wet + `
 struct MDraw {
     model : mat4x4f,
     color : vec4f,
@@ -49,6 +54,7 @@ struct MDraw {
     p3 : vec4f,   // splat: the steep layer's colour
     p4 : vec4f,   // splat: metallic, roughness, normal scale, jitter noise frequency (per metre)
     p5 : vec4f,   // macro: strength, noise frequency (per metre); z alpha cutoff (0: none); w canopy
+    p6 : vec4f,   // x the sun's specular gain (Material.SunSpecular, 1 when unset), y GlowSky, z CanopyTransmit (0.2 when unset)
 }
 struct Light {
     pos_range : vec4f,  // xyz position, w range
@@ -69,6 +75,7 @@ struct Lights { items : array<Light, 16>, spot_vp : array<mat4x4f, 4>, rain_vp :
 @group(0) @binding(8) var spot_tex3 : texture_depth_2d;
 @group(0) @binding(9) var sky_tex : texture_depth_2d;
 @group(0) @binding(12) var bounce_tex : texture_2d<f32>;
+@group(0) @binding(14) var sheen_tex : texture_2d<f32>;
 
 @group(1) @binding(0) var samp : sampler;
 @group(1) @binding(1) var albedo_tex : texture_2d<f32>;
@@ -285,6 +292,165 @@ fn sky_open(world : vec3f) -> f32 {
     open += textureSampleCompareLevel(sky_tex, shadow_samp, uv + vec2f(-o, o), sc.z - 0.0006);
     open += textureSampleCompareLevel(sky_tex, shadow_samp, uv + vec2f(o, o), sc.z - 0.0006);
     return open * 0.25;
+}
+// How open to the sky a point is (0…1), read off the sky map on a ring of
+// SkyOcclusionReach round it (and its centre), the ring moved out along a
+// wall's normal so the wall is not its own roof; 1 where the map is not
+// drawn for SkyOcclusion or does not reach.
+fn sky_open_ring(world : vec3f, n : vec3f, reach : f32, lift : f32) -> f32 {
+    if (frame.sky_light.w <= 0.0 || lights.rain_vp[3][3] == 0.0) {
+        return 1.0;
+    }
+    let c = world + vec3f(n.x, 0.0, n.z) * reach + vec3f(0.0, lift, 0.0);
+    let sc0 = lights.rain_vp * vec4f(c, 1.0);
+    let uv0 = vec2f(sc0.x * 0.5 + 0.5, -sc0.y * 0.5 + 0.5);
+    // The map's units per metre across (an orthographic view: uv moves
+    // linearly with x and z, so one step east and one south).
+    let ex = (lights.rain_vp * vec4f(c + vec3f(reach, 0.0, 0.0), 1.0)).xy - sc0.xy;
+    let ez = (lights.rain_vp * vec4f(c + vec3f(0.0, 0.0, reach), 1.0)).xy - sc0.xy;
+    var open = 0.0;
+    for (var k = 0; k < 9; k++) {
+        var o = vec2f(0.0);
+        if (k > 0) {
+            let a = f32(k) * 0.7853982;
+            let d = ex * cos(a) + ez * sin(a);
+            o = vec2f(d.x * 0.5, -d.y * 0.5);
+        }
+        let uv = uv0 + o;
+        if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
+            open += 1.0;
+        } else {
+            open += textureSampleCompareLevel(sky_tex, shadow_samp, uv, sc0.z - 0.0006);
+        }
+    }
+    return open / 9.0;
+}
+// The share of the sky a point sees past what stands round it
+// (FrameSettings.SkyView): 24 rays (eight directions at elevations of 15,
+// 45 and 75 degrees) marched over the sky map out to SkyViewReach on five
+// steps closer together near the point, each weighted by the light it
+// brings a face turned along n (its cosine to n, times its band's share of
+// the dome). A step blocks where it is below what the map holds; when the
+// point itself has a roof over it, only where it is within a few metres of
+// that surface (a slab), since the map cannot see what is open beneath a
+// deck. Mixed by SkyView from 1 (off) to the factor itself.
+fn sky_view(world : vec3f, n : vec3f) -> f32 {
+    let k = frame.glow.y;
+    if (k <= 0.0 || lights.rain_vp[3][3] == 0.0) {
+        return 1.0;
+    }
+    let reach = frame.glow.z;
+    let span = frame.glow.w;
+    let dims = vec2i(textureDimensions(sky_tex));
+    let start = world + n * 0.3 + vec3f(0.0, 0.1, 0.0);
+    let s0 = lights.rain_vp * vec4f(start, 1.0);
+    let uv0 = vec2f(s0.x * 0.5 + 0.5, -s0.y * 0.5 + 0.5);
+    var roofed = false;
+    if (all(uv0 >= vec2f(0.0)) && all(uv0 <= vec2f(1.0))) {
+        let z0 = textureLoad(sky_tex, clamp(vec2i(uv0 * vec2f(dims)), vec2i(0), dims - 1), 0);
+        roofed = (s0.z - z0) * span > 0.3;
+    }
+    var open = 0.0;
+    var total = 0.0;
+    for (var e = 0; e < 3; e++) {
+        let el = (f32(e) + 0.5) * 0.5235988;
+        let ce = cos(el);
+        let se = sin(el);
+        for (var a = 0; a < 8; a++) {
+            let az = (f32(a) + 0.5 * f32(e)) * 0.7853982;
+            let d = vec3f(ce * cos(az), se, ce * sin(az));
+            let w = max(dot(n, d), 0.0) * ce;
+            if (w <= 0.0) {
+                continue;
+            }
+            total += w;
+            let sd = (lights.rain_vp * vec4f(d, 0.0)).xyz;
+            var vis = 1.0;
+            for (var j = 0; j < 5; j++) {
+                let f = (f32(j) + 1.0) / 5.0;
+                let sc = s0.xyz + sd * (reach * f * f);
+                let uv = vec2f(sc.x * 0.5 + 0.5, -sc.y * 0.5 + 0.5);
+                if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0))) {
+                    break;
+                }
+                let z = textureLoad(sky_tex, clamp(vec2i(uv * vec2f(dims)), vec2i(0), dims - 1), 0);
+                let behind = (sc.z - z) * span;
+                if (behind > 0.15 && (!roofed || behind < 3.0)) {
+                    vis = 0.0;
+                    break;
+                }
+            }
+            open += w * vis;
+        }
+    }
+    if (total <= 0.0) {
+        return 1.0;
+    }
+    return mix(1.0, open / total, k);
+}
+// The skylight on a surface facing n (FrameSettings.SkyLight): the share of
+// the sky a plane facing n sees ((1 + n.y) / 2 for SkyLightSide 0.5), less what a roof takes
+// (SkyOcclusion of what the ring finds covered), so the shade fades out
+// past a roof's edge.
+fn sky_light(open : f32, shaded : vec3f) -> vec3f {
+    let s = frame.sky_light;
+    if (s.r + s.g + s.b <= 0.0) {
+        return vec3f(0.0);
+    }
+    let seen = 1.0 - s.w * (1.0 - open);
+    // The share a face takes by how far it turns up: all of it facing up,
+    // SkyLightSide (frame.view.w) facing sideways, none facing down.
+    let side = frame.view.w;
+    let ny = clamp(shaded.y, -1.0, 1.0);
+    let share = select(side * (1.0 + ny), side + (1.0 - side) * ny, ny >= 0.0);
+    return s.rgb * share * seen;
+}
+// Whether the low sky toward the sun is open from p (FrameSettings.
+// SkySheenReach): four steps along dir out to reach metres, each open while
+// it passes above everything the sky map holds there. The map is a height
+// field (it cannot see under a deck), so the reach stays short: a crown or
+// a wall standing near the point hides the glow, a roof further off does
+// not. ring (the sky map's ring round the point) where reach is 0.
+fn sheen_open(p : vec3f, dir : vec3f, ring : f32) -> f32 {
+    let reach = frame.sheen.z;
+    if (reach <= 0.0) {
+        return ring;
+    }
+    if (frame.sky_light.w <= 0.0 || lights.rain_vp[3][3] == 0.0) {
+        return 1.0;
+    }
+    var open = 1.0;
+    for (var k = 0; k < 4; k++) {
+        let q = p + dir * (reach * (f32(k) + 1.0) * 0.25) + vec3f(0.0, 0.05, 0.0);
+        let sc = lights.rain_vp * vec4f(q, 1.0);
+        let uv = vec2f(sc.x * 0.5 + 0.5, -sc.y * 0.5 + 0.5);
+        if (all(uv >= vec2f(0.0)) && all(uv <= vec2f(1.0))) {
+            open = min(open, textureSampleCompareLevel(sky_tex, shadow_samp, uv, sc.z - 0.0006));
+        }
+    }
+    return open;
+}
+// The share of the glow round the sun the sheen's trace found open at a
+// pixel (FrameSettings.SkySheenTrace; Post's pass, last frame), averaged
+// over four smooth taps (16 of its texels) to lose the march's per-pixel
+// grain; 1 when the trace is off.
+fn sheen_vis(px : vec2f) -> f32 {
+    if (frame.sheen.w <= 0.0 || frame.view.x <= 0.0) {
+        return 1.0;
+    }
+    let suv = px / frame.view.xy;
+    let st = 1.5 / vec2f(textureDimensions(sheen_tex));
+    var vis = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2f(select(-1.0, 1.0, (k & 1) != 0), select(-1.0, 1.0, (k & 2) != 0)) * st;
+        vis += textureSampleLevel(sheen_tex, samp, suv + o, 0.0).r;
+    }
+    return vis * 0.25;
+}
+// The Henyey-Greenstein phase function (per steradian).
+fn hg_sr(mu : f32, g : f32) -> f32 {
+    let d = 1.0 + g * g - 2.0 * g * mu;
+    return (1.0 - g * g) / (12.566371 * pow(max(d, 1e-4), 1.5));
 }
 // The sun's shadow. Hard (one hardware-filtered tap) by default; with
 // FrameSettings.SunSoftness it is PCSS (Fernando 2005): a blocker search
@@ -521,6 +687,11 @@ fn cotangent_frame(n : vec3f, dpx : vec3f, dpy : vec3f, duvx : vec2f, duvy : vec
 // ---- shading ---------------------------------------------------------------
 
 fn brdf(n : vec3f, v : vec3f, l : vec3f, albedo : vec3f, metallic : f32, roughness : f32) -> vec3f {
+    return brdf_spec(n, v, l, albedo, metallic, roughness, 1.0);
+}
+// brdf with the specular lobe scaled by spec_gain (FrameSettings.SunSpecular
+// for the sun).
+fn brdf_spec(n : vec3f, v : vec3f, l : vec3f, albedo : vec3f, metallic : f32, roughness : f32, spec_gain : f32) -> vec3f {
     let h = normalize(l + v);
     let ndl = max(dot(n, l), 0.0);
     let ndv = max(dot(n, v), 1e-4);
@@ -533,7 +704,7 @@ fn brdf(n : vec3f, v : vec3f, l : vec3f, albedo : vec3f, metallic : f32, roughne
     let f = fresnel_schlick(f0, vec3f(1.0), hdv);
     let spec = ndf * g * f / (4.0 * ndv * ndl + 1e-4);
     let kd = (vec3f(1.0) - f) * (1.0 - metallic);
-    return (kd * albedo / PI + spec) * ndl;
+    return (kd * albedo / PI + spec * spec_gain) * ndl;
 }
 
 fn sky_color(dir : vec3f) -> vec3f {
@@ -855,14 +1026,14 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     let l = normalize(-frame.light_dir.xyz);
     let ndl = max(dot(shaded_n, l), 0.0);
     let sun = max(frame.sun.rgb, vec3f(0.0));
-    var lo = brdf(shaded_n, v, l, albedo, metallic, roughness) * sun * shadow_factor(in.world, shaded_n, ndl, in.pos.xy);
+    var lo = brdf_spec(shaded_n, v, l, albedo, metallic, roughness, frame.sky_occl.y * d.p6.x) * sun * shadow_factor(in.world, shaded_n, ndl, in.pos.xy);
     if (d.p5.w > 0.0) {
         // A mass of leaves: only the sunward ones are lit, and seen toward
         // the sun the shaded ones glow with what comes through them
         // (Material.Canopy).
         let vl = dot(v, l);
         lo = lo * mix(1.0, 0.5 + 0.5 * vl, d.p5.w);
-        lo = lo + d.p5.w * CANOPY_TRANSMIT * albedo / PI * sun * max(-dot(shaded_n, l), 0.0) * (0.5 - 0.5 * vl);
+        lo = lo + d.p5.w * d.p6.z * albedo / PI * sun * max(-dot(shaded_n, l), 0.0) * (0.5 - 0.5 * vl);
     }
 
     let count = u32(frame.misc.y);
@@ -910,7 +1081,24 @@ fn fs(in : FSIn) -> @location(0) vec4f {
         lo = lo + brdf(shaded_n, v, ld, albedo, metallic, roughness) * li.color.rgb * att;
     }
 
-    var c = albedo * ambient_light(shaded_n, l) * ao + lo;
+    var open = 1.0;
+    if (frame.sky_light.r + frame.sky_light.g + frame.sky_light.b > 0.0 || frame.sheen.x > 0.0) {
+        open = sky_open_ring(in.world, n, frame.sky_occl.x, 0.5);
+    }
+    var c = albedo * (ambient_light(shaded_n, l) + sky_light(open, shaded_n) * sky_view(in.world, n)) * ao + lo;
+    // GlowSkyLight: a hazy sky is far brighter low round the sun than
+    // overhead, so a wall or a hedge turned toward the sun's azimuth takes
+    // more of the sky's light than the even half sky_light gives it, in
+    // shade too. A cosine to the sun's horizontal direction, on the
+    // vertical part of the face only (the ground's share is in SkyLight),
+    // hidden by what the sheen's trace found in the way.
+    if (frame.glow.x > 0.0 && d.p6.y > 0.0 && dot(l.xz, l.xz) > 1e-6) {
+        let gh = normalize(vec3f(l.x, 0.0, l.z));
+        let facing = max(dot(shaded_n, gh), 0.0) * (1.0 - abs(clamp(shaded_n.y, -1.0, 1.0)));
+        if (facing > 0.0) {
+            c = c + albedo * max(frame.sun.rgb, vec3f(0.0)) * (frame.glow.x * d.p6.y * (1.0 - metallic) * facing * ao * sheen_vis(in.pos.xy));
+        }
+    }
     // One bounce: the light Post's bounce pass traced for this place on
     // screen last frame (a quarter of the resolution, read smoothly), times
     // this surface's colour.
@@ -934,7 +1122,32 @@ fn fs(in : FSIn) -> @location(0) vec4f {
         let fres = fresnel_schlick(f0, max(vec3f(1.0 - roughness), f0), nv);
         let r = reflect(-v, shaded_n);
         let blur = roughness * roughness;
-        let avg = (frame.sky_top.rgb + frame.sky_horizon.rgb * 2.0) * (1.0 / 3.0) * 0.8;
+        var avg = (frame.sky_top.rgb + frame.sky_horizon.rgb * 2.0) * (1.0 / 3.0) * 0.8;
+        // GroundReflection: a rough face mirrors the hemisphere it faces,
+        // the ground's share (sky_env below the horizon) growing as it
+        // turns down.
+        let gr = frame.sky_occl.z;
+        if (gr > 0.0) {
+            let up = 0.5 + 0.5 * clamp(shaded_n.y, -1.0, 1.0);
+            avg = mix(avg, mix(frame.sky_horizon.rgb * frame.sky_occl.w, avg, up), gr);
+        }
+        // SkySheen: the bright sky round the sun stays in a rough
+        // reflection as a broad lobe toward the sun (the sky's average
+        // alone loses it), so shaded ground at a grazing angle shines
+        // toward the sun. Not the sun's own specular: the sun's shadow
+        // does not take it; a roof overhead does (the sky map's ring), or
+        // with SkySheenReach what stands near the point toward the glow.
+        if (frame.sheen.x > 0.0) {
+            let toward = normalize(r + l); // between the mirror direction and the sun: where the sheen comes from
+            var seen = sheen_open(in.world, toward, open);
+            if (frame.sheen.w > 0.0 && frame.view.x > 0.0) {
+                seen = seen * sheen_vis(in.pos.xy);
+            }
+            // A face turned from the sun cannot see the low sky round it.
+            let facing = smoothstep(-0.3, 0.3, dot(shaded_n, l));
+            let glow = sun * (frame.sheen.x * hg_sr(dot(r, l), frame.sheen.y) * seen * facing * smoothstep(-0.05, 0.05, r.y));
+            avg = avg + glow;
+        }
         let env_c = mix(sky_env(r, l), avg, clamp(blur * 1.6, 0.0, 1.0));
         c = c + env_c * fres * ao * frame.env.x * (1.0 - 0.5 * blur);
         mirror = dot(fres, vec3f(1.0 / 3.0)) * ao * frame.env.x * (1.0 - 0.5 * blur) * (1.0 - clamp(blur * 1.6, 0.0, 1.0));
