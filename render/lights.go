@@ -26,6 +26,13 @@ type PointLight struct {
 	Color  RGBA
 	Energy float32 // brightness multiplier (zero = 1)
 	Range  float32 // distance at which the light reaches zero (zero = 10)
+	// Decay, when above zero, lights surfaces the way Godot's OmniLight3D
+	// does: Energy reaches a surface as Energy·d^−Decay inside the same
+	// range window (Godot's "attenuation", 1 by default), without the
+	// Lambert 1/π, as Godot scales light energy by π. Zero keeps the
+	// renderer's own bounded 1/(1+d²). Only surface shading reads it; the
+	// lit air, rain and particles keep the renderer's falloff.
+	Decay float32
 }
 
 // SpotLight is a PointLight restricted to a cone.
@@ -347,7 +354,7 @@ type gpuLight struct {
 	PosRange core.Vec4 // xyz position, w range
 	Color    core.Vec4 // rgb colour * energy, w kind (0 point, 1 spot)
 	DirCos   core.Vec4 // xyz cone axis, w cos(outer half-angle)
-	Params   core.Vec4 // x cos(inner half-angle), y shadow slot + 1 (0 = none), z world size of a shadow texel per metre of distance
+	Params   core.Vec4 // x cos(inner half-angle), y shadow slot + 1 (0 = none), z world size of a shadow texel per metre of distance, w PointLight.Decay
 }
 
 // lightBlock mirrors the WGSL Lights storage block.
@@ -380,7 +387,7 @@ func (r *Renderer3D) packLights(dst *lightBlock) int {
 			PosRange: core.V4(p.Pos.X, p.Pos.Y, p.Pos.Z, rng),
 			Color:    core.V4(p.Color.R*e, p.Color.G*e, p.Color.B*e, 0),
 			DirCos:   core.V4(0, -1, 0, -1),
-			Params:   core.V4(-1, 0, 0, 0),
+			Params:   core.V4(-1, 0, 0, max(p.Decay, 0)),
 		})
 	}
 	for _, s := range r.spots {

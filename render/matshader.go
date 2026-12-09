@@ -1048,6 +1048,13 @@ fn fs(in : FSIn) -> @location(0) vec4f {
         // Godot-style windowed inverse-square: a smooth cutoff at Range
         // multiplying a bounded 1/(1+d^2) falloff.
         var att = light_window(dist * dist, li.pos_range.w * li.pos_range.w, 0.0);
+        if (li.params.w > 0.0) {
+            // PointLight.Decay: Godot's omni falloff, window · d^−decay, at
+            // π times the energy (Godot's light scale, so brdf's 1/π cancels).
+            let q = dist * dist / (li.pos_range.w * li.pos_range.w);
+            let w = max(1.0 - q * q, 0.0);
+            att = w * w * pow(max(dist, 1e-4), -li.params.w) * PI;
+        }
         if (li.color.w > 0.5) {
             let cd = dot(-ld, li.dir_cos.xyz);
             att = att * smoothstep(li.dir_cos.w, li.params.x, cd);
