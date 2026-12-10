@@ -1762,14 +1762,9 @@ func (r *Renderer2D) prepareClips() {
 	// A blend group's batches were moved out of the frame's list, so they
 	// have to be resolved too: they are drawn (into the group's target)
 	// with the same clip shapes.
-	lists := [][]batch{r.batches}
+	r.prepareClipsIn(r.batches)
 	for i := range r.groups {
-		if len(r.groups[i].batch) > 0 {
-			lists = append(lists, r.groups[i].batch)
-		}
-	}
-	for _, list := range lists {
-		r.prepareClipsIn(list)
+		r.prepareClipsIn(r.groups[i].batch)
 	}
 }
 

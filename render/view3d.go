@@ -56,6 +56,10 @@ type View3D struct {
 	img       *Image
 	w, h      int // logical size (the layout box, the units of Size)
 	pw, ph    int // target size in physical pixels (PixelSize)
+
+	// rain is rainOf's RenderRain, the method value Post.AfterLight takes.
+	rainOf *Renderer3D
+	rain   func(enc *gpu.CommandEncoder, color, depth *gpu.TextureView)
 }
 
 // NewView3D creates an (initially empty) offscreen target. format must match
@@ -147,7 +151,10 @@ func (v *View3D) Render(enc *gpu.CommandEncoder, r3 *Renderer3D) error {
 		r3.SetCloudShadow(v.Post.CloudShadow())   // and its clouds' shadow
 		// The rain is drawn after the lit picture is finished, not into it.
 		r3.DeferRain = true
-		v.Post.AfterLight = r3.RenderRain
+		if v.rainOf != r3 { // the method value is made once, not every frame
+			v.rainOf, v.rain = r3, r3.RenderRain
+		}
+		v.Post.AfterLight = v.rain
 		defer func() { r3.DeferRain, v.Post.AfterLight = false, nil }()
 		v.Post.UseShadow(r3) // the light shafts read the sun's shadow map
 		if dx, dy := v.Post.Jitter(); dx != 0 || dy != 0 {
@@ -218,4 +225,8 @@ func (v *View3D) release() {
 }
 
 // Release frees the target textures.
-func (v *View3D) Release() { v.release(); v.w, v.h, v.pw, v.ph = 0, 0, 0, 0 }
+func (v *View3D) Release() {
+	v.release()
+	v.w, v.h, v.pw, v.ph = 0, 0, 0, 0
+	v.rainOf, v.rain = nil, nil
+}

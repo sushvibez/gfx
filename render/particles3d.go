@@ -1,8 +1,9 @@
 package render
 
 import (
+	"cmp"
 	"math"
-	"sort"
+	"slices"
 	"unsafe"
 
 	"github.com/sushvibez/gfx/core"
@@ -278,7 +279,9 @@ func (r *Renderer3D) prepareParticles() {
 	along := func(p particles.Vec3) float64 {
 		return float64(fwd.X)*(p.X-float64(cam.X)) + float64(fwd.Y)*(p.Y-float64(cam.Y)) + float64(fwd.Z)*(p.Z-float64(cam.Z))
 	}
-	sort.Slice(st.items, func(i, j int) bool { return along(st.items[i].Pos) > along(st.items[j].Pos) })
+	// Back to front. The comparer stays on the stack; sort.Slice boxed the
+	// slice and made a swapper every frame.
+	slices.SortFunc(st.items, func(a, b particles.Sprite) int { return cmp.Compare(along(b.Pos), along(a.Pos)) })
 	st.data = st.data[:0]
 	for _, p := range st.items {
 		if along(p.Pos) < -p.Radius {
