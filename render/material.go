@@ -265,7 +265,12 @@ const (
 	matSplatARM
 	matMacro
 	matSea
+	matSampleAll // tests only: read the ARM maps even when none is bound
 )
+
+// matForceSamples makes every material resolve with matSampleAll, so a
+// test can render the same scene with and without the gated texture reads.
+var matForceSamples bool
 
 // resolved is the material flattened to what the shader consumes, with
 // every "zero means default" rule already applied on the CPU.
@@ -396,6 +401,9 @@ func (m *Material) resolve() resolved {
 			scale = 6
 		}
 		r.macro = [2]float32{m.Macro, 1 / scale}
+	}
+	if matForceSamples {
+		flags |= matSampleAll
 	}
 	r.flags = float32(flags)
 	return r

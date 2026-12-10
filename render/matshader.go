@@ -102,6 +102,9 @@ const F_SPLAT = 256u;
 const F_SPLAT_NORMAL = 512u;
 const F_SPLAT_ARM = 1024u;
 const F_MACRO = 2048u;
+// F_SEA is 4096u (seaWGSL). F_SAMPLE_ALL is the tests' switch: it reads the
+// ARM maps whether or not the material binds one, as the shader once did.
+const F_SAMPLE_ALL = 8192u;
 ` + seaWGSL + `
 struct VSOut {
     @builtin(position) pos : vec4f,
@@ -821,13 +824,20 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     let tw = tri_weights(n);
     let triplanar = (flags & F_TRIPLANAR) != 0u;
 
+    // The ARM map is read only when the material binds one (a packed ARM or
+    // a roughness map): without either flag nothing below looks at it, and
+    // the unit factors stand. The reads are Grad/Level, so the branch is no
+    // matter to derivative uniformity.
+    let need_arm = (flags & (F_ARM | F_ROUGH | F_SAMPLE_ALL)) != 0u;
     var texel : vec4f;
-    var arm : vec4f;
+    var arm = vec4f(1.0);
     var emis : vec4f;
     var shaded_n = n;
     if (triplanar) {
         texel = tri_sample(albedo_tex, wp, dpx, dpy, tw, anti, rot_scale);
-        arm = tri_sample(arm_tex, wp, dpx, dpy, tw, anti, rot_scale);
+        if (need_arm) {
+            arm = tri_sample(arm_tex, wp, dpx, dpy, tw, anti, rot_scale);
+        }
         if ((flags & F_EMISSIVE) != 0u) {
             emis = tri_sample(emis_tex, wp, dpx, dpy, tw, anti, rot_scale);
         }
@@ -836,7 +846,9 @@ fn fs(in : FSIn) -> @location(0) vec4f {
         }
     } else {
         texel = tex_sample(albedo_tex, uv, duvx, duvy, anti, rot_scale);
-        arm = tex_sample(arm_tex, uv, duvx, duvy, anti, rot_scale);
+        if (need_arm) {
+            arm = tex_sample(arm_tex, uv, duvx, duvy, anti, rot_scale);
+        }
         if ((flags & F_EMISSIVE) != 0u) {
             emis = tex_sample(emis_tex, uv, duvx, duvy, anti, rot_scale);
         }
@@ -855,15 +867,21 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     var s_arm = vec4f(1.0);
     var s_n = n;
     if ((flags & F_SPLAT) != 0u) {
+        // The layer's ARM likewise: only F_SPLAT_ARM reads it.
+        let need_s_arm = (flags & (F_SPLAT_ARM | F_SAMPLE_ALL)) != 0u;
         if (triplanar) {
             s_texel = tri_sample(splat_albedo_tex, wp, dpx, dpy, tw, anti, rot_scale);
-            s_arm = tri_sample(splat_arm_tex, wp, dpx, dpy, tw, anti, rot_scale);
+            if (need_s_arm) {
+                s_arm = tri_sample(splat_arm_tex, wp, dpx, dpy, tw, anti, rot_scale);
+            }
             if ((flags & F_SPLAT_NORMAL) != 0u) {
                 s_n = tri_normal(splat_normal_tex, wp, dpx, dpy, tw, n, anti, rot_scale, d.p4.z);
             }
         } else {
             s_texel = tex_sample(splat_albedo_tex, uv, duvx, duvy, anti, rot_scale);
-            s_arm = tex_sample(splat_arm_tex, uv, duvx, duvy, anti, rot_scale);
+            if (need_s_arm) {
+                s_arm = tex_sample(splat_arm_tex, uv, duvx, duvy, anti, rot_scale);
+            }
             if ((flags & F_SPLAT_NORMAL) != 0u) {
                 s_n = uv_normal(splat_normal_tex, uv, duvx, duvy, anti, rot_scale, d.p4.z, n, in.tangent, dwx, dwy);
             }
