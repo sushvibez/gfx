@@ -684,6 +684,25 @@ stood in front of it (a band down a door jamb in the CQB port;
 `TestPostAOSilhouette`). TAA's history clamp at moving silhouettes is not
 checked headlessly.
 
+*Status (2026-12-10):* it is now, and it failed: the outline of a walking,
+skinned figure changes pixels' nearest surface again and again, which the
+flicker count took for a sub-pixel needle, so those pixels held their
+history unclipped — the figure where it had left (a dotted trail behind
+it) and the wall where it had arrived (light dots on its body), the dots
+being the count's random decay. `Renderer3D` now keeps the screen
+rectangles of what moves by itself each frame (`render/movers.go`: every
+skinned model drawn, bounded by each joint's vertices' box under that
+joint, and whatever `Renderer3D.Mover(lo, hi)` names; eight kept apart,
+the rest merged), `Post.UseShadow` names the renderer, and the resolve
+holds nothing inside this frame's and the last frame's rectangles (3 px
+wider). Needles elsewhere in the picture keep their hold;
+`PostSettings.TAAMovers` still clips everywhere. Unskinned things that
+move (a door, a carried weapon outside its bearer's rectangle) are not
+known unless named. There are still no per-object motion vectors: a mover
+is clipped to its neighbourhood, not reprojected, so it is the new frame's
+aliasing at its edges, not a converged one (`TestPostTAAMovers`,
+`TestMoverCoversSkinnedModel`).
+
 *Status (2026-12-09):* volumetric clouds (`render/clouds.go`,
 `Atmosphere.Clouds`): a layer between two altitudes marched through noise
 volumes built on the GPU, lit by the atmosphere's sun and sky, a quarter

@@ -106,9 +106,12 @@ type PostSettings struct {
 	// Post.View and Post.Projection (unjittered) every frame; FXAA is
 	// skipped while it is on.
 	TAA bool
-	// TAAMovers is for scenes where things move by themselves (walking
-	// figures): what TAA remembers is always held to what is there now, so
-	// they leave no trail. Without it detail thinner than a pixel is steadier.
+	// TAAMovers is for scenes where things move by themselves in ways the
+	// renderer is not told of: what TAA remembers is always held to what
+	// is there now, so they leave no trail. Without it detail thinner than
+	// a pixel is steadier, and only the places the renderer knows to move
+	// are held so: the skinned models it draws and what Renderer3D.Mover
+	// names (Post.UseShadow connects the two; View3D calls it).
 	TAAMovers bool
 }
 

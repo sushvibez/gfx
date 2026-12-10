@@ -35,6 +35,7 @@ type Model struct {
 	packed    []skinMat   // scratch packed palette (skinVertices)
 	seen      []bool      // updateWorlds scratch (kept: the walk runs per frame)
 	byName    map[string]int
+	jbox      [][]jointBox // per skin, the box each joint moves (movers.go)
 
 	// GPU skinning (gpuskin.go): one joint palette per skin, uploaded when
 	// the pose moves, instead of the whole deformed vertex buffer. gpuSkin
@@ -579,6 +580,9 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 		cpuFade = 1 // no dissolve: the fade is real alpha
 	}
 	m.applyPose(r, cpuFade)
+	if m.hasSkin() {
+		m.markMover(r, transform) // temporal anti-aliasing must not trail it
+	}
 	for i := range m.items {
 		it := &m.items[i]
 		c := RGBA{it.color.R * tint.R, it.color.G * tint.G, it.color.B * tint.B, it.color.A * tint.A}
@@ -925,6 +929,7 @@ func (m *Model) Instance(r *Renderer3D) *Model {
 		worlds:    append([]core.Mat4(nil), m.worlds...),
 		seen:      make([]bool, len(m.nodes)),
 		byName:    m.byName,
+		jbox:      m.jointBoxes(),
 		poseDirty: true,
 	}
 	if r != nil && GPUSkinning {

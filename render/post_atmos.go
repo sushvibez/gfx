@@ -172,7 +172,9 @@ func (p *Post) UseReflection(r *Reflection) {
 
 // UseShadow gives Post the sun's shadow map and matrix and the frame's
 // lights from a Renderer3D (as of its last Begin), for the light shafts
-// and the lamps' beams. View3D calls it.
+// and the lamps' beams, and names the renderer whose movers (the skinned
+// models it draws, Renderer3D.Mover) temporal anti-aliasing must not trail:
+// those are read at Render, after the frame's draws. View3D calls it.
 func (p *Post) UseShadow(r *Renderer3D) {
 	if r == nil {
 		if p.shadowView != nil || p.lightBuf != nil || p.skyView != nil {
@@ -183,8 +185,10 @@ func (p *Post) UseShadow(r *Renderer3D) {
 		p.traceNodes, p.traceInsts, p.traceTris, p.bounceOn, p.reflectTraced = nil, nil, nil, false, false
 		p.hazeTraced, p.sheenReach = false, 0
 		p.spotViews = [MaxSpotShadows]*gpu.TextureView{}
+		p.taa.from = nil
 		return
 	}
+	p.taa.from = r // its movers, read when the frame is rendered
 	if p.shadowView != r.shadowView || p.lightBuf != r.lightBuf || p.skyView != r.skyView || p.spotViews != r.spotViews {
 		p.shadowView, p.lightBuf, p.skyView, p.spotViews = r.shadowView, r.lightBuf, r.skyView, r.spotViews
 		p.atmosDirty = true

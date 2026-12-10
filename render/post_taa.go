@@ -29,10 +29,14 @@ package render
 // drone leaving a pixel changes it once, and is still clipped away.)
 // Things that move by themselves have no motion vectors: the clip alone
 // keeps them from ghosting. A walking figure's outline changes pixels again
-// and again too, which is taken for such a needle and left to trail behind
-// it: PostSettings.TAAMovers clips always. The blend runs
-// on exposed, tone-compressed colour (c / (1 + luma)), so one hot sample
-// cannot dominate a pixel.
+// and again too, which would be taken for such a needle and held: the
+// figure where it has left (a trail of dots behind it), the background
+// where it has arrived (dots on its body). So nothing holds inside the
+// screen rectangles of what the renderer knows to move by itself, this
+// frame and the last (movers.go: every skinned model drawn, and what
+// Renderer3D.Mover names); PostSettings.TAAMovers clips everywhere. The
+// blend runs on exposed, tone-compressed colour (c / (1 + luma)), so one
+// hot sample cannot dominate a pixel.
 //
 // The pass runs on the HDR image after the atmosphere and before motion
 // blur and the bloom. FXAA is skipped while it is on, and the final pass
@@ -48,10 +52,11 @@ import (
 
 // taaUniforms mirrors the WGSL TaaU struct.
 type taaUniforms struct {
-	Reproj core.Mat4 // this frame's view space to the previous frame's clip space
-	M      core.Vec4 // x 1 = the history holds, y the eye's travel in pixels at distance 1, z the new frame's weight, w how much of the clip a still picture lets go
-	Ride   core.Mat4 // Reproj for a point that rides with the eye (Post.RideRadius)
-	R      core.Vec4 // x the ride radius
+	Reproj core.Mat4                // this frame's view space to the previous frame's clip space
+	M      core.Vec4                // x 1 = the history holds, y the eye's travel in pixels at distance 1, z the new frame's weight, w how much of the clip a still picture lets go
+	Ride   core.Mat4                // Reproj for a point that rides with the eye (Post.RideRadius)
+	R      core.Vec4                // x the ride radius, y how many of Mv are set
+	Mv     [2 * maxMovers]core.Vec4 // where things move by themselves, this frame and the last: uv rectangles
 }
 
 // Temporal anti-aliasing's constants: the jitter's cycle, the new frame's
@@ -61,6 +66,10 @@ const (
 	taaBlend   = 0.1
 	taaSharpen = 0.1
 	taaHold    = 1
+	// taaMoverPad widens a mover's rectangle, in pixels: the resolve reads
+	// the nearest depth of the pixels round each one, and the scene is
+	// drawn up to half a pixel off (the jitter).
+	taaMoverPad = 3
 	// taaMovingPx is the reprojection, in pixels, past which a frame counts
 	// as moving: its history is clipped hard and largely replaced, so the
 	// new frame's own aliasing shows through and FXAA runs as well.
@@ -99,6 +108,9 @@ type postTAA struct {
 	jit    [2]float32 // the scene's jitter this frame (NDC)
 	next   [2]float32 // the jitter Jitter handed out
 	asked  bool       // Jitter was called since the last Render
+
+	from   *Renderer3D // whose movers the frame's are (UseShadow); nil: none
+	movers moverSet    // the last frame's
 
 	hist   [2]postTex // the result, frame by frame in turn; alpha keeps log2(1 + distance)
 	uni    *gpu.Buffer
@@ -202,6 +214,14 @@ func (p *Post) taaSetup(cam postCamera) {
 		t.jit = t.next
 	}
 	t.asked = false
+	// What moves by itself: where it is now and where it was a frame ago,
+	// which is where it leaves its trail.
+	var now moverSet
+	if t.from != nil {
+		now = t.from.movers
+	}
+	was := t.movers
+	t.movers = now
 	t.on = p.Settings.TAA && p.Projection[0] != 0 && p.taaPipelines()
 	if !t.on {
 		t.valid = false
@@ -236,6 +256,18 @@ func (p *Post) taaSetup(cam postCamera) {
 	}
 	u := taaUniforms{Reproj: cam.reproj, M: core.V4(0, cam.travel*p.Projection[5]*float32(p.h)*0.5, taaBlend, hold),
 		Ride: cam.ride, R: core.V4(max(p.RideRadius, 0), 0, 0, 0)}
+	if hold > 0 && !taaNoMovers {
+		// Wider by the pixels the resolve reads round each one.
+		px, py := taaMoverPad/float32(p.w), taaMoverPad/float32(p.h)
+		n := 0
+		for _, s := range [2]*moverSet{&now, &was} {
+			for _, b := range s.r[:s.n] {
+				u.Mv[n] = core.V4(b.X-px, b.Y-py, b.Z+px, b.W+py)
+				n++
+			}
+		}
+		u.R.Y = float32(n)
+	}
 	if t.valid && cam.ok {
 		u.M.X = 1
 	}
@@ -289,6 +321,15 @@ func (p *Post) taaRelease() {
 	}
 }
 
+// taaMoverSlots is TaaU.mv's length, as WGSL: 2 * maxMovers.
+const taaMoverSlots = "16"
+
+var _ = [1]struct{}{}[2*maxMovers-16]
+
+// taaNoMovers leaves the movers' rectangles out of the resolve, as before
+// there were any: the tests compare the picture with and without.
+var taaNoMovers bool
+
 // postTAAWGSL: the resolve. The output's alpha keeps log2(1 + distance) of
 // the nearest surface round the pixel (taaSky for the sky), for the next
 // frame's disocclusion test.
@@ -298,7 +339,7 @@ const postTAAWGSL = `
 @group(0) @binding(2) var hist : texture_2d<f32>;
 @group(0) @binding(3) var depth : texture_depth_2d;
 @group(0) @binding(4) var<uniform> U : PostU;
-struct TaaU { reproj : mat4x4f, m : vec4f, ride : mat4x4f, r : vec4f };
+struct TaaU { reproj : mat4x4f, m : vec4f, ride : mat4x4f, r : vec4f, mv : array<vec4f, ` + taaMoverSlots + `> };
 @group(0) @binding(5) var<uniform> T : TaaU;
 @group(0) @binding(6) var adapt : texture_2d<f32>;
 ` + postDepthWGSL + postExposureWGSL + `
@@ -417,7 +458,13 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
     // Only a still picture holds: any reprojection at all (a turning or
     // moving camera, a fraction of a pixel up) clips the history again, or
     // a thin edge flagged as flickering smears along the motion.
-    let hold = T.m.w * flick * (1.0 - came) * (1.0 - smoothstep(0.1, 0.6, px));
+    var hold = T.m.w * flick * (1.0 - came) * (1.0 - smoothstep(0.1, 0.6, px));
+    // Nor where something moves by itself (a walking figure): its outline
+    // flickers too, and held it trails behind and leaves the background on it.
+    for (var i = 0; i < i32(T.r.y); i++) {
+        let b = T.mv[i];
+        if (in.uv.x >= b.x && in.uv.y >= b.y && in.uv.x <= b.z && in.uv.y <= b.w) { hold = 0.0; }
+    }
     let h = mix(clip_box(max(lo, mu - 1.25 * sd), min(hi, mu + 1.25 * sd), hraw), hraw, hold);
     let cur = ycocg(compress(raw * e));
     // More of the new frame while moving, where the resampling blurs.

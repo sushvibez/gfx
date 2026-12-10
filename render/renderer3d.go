@@ -72,6 +72,8 @@ type Renderer3D struct {
 	shadowBind *gpu.BindGroup
 	frame      *gpu.Buffer   // per-frame uniforms
 	viewProj   core.Mat4     // the camera's, as given to Begin (Jitter offsets it)
+	movers     moverSet      // where things move by themselves this frame (movers.go)
+	mover      moverAcc      // the one being gathered
 	frustum    [6][4]float32 // viewProj's planes, for culling (cull.go)
 	cullStats  CullStats
 	draws      *gpu.Buffer // per-draw array, instance-indexed
@@ -1293,6 +1295,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	r.camPos = camPos
 	r.frustum, r.cullStats = frustumPlanes(viewProj), CullStats{}
 	r.pickTag = -1
+	r.movers.n = 0
 }
 
 // Jitter offsets the camera's projection for this frame by (dx, dy) in
