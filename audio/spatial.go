@@ -60,8 +60,6 @@ func Spatialize(l Listener, pos core.Vec3, a Attenuation) (vol, pan float32) {
 // scaled by gain (the source's own loudness, 0..1).
 func (v *Voice) Place(l Listener, pos core.Vec3, a Attenuation, gain float32) {
 	vol, pan := Spatialize(l, pos, a)
-	d := v.dev()
-	d.mu.Lock()
-	v.vol, v.pan = clamp01(vol*gain), pan
-	d.mu.Unlock()
+	v.vol.Store(clamp01(vol * gain))
+	v.pan.Store(pan)
 }

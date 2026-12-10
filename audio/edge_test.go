@@ -10,7 +10,7 @@ import (
 // first mix, looping or not, instead of the mixer reading sample zero of
 // an empty buffer.
 func TestEmptySoundFinishesAtOnce(t *testing.T) {
-	d := &Device{vol: 1}
+	d := OpenOffline()
 	snd, err := d.LoadWAV(makeWAV(nil, 2, SampleRate))
 	if err != nil {
 		t.Fatalf("LoadWAV of an empty data chunk: %v", err)
@@ -21,8 +21,8 @@ func TestEmptySoundFinishesAtOnce(t *testing.T) {
 	for _, v := range []*Voice{snd.Loop(), snd.Play()} {
 		mix := make([]float32, 8)
 		v.mixInto(mix)
-		if !v.stop {
-			t.Errorf("voice (loop=%v) on an empty sound still playing", v.loop)
+		if !v.stop.Load() {
+			t.Errorf("voice (loop=%v) on an empty sound still playing", v.loop.Load())
 		}
 		for i, s := range mix {
 			if s != 0 {
@@ -36,7 +36,7 @@ func TestEmptySoundFinishesAtOnce(t *testing.T) {
 // half frame is dropped at load, and a buffer that reaches the mixer with
 // one anyway is not read past its end.
 func TestTruncatedStereoFrame(t *testing.T) {
-	d := &Device{vol: 1}
+	d := OpenOffline()
 	snd, err := d.LoadWAV(makeWAV([]float32{0.5, 0.5, 0.25, 0.25, 0.75}, 2, SampleRate))
 	if err != nil {
 		t.Fatalf("LoadWAV: %v", err)
@@ -51,22 +51,22 @@ func TestTruncatedStereoFrame(t *testing.T) {
 		if mix[0] != 1 || mix[1] != 1 {
 			t.Errorf("first frame = %v,%v, want 1,1", mix[0], mix[1])
 		}
-		if !v.loop && (mix[2] != 0 || !v.stop) {
-			t.Errorf("one-shot played past its whole frame: %v stop=%v", mix[:4], v.stop)
+		if !v.loop.Load() && (mix[2] != 0 || !v.stop.Load()) {
+			t.Errorf("one-shot played past its whole frame: %v stop=%v", mix[:4], v.stop.Load())
 		}
 	}
 	// A single odd sample is no frame at all.
 	lone := &Sound{dev: d, samples: []float32{1}}
 	v := lone.Loop()
 	v.mixInto(make([]float32, 8))
-	if !v.stop {
+	if !v.stop.Load() {
 		t.Error("looping voice on half a frame still playing")
 	}
 }
 
 // A looping voice wraps to its first frame and keeps going.
 func TestLoopWraps(t *testing.T) {
-	d := &Device{vol: 1}
+	d := OpenOffline()
 	snd := &Sound{dev: d, samples: []float32{1, -1, 2, -2, 3, -3}}
 	v := snd.Loop()
 	mix := make([]float32, 16)
@@ -77,38 +77,23 @@ func TestLoopWraps(t *testing.T) {
 			t.Fatalf("mix = %v, want %v", mix, want)
 		}
 	}
-	if v.stop || v.pos != 2 {
-		t.Fatalf("after wrapping: stop=%v pos=%d, want playing at frame 2", v.stop, v.pos)
+	if v.stop.Load() || v.pos != 2 {
+		t.Fatalf("after wrapping: stop=%v pos=%d, want playing at frame 2", v.stop.Load(), v.pos)
 	}
 }
 
-// stepBackend lets a test run the mixer one chunk at a time.
-type stepBackend struct {
-	wrote chan struct{}
-	next  chan struct{}
-}
-
-func (b *stepBackend) write([]int16) error {
-	b.wrote <- struct{}{}
-	<-b.next
-	return nil
-}
-func (b *stepBackend) close() {}
 
 // A finished voice leaves the mixer's list entirely: the slot it held in
 // the backing array is cleared, so the sound's PCM is not kept alive by a
 // pointer nothing reads.
 func TestFinishedVoicesAreNotRetained(t *testing.T) {
-	be := &stepBackend{wrote: make(chan struct{}), next: make(chan struct{})}
-	d := &Device{vol: 1, be: be, stop: make(chan struct{}), done: make(chan struct{})}
+	d := OpenOffline()
 	short := &Sound{dev: d, samples: make([]float32, 8)}
-	long := &Sound{dev: d, samples: make([]float32, chunkFrames*8)}
+	long := &Sound{dev: d, samples: make([]float32, blockFrames*8)}
 	long.Play()
 	short.Play()
 	short.Play()
-	go d.mixLoop()
-	<-be.wrote // the first chunk is mixed: both short voices have finished
-	d.mu.Lock()
+	d.mixBlock() // both short voices finish in the first block
 	n := len(d.voices)
 	tail := d.voices[n:cap(d.voices)]
 	for i, v := range tail {
@@ -116,13 +101,9 @@ func TestFinishedVoicesAreNotRetained(t *testing.T) {
 			t.Errorf("slot %d past the live voices still holds a finished voice", n+i)
 		}
 	}
-	d.mu.Unlock()
 	if n != 1 {
 		t.Errorf("%d live voices, want 1", n)
 	}
-	close(d.stop)
-	close(be.next)
-	<-d.done
 }
 
 // stuckBackend is a device that stopped taking audio: write blocks until
@@ -150,8 +131,8 @@ func (b *stuckBackend) close()     { b.closed = true }
 // never finish, and a second Close is harmless.
 func TestCloseWhileWriteIsBlocked(t *testing.T) {
 	be := newStuckBackend()
-	d := &Device{vol: 1, be: be, stop: make(chan struct{}), done: make(chan struct{})}
-	go d.mixLoop()
+	d := newDevice(be)
+	d.run()
 	<-be.entered
 	closed := make(chan struct{})
 	go func() {
@@ -174,8 +155,8 @@ func TestCloseWhileWriteIsBlocked(t *testing.T) {
 func TestCloseAfterWriteFailure(t *testing.T) {
 	be := newStuckBackend()
 	be.interrupt() // every write fails at once
-	d := &Device{vol: 1, be: be, stop: make(chan struct{}), done: make(chan struct{})}
-	go d.mixLoop()
+	d := newDevice(be)
+	d.run()
 	select {
 	case <-d.done:
 	case <-time.After(5 * time.Second):

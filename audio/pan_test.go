@@ -6,7 +6,7 @@ import "testing"
 // speaker and never boosts the near one; PlayMix starts the voice with its
 // volume and pan already set.
 func TestVoicePan(t *testing.T) {
-	d := &Device{vol: 1}
+	d := OpenOffline()
 	one := []float32{1, 1, 1, 1} // 2 frames of +1 both channels
 	s := &Sound{dev: d, samples: one}
 	for _, c := range []struct {

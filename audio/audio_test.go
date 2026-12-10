@@ -31,7 +31,7 @@ func makeWAV(samples []float32, channels, rate int) []byte {
 }
 
 func TestLoadWAV(t *testing.T) {
-	d := &Device{vol: 1}
+	d := OpenOffline()
 	// Mono at device rate: upmixed to stereo, length preserved.
 	mono := makeWAV([]float32{0.5, -0.5, 0.25, 0}, 1, SampleRate)
 	s, err := d.LoadWAV(mono)
@@ -63,8 +63,8 @@ func TestLoadWAV(t *testing.T) {
 // TestMixThroughNull plays a short sound end-to-end through the null
 // backend: the voice finishes on schedule and looping voices don't.
 func TestMixThroughNull(t *testing.T) {
-	d := &Device{vol: 1, be: newNullBackend(), stop: make(chan struct{}), done: make(chan struct{})}
-	go d.mixLoop()
+	d := newDevice(newNullBackend())
+	d.run()
 	defer d.Close()
 
 	n := SampleRate / 10 // 100ms of samples
@@ -91,7 +91,7 @@ func TestMixThroughNull(t *testing.T) {
 
 // TestMixClipsAndScales checks the mixer's clamp and volume math directly.
 func TestMixClipsAndScales(t *testing.T) {
-	d := &Device{vol: 1}
+	d := OpenOffline()
 	loud := make([]float32, 8) // 4 frames of +1.0 both channels
 	for i := range loud {
 		loud[i] = 1
@@ -101,11 +101,10 @@ func TestMixClipsAndScales(t *testing.T) {
 	_ = a
 	_ = b
 	mix := make([]float32, 8)
-	d.mu.Lock()
+	d.takeStarted()
 	for _, v := range d.voices {
 		v.mixInto(mix)
 	}
-	d.mu.Unlock()
 	if mix[0] != 2 {
 		t.Fatalf("sum = %v, want 2 (two full-scale voices)", mix[0])
 	}
@@ -114,13 +113,13 @@ func TestMixClipsAndScales(t *testing.T) {
 // Stats counts the chunks the mixer hands over and times them: half a
 // second through the null backend is about 23 chunks, none of them late.
 func TestStats(t *testing.T) {
-	d := &Device{vol: 1, be: newNullBackend(), stop: make(chan struct{}), done: make(chan struct{})}
-	go d.mixLoop()
+	d := newDevice(newNullBackend())
+	d.run()
 	time.Sleep(500 * time.Millisecond)
 	s := d.Stats()
 	d.Close()
-	if s.Chunks < 15 || s.Chunks > 30 {
-		t.Errorf("%d chunks in half a second, want about 23", s.Chunks)
+	if s.Chunks < 70 || s.Chunks > 110 {
+		t.Errorf("%d blocks in half a second, want about 94", s.Chunks)
 	}
 	if s.Late > 2 || s.Dry != 0 || s.WorstWrite <= 0 {
 		t.Errorf("stats %+v: want hardly any late, none dry, and the write timed", s)

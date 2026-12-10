@@ -52,8 +52,8 @@ func TestCloseReturnsFromAStalledBackend(t *testing.T) {
 	mixerExitWait = 50 * time.Millisecond
 
 	be := newStalledBackend()
-	d := &Device{vol: 1, be: be, stop: make(chan struct{}), done: make(chan struct{})}
-	go d.mixLoop()
+	d := newDevice(be)
+	d.run()
 	<-be.entered
 	start := time.Now()
 	returned := make(chan struct{})
@@ -80,9 +80,9 @@ func TestCloseReturnsFromAStalledBackend(t *testing.T) {
 	if v := snd.Play(); v.Playing() {
 		t.Error("a voice started after Close is playing")
 	}
-	d.mu.Lock()
-	queued := len(d.voices)
-	d.mu.Unlock()
+	d.startMu.Lock()
+	queued := len(d.started)
+	d.startMu.Unlock()
 	if queued != 0 {
 		t.Errorf("%d voices queued on a closed device", queued)
 	}
@@ -103,8 +103,8 @@ func TestCloseReturnsFromAStalledBackend(t *testing.T) {
 
 // With a healthy backend Close does not wait out its bound.
 func TestCloseDoesNotWaitWhenTheMixerLeaves(t *testing.T) {
-	d := &Device{vol: 1, be: newNullBackend(), stop: make(chan struct{}), done: make(chan struct{})}
-	go d.mixLoop()
+	d := newDevice(newNullBackend())
+	d.run()
 	start := time.Now()
 	d.Close()
 	if took := time.Since(start); took > mixerExitWait/2 {

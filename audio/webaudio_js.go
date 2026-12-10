@@ -4,11 +4,13 @@ package audio
 
 // Browser playback through Web Audio. The mixer's blocking write model
 // maps onto a queue of AudioBufferSourceNodes scheduled back to back on
-// the context's clock: each chunk becomes one buffer started at the end
-// of the previous one, and write sleeps (yielding to the browser event
-// loop, which is how a wasm goroutine blocks) whenever more than
-// leadChunks are queued ahead of the play head. That keeps latency near
-// three chunks (~64 ms) without ever starving the output.
+// the context's clock: the mixer's blocks are gathered into chunks of
+// webChunkFrames (one node per 21 ms, not per 5 ms block), each chunk
+// becomes one buffer started at the end of the previous one, and write
+// sleeps (yielding to the browser event loop, which is how a wasm
+// goroutine blocks) whenever more than webLead is queued ahead of the play
+// head. A browser's timers and main thread are coarser than a native
+// device's, so it keeps the old 64 ms of lead.
 //
 // Autoplay policy: a context created before a user gesture starts
 // suspended and its clock does not advance. Until it runs, chunks are
@@ -25,6 +27,7 @@ import (
 
 type webBackend struct {
 	ctx     js.Value
+	pending []int16 // blocks gathered toward the next chunk
 	next    float64 // context time the next chunk starts at
 	resumed bool
 
@@ -42,7 +45,15 @@ type webBackend struct {
 // sound.
 var resumeEvents = []string{"pointerdown", "keydown", "touchstart"}
 
-const leadChunks = 3
+// webChunkFrames is the size of one scheduled buffer and webLead how far
+// ahead of the play head the queue runs.
+const (
+	webChunkFrames = 1024
+	webLead        = 0.064
+)
+
+// latency is the lead the queue keeps.
+func (w *webBackend) latency() time.Duration { return time.Duration(webLead * float64(time.Second)) }
 
 func openBackend() (backend, error) {
 	ac := js.Global().Get("AudioContext")
@@ -75,6 +86,12 @@ func openBackend() (backend, error) {
 }
 
 func (w *webBackend) write(buf []int16) error {
+	w.pending = append(w.pending, buf...)
+	if len(w.pending) < webChunkFrames*2 {
+		return nil
+	}
+	buf = w.pending
+	defer func() { w.pending = w.pending[:0] }()
 	frames := len(buf) / 2
 	dur := float64(frames) / SampleRate
 	if w.ctx.Get("state").String() != "running" {
@@ -100,8 +117,8 @@ func (w *webBackend) write(buf []int16) error {
 	src.Call("connect", w.ctx.Get("destination"))
 	src.Call("start", w.next)
 	w.next += dur
-	// Pace: wait until fewer than leadChunks are queued ahead.
-	if lead := w.next - now - float64(leadChunks)*dur; lead > 0 {
+	// Pace: wait until no more than webLead is queued ahead.
+	if lead := w.next - now - webLead; lead > 0 {
 		return w.sleep(time.Duration(lead * float64(time.Second)))
 	}
 	return nil

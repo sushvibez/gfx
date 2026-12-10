@@ -44,7 +44,7 @@ func TestLoadOGG(t *testing.T) {
 	if err != nil {
 		t.Skip("testdata missing")
 	}
-	d := &Device{vol: 1}
+	d := OpenOffline()
 	s, err := d.Load(data) // exercises the sniffing path too
 	if err != nil {
 		t.Fatalf("Load ogg: %v", err)
@@ -57,7 +57,7 @@ func TestLoadMP3(t *testing.T) {
 	if err != nil {
 		t.Skip("testdata missing")
 	}
-	d := &Device{vol: 1}
+	d := OpenOffline()
 	s, err := d.Load(data)
 	if err != nil {
 		t.Fatalf("Load mp3: %v", err)

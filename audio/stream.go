@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"sync/atomic"
 
 	mp3 "github.com/hajimehoshi/go-mp3"
@@ -25,7 +26,9 @@ import (
 //     A stopped stream, one that played to its end, and every stream of a
 //     closed device close their decoder; OpenStreams counts the decoders
 //     open, so a test can see nothing leaks across devices.
-//   - Decoding runs in the mixer goroutine, a chunk per mix.
+//   - Decoding runs in the mixer goroutine, a chunk at a time as a block
+//     needs one, under the track's own lock (Seek and Stop take it; the
+//     rest of the mix does not).
 
 // openStreams counts streams whose decoder is open.
 var openStreams atomic.Int64
@@ -47,9 +50,12 @@ type Music struct {
 	voice *Voice
 	src   source
 
+	// mu guards the decoder and its buffer: the mixer holds it while it
+	// decodes this track's block, Seek and Stop while they change it.
+	mu     sync.Mutex
 	buf    []float32 // decoded frames not yet used (stereo, source rate)
+	chunk  []float32 // what one read decodes into
 	frac   float64   // resampling cursor within buf, in source frames
-	prev   [2]float32
 	closed bool
 }
 
@@ -74,18 +80,18 @@ func (d *Device) Stream(data []byte) (*Music, error) {
 		return nil, err
 	}
 	m := &Music{dev: d, src: src}
-	m.voice = &Voice{snd: &Sound{dev: d}, vol: 1, music: m, stop: true}
-	d.mu.Lock()
-	select {
-	case <-d.stop:
-		d.mu.Unlock()
+	m.voice = &Voice{snd: &Sound{dev: d}, music: m}
+	m.voice.vol.Store(1)
+	m.voice.stop.Store(true)
+	d.streamMu.Lock()
+	if d.isClosed() {
+		d.streamMu.Unlock()
 		src.close()
 		return nil, errors.New("audio: stream on a closed device")
-	default:
 	}
 	openStreams.Add(1)
 	d.streams = append(d.streams, m)
-	d.mu.Unlock()
+	d.streamMu.Unlock()
 	return m, nil
 }
 
@@ -96,34 +102,28 @@ func (m *Music) Play() *Voice { return m.start(false) }
 func (m *Music) Loop() *Voice { return m.start(true) }
 
 func (m *Music) start(loop bool) *Voice {
-	d := m.dev
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if m.closed {
-		return m.voice
-	}
-	select {
-	case <-d.stop:
-		return m.voice
-	default:
-	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	v := m.voice
-	v.loop = loop
-	if v.stop {
-		v.stop = false
-		d.voices = append(d.voices, v)
+	if m.closed || m.dev.isClosed() {
+		return v
+	}
+	v.loop.Store(loop)
+	if v.stop.Load() {
+		v.stop.Store(false)
+		m.dev.enqueue(v)
 	}
 	return v
 }
 
-// Voice is the track's voice (volume, pan, Place).
+// Voice is the track's voice (volume, pan, bus, Place).
 func (m *Music) Voice() *Voice { return m.voice }
 
-// Seek moves to a time in seconds.
+// Seek moves to a time in seconds. It waits for the mixer only while it
+// decodes this track's next block, never for the whole mix.
 func (m *Music) Seek(seconds float64) error {
-	d := m.dev
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.closed {
 		return errors.New("audio: seek on a closed stream")
 	}
@@ -133,58 +133,78 @@ func (m *Music) Seek(seconds float64) error {
 
 // Stop ends the track and closes its decoder.
 func (m *Music) Stop() {
-	d := m.dev
-	d.mu.Lock()
-	m.voice.stop = true
-	m.closeLocked()
-	d.mu.Unlock()
+	m.voice.stop.Store(true)
+	m.release()
 }
 
 // Closed reports whether the decoder was released.
 func (m *Music) Closed() bool {
-	m.dev.mu.Lock()
-	defer m.dev.mu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.closed
 }
 
+// release closes the decoder and takes the track off its device's list.
+func (m *Music) release() {
+	m.mu.Lock()
+	m.closeLocked()
+	m.mu.Unlock()
+	d := m.dev
+	d.streamMu.Lock()
+	for i, o := range d.streams {
+		if o == m {
+			d.streams = append(d.streams[:i], d.streams[i+1:]...)
+			break
+		}
+	}
+	d.streamMu.Unlock()
+}
+
+// closeLocked closes the decoder (m.mu held).
 func (m *Music) closeLocked() {
 	if !m.closed {
 		m.closed = true
 		m.src.close()
 		m.buf = nil
 		openStreams.Add(-1)
-		for i, o := range m.dev.streams {
-			if o == m {
-				m.dev.streams = append(m.dev.streams[:i], m.dev.streams[i+1:]...)
-				break
-			}
-		}
 	}
 }
 
-// mixInto adds the track's next chunk, resampling from the source rate;
+// mixInto adds the track's next block, resampling from the source rate;
 // at the end it loops or stops (closing the decoder).
 func (m *Music) mixInto(v *Voice, mix []float32) {
-	if m.closed {
-		v.stop = true
-		return
+	m.mu.Lock()
+	ended := m.mixLocked(v, mix)
+	m.mu.Unlock()
+	if ended {
+		m.release()
 	}
-	gl, gr := panGains(v.pan)
-	gl, gr = gl*v.vol, gr*v.vol
+}
+
+// mixLocked is mixInto with m.mu held; true when the track ended and its
+// decoder must go.
+func (m *Music) mixLocked(v *Voice, mix []float32) (ended bool) {
+	if m.closed {
+		v.stop.Store(true)
+		return false
+	}
+	l0, r0, l1, r1 := v.gains()
 	step := float64(m.src.rate()) / SampleRate
-	for i := 0; i < len(mix); i += 2 {
+	n := len(mix) / 2
+	for i := 0; i < n; i++ {
 		// Need frames floor(frac) and floor(frac)+1 in buf.
 		for int(m.frac)+1 >= len(m.buf)/2 {
-			if !m.refill(v) {
-				return
+			if ok, end := m.refill(v); !ok {
+				return end
 			}
 		}
 		j := int(m.frac)
 		f := float32(m.frac - float64(j))
 		l := m.buf[j*2]*(1-f) + m.buf[j*2+2]*f
 		r := m.buf[j*2+1]*(1-f) + m.buf[j*2+3]*f
-		mix[i] += l * gl
-		mix[i+1] += r * gr
+		t := float32(i+1) / float32(n)
+		mix[i*2] += l * (l0 + (l1-l0)*t)
+		mix[i*2+1] += r * (r0 + (r1-r0)*t)
 		m.frac += step
 	}
 	// Drop the frames behind the cursor.
@@ -192,29 +212,28 @@ func (m *Music) mixInto(v *Voice, mix []float32) {
 		m.buf = append(m.buf[:0], m.buf[j*2:]...)
 		m.frac -= float64(j)
 	}
+	return false
 }
 
-// refill decodes more frames; false when the voice ended (stopped).
-func (m *Music) refill(v *Voice) bool {
-	chunk := make([]float32, 2048)
-	n, err := m.src.read(chunk)
-	m.buf = append(m.buf, chunk[:n]...)
+// refill decodes more frames. ok is false when the voice stopped: at the
+// end of a track not looping, or on a decoding error (end then says the
+// decoder is to be released).
+func (m *Music) refill(v *Voice) (ok, end bool) {
+	if len(m.chunk) == 0 {
+		m.chunk = make([]float32, 2048)
+	}
+	n, err := m.src.read(m.chunk)
+	m.buf = append(m.buf, m.chunk[:n]...)
 	if n > 0 {
-		return true
+		return true, false
 	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		v.stop = true
-		m.closeLocked()
-		return false
-	}
-	if v.loop {
-		if m.src.seek(0) == nil {
-			return true
+	if err == nil || errors.Is(err, io.EOF) {
+		if v.loop.Load() && m.src.seek(0) == nil {
+			return true, false
 		}
 	}
-	v.stop = true
-	m.closeLocked()
-	return false
+	v.stop.Store(true)
+	return false, true
 }
 
 // pcmSource streams already-decoded PCM (WAV).

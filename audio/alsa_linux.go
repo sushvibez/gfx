@@ -10,6 +10,7 @@ package audio
 import (
 	"fmt"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/sushvibez/gfx/ffi"
@@ -17,8 +18,15 @@ import (
 
 type alsaBackend struct {
 	pcm     uintptr
-	stopped atomic.Bool // set by interrupt: writes fail from here on
+	stopped atomic.Bool  // set by interrupt: writes fail from here on
+	dries   atomic.Int64 // underruns recovered from: each was a gap
 }
+
+// alsaLatency is the device buffer asked of ALSA (snd_pcm_set_params
+// divides it into periods). Measured through PipeWire's ALSA plugin with
+// the mixer's ring in front: 10 s without a gap, idle and with eight
+// goroutines allocating flat out on a 12-core machine.
+const alsaLatency = 40 * time.Millisecond
 
 // alsaWaitMs is how long one wait for room in the device lasts. write
 // looks at stopped between waits, so this is how soon a closing mixer gets
@@ -31,6 +39,8 @@ var alsa struct {
 	wait      func(pcm uintptr, timeoutMs int32) int32
 	writei    func(pcm uintptr, buf uintptr, frames uintptr) int
 	recover   func(pcm uintptr, err int32, silent int32) int32
+	state     func(pcm uintptr) int32
+	start     func(pcm uintptr) int32
 	close     func(pcm uintptr) int32
 }
 
@@ -38,6 +48,7 @@ const (
 	sndPcmStreamPlayback     = 0
 	sndPcmFormatS16LE        = 2
 	sndPcmAccessRWInterleave = 3
+	sndPcmStatePrepared      = 2
 )
 
 func openBackend() (backend, error) {
@@ -50,16 +61,18 @@ func openBackend() (backend, error) {
 	lib.Bind(&alsa.wait, "snd_pcm_wait")
 	lib.Bind(&alsa.writei, "snd_pcm_writei")
 	lib.Bind(&alsa.recover, "snd_pcm_recover")
+	lib.Bind(&alsa.state, "snd_pcm_state")
+	lib.Bind(&alsa.start, "snd_pcm_start")
 	lib.Bind(&alsa.close, "snd_pcm_close")
 
 	var pcm uintptr
 	if rc := alsa.open(&pcm, "default", sndPcmStreamPlayback, 0); rc < 0 {
 		return nil, fmt.Errorf("audio: snd_pcm_open: %d", rc)
 	}
-	// 2ch S16 at the mixer rate, ~50ms device latency, ALSA soft-resample on
-	// (covers hardware that can't do 48k natively).
+	// 2ch S16 at the mixer rate, alsaLatency of device buffer, ALSA
+	// soft-resample on (covers hardware that can't do 48k natively).
 	if rc := alsa.setParams(pcm, sndPcmFormatS16LE, sndPcmAccessRWInterleave,
-		2, SampleRate, 1, 50_000); rc < 0 {
+		2, SampleRate, 1, uint32(alsaLatency/time.Microsecond)); rc < 0 {
 		alsa.close(pcm)
 		return nil, fmt.Errorf("audio: snd_pcm_set_params: %d", rc)
 	}
@@ -78,12 +91,27 @@ func (a *alsaBackend) write(buf []int16) error {
 		if a.stopped.Load() {
 			return errInterrupted
 		}
-		if alsa.wait(a.pcm, alsaWaitMs) == 0 {
-			continue // no room yet
+		// A stream not yet started is waited on for a block's length,
+		// not alsaWaitMs: the start below must not hold the first sound.
+		wait := int32(alsaWaitMs)
+		prepared := alsa.state(a.pcm) == sndPcmStatePrepared
+		if prepared {
+			wait = int32(blockTime / time.Millisecond)
+		}
+		if alsa.wait(a.pcm, wait) == 0 {
+			// No room yet. A stream that has not started yet never makes
+			// any: ALSA starts it once the buffer is full, but wakes the
+			// writer only when a period is free, and a block can leave
+			// less than a period of room. Start it here.
+			if prepared {
+				alsa.start(a.pcm)
+			}
+			continue
 		}
 		n := alsa.writei(a.pcm, uintptr(unsafe.Pointer(&buf[0])), frames)
 		if n < 0 {
-			// Underrun (or suspend): recover once, then retry the chunk.
+			// Underrun (or suspend): recover once, then retry the block.
+			a.dries.Add(1)
 			if rc := alsa.recover(a.pcm, int32(n), 1); rc < 0 {
 				return fmt.Errorf("audio: writei failed: %d", n)
 			}
@@ -98,6 +126,12 @@ func (a *alsaBackend) write(buf []int16) error {
 }
 
 func (a *alsaBackend) interrupt() { a.stopped.Store(true) }
+
+// dry is how many underruns the device recovered from.
+func (a *alsaBackend) dry() int { return int(a.dries.Load()) }
+
+// latency is the device buffer asked for.
+func (a *alsaBackend) latency() time.Duration { return alsaLatency }
 
 func (a *alsaBackend) close() {
 	if a.pcm != 0 {

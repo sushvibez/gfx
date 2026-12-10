@@ -202,7 +202,7 @@ func openFake(t *testing.T, f *fakeWaveOut) *winmmBackend {
 	return b
 }
 
-var silence = make([]int16, chunkFrames*2)
+var silence = make([]int16, blockFrames*2)
 
 // The plain path through the fake, so the failure tests below are known to
 // fail for the reason they inject.
@@ -336,8 +336,8 @@ func TestWaveOutDeviceCloseAfterWriteFailure(t *testing.T) {
 	defer takeUnreleased()
 	f := newFakeWaveOut()
 	f.fail["write"] = []uintptr{0, 11}
-	d := &Device{vol: 1, be: openFake(t, f), stop: make(chan struct{}), done: make(chan struct{})}
-	go d.mixLoop()
+	d := newDevice(openFake(t, f))
+	d.run()
 	select {
 	case <-d.done:
 	case <-time.After(5 * time.Second):

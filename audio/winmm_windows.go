@@ -1,7 +1,8 @@
 package audio
 
-// Windows playback via winmm waveOut — in every Windows since 3.1, loaded
-// lazily so machines without audio just get the null fallback. A ring of
+// Windows playback via winmm waveOut, the fallback where WASAPI cannot be
+// opened — in every Windows since 3.1, loaded lazily so machines without
+// audio just get the null fallback. A ring of
 // waveBuffers chunks: write blocks polling the oldest header's DONE flag,
 // which paces the mixer. The backend itself is in waveout.go; this file is the
 // six procedures it calls.
@@ -51,7 +52,13 @@ var winmmAPI = waveOutAPI{
 	},
 }
 
+// openBackend opens WASAPI (wasapi_windows.go), the low-latency path,
+// and falls back to waveOut where it cannot (32-bit, no endpoint, a
+// driver that refuses the client).
 func openBackend() (backend, error) {
+	if be, err := openWASAPI(); err == nil {
+		return be, nil
+	}
 	if err := waveOutOpen.Find(); err != nil {
 		return nil, errUnsupported
 	}

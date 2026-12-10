@@ -21,7 +21,7 @@ func openWinmm(t *testing.T) *winmmBackend {
 // every call of the shutdown succeeds.
 func TestWinmmShutdownWithQueuedBuffers(t *testing.T) {
 	b := openWinmm(t)
-	silence := make([]int16, chunkFrames*2)
+	silence := make([]int16, blockFrames*2)
 	for range 2 { // both buffers queued, neither played out
 		if err := b.write(silence); err != nil {
 			t.Fatalf("write: %v", err)
@@ -38,7 +38,7 @@ func TestWinmmShutdownWithQueuedBuffers(t *testing.T) {
 // Open then close at once, and again: nothing lingers that stops the next
 // open.
 func TestWinmmOpenCloseCycles(t *testing.T) {
-	silence := make([]int16, chunkFrames*2)
+	silence := make([]int16, blockFrames*2)
 	for i := range 3 {
 		b := openWinmm(t)
 		for range i { // 0, 1 and 2 chunks queued at shutdown
@@ -55,11 +55,11 @@ func TestWinmmOpenCloseCycles(t *testing.T) {
 // The whole path: a Device over the real backend plays a voice and closes
 // while it sounds.
 func TestWinmmDeviceCloseDuringPlayback(t *testing.T) {
-	d := &Device{vol: 1, be: openWinmm(t), stop: make(chan struct{}), done: make(chan struct{})}
-	go d.mixLoop()
+	d := newDevice(openWinmm(t))
+	d.run()
 	snd := &Sound{dev: d, samples: make([]float32, SampleRate*2)} // a second of silence
-	v := snd.Loop()
-	started := func() bool { d.mu.Lock(); defer d.mu.Unlock(); return v.pos > 0 }
+	snd.Loop()
+	started := func() bool { return d.Stats().Chunks > 0 }
 	for deadline := time.Now().Add(5 * time.Second); !started(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the mixer never wrote a chunk to the device")
@@ -82,7 +82,7 @@ func TestWinmmDeviceCloseDuringPlayback(t *testing.T) {
 func TestWinmmRecoversFromAStall(t *testing.T) {
 	b := openWinmm(t)
 	defer b.close()
-	silence := make([]int16, chunkFrames*2)
+	silence := make([]int16, blockFrames*2)
 	play := func(d time.Duration) int {
 		n := 0
 		for start := time.Now(); time.Since(start) < d; n++ {
@@ -99,7 +99,7 @@ func TestWinmmRecoversFromAStall(t *testing.T) {
 	}
 	const secs = 4
 	n := play(secs * time.Second)
-	if want := secs * SampleRate / chunkFrames; n < want*97/100 {
-		t.Fatalf("after a stall the device took %d chunks in %d s, want about %d: it is starved", n, secs, want)
+	if want := secs * SampleRate / blockFrames; n < want*97/100 {
+		t.Fatalf("after a stall the device took %d blocks in %d s, want about %d: it is starved", n, secs, want)
 	}
 }

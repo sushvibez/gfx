@@ -53,9 +53,12 @@ const (
 	waverrStillPlaying = 33 // unprepare of a header the device still holds
 )
 
-// waveBuffers is how many chunks the device holds queued: four, 85 ms.
+// waveBuffers is how many blocks the device holds queued: sixteen of 256
+// frames, 85 ms, the depth that was measured to hold (four of 1024 frames
+// then). waveOut is the fallback where WASAPI cannot be opened; it cannot
+// run shallower.
 //
-// Two were not enough, and not because the mixer was slow. waveOut drains
+// Two of 1024 frames were not enough, and not because the mixer was slow. waveOut drains
 // its queue in steps, and with only two 21 ms chunks to draw on it has a
 // second steady state, which any stall puts it in (a game's start-up
 // does) and which it never leaves: it takes both chunks, waits, and takes
@@ -67,7 +70,7 @@ const (
 // with three, four or six, whatever came before. It was not CPU load
 // (Harbor uses half a core), the garbage collector, the timer resolution
 // or the GPU: each was ruled out by measurement.
-const waveBuffers = 4
+const waveBuffers = 16
 
 type winmmBackend struct {
 	api     *waveOutAPI
@@ -147,7 +150,7 @@ func openWaveOut(api *waveOutAPI) (*winmmBackend, error) {
 	}
 	b.isOpen = true
 	for i := range b.bufs {
-		b.bufs[i] = make([]int16, chunkFrames*2)
+		b.bufs[i] = make([]int16, blockFrames*2)
 		b.hdrs[i].data = uintptr(unsafe.Pointer(&b.bufs[i][0]))
 		b.hdrs[i].bufferLength = uint32(len(b.bufs[i]) * 2)
 		if r := api.prepare(b.h, &b.hdrs[i]); r != 0 {
@@ -170,6 +173,9 @@ func openWaveOut(api *waveOutAPI) (*winmmBackend, error) {
 	}
 	return b, nil
 }
+
+// latency is what the device holds queued: all its buffers, once full.
+func (b *winmmBackend) latency() time.Duration { return waveBuffers * blockTime }
 
 // dry is how many writes found the device with nothing queued: gaps.
 func (b *winmmBackend) dry() int { return int(b.dries.Load()) }

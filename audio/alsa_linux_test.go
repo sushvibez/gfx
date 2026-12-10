@@ -19,6 +19,10 @@ type fakeALSA struct {
 	writeErr []int // results of the next writei calls (negative errno), then success
 	recovers int
 	perWrite int // frames one writei takes; 0 = all it is given
+
+	started     atomic.Bool  // snd_pcm_start was called
+	starts      atomic.Int32 // how many times
+	roomOnStart bool         // starting makes room (a stream ALSA had not started)
 }
 
 func (f *fakeALSA) install(t *testing.T) {
@@ -45,6 +49,20 @@ func (f *fakeALSA) install(t *testing.T) {
 		f.written += n
 		return n
 	}
+	alsa.state = func(uintptr) int32 {
+		if f.started.Load() {
+			return 3 // SND_PCM_STATE_RUNNING
+		}
+		return sndPcmStatePrepared
+	}
+	alsa.start = func(uintptr) int32 {
+		f.started.Store(true)
+		f.starts.Add(1)
+		if f.roomOnStart {
+			f.room.Store(true)
+		}
+		return 0
+	}
 	alsa.recover = func(pcm uintptr, err int32, silent int32) int32 {
 		f.recovers++
 		if err == -19 { // ENODEV: the card is gone
@@ -62,7 +80,7 @@ func TestALSAInterruptEndsAStalledWrite(t *testing.T) {
 	f.install(t)
 	a := &alsaBackend{pcm: 1}
 	done := make(chan error, 1)
-	go func() { done <- a.write(make([]int16, chunkFrames*2)) }()
+	go func() { done <- a.write(make([]int16, blockFrames*2)) }()
 	for f.waits.Load() < 3 { // it is waiting, in slices
 		time.Sleep(time.Millisecond)
 	}
@@ -83,7 +101,7 @@ func TestALSAInterruptEndsAStalledWrite(t *testing.T) {
 	if f.written != 0 {
 		t.Errorf("%d frames written to a device with no room", f.written)
 	}
-	if err := a.write(make([]int16, chunkFrames*2)); err != errInterrupted {
+	if err := a.write(make([]int16, blockFrames*2)); err != errInterrupted {
 		t.Errorf("write after interrupt: %v, want errInterrupted", err)
 	}
 }
@@ -93,8 +111,8 @@ func TestALSAInterruptEndsAStalledWrite(t *testing.T) {
 func TestALSADeviceCloseOnAStalledDevice(t *testing.T) {
 	f := &fakeALSA{}
 	f.install(t)
-	d := &Device{vol: 1, be: &alsaBackend{pcm: 1}, stop: make(chan struct{}), done: make(chan struct{})}
-	go d.mixLoop()
+	d := newDevice(&alsaBackend{pcm: 1})
+	d.run()
 	for f.waits.Load() < 3 {
 		time.Sleep(time.Millisecond)
 	}
@@ -117,14 +135,37 @@ func TestALSAWritePaths(t *testing.T) {
 	f.room.Store(true)
 	f.install(t)
 	a := &alsaBackend{pcm: 1}
-	if err := a.write(make([]int16, chunkFrames*2)); err != nil {
+	if err := a.write(make([]int16, blockFrames*2)); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	if f.written != chunkFrames || f.recovers != 1 {
-		t.Errorf("%d frames written with %d recoveries, want %d and 1", f.written, f.recovers, chunkFrames)
+	if f.written != blockFrames || f.recovers != 1 {
+		t.Errorf("%d frames written with %d recoveries, want %d and 1", f.written, f.recovers, blockFrames)
 	}
 	f.writeErr = []int{-19}
-	if err := a.write(make([]int16, chunkFrames*2)); err == nil || err == errInterrupted {
+	if err := a.write(make([]int16, blockFrames*2)); err == nil || err == errInterrupted {
 		t.Errorf("write to a vanished device: %v, want the device's error", err)
+	}
+}
+
+// A stream ALSA has not started, with less than a period of room, is
+// started by the writer: otherwise each waits for the other for ever (the
+// writer for a period of room, ALSA for a full buffer to start on).
+func TestALSAStartsAPreparedStream(t *testing.T) {
+	f := &fakeALSA{roomOnStart: true}
+	f.install(t)
+	a := &alsaBackend{pcm: 1}
+	done := make(chan error, 1)
+	go func() { done <- a.write(make([]int16, blockFrames*2)) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		a.interrupt()
+		t.Fatal("the write waited for ever on a stream that was never started")
+	}
+	if f.starts.Load() != 1 || f.written != blockFrames {
+		t.Fatalf("starts %d written %d, want 1 start and the block written", f.starts.Load(), f.written)
 	}
 }

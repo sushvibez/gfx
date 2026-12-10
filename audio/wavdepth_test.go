@@ -61,7 +61,7 @@ func TestLoadWAVDepths(t *testing.T) {
 		"float32": func(v float32) []byte { return binary.LittleEndian.AppendUint32(nil, math.Float32bits(v)) },
 	}
 	kinds := map[string][2]int{"pcm24": {1, 24}, "pcm32": {1, 32}, "float32": {3, 32}}
-	d := &Device{vol: 1}
+	d := OpenOffline()
 	for name, e := range enc {
 		var pcm []byte
 		for _, v := range want {
