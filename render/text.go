@@ -33,8 +33,7 @@ type Font struct {
 	upem    float32            // font units per em, for scaling GPOS values
 	kcache  map[uint64]float32 // kern pair cache, key gid1<<32|gid2
 	parsed  *opentype.Font     // retained for glyph-coverage (fallback) checks
-	idx     sfnt.Buffer        // scratch buffer for GlyphIndex
-	gidx    map[rune]uint16    // rune -> glyph id (0 = .notdef/absent), cached
+	fd      *fontFace          // the parsed file, shared by every size and by fallbacks (fontface.go)
 	fbChain [][]byte           // fallback fonts, in order (this face lacks a rune)
 	fb      *Font              // lazily-built first fallback at this font's size
 	emoji   *emojiFont         // color-emoji fallback (CBDT PNGs), shared across sizes
@@ -82,10 +81,13 @@ const atlasPad = 1
 // NewFont parses TTF/OTF bytes at a pixel size. Pass font bytes such as
 // golang.org/x/image/font/gofont/goregular.TTF.
 func (r *Renderer2D) NewFont(ttf []byte, sizePx float64) (*Font, error) {
-	parsed, err := opentype.Parse(ttf)
+	// The parse is shared: every size of a face, and every Font a
+	// fallback chain builds from the same bytes, holds one fontFace.
+	fd, err := r.fontFaceFor(ttf)
 	if err != nil {
-		return nil, fmt.Errorf("render: parsing font: %w", err)
+		return nil, err
 	}
+	parsed := fd.parsed
 	face, err := opentype.NewFace(parsed, &opentype.FaceOptions{
 		Size: sizePx, DPI: 72, Hinting: font.HintingFull,
 	})
@@ -104,14 +106,15 @@ func (r *Renderer2D) NewFont(ttf []byte, sizePx float64) (*Font, error) {
 		faceM = nil // fall back to hinted metrics
 	}
 	m := face.Metrics()
-	winAsc, winDesc := winMetrics(ttf)
+	winAsc, winDesc := fd.winAsc, fd.winDesc
 	f := &Font{
 		r:      r,
 		face:   face,
 		faceM:  faceM,
-		gposK:  parseGPOSKern(ttf),
-		upem:   float32(parsed.UnitsPerEm()),
+		gposK:  fd.gposK,
+		upem:   fd.upem,
 		parsed: parsed,
+		fd:     fd,
 		ascent: fixedToFloat(m.Ascent),
 		height: fixedToFloat(m.Height),
 		glyphs: map[rune]glyph{},
@@ -124,7 +127,7 @@ func (r *Renderer2D) NewFont(ttf []byte, sizePx float64) (*Font, error) {
 	// is what Qt reports as a Text item's implicitHeight, and text laid out
 	// against a Qt reference lands several pixels off without it (7px at a
 	// 32px heading in Quicksand).
-	if upem := float32(parsed.UnitsPerEm()); upem > 0 && winAsc+winDesc > 0 {
+	if upem := fd.upem; upem > 0 && winAsc+winDesc > 0 {
 		sc := float32(sizePx) / upem
 		f.winAscent = math32.Ceil(float32(winAsc) * sc)
 		f.winHeight = math32.Ceil(float32(winAsc+winDesc) * sc)
@@ -252,27 +255,12 @@ func (f *Font) covers(r rune) bool {
 	return f.glyphID(r) != 0
 }
 
-// glyphID is the cmap lookup, memoized. sfnt walks the cmap format-4
-// segments on every call behind its own per-call closure, and a page that
-// measures and draws its text every frame pays for that thousands of times
-// a second: the lookups were a fifth of a live frame on the buttons page.
-// Absent glyphs cache as 0, so a miss costs the walk once too.
+// glyphID is the cmap lookup, memoized on the face (fontface.go).
 func (f *Font) glyphID(r rune) uint16 {
 	if f.parsed == nil {
 		return 0
 	}
-	if id, ok := f.gidx[r]; ok {
-		return id
-	}
-	i, err := f.parsed.GlyphIndex(&f.idx, r)
-	if err != nil {
-		i = 0
-	}
-	if f.gidx == nil {
-		f.gidx = make(map[rune]uint16, 64)
-	}
-	f.gidx[r] = uint16(i)
-	return uint16(i)
+	return f.fd.glyphID(r)
 }
 
 // Covers reports whether this face has a glyph for r — which a PDF's
@@ -428,7 +416,7 @@ func (f *Font) ensure(r rune) (glyph, bool) {
 	// including ones that only ever draw through the distance-field path
 	// and rasterise nothing. A full sheet opens another rather than
 	// dropping the glyph, which used to leave a permanent hole.
-	page, px, py, ok := sheetFor(f.r, &f.pages, newAlphaSheet, w, h)
+	page, px, py, ok := sheetFor(f.r, &f.pages, newAlphaSheet, w, h, f.regridAlpha)
 	if !ok {
 		return glyph{}, false
 	}
@@ -442,27 +430,31 @@ func (f *Font) ensure(r rune) (glyph, bool) {
 			}
 		}
 	} else {
-		alpha := &image.Alpha{Pix: sheet.pix, Stride: atlasSize,
-			Rect: image.Rect(0, 0, atlasSize, atlasSize)}
+		alpha := &image.Alpha{Pix: sheet.pix, Stride: sheet.size,
+			Rect: image.Rect(0, 0, sheet.size, sheet.size)}
 		dst := image.Rect(px, py, px+w, py+h)
 		draw.DrawMask(alpha, dst, image.Opaque, image.Point{}, mask, maskp, draw.Src)
 	}
 	g := glyph{
 		page:     page,
-		u0:       float32(px) / atlasSize,
-		v0:       float32(py) / atlasSize,
-		u1:       float32(px+w) / atlasSize,
-		v1:       float32(py+h) / atlasSize,
 		w:        float32(w),
 		h:        float32(h),
 		bearingX: float32(dr.Min.X),
 		bearingY: float32(dr.Min.Y),
 		advance:  adv,
 	}
+	g.u0, g.v0, g.u1, g.v1 = sheet.uv(px, py, w, h)
 	sheet.mark(py, py+h)
 	f.glyphs[r] = g
 	return g, true
 }
+
+// regridAlpha, regridColor and regridSubpixel fix the uv of the glyphs on
+// a sheet that grew (atlassheet.go). Coverage and emoji glyphs share one
+// map and are told apart by their colour flag.
+func (f *Font) regridAlpha(page int, k float32)    { regridGlyphs(f.glyphs, page, false, k) }
+func (f *Font) regridColor(page int, k float32)    { regridGlyphs(f.glyphs, page, true, k) }
+func (f *Font) regridSubpixel(page int, k float32) { regridGlyphs(f.sglyphs, page, false, k) }
 
 // ensureEmoji rasterizes a color-emoji rune into the atlas on first use: the
 // strike PNG is decoded and scaled to sit on the baseline at ascent height.
@@ -487,7 +479,7 @@ func (f *Font) ensureEmoji(r rune) (glyph, bool) {
 	sb := src.Bounds()
 	w := box * sb.Dx() / max(sb.Dy(), 1)
 	h := box
-	page, px, py, ok := sheetFor(f.r, &f.epages, newColorSheet, w, h)
+	page, px, py, ok := sheetFor(f.r, &f.epages, newColorSheet, w, h, f.regridColor)
 	if !ok {
 		return glyph{}, false
 	}
@@ -510,10 +502,6 @@ func (f *Font) ensureEmoji(r rune) (glyph, bool) {
 	}
 	g := glyph{
 		page:     page,
-		u0:       float32(px) / atlasSize,
-		v0:       float32(py) / atlasSize,
-		u1:       float32(px+w) / atlasSize,
-		v1:       float32(py+h) / atlasSize,
 		w:        float32(w),
 		h:        float32(h),
 		bearingX: 0,
@@ -521,6 +509,7 @@ func (f *Font) ensureEmoji(r rune) (glyph, bool) {
 		advance:  float32(w) + 1,
 		color:    true,
 	}
+	g.u0, g.v0, g.u1, g.v1 = sheet.uv(px, py, w, h)
 	sheet.mark(py, py+h)
 	f.glyphs[r] = g
 	return g, true
