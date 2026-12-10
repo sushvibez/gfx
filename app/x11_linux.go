@@ -340,12 +340,12 @@ type Window struct {
 	// Hidden is not, and the difference matters to the window manager:
 	// it does not manage an unmapped window, so a _NET_WM_STATE request
 	// sent about one is simply dropped.
-	mapped  bool
+	mapped bool
 	// fsOn: SetFullscreenOn asked before the window was mapped; Show
 	// applies it to monitor fsMon (the WM ignores requests for an
 	// unmapped window and places it where it likes on map).
-	fsOn  bool
-	fsMon int
+	fsOn    bool
+	fsMon   int
 	maxed   bool // last ToggleMaximize state (Maximized)
 	mouse   []MouseEvent
 	keys    []KeyEvent

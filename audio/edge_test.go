@@ -82,7 +82,6 @@ func TestLoopWraps(t *testing.T) {
 	}
 }
 
-
 // A finished voice leaves the mixer's list entirely: the slot it held in
 // the backing array is cleared, so the sound's PCM is not kept alive by a
 // pointer nothing reads.
