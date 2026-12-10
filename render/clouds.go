@@ -261,7 +261,7 @@ func (p *Post) cloudBuild() bool {
 // atmosphere's uniforms must already be written: the passes read the
 // camera from them.
 func (p *Post) cloudRender(enc *gpu.CommandEncoder) *gpu.BindGroup {
-	if !p.cloudsOn() || p.lit.view == nil || !p.cloudBuild() {
+	if !p.cloudsOn() || p.scene == nil || !p.cloudBuild() {
 		p.cloud.shadowMap = CloudShadowMap{}
 		return nil
 	}

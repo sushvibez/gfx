@@ -940,6 +940,19 @@ func (r *Renderer3D) SetBounceLight(view *gpu.TextureView) {
 	}
 }
 
+// setPostViews is SetBounceLight and SetSheenVisibility in one step: a
+// Post's Resize releases both views, and giving them one at a time would
+// rebuild the bind group with the other still the released one.
+func (r *Renderer3D) setPostViews(bounce, sheen *gpu.TextureView) {
+	if bounce == r.bounceView && sheen == r.sheenView {
+		return
+	}
+	r.bounceView, r.sheenView = bounce, sheen
+	if r.mdraws != nil {
+		r.growMDraws(r.mdraws.Size())
+	}
+}
+
 // SetCloudShadow gives the renderer the clouds' shadow on the ground
 // (Post.CloudShadow, from the frame before; a zero map: none): materials
 // dim their sunlight by it. View3D connects the two; the view is not

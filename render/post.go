@@ -134,6 +134,11 @@ const postBloomMips = 6
 // the tests compare the picture with and without.
 var postNoSkip bool
 
+// postEager makes Resize allocate every target, also those of effects that
+// are off, as it did before they were made on first use: the tests compare
+// the picture with and without.
+var postEager bool
+
 // Post owns the HDR scene target and the passes that display it.
 type Post struct {
 	// Settings is the look, read each Render.
@@ -206,6 +211,9 @@ type Post struct {
 	bgComposite      [2]*gpu.BindGroup
 	bgFinal          *gpu.BindGroup
 	bgAO             *gpu.BindGroup
+	// A target the camera's bind groups read was made (or all were
+	// released): cameraBinds builds them again.
+	cameraDirty bool
 
 	// The atmosphere (post_atmos.go).
 	shadowView *gpu.TextureView // the sun's shadow map (not owned)
@@ -358,8 +366,12 @@ func (p *Post) SceneView() *gpu.TextureView { return p.sceneView }
 // DepthView is the depth target that goes with SceneView.
 func (p *Post) DepthView() *gpu.TextureView { return p.depthView }
 
-// Resize (re)allocates the targets for a w×h pixel image; a no-op at the
-// same size.
+// Resize sets the picture's size, w×h pixels; a no-op at the same size. It
+// allocates what every frame needs (the scene and depth targets, the
+// display-space picture); the targets of the effects are made the first
+// time a frame uses them at this size (bloomTargets, aoTargets, litTarget
+// and the like), so a look pays only for what it has had on since the last
+// Resize. Turning an effect off frees nothing until the next Resize.
 func (p *Post) Resize(w, h int) {
 	w, h = max(w, 1), max(h, 1)
 	if w == p.w && h == p.h && p.scene != nil {
@@ -369,83 +381,183 @@ func (p *Post) Resize(w, h int) {
 	p.w, p.h = w, h
 	d := p.device
 	hdr := gpu.FormatRGBA16Float
-	tex := func(w, h int, f gpu.TextureFormat) postTex {
-		t := d.CreateTexture2D(w, h, f, gpu.TextureRenderAttachment|gpu.TextureBinding)
-		return postTex{tex: t, view: t.CreateView(), w: w, h: h}
-	}
 	p.scene = d.CreateTexture2D(w, h, hdr, gpu.TextureRenderAttachment|gpu.TextureBinding)
 	p.sceneView = p.scene.CreateView()
 	p.depth = d.CreateTexture2D(w, h, gpu.FormatDepth32Float, gpu.TextureRenderAttachment|gpu.TextureBinding)
 	p.depthView = p.depth.CreateView()
-	mw, mh := w, h
-	for i := 0; i < postBloomMips; i++ {
-		mw, mh = max(mw/2, 1), max(mh/2, 1)
-		p.down = append(p.down, tex(mw, mh, hdr))
-		if min(mw, mh) <= 4 {
-			break
-		}
-	}
-	for i := 0; i < len(p.down)-1; i++ {
-		p.up = append(p.up, tex(p.down[i].w, p.down[i].h, hdr))
-	}
 	// The eye's adaptation is history, and no size: it outlives a resize
 	// (a new pair would start from black, and the exposure would flash to
 	// its maximum each time a render scale stepped).
 	if p.adapt[0].tex == nil {
-		p.adapt[0], p.adapt[1] = tex(1, 1, hdr), tex(1, 1, hdr)
+		p.adapt[0], p.adapt[1] = p.target(1, 1, hdr), p.target(1, 1, hdr)
 		p.frame = 0 // no history yet: the first frames adapt at once
 	}
-	p.ldr = tex(w, h, gpu.FormatRGBA8Unorm)
-	hw, hh := max(w/2, 1), max(h/2, 1)
-	p.ao[0], p.ao[1] = tex(hw, hh, gpu.FormatRGBA8Unorm), tex(hw, hh, gpu.FormatRGBA8Unorm)
-	p.reflectTargets(tex, w, h)
-	p.atmosTargets(tex, w, h)
-	p.temporalTargets(tex, w, h)
-	p.bounceTargets(tex, w, h)
-	p.sheenTargets(tex, w, h)
-
-	// Bind groups. Each pipeline's layout is taken, used and released (a
-	// kept layout keeps its pipeline alive).
-	group := func(pl *gpu.RenderPipeline, entries ...gpu.BindGroupEntry) *gpu.BindGroup {
-		l := pl.BindGroupLayout(0)
-		defer l.Release()
-		return d.CreateBindGroup(l, entries...)
+	p.ldr = p.target(w, h, gpu.FormatRGBA8Unorm)
+	p.atmosSetup()
+	p.bgFinal = p.group(p.plFinal, gpu.BindGroupEntry{Binding: 0, Sampler: p.linear},
+		gpu.BindGroupEntry{Binding: 1, TextureView: p.ldr.view}, gpu.BindGroupEntry{Binding: 2, Buffer: p.uni})
+	p.cameraDirty = true
+	if postEager {
+		p.bloomTargets(true)
+		p.aoTargets()
+		p.litTarget()
+		p.shaftTargets()
+		p.reflectTarget()
+		p.temporalTargets()
+		p.bounceTarget()
+		p.sheenTarget()
 	}
+}
+
+// target makes a render target of Post's that later passes sample.
+func (p *Post) target(w, h int, f gpu.TextureFormat) postTex {
+	t := p.device.CreateTexture2D(w, h, f, gpu.TextureRenderAttachment|gpu.TextureBinding)
+	return postTex{tex: t, view: t.CreateView(), w: w, h: h}
+}
+
+// group makes a bind group for pl. The pipeline's layout is taken, used
+// and released (a kept layout keeps its pipeline alive).
+func (p *Post) group(pl *gpu.RenderPipeline, entries ...gpu.BindGroupEntry) *gpu.BindGroup {
+	l := pl.BindGroupLayout(0)
+	defer l.Release()
+	return p.device.CreateBindGroup(l, entries...)
+}
+
+// bloomTargets makes sure the bloom chain's downsamples exist (the bloom,
+// the lens and the eye read them) and, with up, its upsamples (the bloom
+// and the lens).
+func (p *Post) bloomTargets(up bool) {
+	hdr := gpu.FormatRGBA16Float
 	texEntry := func(b int, v *gpu.TextureView) gpu.BindGroupEntry {
 		return gpu.BindGroupEntry{Binding: b, TextureView: v}
 	}
 	samp := gpu.BindGroupEntry{Binding: 0, Sampler: p.linear}
 	uni := func(b int) gpu.BindGroupEntry { return gpu.BindGroupEntry{Binding: b, Buffer: p.uni} }
-	for i := range p.down {
-		if i == 0 {
-			p.bgDown = append(p.bgDown, group(p.plDownFirst, samp, texEntry(1, p.lit.view)))
-		} else {
-			p.bgDown = append(p.bgDown, group(p.plDown, samp, texEntry(1, p.down[i-1].view)))
+	if len(p.down) == 0 {
+		mw, mh := p.w, p.h
+		for i := 0; i < postBloomMips; i++ {
+			mw, mh = max(mw/2, 1), max(mh/2, 1)
+			p.down = append(p.down, p.target(mw, mh, hdr))
+			if min(mw, mh) <= 4 {
+				break
+			}
+		}
+		// bgDown[0] reads the lit picture: cameraBinds makes it.
+		p.bgDown = make([]*gpu.BindGroup, len(p.down))
+		for i := 1; i < len(p.down); i++ {
+			p.bgDown[i] = p.group(p.plDown, samp, texEntry(1, p.down[i-1].view))
+		}
+		small := p.down[len(p.down)-1].view
+		for k := 0; k < 2; k++ {
+			// Frame k reads adapt[1-k] and writes adapt[k].
+			p.bgAdapt[k] = p.group(p.plAdapt, samp, texEntry(1, small), texEntry(2, p.adapt[1-k].view), uni(3))
+		}
+		p.cameraDirty = true
+	}
+	if up && len(p.up) == 0 && len(p.down) > 1 {
+		for i := 0; i < len(p.down)-1; i++ {
+			p.up = append(p.up, p.target(p.down[i].w, p.down[i].h, hdr))
+		}
+		for i := range p.up {
+			low := p.down[len(p.down)-1].view
+			if i+1 < len(p.up) {
+				low = p.up[i+1].view
+			}
+			p.bgUp = append(p.bgUp, p.group(p.plUp, samp, texEntry(1, low), texEntry(2, p.down[i].view), uni(3)))
+		}
+		p.cameraDirty = true
+	}
+}
+
+// aoTargets makes sure ambient occlusion's two half-resolution targets
+// exist.
+func (p *Post) aoTargets() {
+	if p.ao[0].tex != nil {
+		return
+	}
+	hw, hh := max(p.w/2, 1), max(p.h/2, 1)
+	p.ao[0], p.ao[1] = p.target(hw, hh, gpu.FormatRGBA8Unorm), p.target(hw, hh, gpu.FormatRGBA8Unorm)
+	texEntry := func(b int, v *gpu.TextureView) gpu.BindGroupEntry {
+		return gpu.BindGroupEntry{Binding: b, TextureView: v}
+	}
+	uni := func(b int) gpu.BindGroupEntry { return gpu.BindGroupEntry{Binding: b, Buffer: p.uni} }
+	p.bgAO = p.group(p.plAO, texEntry(0, p.depthView), uni(1))
+	p.bgAOBlur[0] = p.group(p.plAOBlurH, texEntry(0, p.depthView), texEntry(1, p.ao[0].view), uni(2))
+	p.bgAOBlur[1] = p.group(p.plAOBlurV, texEntry(0, p.depthView), texEntry(1, p.ao[1].view), uni(2))
+	p.cameraDirty = true
+}
+
+// litTarget makes sure p.lit exists: the scene with the air and the sky,
+// anti-aliased, blurred and averaged, when any of that is on. (With none of
+// it the camera's passes read the scene target itself.)
+func (p *Post) litTarget() *gpu.TextureView {
+	if p.lit.tex == nil {
+		p.lit = p.target(p.w, p.h, gpu.FormatRGBA16Float)
+		p.cameraDirty = true
+	}
+	return p.lit.view
+}
+
+// cameraBinds returns the bind groups of the camera's passes that read the
+// lit picture (the scene target itself with fromScene): the bloom chain's
+// first downsample (nil without the chain) and the tone curve's two. They
+// are built again whenever a target they read was made. Where the tone
+// curve reads a target that does not exist (the bloom with bloom and lens
+// off, the occlusion with AO off) a 1×1 stand-in is bound: the shader
+// multiplies the one by zero and does not read the other.
+func (p *Post) cameraBinds(fromScene bool) (down0 *gpu.BindGroup, composite [2]*gpu.BindGroup) {
+	if p.cameraDirty {
+		p.cameraDirty = false
+		p.cameraReleaseBinds()
+		texEntry := func(b int, v *gpu.TextureView) gpu.BindGroupEntry {
+			return gpu.BindGroupEntry{Binding: b, TextureView: v}
+		}
+		samp := gpu.BindGroupEntry{Binding: 0, Sampler: p.linear}
+		uni := gpu.BindGroupEntry{Binding: 4, Buffer: p.uni}
+		bloom, ao := p.noSky.view, p.noSky.view
+		switch {
+		case len(p.up) > 0:
+			bloom = p.up[0].view
+		case len(p.down) > 0:
+			bloom = p.down[0].view
+		}
+		if p.ao[0].view != nil {
+			ao = p.ao[0].view
+		}
+		for k := 0; k < 2; k++ {
+			p.bgCompositeScene[k] = p.group(p.plComposite, samp, texEntry(1, p.sceneView), texEntry(2, bloom), texEntry(3, p.adapt[k].view), uni, texEntry(5, ao), texEntry(6, p.depthView))
+			if p.lit.view != nil {
+				p.bgComposite[k] = p.group(p.plComposite, samp, texEntry(1, p.lit.view), texEntry(2, bloom), texEntry(3, p.adapt[k].view), uni, texEntry(5, ao), texEntry(6, p.depthView))
+			}
+		}
+		if len(p.down) > 0 {
+			p.bgDownScene = p.group(p.plDownFirst, samp, texEntry(1, p.sceneView))
+			if p.lit.view != nil {
+				p.bgDown[0] = p.group(p.plDownFirst, samp, texEntry(1, p.lit.view))
+			}
 		}
 	}
-	for i := range p.up {
-		low := p.down[len(p.down)-1].view
-		if i+1 < len(p.up) {
-			low = p.up[i+1].view
+	if fromScene {
+		return p.bgDownScene, p.bgCompositeScene
+	}
+	if len(p.bgDown) > 0 {
+		down0 = p.bgDown[0]
+	}
+	return down0, p.bgComposite
+}
+
+// cameraReleaseBinds drops what cameraBinds builds.
+func (p *Post) cameraReleaseBinds() {
+	gs := []**gpu.BindGroup{&p.bgDownScene, &p.bgComposite[0], &p.bgComposite[1], &p.bgCompositeScene[0], &p.bgCompositeScene[1]}
+	if len(p.bgDown) > 0 {
+		gs = append(gs, &p.bgDown[0])
+	}
+	for _, g := range gs {
+		if *g != nil {
+			(*g).Release()
+			*g = nil
 		}
-		p.bgUp = append(p.bgUp, group(p.plUp, samp, texEntry(1, low), texEntry(2, p.down[i].view), uni(3)))
 	}
-	bloom := p.down[0].view
-	if len(p.up) > 0 {
-		bloom = p.up[0].view
-	}
-	small := p.down[len(p.down)-1].view
-	for k := 0; k < 2; k++ {
-		// Frame k reads adapt[1-k] and writes adapt[k].
-		p.bgAdapt[k] = group(p.plAdapt, samp, texEntry(1, small), texEntry(2, p.adapt[1-k].view), uni(3))
-		p.bgComposite[k] = group(p.plComposite, samp, texEntry(1, p.lit.view), texEntry(2, bloom), texEntry(3, p.adapt[k].view), uni(4), texEntry(5, p.ao[0].view), texEntry(6, p.depthView))
-		p.bgCompositeScene[k] = group(p.plComposite, samp, texEntry(1, p.sceneView), texEntry(2, bloom), texEntry(3, p.adapt[k].view), uni(4), texEntry(5, p.ao[0].view), texEntry(6, p.depthView))
-	}
-	p.bgDownScene = group(p.plDownFirst, samp, texEntry(1, p.sceneView))
-	p.bgFinal = group(p.plFinal, samp, texEntry(1, p.ldr.view), uni(2))
-	p.bgAO = group(p.plAO, texEntry(0, p.depthView), uni(1))
-	p.bgAOBlur[0] = group(p.plAOBlurH, texEntry(0, p.depthView), texEntry(1, p.ao[0].view), uni(2))
-	p.bgAOBlur[1] = group(p.plAOBlurV, texEntry(0, p.depthView), texEntry(1, p.ao[1].view), uni(2))
 }
 
 // Render displays the scene target into dst (the surface, or a view's
@@ -477,15 +589,19 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	// motion and the temporal filter: p.lit is what the camera sees.
 	k := p.frame & 1
 	blur := p.motionSetup(cam)
-	lit := p.lit.view
-	if p.taa.on || blur {
+	// The air's combine writes p.lit (nil: made if the combine runs), or
+	// p.pre when anti-aliasing or the blur come between and write p.lit.
+	pre := p.taa.on || blur
+	var lit *gpu.TextureView
+	if pre {
 		p.preTarget()
+		p.litTarget()
 		lit = p.pre.view
 	}
 	// With nothing of the air's to add, its combine pass would copy the
 	// scene into p.lit: the camera's passes read the scene target instead.
 	// Only when nothing else writes or filters p.lit this frame.
-	fromScene := !p.atmosRender(enc, lit, lit == p.lit.view && !p.temporalOn() && !postNoSkip)
+	fromScene := !p.atmosRender(enc, lit, !pre && !p.temporalOn() && !postNoSkip)
 	switch {
 	case p.taa.on:
 		p.taaRender(enc, k, blur)
@@ -497,10 +613,18 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	}
 	p.motionRemember()
 	p.temporalRender(enc) // averaged over the frames before, when asked
-	litView, bgDown0, bgComposite := p.lit.view, p.bgDown[0], p.bgComposite
-	if fromScene {
-		litView, bgDown0, bgComposite = p.sceneView, p.bgDownScene, p.bgCompositeScene
+	// What this frame's passes need, made if this is the first to need it.
+	if bloom || meter {
+		p.bloomTargets(bloom)
 	}
+	if p.aoOn() {
+		p.aoTargets()
+	}
+	litView := p.lit.view
+	if fromScene {
+		litView = p.sceneView
+	}
+	bgDown0, bgComposite := p.cameraBinds(fromScene)
 	if p.AfterLight != nil {
 		p.AfterLight(enc, litView, p.depthView)
 	}
@@ -650,14 +774,13 @@ func (p *Post) releaseTargets() {
 			}
 		}
 	}
+	p.cameraReleaseBinds()
 	rel(p.bgDown...)
 	rel(p.bgUp...)
-	rel(p.bgAdapt[0], p.bgAdapt[1], p.bgComposite[0], p.bgComposite[1], p.bgFinal, p.bgAO, p.bgAOBlur[0], p.bgAOBlur[1])
-	rel(p.bgDownScene, p.bgCompositeScene[0], p.bgCompositeScene[1])
-	p.bgDownScene, p.bgCompositeScene = nil, [2]*gpu.BindGroup{}
+	rel(p.bgAdapt[0], p.bgAdapt[1], p.bgFinal, p.bgAO, p.bgAOBlur[0], p.bgAOBlur[1])
 	p.bgAO, p.bgAOBlur = nil, [2]*gpu.BindGroup{}
 	p.bgDown, p.bgUp, p.bgFinal = nil, nil, nil
-	p.bgAdapt, p.bgComposite = [2]*gpu.BindGroup{}, [2]*gpu.BindGroup{}
+	p.bgAdapt = [2]*gpu.BindGroup{}
 	for i := range p.down {
 		p.down[i].release()
 	}
