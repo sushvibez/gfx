@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"unsafe"
+	"weak"
 
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/gpu"
@@ -110,6 +111,12 @@ type Renderer2D struct {
 	fallbackTTF  []byte             // CJK glyph fallback inherited by NamedFonts
 	fallbackMore [][]byte           // further fallbacks (symbols), tried after it
 	emojiTTF     []byte             // color-emoji face inherited by NamedFonts
+
+	// faces is every font file this renderer has parsed, by the identity
+	// of its bytes (fontface.go); retired, the glyph-sheet textures that
+	// grown sheets replaced and a frame may still draw from (atlassheet.go).
+	faces   map[faceKey]weak.Pointer[fontFace]
+	retired []retiredImage
 
 	// Clip shapes reach the shaders through group(1): one small uniform
 	// buffer per distinct clip in a frame, from a pool that is rewritten
@@ -1477,6 +1484,7 @@ func (r *Renderer2D) growQuadBuf(size int) {
 
 func (r *Renderer2D) Release() {
 	r.releaseSVGRasters()
+	r.sweepRetired(true)
 	if r.quadBind != nil {
 		r.quadBind.Release()
 	}
@@ -1675,6 +1683,7 @@ func (r *Renderer2D) Begin(width, height int) {
 	r.compVerts = r.compVerts[:0]
 	r.sweepShapes()
 	r.sweepSVGRasters()
+	r.sweepRetired(false)
 	// The distance-field text parameters start each frame uncommitted,
 	// so the first run that draws takes slot zero again.
 	r.msdfSlotN, r.msdfSlot = 0, -1
