@@ -848,7 +848,7 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 
 func (d *Device) CreateCommandEncoder() *CommandEncoder {
 	callEncoders.Add(1)
-	return &CommandEncoder{wgpuDeviceCreateCommandEncoder(d.h, nil)}
+	return &CommandEncoder{h: wgpuDeviceCreateCommandEncoder(d.h, nil)}
 }
 
 type ShaderModule struct{ h uintptr }
@@ -1032,7 +1032,21 @@ type TextureView struct{ h uintptr }
 
 func (v *TextureView) Release() { wgpuTextureViewRelease(v.h) }
 
-type CommandEncoder struct{ h uintptr }
+// CommandEncoder records one command buffer. It carries the wrappers of the
+// pass it has open and of the buffer it finishes into, so a frame allocates
+// the encoder and nothing per pass: an encoder has one pass open at a time,
+// and a pass is not used after its End, nor an encoder after its Finish.
+type CommandEncoder struct {
+	h   uintptr
+	rp  RenderPass
+	buf CommandBuffer
+}
+
+// pass is the wrapper of the render pass just begun on e.
+func (e *CommandEncoder) pass(h uintptr) *RenderPass {
+	e.rp.h = h
+	return &e.rp
+}
 
 // BeginRenderPass starts a single-target pass that clears view to clear and
 // stores the result.
@@ -1051,7 +1065,7 @@ func (e *CommandEncoder) BeginRenderPass(view *TextureView, clear Color) *Render
 	}
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&att)
-	return &RenderPass{h}
+	return e.pass(h)
 }
 
 // BeginRenderPassLoad starts a single-target pass that LOADS the existing
@@ -1071,7 +1085,7 @@ func (e *CommandEncoder) BeginRenderPassLoad(view *TextureView) *RenderPass {
 	}
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&att)
-	return &RenderPass{h}
+	return e.pass(h)
 }
 
 // BeginRenderPassResolve renders into a multisampled color view and resolves
@@ -1093,7 +1107,7 @@ func (e *CommandEncoder) BeginRenderPassResolve(msaa, resolve *TextureView, clea
 	}
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&att)
-	return &RenderPass{h}
+	return e.pass(h)
 }
 
 // BeginRenderPassResolveLoad is BeginRenderPassResolve that LOADS the
@@ -1115,7 +1129,7 @@ func (e *CommandEncoder) BeginRenderPassResolveLoad(msaa, resolve *TextureView) 
 	}
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&att)
-	return &RenderPass{h}
+	return e.pass(h)
 }
 
 // msaaCount clamps a requested sample count to a valid pipeline value.
@@ -1134,7 +1148,8 @@ func (e *CommandEncoder) Finish() *CommandBuffer {
 	// An encoding that failed (an invalid buffer or bind group in it,
 	// after an allocation was refused) is reported here, synchronously;
 	// Submit then drops the buffer instead of letting wgpu abort.
-	return &CommandBuffer{h: h, failed: atomic.LoadUint64(&finishErrors) != before}
+	e.buf = CommandBuffer{h: h, failed: atomic.LoadUint64(&finishErrors) != before}
+	return &e.buf
 }
 
 type RenderPass struct{ h uintptr }

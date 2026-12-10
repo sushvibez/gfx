@@ -269,7 +269,10 @@ func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
 	// skinned-mesh upload stays on the fast path.
 	for off := 0; off < len(data); off += writeChunk {
 		end := min(off+writeChunk, len(data))
-		t0 := time.Now()
+		var t0 time.Time
+		if traceUploads {
+			t0 = time.Now()
+		}
 		wgpuQueueWriteBuffer(q.h, b.h, uint64(offset+off), unsafe.Pointer(&data[off]), uintptr(end-off))
 		q.noteStaging(end - off)
 		if traceUploads {

@@ -98,7 +98,7 @@ func (e *CommandEncoder) BeginShadowPass(depth *TextureView) *RenderPass {
 	}
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&depthAtt)
-	return &RenderPass{h}
+	return e.pass(h)
 }
 
 // BeginRenderPassDepth starts a pass with a color attachment (cleared to
@@ -157,7 +157,7 @@ func beginDepthPassStore(e *CommandEncoder, view, depth *TextureView, clear Colo
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&att)
 	runtime.KeepAlive(&depthAtt)
-	return &RenderPass{h}
+	return e.pass(h)
 }
 
 // SetIndexBuffer binds a uint32 index buffer.
@@ -216,5 +216,5 @@ func (e *CommandEncoder) BeginRenderPassOver(view, depth *TextureView) *RenderPa
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&att)
 	runtime.KeepAlive(&depthAtt)
-	return &RenderPass{h}
+	return e.pass(h)
 }
