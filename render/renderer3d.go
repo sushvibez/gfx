@@ -190,6 +190,10 @@ type Renderer3D struct {
 	// queued, and noStateFilter makes the draw loops set every buffer and
 	// group for every draw, as they did before: the tests' "before".
 	noDrawSort, noStateFilter bool
+
+	// defaultMat is what a draw with a nil material uses; the renderer
+	// owns its bind groups and releases them in Release.
+	defaultMat Material
 }
 
 // matVariants is the number of material pipeline variants: opaque/blended
@@ -821,6 +825,7 @@ func (r *Renderer3D) Release() {
 		}
 	}
 	r.releaseCloudCopy()
+	r.defaultMat.Release()
 	rel(r.white)
 	rel(r.flatNormal)
 	rel(r.black)
@@ -1285,7 +1290,11 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		return
 	}
 	if m == nil {
-		m = &Material{}
+		// One default for every draw without a material: a fresh Material
+		// per draw was garbage, a bind group made per draw and never
+		// released, and a pointer of its own that kept the draws apart in
+		// the opaque order.
+		m = &r.defaultMat
 	}
 	res := m.resolve()
 	base := len(r.mdata) / matDrawFloats
