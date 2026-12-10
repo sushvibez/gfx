@@ -200,6 +200,9 @@ type Renderer3D struct {
 	// queued, and noStateFilter makes the draw loops set every buffer and
 	// group for every draw, as they did before: the tests' "before".
 	noDrawSort, noStateFilter bool
+	// noShadowIndex makes the depth-only passes draw with each mesh's own
+	// index buffer, as they did before Mesh.sbuf.
+	noShadowIndex bool
 
 	// defaultMat is what a draw with a nil material uses; the renderer
 	// owns its bind groups and releases them in Release.
@@ -330,6 +333,14 @@ type Mesh struct {
 	bmin, bmax core.Vec3
 	lines      bool // indices are segment pairs (NewLines)
 
+	// sbuf is the index buffer of the depth-only passes (shadowindex.go):
+	// the same triangles, every corner on the first vertex at its
+	// position. nil when that names no fewer vertices than ibuf does.
+	// shadowStale: the vertex buffer holds positions the indices were not
+	// made from (a dissolve), so the depth passes use ibuf.
+	sbuf        *gpu.Buffer
+	shadowStale bool
+
 	// Its rank among the frame's meshes (Renderer3D.orderDraws).
 	orderStamp uint64
 	orderRank  int32
@@ -344,6 +355,10 @@ func (m *Mesh) Stats() (verts, tris int) { return len(m.verts), len(m.idx) / 3 }
 func (m *Mesh) Release() {
 	m.vbuf.Release()
 	m.ibuf.Release()
+	if m.sbuf != nil {
+		m.sbuf.Release()
+		m.sbuf = nil
+	}
 }
 
 type drawItem struct {
@@ -908,6 +923,13 @@ func rel[T releasable](x T) {
 
 // NewMesh uploads indexed geometry.
 func (r *Renderer3D) NewMesh(verts []Vertex3D, indices []uint32) *Mesh {
+	return r.newMesh(verts, indices, nil, nil)
+}
+
+// newMesh is NewMesh for a primitive that may be drawn skinned: joints and
+// weights (nil, or one per vertex) are what else its depth-only vertex
+// stage reads, so its shadow indices merge only vertices equal in them too.
+func (r *Renderer3D) newMesh(verts []Vertex3D, indices []uint32, joints [][4]uint16, weights [][4]float32) *Mesh {
 	// Normal mapping needs a tangent frame; derive one from the UVs unless
 	// the mesh source already supplied it.
 	if !hasTangents(verts) {
@@ -918,6 +940,7 @@ func (r *Renderer3D) NewMesh(verts []Vertex3D, indices []uint32) *Mesh {
 	ib := r.device.CreateBuffer(gpu.BufferIndex|gpu.BufferCopyDst, len(indices)*4)
 	r.queue.WriteBuffer(ib, 0, unsafe.Slice((*byte)(unsafe.Pointer(&indices[0])), len(indices)*4))
 	m := &Mesh{vbuf: vb, ibuf: ib, indices: len(indices), verts: verts, idx: indices}
+	m.sbuf = r.newShadowIndexBuffer(verts, indices, joints, weights)
 	m.bmin, m.bmax = verts[0].Pos, verts[0].Pos
 	for _, v := range verts[1:] {
 		m.bmin = core.V3(min(m.bmin.X, v.Pos.X), min(m.bmin.Y, v.Pos.Y), min(m.bmin.Z, v.Pos.Z))
@@ -1592,17 +1615,33 @@ func compareBlended(a, b drawKey) int { return cmp.Compare(b.depth, a.depth) }
 type boundBuffers struct {
 	vbuf, skin, ibuf *gpu.Buffer
 	all              bool
+	plainIndex       bool // depthMesh binds the mesh's own indices (Renderer3D.noShadowIndex)
 }
 
 // mesh binds a mesh's vertex and index buffers.
 func (b *boundBuffers) mesh(pass *gpu.RenderPass, m *Mesh) {
-	if b.all || m.vbuf != b.vbuf {
-		pass.SetVertexBuffer(0, m.vbuf)
-		b.vbuf = m.vbuf
+	b.bind(pass, m.vbuf, m.ibuf)
+}
+
+// depthMesh binds a mesh for a draw whose vertex stage reads position only
+// (and joints and weights when skinned): with its shadow index buffer when
+// it has one. Not for the masked shadow pipeline, which reads UVs.
+func (b *boundBuffers) depthMesh(pass *gpu.RenderPass, m *Mesh) {
+	ibuf := m.ibuf
+	if m.sbuf != nil && !m.shadowStale && !b.plainIndex {
+		ibuf = m.sbuf
 	}
-	if b.all || m.ibuf != b.ibuf {
-		pass.SetIndexBuffer(m.ibuf)
-		b.ibuf = m.ibuf
+	b.bind(pass, m.vbuf, ibuf)
+}
+
+func (b *boundBuffers) bind(pass *gpu.RenderPass, vbuf, ibuf *gpu.Buffer) {
+	if b.all || vbuf != b.vbuf {
+		pass.SetVertexBuffer(0, vbuf)
+		b.vbuf = vbuf
+	}
+	if b.all || ibuf != b.ibuf {
+		pass.SetIndexBuffer(ibuf)
+		b.ibuf = ibuf
 	}
 }
 
@@ -1622,7 +1661,7 @@ func (b *boundBuffers) skinAttrs(pass *gpu.RenderPass, attrs *gpu.Buffer) {
 func (r *Renderer3D) drawItems(pass *gpu.RenderPass, main bool) {
 	var lastBind *gpu.BindGroup
 	var lastPal *skinPalette
-	bufs := boundBuffers{all: r.noStateFilter}
+	bufs := boundBuffers{all: r.noStateFilter, plainIndex: r.noShadowIndex}
 	kind := -1
 	for i, it := range r.items {
 		k := 0
@@ -1687,7 +1726,11 @@ func (r *Renderer3D) drawItems(pass *gpu.RenderPass, main bool) {
 			}
 			bufs.skinAttrs(pass, it.sattrs)
 		}
-		bufs.mesh(pass, it.mesh)
+		if main {
+			bufs.mesh(pass, it.mesh)
+		} else {
+			bufs.depthMesh(pass, it.mesh)
+		}
 		pass.DrawIndexedInstanced(it.mesh.indices, 1, i)
 	}
 }
@@ -1706,7 +1749,7 @@ const (
 func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, mask int, vp *core.Mat4) {
 	masked := false
 	var lastMask *gpu.BindGroup // the masked pipeline's group 1
-	bufs := boundBuffers{all: r.noStateFilter}
+	bufs := boundBuffers{all: r.noStateFilter, plainIndex: r.noShadowIndex}
 	pass.SetPipeline(r.matShadowPL)
 	pass.SetBindGroup(0, frame)
 	for _, i := range r.order[:r.opaque] {
@@ -1733,8 +1776,10 @@ func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, 
 				pass.SetBindGroup(1, b)
 				lastMask = b
 			}
+			bufs.mesh(pass, it.mesh) // the mask reads UVs
+		} else {
+			bufs.depthMesh(pass, it.mesh)
 		}
-		bufs.mesh(pass, it.mesh)
 		pass.DrawIndexedInstanced(it.mesh.indices, it.count, it.base)
 	}
 }
@@ -1791,7 +1836,7 @@ func outsideLight(vp *core.Mat4, lo, hi core.Vec3, model *core.Mat4) bool {
 // only when the variant changes; in the shadow pass it draws the opaque
 // items, in the same order, with the depth-only pipelines.
 func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
-	bufs := boundBuffers{all: r.noStateFilter}
+	bufs := boundBuffers{all: r.noStateFilter, plainIndex: r.noShadowIndex}
 	if !textures {
 		kind := -1
 		var lastGroup *gpu.BindGroup // group 1: a palette or a mask's texture
@@ -1838,7 +1883,11 @@ func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 				pass.SetBindGroup(1, group)
 				lastGroup = group
 			}
-			bufs.mesh(pass, it.mesh)
+			if k == 2 {
+				bufs.mesh(pass, it.mesh) // the mask reads UVs
+			} else {
+				bufs.depthMesh(pass, it.mesh)
+			}
 			pass.DrawIndexedInstanced(it.mesh.indices, it.count, it.base)
 		}
 		return

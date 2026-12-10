@@ -215,7 +215,7 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 					weights = ReorderVertices(weights, order)
 				}
 			}
-			gm := r.NewMesh(verts, indices)
+			gm := r.newMesh(verts, indices, joints, weights)
 			m.meshes = append(m.meshes, gm)
 			pr := prim{mesh: gm, color: RGBA{1, 1, 1, 1}, roughness: 0.7, material: -1,
 				joints: joints, weights: weights, verts: verts}
@@ -442,6 +442,9 @@ func (m *Model) applyPose(r *Renderer3D, fade float32) {
 			src = it.dissolve(src, q)
 		}
 		r.uploadVerts(it.mesh, src)
+		// Dissolved triangles have their corners moved one by one, so
+		// corners that shared a position no longer do.
+		it.mesh.shadowStale = q < 1
 	}
 }
 
@@ -935,7 +938,7 @@ func (m *Model) Instance(r *Renderer3D) *Model {
 			// CPU skinning rewrites the vertex buffer per pose: give the
 			// instance its own copy of every skinned primitive's mesh.
 			if r != nil && len(it.base) > 0 {
-				own := r.NewMesh(it.base, it.mesh.idx)
+				own := r.newMesh(it.base, it.mesh.idx, it.joints, it.weights)
 				it.mesh = own
 				c.ownMeshes = append(c.ownMeshes, own)
 			}
