@@ -86,11 +86,18 @@ fn bounce_rand(p : vec2i, k : u32) -> f32 {
 }
 `
 
-func (p *Post) bouncePipelines(mk func(label, body, entry string, format gpu.TextureFormat) *gpu.RenderPipeline) {
-	// Two of each tracing pass: without and with the mesh traversal.
-	for i, mesh := range []bool{false, true} {
-		p.plBounce[i] = mk("post-bounce", traceWGSL+traceNearestWGSL(mesh)+postBounceWGSL, "fs", gpu.FormatRGBA16Float)
+// bouncePipeline is the bounce pass for a trace scene without or with
+// meshes (two of each tracing pass: without and with the mesh traversal),
+// built on first use: nil if it cannot be.
+func (p *Post) bouncePipeline(mesh bool) *gpu.RenderPipeline {
+	i := 0
+	if mesh {
+		i = 1
 	}
+	if p.wants(&p.plBounce[i]) {
+		p.pipe(&p.plBounce[i], "post-bounce", traceWGSL+traceNearestWGSL(mesh)+postBounceWGSL, "fs", gpu.FormatRGBA16Float)
+	}
+	return p.plBounce[i]
 }
 
 // bounceTarget makes sure the quarter-resolution bounce target exists,
@@ -121,11 +128,11 @@ func (p *Post) BounceView() *gpu.TextureView {
 func (p *Post) bounceRender(enc *gpu.CommandEncoder) {
 	vp := p.Projection.Mul(p.View)
 	inv, ok := vp.Inverse()
-	pl := p.plBounce[0]
-	if p.traceMeshes {
-		pl = p.plBounce[1]
+	if !p.bounceOn || p.traceNodes == nil || !ok || p.Projection[0] == 0 {
+		return
 	}
-	if !p.bounceOn || p.traceNodes == nil || !ok || p.Projection[0] == 0 || pl == nil {
+	pl := p.bouncePipeline(p.traceMeshes)
+	if pl == nil {
 		return
 	}
 	p.bounceTarget()

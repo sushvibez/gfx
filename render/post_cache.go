@@ -2,6 +2,7 @@ package render
 
 import (
 	"sync"
+	"sync/atomic"
 
 	"github.com/sushvibez/gfx/gpu"
 )
@@ -18,6 +19,7 @@ import (
 var postPipes struct {
 	sync.Mutex
 	m       map[postPipeKey]*gpu.RenderPipeline
+	mods    map[shaderModKey]*gpu.ShaderModule
 	devices map[*gpu.Device]bool // devices with a release hook
 }
 
@@ -28,8 +30,67 @@ type postPipeKey struct {
 	format gpu.TextureFormat
 }
 
+type shaderModKey struct {
+	dev *gpu.Device
+	src string
+}
+
+// pipeBuilds counts what this package's caches and lazy builders compiled:
+// shader modules (shaderModule) and render pipelines (postPipeline, the
+// skinned material pipelines). A test that warms and then draws holds it
+// flat; nothing else reads it.
+var pipeBuilds struct{ modules, pipelines atomic.Int64 }
+
+// shaderModule is device's module for a WGSL source, compiled once however
+// many pipelines are made from it (each entry point of a pass, each
+// variant of the material shader). The cache owns it: the caller does not
+// release it, and it lives until the device is released (a module is
+// needed again whenever another pipeline of its source is first used, and
+// that cannot be known to be over).
+func shaderModule(device *gpu.Device, label, src string) (*gpu.ShaderModule, error) {
+	postPipes.Lock()
+	defer postPipes.Unlock()
+	return shaderModuleLocked(device, label, src)
+}
+
+func shaderModuleLocked(device *gpu.Device, label, src string) (*gpu.ShaderModule, error) {
+	k := shaderModKey{device, src}
+	if m, ok := postPipes.mods[k]; ok {
+		return m, nil
+	}
+	m, err := device.CreateShaderModuleWGSL(label, src)
+	if err != nil {
+		return nil, err
+	}
+	pipeBuilds.modules.Add(1)
+	postPipesHook(device)
+	postPipes.mods[k] = m
+	return m, nil
+}
+
+// postPipesHook makes the maps and has device's entries released with it.
+// The lock is held.
+func postPipesHook(device *gpu.Device) {
+	if postPipes.m == nil {
+		postPipes.m = map[postPipeKey]*gpu.RenderPipeline{}
+		postPipes.mods = map[shaderModKey]*gpu.ShaderModule{}
+		postPipes.devices = map[*gpu.Device]bool{}
+	}
+	if !postPipes.devices[device] {
+		postPipes.devices[device] = true
+		device.OnRelease(func() { releasePostPipes(device) })
+	}
+}
+
 // postPipeline is device's pipeline for (src, entry, format) — built once
 // per device and shared; the caller owns (and releases) what it gets.
+//
+// It blocks while the driver compiles (tens of milliseconds a pass on a
+// warm driver cache, seconds on a cold one), so Post asks for a pass's
+// pipeline when the pass is first used, and Post.Warm asks before play.
+// On the web this is where createRenderPipelineAsync would go: Warm would
+// start every build and wait for them together, and a pass whose pipeline
+// is still compiling would be left out of the frame (as a failed one is).
 func postPipeline(device *gpu.Device, label, src, entry string, format gpu.TextureFormat) (*gpu.RenderPipeline, error) {
 	k := postPipeKey{device, src, entry, format}
 	postPipes.Lock()
@@ -37,30 +98,23 @@ func postPipeline(device *gpu.Device, label, src, entry string, format gpu.Textu
 	if pl, ok := postPipes.m[k]; ok {
 		return pl.Share(), nil
 	}
-	m, err := device.CreateShaderModuleWGSL(label, src)
+	m, err := shaderModuleLocked(device, label, src)
 	if err != nil {
 		return nil, err
 	}
-	defer m.Release()
 	pl, err := device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
 		Shader: m, VertexEntry: "vs", FragmentEntry: entry, Format: format,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if postPipes.m == nil {
-		postPipes.m = map[postPipeKey]*gpu.RenderPipeline{}
-		postPipes.devices = map[*gpu.Device]bool{}
-	}
-	if !postPipes.devices[device] {
-		postPipes.devices[device] = true
-		device.OnRelease(func() { releasePostPipes(device) })
-	}
+	pipeBuilds.pipelines.Add(1)
 	postPipes.m[k] = pl
 	return pl.Share(), nil
 }
 
-// releasePostPipes drops the cache's references to device's pipelines.
+// releasePostPipes drops the cache's references to device's pipelines and
+// its modules.
 func releasePostPipes(device *gpu.Device) {
 	postPipes.Lock()
 	defer postPipes.Unlock()
@@ -68,6 +122,12 @@ func releasePostPipes(device *gpu.Device) {
 		if k.dev == device {
 			pl.Release()
 			delete(postPipes.m, k)
+		}
+	}
+	for k, m := range postPipes.mods {
+		if k.dev == device {
+			m.Release()
+			delete(postPipes.mods, k)
 		}
 	}
 	delete(postPipes.devices, device)

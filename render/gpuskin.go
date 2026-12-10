@@ -265,12 +265,11 @@ func (r *Renderer3D) ensureLegacySkin() bool {
 	if r.skinPL != nil {
 		return true
 	}
-	mod, err := r.device.CreateShaderModuleWGSL("renderer3d-skin", shader3D)
+	mod, err := shaderModule(r.device, "renderer3d", shader3D) // the base pass's own (post_cache.go)
 	if err != nil {
 		r.skinFailed = true
 		return false
 	}
-	defer mod.Release()
 	pl, err := r.device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
 		Shader: mod, VertexEntry: "vs_skin", FragmentEntry: "fs",
 		Format: r.format, DepthTest: true, CullBack: true,
@@ -280,13 +279,12 @@ func (r *Renderer3D) ensureLegacySkin() bool {
 		r.skinFailed = true
 		return false
 	}
-	smod, err := r.device.CreateShaderModuleWGSL("renderer3d-skin-shadow", skinShadowWGSL(legacyDrawWGSL))
+	smod, err := shaderModule(r.device, "renderer3d-skin-shadow", skinShadowWGSL(legacyDrawWGSL))
 	if err != nil {
 		pl.Release()
 		r.skinFailed = true
 		return false
 	}
-	defer smod.Release()
 	spl, err := r.device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
 		Shader: smod, VertexEntry: "vs_shadow_skin",
 		DepthTest: true, CullBack: true,
@@ -297,6 +295,7 @@ func (r *Renderer3D) ensureLegacySkin() bool {
 		r.skinFailed = true
 		return false
 	}
+	pipeBuilds.pipelines.Add(2)
 	r.skinPL, r.skinShadowPL = pl, spl
 	r.notePipeline("base", matVariant(false, false, true)) // warm.go
 	r.skinLayout = pl.BindGroupLayout(0)
@@ -358,7 +357,10 @@ func (r *Renderer3D) ensureMatSkin(variant int) bool {
 		return true
 	}
 	if r.matPL[variant] == nil {
-		mod, err := r.device.CreateShaderModuleWGSL("renderer3d-material-skin", shaderMaterial)
+		// The material shader's one module on this device (post_cache.go):
+		// the static variants compiled it, and every skinned variant is
+		// another pipeline of it.
+		mod, err := shaderModule(r.device, "renderer3d-material", shaderMaterial)
 		if err != nil {
 			r.skinFailed = true
 			return false
@@ -370,11 +372,11 @@ func (r *Renderer3D) ensureMatSkin(variant int) bool {
 			AlphaBlend:    variant&2 != 0,
 			VertexLayouts: skinVertexLayouts(5),
 		})
-		mod.Release()
 		if err != nil {
 			r.skinFailed = true
 			return false
 		}
+		pipeBuilds.pipelines.Add(1)
 		r.matPL[variant] = pl
 		r.matLayout[variant] = pl.BindGroupLayout(0)
 		r.matTexLayout[variant] = pl.BindGroupLayout(1)
@@ -383,7 +385,7 @@ func (r *Renderer3D) ensureMatSkin(variant int) bool {
 		r.notePipeline("material", variant) // warm.go
 	}
 	if r.matSkinShadowPL == nil {
-		mod, err := r.device.CreateShaderModuleWGSL("renderer3d-material-skin-shadow", skinShadowWGSL(matDrawWGSL))
+		mod, err := shaderModule(r.device, "renderer3d-material-skin-shadow", skinShadowWGSL(matDrawWGSL))
 		if err != nil {
 			r.skinFailed = true
 			return false
@@ -393,11 +395,11 @@ func (r *Renderer3D) ensureMatSkin(variant int) bool {
 			DepthTest: true, CullBack: true,
 			VertexLayouts: skinShadowVertexLayouts(),
 		})
-		mod.Release()
 		if err != nil {
 			r.skinFailed = true
 			return false
 		}
+		pipeBuilds.pipelines.Add(1)
 		r.matSkinShadowPL = pl
 		r.matSkinShLayout = pl.BindGroupLayout(0)
 		r.matSkinShPalLayout = pl.BindGroupLayout(1)

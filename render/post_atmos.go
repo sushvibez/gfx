@@ -233,14 +233,48 @@ func (p *Post) UseSunShadow(shadow *gpu.TextureView, lightVP core.Mat4) {
 	p.lightVP = lightVP
 }
 
-// atmosInit builds the atmosphere's pipelines (NewPost calls it through mk).
-func (p *Post) atmosPipelines(mk func(label, body, entry string, format gpu.TextureFormat) *gpu.RenderPipeline) {
+// shaftPipelines makes sure the light shafts' passes are built: the march
+// (by rays through the trace scene with traced, else through the shadow
+// maps) and its two blurs. If the traced march cannot be built the shafts
+// fall back to the shadow maps. False: there are no shafts.
+func (p *Post) shaftPipelines(traced bool) bool {
 	hdr := gpu.FormatRGBA16Float
-	p.plVol = mk("post-shafts", postVolSource(false), "fs", hdr)
-	p.plVolTraced = mk("post-shafts-traced", traceWGSL+postVolSource(true), "fs", hdr)
-	p.plVolBlurH = mk("post-shafts-blur-h", postVolBlurWGSL, "fs_h", hdr)
-	p.plVolBlurV = mk("post-shafts-blur-v", postVolBlurWGSL, "fs_v", hdr)
-	p.plAtmos = mk("post-atmosphere", postAtmosWGSL, "fs", hdr)
+	if traced && p.wants(&p.plVolTraced) {
+		if p.pipe(&p.plVolTraced, "post-shafts-traced", traceWGSL+postVolSource(true), "fs", hdr) != nil {
+			p.atmosDirty = true // its bind group
+		}
+	}
+	if (!traced || p.plVolTraced == nil) && p.wants(&p.plVol) {
+		if p.pipe(&p.plVol, "post-shafts", postVolSource(false), "fs", hdr) != nil {
+			p.atmosDirty = true
+		}
+	}
+	if p.plVolBlurH == nil || p.plVolBlurV == nil {
+		p.pipe(&p.plVolBlurH, "post-shafts-blur-h", postVolBlurWGSL, "fs_h", hdr)
+		p.pipe(&p.plVolBlurV, "post-shafts-blur-v", postVolBlurWGSL, "fs_v", hdr)
+		p.atmosDirty = p.atmosDirty || (p.plVolBlurH != nil && p.plVolBlurV != nil)
+	}
+	march := p.plVol
+	if traced && p.plVolTraced != nil {
+		march = p.plVolTraced
+	}
+	return march != nil && p.plVolBlurH != nil && p.plVolBlurV != nil
+}
+
+// atmosPipeline is the combine's pass, built on first use: nil if it
+// cannot be.
+func (p *Post) atmosPipeline() *gpu.RenderPipeline {
+	return p.pipe(&p.plAtmos, "post-atmosphere", postAtmosWGSL, "fs", gpu.FormatRGBA16Float)
+}
+
+// atmosGroup is the combine's bind group without clouds, made when first
+// asked for after the bindings changed (atmosBind). The combine's pass
+// must be built.
+func (p *Post) atmosGroup() *gpu.BindGroup {
+	if p.bgAtmos == nil {
+		p.bgAtmos = p.atmosCombineGroup(p.noSky.view)
+	}
+	return p.bgAtmos
 }
 
 // atmosSetup makes what the atmosphere's passes bind at any size (the
@@ -319,7 +353,9 @@ func (p *Post) atmosBind() {
 		}
 		vol = append(vol, tex(4+i, v))
 	}
-	p.bgVol = group(p.plVol, vol...)
+	if p.plVol != nil {
+		p.bgVol = group(p.plVol, vol...)
+	}
 	if p.traceNodes != nil && p.plVolTraced != nil {
 		// The traced shafts read no shadow map: the trace scene instead.
 		p.bgVolTraced = group(p.plVolTraced, tex(0, p.depthView), uni(2), gpu.BindGroupEntry{Binding: 3, Buffer: lights}, tex(8, cloudMap),
@@ -327,7 +363,7 @@ func (p *Post) atmosBind() {
 			gpu.BindGroupEntry{Binding: 11, Buffer: p.traceInsts},
 			gpu.BindGroupEntry{Binding: 13, Buffer: p.traceTris})
 	}
-	if p.vol[0].view != nil {
+	if p.vol[0].view != nil && p.plVolBlurH != nil && p.plVolBlurV != nil {
 		p.bgVolBlur[0] = group(p.plVolBlurH, tex(0, p.depthView), tex(1, p.vol[0].view), uni(2))
 		p.bgVolBlur[1] = group(p.plVolBlurV, tex(0, p.depthView), tex(1, p.vol[1].view), uni(2))
 	}
@@ -339,10 +375,10 @@ func (p *Post) atmosBind() {
 	if p.foreignRefl != nil && p.foreignRefl.Sky != nil {
 		reflSky = p.foreignRefl.Sky
 	}
+	// The combine's own group is made when the combine first runs
+	// (atmosGroup), and the clouds' the same way; both bind these.
 	p.atmosSky, p.atmosReflSky = skyMap, reflSky
-	p.bgAtmos = p.atmosCombineGroup(p.noSky.view)
-	p.cloudReleaseCombine() // they bind the same views
-	p.reflDirty = true      // its own group reads the same views
+	p.reflDirty = true // its own group reads the same views
 }
 
 // atmosCombineGroup is the combine's bind group with cloud as its cloud
@@ -384,12 +420,15 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView, skipId
 	a := p.Atmosphere
 	inv, ok := p.View.Inverse()
 	shafts := a.Shafts > 0 && ok && p.Projection[0] != 0
-	// The targets this frame's passes draw into, before the bind groups
-	// that name them.
+	// The passes this frame runs (built if it is the first to) and the
+	// targets they draw into, before the bind groups that name them.
+	tracedHaze := p.hazeTraced && p.traceNodes != nil
+	shafts = shafts && p.shaftPipelines(tracedHaze)
 	if shafts {
 		p.shaftTargets()
 	}
-	if p.reflectPipeline() != nil {
+	traced := p.reflectPipeline() != nil
+	if traced {
 		p.reflectTarget()
 	}
 	p.atmosBind()
@@ -430,7 +469,7 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView, skipId
 		u.Lamps.Z = 1
 	}
 	u.Rain = core.V4(0, p.time, 0, 0)
-	if p.reflectTraced && ok && p.Projection[0] != 0 {
+	if traced && ok && p.Projection[0] != 0 {
 		u.Rain.Z = 1 // the combine reads the traced reflections
 	}
 	if p.skyView != nil {
@@ -510,7 +549,7 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView, skipId
 		pass(p.vol[0].view, p.plVolBlurV, p.bgVolBlur[1], clear)
 	}
 	p.reflectRender(enc) // the mirrors' traced reflections, for the combine
-	bgAtmos := p.bgAtmos
+	var bgAtmos *gpu.BindGroup
 	if clouds {
 		// The clouds, for the combine to lay over the sky. Without them
 		// (their passes failed to build) the stand-in is clear sky.
@@ -532,10 +571,17 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView, skipId
 	if idle && skipIdle {
 		return false
 	}
+	plAtmos := p.atmosPipeline()
+	if plAtmos == nil {
+		return false // it cannot be built (Err): the scene as it is
+	}
+	if bgAtmos == nil {
+		bgAtmos = p.atmosGroup()
+	}
 	if dst == nil {
 		dst = p.litTarget()
 	}
-	pass(dst, p.plAtmos, bgAtmos, gpu.Color{})
+	pass(dst, plAtmos, bgAtmos, gpu.Color{})
 	return true
 }
 
