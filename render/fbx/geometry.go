@@ -1,6 +1,8 @@
 package fbx
 
 import (
+	"math"
+
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/render/gltf"
 )
@@ -8,8 +10,9 @@ import (
 // buildMeshes extracts each geometry (a separate Geometry object in 7700, or
 // a mesh Model carrying Vertices in 6100), triangulates it, resolves normals
 // + UVs, attaches skin weights, and assigns the mesh + skin to its node.
+// weld shares identical vertices between triangles (see extractPrimitives).
 func buildMeshes(d *Doc, g *graph, doc *gltf.Document, idToNode map[int64]int,
-	resolve func(uri string) ([]byte, error)) map[int]core.Mat4 {
+	resolve func(uri string) ([]byte, error), weld bool) map[int]core.Mat4 {
 	bindWorlds := map[int]core.Mat4{}
 	// Deterministic order: map iteration would otherwise shuffle mesh/skin
 	// indices between runs.
@@ -38,7 +41,7 @@ func buildMeshes(d *Doc, g *graph, doc *gltf.Document, idToNode map[int64]int,
 		default:
 			continue
 		}
-		prims, cpCount := extractPrimitives(vtxNode)
+		prims, cpCount := extractPrimitives(vtxNode, weld)
 		if len(prims) == 0 {
 			continue
 		}
@@ -88,8 +91,20 @@ func buildMeshes(d *Doc, g *graph, doc *gltf.Document, idToNode map[int64]int,
 // mesh-local material slot its polygons use.
 type primBuild struct {
 	gltf.Primitive
-	expandCP []int // emitted-vertex -> control point
-	slot     int   // LayerElementMaterial index (-1: mesh has no material layer)
+	expandCP []int              // emitted-vertex -> control point
+	slot     int                // LayerElementMaterial index (-1: mesh has no material layer)
+	seen     map[vertKey]uint32 // welding: vertex already emitted -> its index
+}
+
+// vertKey identifies an emitted vertex for welding: its control point (which
+// fixes the position and the skin influences) and the bit patterns of the
+// normal and UV resolved for that corner. Bits, not float values, so that
+// only exactly identical vertices merge (-0 and +0 stay apart, and a NaN
+// equals itself).
+type vertKey struct {
+	cp     int
+	normal [3]uint32
+	uv     [2]uint32
 }
 
 // extractPrimitives triangulates an FBX mesh into one gltf.Primitive per
@@ -98,7 +113,15 @@ type primBuild struct {
 // NEGATIVE index (^i) closes a polygon; polygons of >3 verts are
 // fan-triangulated. Normals/UVs are resolved from their LayerElement
 // mapping/reference modes.
-func extractPrimitives(geo *Node) ([]*primBuild, int) {
+//
+// With weld, corners that resolve to the same control point, normal and UV
+// within a primitive share one vertex, so the index buffer does the sharing
+// (a smooth-shaded mesh would otherwise carry three vertices per triangle,
+// each skinned and drawn in every pass). The triangles and their order are
+// the same either way: expanding the welded primitive through its indices
+// gives the unwelded vertex stream exactly. A vertex is numbered by its
+// first use.
+func extractPrimitives(geo *Node, weld bool) ([]*primBuild, int) {
 	verts := arr(child(geo, "Vertices"))
 	polys := arr(child(geo, "PolygonVertexIndex"))
 	if len(verts) == 0 || len(polys) == 0 {
@@ -121,6 +144,9 @@ func extractPrimitives(geo *Node) ([]*primBuild, int) {
 			return pb
 		}
 		pb := &primBuild{slot: slot}
+		if weld {
+			pb.seen = map[vertKey]uint32{}
+		}
 		pb.Material = -1
 		bySlot[slot] = pb
 		order = append(order, pb)
@@ -132,15 +158,39 @@ func extractPrimitives(geo *Node) ([]*primBuild, int) {
 	pvIndex := 0      // running polygon-vertex counter
 	polyIndex := 0    // running polygon counter (ByPolygon material lookup)
 	emit := func(pb *primBuild, cpIdx, pvIdx int) {
-		pb.Positions = append(pb.Positions, cp[cpIdx])
+		var n core.Vec3
+		var uv core.Vec2
 		if normals != nil {
-			pb.Normals = append(pb.Normals, normals.at(cpIdx, pvIdx))
+			n = normals.at(cpIdx, pvIdx)
 		}
 		if uvs != nil {
-			pb.UVs = append(pb.UVs, uvs.at(cpIdx, pvIdx))
+			uv = uvs.at(cpIdx, pvIdx)
+		}
+		var key vertKey
+		if pb.seen != nil {
+			key = vertKey{
+				cp:     cpIdx,
+				normal: [3]uint32{math.Float32bits(n.X), math.Float32bits(n.Y), math.Float32bits(n.Z)},
+				uv:     [2]uint32{math.Float32bits(uv.X), math.Float32bits(uv.Y)},
+			}
+			if vi, ok := pb.seen[key]; ok {
+				pb.Indices = append(pb.Indices, vi)
+				return
+			}
+		}
+		vi := uint32(len(pb.Positions))
+		pb.Positions = append(pb.Positions, cp[cpIdx])
+		if normals != nil {
+			pb.Normals = append(pb.Normals, n)
+		}
+		if uvs != nil {
+			pb.UVs = append(pb.UVs, uv)
 		}
 		pb.expandCP = append(pb.expandCP, cpIdx)
-		pb.Indices = append(pb.Indices, uint32(len(pb.Positions)-1))
+		pb.Indices = append(pb.Indices, vi)
+		if pb.seen != nil {
+			pb.seen[key] = vi
+		}
 	}
 	for i := 0; i < len(polys); i++ {
 		raw := int(polys[i])

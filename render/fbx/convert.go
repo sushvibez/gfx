@@ -19,7 +19,16 @@ const ktimePerSec = 46186158000.0
 // (same contract as gltf.Parse): it is tried with each recorded path —
 // relative, absolute, then bare basename — until one succeeds. nil is fine
 // when only embedded textures matter.
+//
+// Mesh vertices are welded: corners with the same control point, normal and
+// UV share one vertex, and Indices carries the triangles.
 func ToGLTF(d *Doc, resolve func(uri string) ([]byte, error)) (*gltf.Document, error) {
+	return toGLTF(d, resolve, true)
+}
+
+// toGLTF is ToGLTF with the vertex weld as a switch; weld false gives the
+// three-vertices-per-triangle stream the tests hold the welded mesh to.
+func toGLTF(d *Doc, resolve func(uri string) ([]byte, error), weld bool) (*gltf.Document, error) {
 	g := d.buildGraph()
 	if err := d.validate(g); err != nil {
 		return nil, err
@@ -58,7 +67,7 @@ func ToGLTF(d *Doc, resolve func(uri string) ([]byte, error)) (*gltf.Document, e
 	}
 
 	// --- Geometry + skin. ---
-	bindWorlds := buildMeshes(d, g, doc, idToNode, resolve)
+	bindWorlds := buildMeshes(d, g, doc, idToNode, resolve, weld)
 
 	// --- Bind pose from clusters. Mixamo 6100 leaves every bone's Lcl
 	// transform at zero and stores the rest pose only in the cluster
