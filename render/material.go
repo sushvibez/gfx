@@ -149,6 +149,9 @@ type Material struct {
 	mask    *gpu.BindGroup
 	maskKey *Image3D
 	maskOf  *Renderer3D
+	// Its rank among the frame's materials (Renderer3D.orderDraws).
+	orderStamp uint64
+	orderRank  int32
 }
 
 // SplatLayer is a Material's steep layer: a second texture set sampled

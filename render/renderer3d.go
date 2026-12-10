@@ -3,7 +3,9 @@ package render
 import (
 	"github.com/chewxy/math32"
 
-	"sort"
+	"cmp"
+	"slices"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/sushvibez/gfx/core"
@@ -178,11 +180,16 @@ type Renderer3D struct {
 	points   []PointLight
 	spots    []SpotLight
 	lights   lightBlock
-	order    []int
+	// order is the material draw list as it is drawn (orderDraws): the
+	// first opaque entries are the opaque items, the rest the blended ones.
+	order  []int
+	opaque int
+	keys   []drawKey // orderDraws' scratch
 
-	// noStateFilter makes the draw loops set every buffer and group for
-	// every draw, as they did before they filtered: the tests' "before".
-	noStateFilter bool
+	// noDrawSort leaves the opaque material draws in the order they were
+	// queued, and noStateFilter makes the draw loops set every buffer and
+	// group for every draw, as they did before: the tests' "before".
+	noDrawSort, noStateFilter bool
 }
 
 // matVariants is the number of material pipeline variants: opaque/blended
@@ -308,6 +315,10 @@ type Mesh struct {
 	idx        []uint32
 	bmin, bmax core.Vec3
 	lines      bool // indices are segment pairs (NewLines)
+
+	// Its rank among the frame's meshes (Renderer3D.orderDraws).
+	orderStamp uint64
+	orderRank  int32
 }
 
 // Bounds returns the mesh's model-space AABB.
@@ -1415,7 +1426,7 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 			r.growMDraws(max(len(data), 2*r.mdraws.Size()))
 		}
 		r.queue.WriteBuffer(r.mdraws, 0, data)
-		r.sortBlended()
+		r.orderDraws()
 	}
 
 	// One shadow pass for both draw lists — the second BeginShadowPass
@@ -1462,27 +1473,84 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 	return nil
 }
 
-// sortBlended orders the material draw list: opaque items keep submission
-// order, then blended items follow sorted far-to-near so alpha composites
-// correctly.
-func (r *Renderer3D) sortBlended() {
-	r.order = r.order[:0]
-	for i, it := range r.mitems {
-		if it.variant&2 == 0 {
-			r.order = append(r.order, i)
-		}
-	}
-	first := len(r.order)
-	for i, it := range r.mitems {
-		if it.variant&2 != 0 {
-			r.order = append(r.order, i)
-		}
-	}
-	blended := r.order[first:]
-	sort.SliceStable(blended, func(a, b int) bool {
-		return r.mitems[blended[a]].depth > r.mitems[blended[b]].depth
-	})
+// drawKey is one material item's place in the draw order.
+type drawKey struct {
+	variant   int
+	mat, mesh int32   // the order their material and mesh first came in this frame
+	depth     float32 // blended items: distance from the camera
+	item      int     // index into mitems
 }
+
+// drawStamp numbers the calls of orderDraws, so that a material or a mesh
+// knows whether its rank is this frame's and this renderer's.
+var drawStamp atomic.Uint64
+
+// orderDraws orders the material draw list into r.order. The opaque items
+// come first, grouped by pipeline variant, then material, then mesh, so
+// that the pipeline, the material's textures and the mesh's buffers are
+// each set once per run instead of once per change of hands in the order
+// the scene queued them (the depth test makes their order immaterial, and
+// each item still reads its own records through its base). Materials and
+// meshes rank in the order they first appear, so the same frame always
+// draws in the same order. The blended items follow, far to near, so that
+// alpha composites correctly.
+func (r *Renderer3D) orderDraws() {
+	stamp := drawStamp.Add(1)
+	var mats, meshes int32
+	keys := r.keys[:0]
+	for i := range r.mitems {
+		it := &r.mitems[i]
+		if it.variant&2 != 0 {
+			continue
+		}
+		k := drawKey{variant: it.variant, item: i}
+		if !r.noDrawSort {
+			if it.mat.orderStamp != stamp {
+				it.mat.orderStamp, it.mat.orderRank = stamp, mats
+				mats++
+			}
+			if it.mesh.orderStamp != stamp {
+				it.mesh.orderStamp, it.mesh.orderRank = stamp, meshes
+				meshes++
+			}
+			k.mat, k.mesh = it.mat.orderRank, it.mesh.orderRank
+		}
+		keys = append(keys, k)
+	}
+	r.opaque = len(keys)
+	if !r.noDrawSort {
+		slices.SortFunc(keys, compareOpaque)
+	}
+	for i := range r.mitems {
+		if it := &r.mitems[i]; it.variant&2 != 0 {
+			keys = append(keys, drawKey{depth: it.depth, item: i})
+		}
+	}
+	slices.SortStableFunc(keys[r.opaque:], compareBlended)
+	r.order = r.order[:0]
+	for i := range keys {
+		r.order = append(r.order, keys[i].item)
+	}
+	r.keys = keys
+}
+
+// compareOpaque orders opaque draws by variant, material, mesh, and then
+// as they were queued.
+func compareOpaque(a, b drawKey) int {
+	if c := cmp.Compare(a.variant, b.variant); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.mat, b.mat); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(a.mesh, b.mesh); c != 0 {
+		return c
+	}
+	return cmp.Compare(a.item, b.item)
+}
+
+// compareBlended orders blended draws far to near.
+func compareBlended(a, b drawKey) int { return cmp.Compare(b.depth, a.depth) }
 
 // boundBuffers is what a draw loop last bound in its pass: the vertex
 // buffer in slot 0, the skin attributes in slot 1 and the index buffer. A
@@ -1599,8 +1667,8 @@ const (
 	maskSky  = maskSpot + MaxSpotShadows
 )
 
-// drawMatShadows records the unskinned opaque material draws into a spot
-// light's or the sky's depth pass; frame is that light's group 0 and mask
+// drawMatShadows records the unskinned opaque material draws, in r.order,
+// into a spot light's or the sky's depth pass; frame is that light's group 0 and mask
 // the index of its masked twin (matMaskBinds). vp is the light's
 // view-projection: a single-instance draw wholly outside it is skipped.
 func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, mask int, vp *core.Mat4) {
@@ -1609,9 +1677,9 @@ func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, 
 	bufs := boundBuffers{all: r.noStateFilter}
 	pass.SetPipeline(r.matShadowPL)
 	pass.SetBindGroup(0, frame)
-	for i := range r.mitems {
+	for _, i := range r.order[:r.opaque] {
 		it := &r.mitems[i]
-		if it.variant&2 != 0 || it.spal != nil {
+		if it.spal != nil {
 			continue
 		}
 		if vp != nil && it.count == 1 && outsideLight(vp, it.mesh.bmin, it.mesh.bmax, &it.model) {
@@ -1689,17 +1757,15 @@ func outsideLight(vp *core.Mat4, lo, hi core.Vec3, model *core.Mat4) bool {
 // drawMatItems records the material draw list. In the main pass it walks
 // r.order (opaques first, then blended back-to-front) and switches pipeline
 // only when the variant changes; in the shadow pass it draws the opaque
-// items with the single depth-only pipeline already bound.
+// items, in the same order, with the depth-only pipelines.
 func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 	bufs := boundBuffers{all: r.noStateFilter}
 	if !textures {
 		kind := -1
 		var lastGroup *gpu.BindGroup // group 1: a palette or a mask's texture
-		for i := range r.mitems {
+		// Blended surfaces do not cast shadows.
+		for _, i := range r.order[:r.opaque] {
 			it := &r.mitems[i]
-			if it.variant&2 != 0 {
-				continue // blended surfaces do not cast shadows
-			}
 			// What lies wholly outside the light's volume casts nothing
 			// into the map: a city queues thousands of meshes and the
 			// shadow area holds a street of them.

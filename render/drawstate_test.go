@@ -4,6 +4,7 @@ package render
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"github.com/sushvibez/gfx/core"
@@ -36,8 +37,8 @@ func drawTargets(dev *gpu.Device, w, h int) (target *gpu.Texture, view, dview *g
 	return target, view, dview, func() { dview.Release(); depth.Release(); view.Release(); target.Release() }
 }
 
-// Two hundred draws that go round two meshes and two materials, then two
-// hundred of one mesh: what the state filter saves.
+// Two hundred draws that go round two meshes and two materials: what the
+// state filter saves on its own, and what ordering the opaque draws adds.
 func TestDrawStateCalls(t *testing.T) {
 	dev, q := headlessDevice(t)
 	r, err := New3D(dev, q, gpu.FormatRGBA8Unorm)
@@ -71,20 +72,23 @@ func TestDrawStateCalls(t *testing.T) {
 		}
 		return countRender(t, r, dev, q, view, dview)
 	}
-	modes := func(material bool) (plain, filtered drawCalls) {
-		r.noStateFilter = true
+	modes := func(material bool) (plain, filtered, sorted drawCalls) {
+		r.noStateFilter, r.noDrawSort = true, true
 		plain = frame(material)
 		r.noStateFilter = false
 		filtered = frame(material)
+		r.noDrawSort = false
+		sorted = frame(material)
 		return
 	}
 
-	plain, filtered := modes(true)
+	plain, filtered, sorted := modes(true)
 	t.Logf("material, %d draws, shadow pass and main pass together:", n)
 	t.Logf("  every state set:   %+v", plain)
 	t.Logf("  filtered:          %+v", filtered)
-	if plain.draws != 2*n || filtered.draws != 2*n {
-		t.Errorf("draws: %d, %d, want %d each", plain.draws, filtered.draws, 2*n)
+	t.Logf("  filtered, ordered: %+v", sorted)
+	if plain.draws != 2*n || filtered.draws != 2*n || sorted.draws != 2*n {
+		t.Errorf("draws: %d, %d, %d, want %d each", plain.draws, filtered.draws, sorted.draws, 2*n)
 	}
 	if plain.bufs != 4*n {
 		t.Errorf("unfiltered buffer sets: %d, want %d (the measure has moved)", plain.bufs, 4*n)
@@ -94,14 +98,22 @@ func TestDrawStateCalls(t *testing.T) {
 	if filtered.bufs > plain.bufs || filtered.binds > plain.binds || filtered.pipes > plain.pipes {
 		t.Errorf("filtering added calls: %+v, was %+v", filtered, plain)
 	}
+	// Ordered, each pass sets two meshes' buffers per material at most.
+	if sorted.bufs > 2*2*2*2 {
+		t.Errorf("ordered buffer sets: %d, want at most 16", sorted.bufs)
+	}
+	if sorted.binds > 2*2+2 {
+		t.Errorf("ordered bind group sets: %d, want at most 6", sorted.binds)
+	}
+
 	// One mesh drawn again and again is where the filter alone pays.
 	meshes[1] = meshes[0]
-	plain, filtered = modes(true)
+	plain, filtered, _ = modes(true)
 	t.Logf("material, one mesh: every state set %+v, filtered %+v", plain, filtered)
 	if filtered.bufs != 4 {
 		t.Errorf("one mesh, filtered: %d buffer sets, want 4 (two a pass)", filtered.bufs)
 	}
-	plain, filtered = modes(false)
+	plain, filtered, _ = modes(false)
 	t.Logf("legacy, one mesh:   every state set %+v, filtered %+v", plain, filtered)
 	if filtered.bufs != 4 {
 		t.Errorf("legacy, one mesh, filtered: %d buffer sets, want 4", filtered.bufs)
@@ -110,8 +122,8 @@ func TestDrawStateCalls(t *testing.T) {
 
 // A mixed frame (opaque, masked, blended, double-sided and legacy draws
 // queued in turn, under the sun, a shadow-casting spot and the sky map) is
-// the same picture to the byte with the state filter on as with it
-// off.
+// the same picture to the byte with the state filter and the draw order on
+// as with both off.
 func TestDrawStateSamePicture(t *testing.T) {
 	const w, h = 256, 256
 	dev, q := headlessDevice(t)
@@ -159,7 +171,7 @@ func TestDrawStateSamePicture(t *testing.T) {
 	vp := core.Mat4Perspective(0.9, 1, 0.5, 100).Mul(core.Mat4LookAt(eye, core.V3(0, 1, 0), core.V3(0, 1, 0)))
 
 	shot := func(plain bool) ([]byte, drawCalls) {
-		r.noStateFilter = plain
+		r.noStateFilter, r.noDrawSort = plain, plain
 		r.Begin(vp, core.V3(-0.4, -1, -0.3), eye)
 		for i := 0; i < 48; i++ {
 			// Three levels, so shapes stand in front of and over each
@@ -185,7 +197,7 @@ func TestDrawStateSamePicture(t *testing.T) {
 	want, before := shot(true)
 	got, after := shot(false)
 	again, _ := shot(true)
-	t.Logf("every state set %+v, filtered %+v", before, after)
+	t.Logf("every state set %+v, filtered and ordered %+v", before, after)
 	if !bytes.Equal(want, again) {
 		t.Fatal("the same frame drawn twice the same way differs: the comparison proves nothing")
 	}
@@ -198,7 +210,7 @@ func TestDrawStateSamePicture(t *testing.T) {
 		}
 		dumpPNG(t, want, w, h, "drawstate-before")
 		dumpPNG(t, got, w, h, "drawstate-after")
-		t.Errorf("%d of %d pixels differ with the state filter on", diff, w*h)
+		t.Errorf("%d of %d pixels differ with the state filter and the draw order on", diff, w*h)
 	}
 	// The picture must be a scene, not a blank target.
 	seen := map[[3]byte]bool{}
@@ -207,5 +219,48 @@ func TestDrawStateSamePicture(t *testing.T) {
 	}
 	if len(seen) < 40 {
 		t.Errorf("only %d colours in the picture: the scene did not draw", len(seen))
+	}
+}
+
+// orderDraws groups the opaque items by variant, material and mesh in the
+// order each first came, keeps the blended ones after them far to near,
+// and allocates nothing once its scratch has grown.
+func TestOrderDraws(t *testing.T) {
+	meshes := [2]*Mesh{{}, {}}
+	mats := [3]*Material{{}, {}, {}}
+	r := &Renderer3D{}
+	add := func(mesh, mat, variant int, depth float32) {
+		r.mitems = append(r.mitems, matItem{mesh: meshes[mesh], mat: mats[mat], variant: variant, depth: depth})
+	}
+	add(1, 1, 0, 0) // 0
+	add(0, 2, 2, 5) // 1: blended, nearer
+	add(0, 0, 0, 0) // 2
+	add(1, 1, 1, 0) // 3: double-sided
+	add(1, 0, 0, 0) // 4
+	add(0, 2, 2, 9) // 5: blended, farther
+	add(0, 1, 0, 0) // 6
+	add(1, 1, 0, 0) // 7
+	add(0, 2, 2, 5) // 8: blended, as near as 1 and queued after it
+	add(1, 0, 0, 0) // 9
+	r.orderDraws()
+	// Variant 0: material 1 came first and mesh 1 before mesh 0, then
+	// material 0 the same way; variant 1; the blended, far to near.
+	want := []int{0, 7, 6, 4, 9, 2, 3, 5, 1, 8}
+	if !slices.Equal(r.order, want) || r.opaque != 7 {
+		t.Errorf("order %v, %d opaque; want %v, 7", r.order, r.opaque, want)
+	}
+	r.noDrawSort = true
+	r.orderDraws()
+	if want := []int{0, 2, 3, 4, 6, 7, 9, 5, 1, 8}; !slices.Equal(r.order, want) {
+		t.Errorf("unsorted order %v, want %v", r.order, want)
+	}
+	r.noDrawSort = false
+	for i := 0; i < 500; i++ {
+		add(i%2, i%3, i/7%2, 0)
+		add(i%2, 2, 2, float32(i%13))
+	}
+	r.orderDraws()
+	if n := testing.AllocsPerRun(20, r.orderDraws); n != 0 {
+		t.Errorf("orderDraws allocates %.0f times a frame", n)
 	}
 }
