@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -72,6 +73,47 @@ type Device struct {
 	closed sync.Once
 
 	streams []*Music // open streams, closed with the device
+
+	// What the mixer has measured of itself (Stats).
+	chunks, late, mixNs, worstMixNs, worstWriteNs atomic.Int64
+}
+
+// Stats is the mixer's account of how playback has gone, for finding out
+// why sound breaks up: a device fed late plays gaps.
+type Stats struct {
+	// Chunks is how many chunks (1024 frames, 21 ms) went to the device.
+	Chunks int
+	// Dry is how many of them found the device with nothing left queued:
+	// each was a gap. Only backends that can tell count it (winmm).
+	Dry int
+	// Late is how many chunks were handed over more than a chunk and a
+	// half after the one before: the mixer, not the device, was slow.
+	Late int
+	// Mix is the mean time to mix a chunk and WorstMix the longest; both
+	// include waiting for the lock callers take to change a voice.
+	Mix, WorstMix time.Duration
+	// WorstWrite is the longest the device took to accept a chunk.
+	WorstWrite time.Duration
+}
+
+// dryCounter is a backend that counts the writes that found it empty.
+type dryCounter interface{ dry() int }
+
+// Stats reports how playback has gone since the device opened.
+func (d *Device) Stats() Stats {
+	s := Stats{
+		Chunks:     int(d.chunks.Load()),
+		Late:       int(d.late.Load()),
+		WorstMix:   time.Duration(d.worstMixNs.Load()),
+		WorstWrite: time.Duration(d.worstWriteNs.Load()),
+	}
+	if s.Chunks > 0 {
+		s.Mix = time.Duration(d.mixNs.Load() / int64(s.Chunks))
+	}
+	if c, ok := d.be.(dryCounter); ok {
+		s.Dry = c.dry()
+	}
+	return s
 }
 
 // Open starts the platform audio device (falling back to a silent null
@@ -286,12 +328,15 @@ func (d *Device) mixLoop() {
 	defer close(d.done)
 	mix := make([]float32, chunkFrames*2)
 	out := make([]int16, chunkFrames*2)
+	const chunkTime = time.Second * chunkFrames / SampleRate
+	var handed time.Time
 	for {
 		select {
 		case <-d.stop:
 			return
 		default:
 		}
+		t0 := time.Now()
 		for i := range mix {
 			mix[i] = 0
 		}
@@ -322,9 +367,23 @@ func (d *Device) mixLoop() {
 			}
 			out[i] = int16(s * 32767)
 		}
+		t1 := time.Now()
 		if err := d.be.write(out); err != nil {
 			return
 		}
+		t2 := time.Now()
+		d.chunks.Add(1)
+		d.mixNs.Add(int64(t1.Sub(t0)))
+		if m := int64(t1.Sub(t0)); m > d.worstMixNs.Load() {
+			d.worstMixNs.Store(m)
+		}
+		if w := int64(t2.Sub(t1)); w > d.worstWriteNs.Load() {
+			d.worstWriteNs.Store(w)
+		}
+		if !handed.IsZero() && t2.Sub(handed) > chunkTime*3/2 {
+			d.late.Add(1)
+		}
+		handed = t2
 	}
 }
 

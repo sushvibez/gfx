@@ -1,9 +1,9 @@
 package audio
 
 // Windows playback via winmm waveOut — in every Windows since 3.1, loaded
-// lazily so machines without audio just get the null fallback. Double
-// buffering: write blocks polling the previous header's DONE flag, which
-// paces the mixer. The backend itself is in waveout.go; this file is the
+// lazily so machines without audio just get the null fallback. A ring of
+// waveBuffers chunks: write blocks polling the oldest header's DONE flag,
+// which paces the mixer. The backend itself is in waveout.go; this file is the
 // six procedures it calls.
 
 import (

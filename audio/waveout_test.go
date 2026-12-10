@@ -436,8 +436,8 @@ func TestWaveOutUnprepareFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "waveOutUnprepareHeader: 5") {
 		t.Errorf("shutdown: %v, want the failed unprepare reported", err)
 	}
-	if f.count("unprepare") != 2 || f.count("close") != 1 {
-		t.Errorf("%d unprepares and %d closes, want 2 and 1", f.count("unprepare"), f.count("close"))
+	if f.count("unprepare") != waveBuffers || f.count("close") != 1 {
+		t.Errorf("%d unprepares and %d closes, want %d and 1", f.count("unprepare"), f.count("close"), waveBuffers)
 	}
 	if b.holding() {
 		t.Error("the device was closed, yet the backend counts as held")
@@ -464,13 +464,13 @@ func TestWaveOutCloseFailure(t *testing.T) {
 	if len(u) != 1 || u[0] != b || !b.holding() {
 		t.Fatalf("%d backends parked, want the one whose close failed", len(u))
 	}
-	if f.count("unprepare") != 2 {
-		t.Fatalf("%d unprepares, want 2", f.count("unprepare"))
+	if f.count("unprepare") != waveBuffers {
+		t.Fatalf("%d unprepares, want %d", f.count("unprepare"), waveBuffers)
 	}
 	if err := b.shutdown(); err != nil {
 		t.Errorf("retried shutdown: %v", err)
 	}
-	if f.count("unprepare") != 2 {
+	if f.count("unprepare") != waveBuffers {
 		t.Errorf("the retry unprepared headers again (%d calls)", f.count("unprepare"))
 	}
 	if h := f.held(); h != "" || b.holding() {
@@ -483,8 +483,9 @@ func TestWaveOutCloseFailure(t *testing.T) {
 func TestWaveOutInterruptEndsAWaitingWrite(t *testing.T) {
 	f := newFakeWaveOut()
 	b := openFake(t, f)
-	b.write(silence)
-	b.write(silence) // both queued; the fake never plays them
+	for i := 0; i < waveBuffers; i++ {
+		b.write(silence) // all queued; the fake never plays them
+	}
 	done := make(chan error, 1)
 	go func() { done <- b.write(silence) }()
 	select {

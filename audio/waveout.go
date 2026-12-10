@@ -53,19 +53,37 @@ const (
 	waverrStillPlaying = 33 // unprepare of a header the device still holds
 )
 
+// waveBuffers is how many chunks the device holds queued: four, 85 ms.
+//
+// Two were not enough, and not because the mixer was slow. waveOut drains
+// its queue in steps, and with only two 21 ms chunks to draw on it has a
+// second steady state, which any stall puts it in (a game's start-up
+// does) and which it never leaves: it takes both chunks, waits, and takes
+// the next two 60 ms later, so the chunks come back 10 and 50 ms apart
+// where they came 20 and 20, and 43 ms of sound plays in every 60. The
+// 17 ms of silence sixteen times a second made every steady sound in
+// Harbor a helicopter. Measured in that game, the device open and the
+// process idle: 266 chunks of the 375 due in 8 s with two, and all 375
+// with three, four or six, whatever came before. It was not CPU load
+// (Harbor uses half a core), the garbage collector, the timer resolution
+// or the GPU: each was ruled out by measurement.
+const waveBuffers = 4
+
 type winmmBackend struct {
 	api     *waveOutAPI
 	h       uintptr
-	hdrs    [2]waveHdr
-	bufs    [2][]int16
+	hdrs    [waveBuffers]waveHdr
+	bufs    [waveBuffers][]int16
 	cur     int
 	stopped atomic.Bool // set by interrupt: writes fail from here on
+	writes  int
+	dries   atomic.Int64 // writes that found every buffer played out
 
 	// What the device holds of ours, so every failure path gives back
 	// exactly that and a repeated shutdown asks for nothing twice: the
 	// open handle, and each header between its prepare and its unprepare.
 	isOpen   bool
-	prepared [2]bool
+	prepared [waveBuffers]bool
 
 	// unprepareWait is how long shutdown waits for the device to hand a
 	// header back before taking "still playing" for an answer.
@@ -110,7 +128,7 @@ func retryUnreleased() {
 	unreleased = kept
 }
 
-// openWaveOut opens the default device and prepares the two buffers. When
+// openWaveOut opens the default device and prepares the buffers. When
 // a step fails, what the steps before it acquired is given back before the
 // error is returned; if giving back fails too, the error says so and the
 // backend is parked, because the device still holds its handle or headers.
@@ -153,8 +171,21 @@ func openWaveOut(api *waveOutAPI) (*winmmBackend, error) {
 	return b, nil
 }
 
+// dry is how many writes found the device with nothing queued: gaps.
+func (b *winmmBackend) dry() int { return int(b.dries.Load()) }
+
 func (b *winmmBackend) write(buf []int16) error {
 	hdr := &b.hdrs[b.cur]
+	if b.writes >= len(b.hdrs) {
+		empty := true
+		for i := range b.hdrs {
+			empty = empty && atomic.LoadUint32(&b.hdrs[i].flags)&whdrDone != 0
+		}
+		if empty {
+			b.dries.Add(1)
+		}
+	}
+	b.writes++
 	// Wait for this buffer's previous submission to finish: the device
 	// sets the flag from its own thread. A device that never does (it was
 	// unplugged, or stalled) must not hold a closing mixer here.
@@ -253,6 +284,6 @@ func (b *winmmBackend) shutdown() error {
 		return err
 	}
 	b.isOpen = false
-	b.prepared = [2]bool{}
+	b.prepared = [waveBuffers]bool{}
 	return err
 }

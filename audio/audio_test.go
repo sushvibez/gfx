@@ -110,3 +110,19 @@ func TestMixClipsAndScales(t *testing.T) {
 		t.Fatalf("sum = %v, want 2 (two full-scale voices)", mix[0])
 	}
 }
+
+// Stats counts the chunks the mixer hands over and times them: half a
+// second through the null backend is about 23 chunks, none of them late.
+func TestStats(t *testing.T) {
+	d := &Device{vol: 1, be: newNullBackend(), stop: make(chan struct{}), done: make(chan struct{})}
+	go d.mixLoop()
+	time.Sleep(500 * time.Millisecond)
+	s := d.Stats()
+	d.Close()
+	if s.Chunks < 15 || s.Chunks > 30 {
+		t.Errorf("%d chunks in half a second, want about 23", s.Chunks)
+	}
+	if s.Late > 2 || s.Dry != 0 || s.WorstWrite <= 0 {
+		t.Errorf("stats %+v: want hardly any late, none dry, and the write timed", s)
+	}
+}

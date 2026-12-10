@@ -73,3 +73,33 @@ func TestWinmmDeviceCloseDuringPlayback(t *testing.T) {
 		t.Errorf("%d backends failed to shut down", n)
 	}
 }
+
+// The device must come back from a stall. With two chunks queued it did
+// not: after one late refill waveOut settled into taking two chunks every
+// 60 ms and stayed there, playing 43 ms of sound in every 60 (a steady
+// sound became a helicopter). A write paces itself on the device, so the
+// chunks written in a time measure it.
+func TestWinmmRecoversFromAStall(t *testing.T) {
+	b := openWinmm(t)
+	defer b.close()
+	silence := make([]int16, chunkFrames*2)
+	play := func(d time.Duration) int {
+		n := 0
+		for start := time.Now(); time.Since(start) < d; n++ {
+			if err := b.write(silence); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return n
+	}
+	play(time.Second)
+	for i := 0; i < 3; i++ { // a game's start-up: the mixer held up, repeatedly
+		time.Sleep(150 * time.Millisecond)
+		play(200 * time.Millisecond)
+	}
+	const secs = 4
+	n := play(secs * time.Second)
+	if want := secs * SampleRate / chunkFrames; n < want*97/100 {
+		t.Fatalf("after a stall the device took %d chunks in %d s, want about %d: it is starved", n, secs, want)
+	}
+}
