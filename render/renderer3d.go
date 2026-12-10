@@ -30,6 +30,16 @@ type Renderer3D struct {
 	// the main pass (cull.go); CullStats says what it saved. Off by
 	// default, so a frame can be compared with and without it.
 	Cull bool
+	// OptimizeModels makes BuildModel order each primitive's triangles for
+	// the vertex cache and its vertices for fetch (OptimizeMesh) before
+	// upload; joints and weights follow their vertices. Blended primitives
+	// are left alone. Off by default: the picture is the same triangles,
+	// but a model's Mesh no longer has the document's vertex numbers and
+	// triangle order (the dissolve of DrawFaded, which picks triangles by
+	// number, takes other triangles), and triangles of one primitive at
+	// exactly equal depth may swap which is seen.
+	OptimizeModels bool
+
 	// DeferRain leaves the rain (FrameSettings.Rain) out of Render: the
 	// caller draws it afterwards with RenderRain, over the finished picture.
 	DeferRain bool
