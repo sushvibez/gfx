@@ -724,6 +724,15 @@ tenth every 2 s to 1.0. `Post.RideRadius` (the same day) lets what travels
 with the eye (a cockpit, a chased aircraft) be reprojected by the turn
 alone in motion blur and TAA.
 
+*Status (2026-12-10):* `Post.Render` leaves out the passes whose effect is
+off (`TestPostSkipsIdlePasses` holds the picture to the bit): the bloom
+upsamples without bloom or lens, the downsamples and the eye too without
+auto exposure (the eye then adapts at once when it comes back on), and the
+air's combine when it would only copy the scene (the camera's passes read
+the scene target, and `AfterLight` draws on it). The last pass always runs:
+it is what stretches a scaled picture to the display, and `Post` is not
+told the display's size.
+
 *Status (2026-11-11):* the post stack has started: `render.Post` takes an
 HDR scene (a `Renderer3D` built for `FormatRGBA16Float` with
 `FrameSettings.Tonemap = TonemapHDR`; `View3D.Post` wires it into a

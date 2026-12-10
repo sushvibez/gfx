@@ -110,12 +110,19 @@ func (p *Post) temporalBind() {
 	}
 }
 
+// temporalOn reports whether the temporal filter runs this frame: asked
+// for, and the camera known.
+func (p *Post) temporalOn() bool {
+	_, ok := p.Projection.Mul(p.View).Inverse()
+	return p.Settings.Temporal > 0 && ok && p.Projection[0] != 0 && p.plTemporal != nil
+}
+
 // temporalRender filters p.lit in place (through the history targets).
 func (p *Post) temporalRender(enc *gpu.CommandEncoder) {
 	weight := min(max(p.Settings.Temporal, 0), 0.97)
 	vp := p.Projection.Mul(p.View)
-	inv, ok := vp.Inverse()
-	if weight <= 0 || !ok || p.Projection[0] == 0 || p.plTemporal == nil {
+	inv, _ := vp.Inverse()
+	if !p.temporalOn() {
 		p.histValid = false
 		return
 	}
