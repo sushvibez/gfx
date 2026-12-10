@@ -74,10 +74,13 @@ func (p *Post) temporalPipelines(mk func(label, body, entry string, format gpu.T
 	p.plCopy = mk("post-copy", postCopyWGSL, "fs", gpu.FormatRGBA16Float)
 }
 
-// temporalTargets allocates the two history targets (Resize calls it): a
-// new size has no history.
-func (p *Post) temporalTargets(tex func(w, h int, f gpu.TextureFormat) postTex, w, h int) {
-	p.hist[0], p.hist[1] = tex(w, h, gpu.FormatRGBA16Float), tex(w, h, gpu.FormatRGBA16Float)
+// temporalTargets makes sure the two history targets exist (the first
+// filtered frame at a size makes them): new ones hold no history.
+func (p *Post) temporalTargets() {
+	if p.hist[0].tex != nil {
+		return
+	}
+	p.hist[0], p.hist[1] = p.target(p.w, p.h, gpu.FormatRGBA16Float), p.target(p.w, p.h, gpu.FormatRGBA16Float)
 	if p.temporalUni == nil {
 		p.temporalUni = p.device.CreateBuffer(gpu.BufferUniform|gpu.BufferCopyDst, int(unsafe.Sizeof(temporalUniforms{})))
 	}
@@ -91,6 +94,7 @@ func (p *Post) temporalBind() {
 	}
 	p.temporalDirty = false
 	p.temporalReleaseBinds()
+	p.litTarget() // what is filtered
 	group := func(pl *gpu.RenderPipeline, entries ...gpu.BindGroupEntry) *gpu.BindGroup {
 		l := pl.BindGroupLayout(0)
 		defer l.Release()
@@ -126,6 +130,7 @@ func (p *Post) temporalRender(enc *gpu.CommandEncoder) {
 		p.histValid = false
 		return
 	}
+	p.temporalTargets()
 	p.temporalBind()
 	// A young history is a plain running mean: the n-th frame counts for
 	// 1/n, so the grain falls as fast as it can from the first frame on
@@ -172,6 +177,7 @@ func (p *Post) temporalReleaseTargets() {
 	p.temporalReleaseBinds()
 	p.hist[0].release()
 	p.hist[1].release()
+	p.histValid = false
 }
 
 func (p *Post) temporalRelease() {

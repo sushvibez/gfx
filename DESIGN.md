@@ -733,6 +733,27 @@ the scene target, and `AfterLight` draws on it). The last pass always runs:
 it is what stretches a scaled picture to the display, and `Post` is not
 told the display's size.
 
+*Status (2026-12-10):* `Post` makes its targets on first use. `Resize`
+allocates the scene, its depth and the display-space picture; the bloom
+chain (downsamples for bloom, lens or the eye, upsamples for bloom or
+lens), ambient occlusion's pair, the lit picture (only when the air, TAA,
+motion blur or the temporal filter write one), the shafts' pair, the two
+temporal histories and the traced reflection, bounce and sheen targets are
+made by the first frame that uses them at that size, as the TAA, motion
+blur and cloud targets already were. A bind group that names a target not
+yet made binds a 1×1 stand-in, which the shader does not read or multiplies
+by zero, and is built again when the target is made. Turning an effect off
+frees nothing; the next `Resize` (a dynamic-resolution step) does, and
+makes again only what is then in use. By `Device.AllocatedBytes` at
+1920×1080 (`TestPostTargetBytes`): 108.4 MiB before whatever was on; now
+31.6 MiB with everything off, 46.1 with the default look, 166.8 with every
+effect on (as before). `TestPostTogglesEffects` holds every frame of each
+effect switched on and off, over a `Resize`, to the bit of a `Post` that
+allocates everything up front. `Post.BounceView` makes the bounce target
+when asked, so `View3D` asks only with `TracedBounce` on. Formats are
+unchanged: the occlusion and sheen targets (RGBA8, one channel read) and
+the eye's 1×1 pair (RGBA16F, red only) would do with one channel.
+
 *Status (2026-11-11):* the post stack has started: `render.Post` takes an
 HDR scene (a `Renderer3D` built for `FormatRGBA16Float` with
 `FrameSettings.Tonemap = TonemapHDR`; `View3D.Post` wires it into a

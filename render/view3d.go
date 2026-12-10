@@ -142,9 +142,15 @@ func (v *View3D) Render(enc *gpu.CommandEncoder, r3 *Renderer3D) error {
 		rw, rh := max(int(float32(v.pw)*s+0.5), 1), max(int(float32(v.ph)*s+0.5), 1)
 		v.Post.Resize(rw, rh)
 		r3.SetRenderSize(rw, rh)
-		r3.SetBounceLight(v.Post.BounceView())    // last frame's bounce pass
-		r3.SetSheenVisibility(v.Post.SheenView()) // and its sheen pass
-		r3.SetCloudShadow(v.Post.CloudShadow())   // and its clouds' shadow
+		// Last frame's bounce pass (asked for only when it is on: Post
+		// makes the target when it is) and its sheen pass, together: after
+		// a Resize both are new.
+		var bounce *gpu.TextureView
+		if r3.settings.TracedBounce {
+			bounce = v.Post.BounceView()
+		}
+		r3.setPostViews(bounce, v.Post.SheenView())
+		r3.SetCloudShadow(v.Post.CloudShadow()) // and its clouds' shadow
 		// The rain is drawn after the lit picture is finished, not into it.
 		r3.DeferRain = true
 		v.Post.AfterLight = r3.RenderRain

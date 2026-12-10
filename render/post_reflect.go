@@ -80,23 +80,38 @@ func (p *Post) reflectPipelines(mk func(label, body, entry string, format gpu.Te
 	}
 }
 
-// reflectTargets allocates the half-resolution reflection target (Resize
-// calls it, before the atmosphere's binds are rebuilt: the combine reads it).
-func (p *Post) reflectTargets(tex func(w, h int, f gpu.TextureFormat) postTex, w, h int) {
-	p.refl = tex(max(w/2, 1), max(h/2, 1), gpu.FormatRGBA16Float)
+// reflectTarget makes sure the half-resolution reflection target exists
+// (atmosRender calls it on a frame that traces, before the atmosphere's
+// binds are rebuilt: the combine reads it).
+func (p *Post) reflectTarget() {
+	if p.refl.tex != nil {
+		return
+	}
+	p.refl = p.target(max(p.w/2, 1), max(p.h/2, 1), gpu.FormatRGBA16Float)
 	p.reflDirty = true
+	p.atmosDirty = true // the combine's group names it
+}
+
+// reflectPipeline is the pass that traces this frame's reflections, nil
+// when none are traced.
+func (p *Post) reflectPipeline() *gpu.RenderPipeline {
+	if !p.reflectTraced || p.traceNodes == nil {
+		return nil
+	}
+	if p.traceMeshes {
+		return p.plReflect[1]
+	}
+	return p.plReflect[0]
 }
 
 // reflectRender traces the mirrors' reflections; atmosRender calls it once
 // the atmosphere's uniforms are written. It reports whether it drew.
 func (p *Post) reflectRender(enc *gpu.CommandEncoder) bool {
-	pl := p.plReflect[0]
-	if p.traceMeshes {
-		pl = p.plReflect[1]
-	}
-	if !p.reflectTraced || p.traceNodes == nil || pl == nil {
+	pl := p.reflectPipeline()
+	if pl == nil {
 		return false
 	}
+	p.reflectTarget()
 	if p.reflDirty {
 		p.reflDirty = false
 		if p.bgReflect != nil {
