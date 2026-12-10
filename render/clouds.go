@@ -108,6 +108,10 @@ type CloudShadowMap struct {
 	Strength float32          // how dark a full shadow is, 0…1
 	Sun      core.Vec3        // toward the sun
 	Ground   float32          // the world's y the map is drawn for
+	// Serial changes each time the map's texels are redrawn (Post redraws
+	// them every fourth frame), so a renderer that keeps a copy makes it
+	// again only then. 0: not counted, and copied at every SetCloudShadow.
+	Serial uint64
 }
 
 // cloudShadowSize is the shadow map's side in texels and cloudShadowSpan
@@ -142,6 +146,7 @@ type postClouds struct {
 	plShadow           *gpu.RenderPipeline
 	shadow             [2]postTex // the ground shadow map, and the one before its last move
 	shadowAt           int        // which of them is drawn
+	shadowSerial       uint64     // how many times the map was redrawn (CloudShadowMap.Serial); never reset
 	bgShadow           *gpu.BindGroup
 	shadowMap          CloudShadowMap
 	prevVP             core.Mat4
@@ -359,6 +364,10 @@ func (p *Post) cloudRender(enc *gpu.CommandEncoder) *gpu.BindGroup {
 		} else if c.n%4 == 0 {
 			drawShadow = true
 		}
+		if drawShadow {
+			c.shadowSerial++
+		}
+		c.shadowMap.Serial = c.shadowSerial
 		c.shadowMap.Strength, c.shadowMap.Sun, c.shadowMap.Ground = strength, sd, s.Ground
 		u.Shadow = core.V4(c.shadowMap.Origin[0], c.shadowMap.Origin[1], cloudShadowSpan, 0)
 	}
