@@ -18,11 +18,15 @@ import (
 // code, file, line and column, through an inline component, a sibling
 // file component and a module's qmldir type, and nothing else is.
 func TestStrictDiagnostics(t *testing.T) {
-	ds, err := Validate("testdata/strict/Main.qml")
+	// The document is named with the platform's separator, as the paths
+	// the validator derives for its components are: named with "/" on
+	// Windows, its findings kept that spelling and sorted ahead of
+	// Card.qml's.
+	main := filepath.Join("testdata", "strict", "Main.qml")
+	ds, err := Validate(main)
 	if err != nil {
 		t.Fatal(err)
 	}
-	main := filepath.Join("testdata", "strict", "Main.qml")
 	card := filepath.Join("testdata", "strict", "Card.qml")
 	fancy := filepath.Join("testdata", "strict", "widgets", "Fancy.qml")
 	want := []struct {
