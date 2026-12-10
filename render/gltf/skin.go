@@ -74,7 +74,8 @@ func (p *parser) joints4(i int) ([][4]uint16, error) {
 	return out, nil
 }
 
-// weights4 reads a WEIGHTS_0 accessor (float VEC4), renormalizing each quad
+// weights4 reads a WEIGHTS_0 accessor (float or normalized integer VEC4),
+// renormalizing each quad
 // (exporters routinely leave small error).
 func (p *parser) weights4(i int) ([][4]float32, error) {
 	f, err := p.floats(i, 4)

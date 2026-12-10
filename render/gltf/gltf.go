@@ -8,7 +8,8 @@
 // attributes and uint16/uint32 indices, the metallic-roughness material
 // with its maps (PNG/JPEG), node TRS or matrix transforms, skins (skin.go)
 // and keyframed TRS animations (anim.go). Morph targets, cameras, lights
-// and sparse accessors are not read.
+// and sparse accessors are not read. Vertex and animation data may be float
+// or integer (KHR_mesh_quantization, normalized or not); floats converts.
 //
 // An asset is untrusted input: every index and byte range it names is
 // checked before use, and a malformed one is an error from Parse.
@@ -198,6 +199,7 @@ type jsonDoc struct {
 		BufferView    *int   `json:"bufferView"`
 		ByteOffset    int    `json:"byteOffset"`
 		ComponentType int    `json:"componentType"`
+		Normalized    bool   `json:"normalized"`
 		Count         int    `json:"count"`
 		Type          string `json:"type"`
 	} `json:"accessors"`
@@ -451,20 +453,71 @@ func typeComponents(t string) int {
 	return 0
 }
 
+// floats reads an accessor of comps components per element as float32.
+// Float data is taken as it is. Integer data (KHR_mesh_quantization, and
+// the core format's normalized weights, colours and rotations) converts by
+// the format's rule: a normalized component maps onto 0..1 or -1..1, any
+// other keeps its integer value, which the node's transform then scales.
 func (p *parser) floats(i, comps int) ([]float32, error) {
 	data, stride, count, ct, typ, err := p.accessor(i)
 	if err != nil {
 		return nil, err
 	}
-	if ct != compFloat || typeComponents(typ) != comps {
-		return nil, fmt.Errorf("gltf: accessor %d: want %d floats, got type %s/%d", i, comps, typ, ct)
+	if typeComponents(typ) != comps {
+		return nil, fmt.Errorf("gltf: accessor %d: want %d components, got type %s", i, comps, typ)
 	}
+	norm := p.j.Accessors[i].Normalized
 	out := make([]float32, count*comps)
-	for e := range count {
-		base := e * stride
-		for c := range comps {
-			out[e*comps+c] = math.Float32frombits(binary.LittleEndian.Uint32(data[base+c*4:]))
+	switch ct {
+	case compFloat:
+		for e := range count {
+			base := e * stride
+			for c := range comps {
+				out[e*comps+c] = math.Float32frombits(binary.LittleEndian.Uint32(data[base+c*4:]))
+			}
 		}
+	case compInt8:
+		for e := range count {
+			for c := range comps {
+				v := float32(int8(data[e*stride+c]))
+				if norm {
+					v = max(v/127, -1)
+				}
+				out[e*comps+c] = v
+			}
+		}
+	case compUint8:
+		for e := range count {
+			for c := range comps {
+				v := float32(data[e*stride+c])
+				if norm {
+					v /= 255
+				}
+				out[e*comps+c] = v
+			}
+		}
+	case compInt16:
+		for e := range count {
+			for c := range comps {
+				v := float32(int16(binary.LittleEndian.Uint16(data[e*stride+c*2:])))
+				if norm {
+					v = max(v/32767, -1)
+				}
+				out[e*comps+c] = v
+			}
+		}
+	case compUint16:
+		for e := range count {
+			for c := range comps {
+				v := float32(binary.LittleEndian.Uint16(data[e*stride+c*2:]))
+				if norm {
+					v /= 65535
+				}
+				out[e*comps+c] = v
+			}
+		}
+	default:
+		return nil, fmt.Errorf("gltf: accessor %d: component type %d cannot be read as floats", i, ct)
 	}
 	return out, nil
 }
@@ -478,6 +531,8 @@ func (p *parser) indices(i int) ([]uint32, error) {
 	for e := range count {
 		base := e * stride
 		switch ct {
+		case compUint8:
+			out[e] = uint32(data[base])
 		case compUint16:
 			out[e] = uint32(binary.LittleEndian.Uint16(data[base:]))
 		case compUint32:
