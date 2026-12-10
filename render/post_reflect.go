@@ -74,10 +74,17 @@ fn refl_view_pos(t : vec2i, dims : vec2f) -> vec3f {
 }
 `
 
-func (p *Post) reflectPipelines(mk func(label, body, entry string, format gpu.TextureFormat) *gpu.RenderPipeline) {
-	for i, mesh := range []bool{false, true} {
-		p.plReflect[i] = mk("post-reflect", traceWGSL+traceNearestWGSL(mesh)+postReflectWGSL, "fs", gpu.FormatRGBA16Float)
+// reflectVariant is the traced reflection pass for a trace scene without
+// or with meshes, built on first use: nil if it cannot be.
+func (p *Post) reflectVariant(mesh bool) *gpu.RenderPipeline {
+	i := 0
+	if mesh {
+		i = 1
 	}
+	if p.wants(&p.plReflect[i]) {
+		p.pipe(&p.plReflect[i], "post-reflect", traceWGSL+traceNearestWGSL(mesh)+postReflectWGSL, "fs", gpu.FormatRGBA16Float)
+	}
+	return p.plReflect[i]
 }
 
 // reflectTarget makes sure the half-resolution reflection target exists
@@ -98,10 +105,7 @@ func (p *Post) reflectPipeline() *gpu.RenderPipeline {
 	if !p.reflectTraced || p.traceNodes == nil {
 		return nil
 	}
-	if p.traceMeshes {
-		return p.plReflect[1]
-	}
-	return p.plReflect[0]
+	return p.reflectVariant(p.traceMeshes)
 }
 
 // reflectRender traces the mirrors' reflections; atmosRender calls it once

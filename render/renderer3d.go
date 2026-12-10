@@ -532,11 +532,12 @@ fn vs_skin(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) u
 
 // New3D builds the renderer for a target format.
 func New3D(device *gpu.Device, queue *gpu.Queue, format gpu.TextureFormat) (*Renderer3D, error) {
-	m, err := device.CreateShaderModuleWGSL("renderer3d", shader3D)
+	// The device's one module of this source (post_cache.go): the skinned
+	// base pipeline is made from it too (ensureLegacySkin).
+	m, err := shaderModule(device, "renderer3d", shader3D)
 	if err != nil {
 		return nil, err
 	}
-	defer m.Release()
 	layouts := vertexLayout3D(3)
 	pipeline, err := device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
 		Shader: m, VertexEntry: "vs", FragmentEntry: "fs",
@@ -615,11 +616,12 @@ func vertexLayout3D(attrs int) []gpu.VertexLayout {
 // variants plus a depth-only shadow pipeline, and allocates the per-draw,
 // light and fallback-texture resources they need.
 func (r *Renderer3D) initMaterialPass(format gpu.TextureFormat) error {
-	m, err := r.device.CreateShaderModuleWGSL("renderer3d-material", shaderMaterial)
+	// The device's one module of this source (post_cache.go): the skinned
+	// variants are made from it too (ensureMatSkin).
+	m, err := shaderModule(r.device, "renderer3d-material", shaderMaterial)
 	if err != nil {
 		return err
 	}
-	defer m.Release()
 	layouts := vertexLayout3D(5)
 	for v := range matSkinBit {
 		pl, err := r.device.CreateRenderPipeline(&gpu.RenderPipelineDesc{

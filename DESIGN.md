@@ -754,6 +754,36 @@ when asked, so `View3D` asks only with `TracedBounce` on. Formats are
 unchanged: the occlusion and sheen targets (RGBA8, one channel read) and
 the eye's 1×1 pair (RGBA16F, red only) would do with one channel.
 
+*Status (2026-12-10):* `Post` builds its passes on first use too.
+`NewPost` builds the two every frame runs (the tone curve and the last
+pass) and fails if it cannot; the pass of an effect is built by the first
+frame that uses the effect, the traced passes only in the form the trace
+scene needs (boxes alone, or with meshes). Measured on a device of its own
+each time (`TestPostWarmLeavesNothingToBuild`; Windows, a warm driver
+cache, a machine busy with other work, so the times are rough): `NewPost`
+built 23 pipelines from 23 shader modules in 0.7–0.9 s whatever the look,
+two thirds of it the atmosphere's combine and the five traced passes; now 2
+in about 50 ms. The default look's first frame builds 7 more (bloom chain,
+eye, occlusion; about 80 ms), every effect at once 22 over its first two
+frames (1.5 s and more, the clouds' noise included, where it was 0.3 s
+after the 0.9 s start). `Post.Warm(settings, atmosphere)` builds before
+play what frames with that look would (with clouds: their passes, their
+noise and the renderer's shadow copy), `Post.WarmTraced(frameSettings)` the
+passes run for a `Renderer3D`'s traced terms, `Post.WarmAll` everything as
+`NewPost` did; after them the first frame builds nothing (the same test). A
+pass that cannot be built no longer fails `NewPost`: its effect is left out
+and `Post.Err` says why (`CloudsError` as before). One WGSL source is one
+shader module on a device (`shaderModule` in `render/post_cache.go`, kept
+until the device is released): the passes with two entry points share
+theirs, and so do the material shader's static and skinned variants and the
+base shader's (`TestShaderModulesCompileOnce`; `WarmMaterials` with skinned
+variants then compiles only the two skinned shadow sources). Compiling a
+module is about 1 ms of the 10–100 ms a pipeline costs here, so this saves
+little; the pipelines are the cost. `TestPostLazyPipelinesSamePicture` holds
+every frame to the bit of a `Post` with every pass built first. On the web
+`postPipeline` is where `createRenderPipelineAsync` would go; it is still
+synchronous there.
+
 *Status (2026-11-11):* the post stack has started: `render.Post` takes an
 HDR scene (a `Renderer3D` built for `FormatRGBA16Float` with
 `FrameSettings.Tonemap = TonemapHDR`; `View3D.Post` wires it into a

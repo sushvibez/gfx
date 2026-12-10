@@ -173,13 +173,19 @@ func (p *Post) cloudInit() {
 	}
 }
 
-// cloudBuild makes the noise, the pipelines and the targets, on the first
-// frame with clouds and after a resize.
-func (p *Post) cloudBuild() bool {
+// cloudPipelines makes what the clouds need at any size, on the first
+// frame with clouds or before (Post.Warm): the noise (a compute pass over
+// two volumes, and the weather map), the three passes and the ground
+// shadow's maps. False: it cannot be made (CloudsError).
+func (p *Post) cloudPipelines() bool {
 	c := &p.cloud
 	if c.err != nil {
 		return false
 	}
+	if c.noise != nil && c.plMarch != nil && c.plShadow != nil {
+		return true
+	}
+	p.cloudInit()
 	hdr := gpu.FormatRGBA16Float
 	if c.noise == nil {
 		if c.noise, c.err = cloudNoiseFor(p.device, p.queue); c.err != nil {
@@ -213,6 +219,17 @@ func (p *Post) cloudBuild() bool {
 			gpu.BindGroupEntry{Binding: 4, Sampler: c.noise.samp})
 		l.Release()
 	}
+	return true
+}
+
+// cloudBuild makes the noise, the pipelines and the targets, on the first
+// frame with clouds and after a resize.
+func (p *Post) cloudBuild() bool {
+	c := &p.cloud
+	if !p.cloudPipelines() {
+		return false
+	}
+	hdr := gpu.FormatRGBA16Float
 	div := 2
 	if _, _, full := p.Atmosphere.cloudCost(); full {
 		div = 1
@@ -261,7 +278,7 @@ func (p *Post) cloudBuild() bool {
 // atmosphere's uniforms must already be written: the passes read the
 // camera from them.
 func (p *Post) cloudRender(enc *gpu.CommandEncoder) *gpu.BindGroup {
-	if !p.cloudsOn() || p.scene == nil || !p.cloudBuild() {
+	if !p.cloudsOn() || p.scene == nil || p.atmosPipeline() == nil || !p.cloudBuild() {
 		p.cloud.shadowMap = CloudShadowMap{}
 		return nil
 	}

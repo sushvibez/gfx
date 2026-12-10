@@ -165,11 +165,22 @@ func halton(i, b int) float32 {
 	return r
 }
 
-// taaPipelines builds the passes (NewPost calls it through mk).
-func (p *Post) taaPipelines(mk func(label, body, entry string, format gpu.TextureFormat) *gpu.RenderPipeline) {
-	p.taa.pl = mk("post-taa", postTAAWGSL, "fs", gpu.FormatRGBA16Float)
-	p.taa.plCopy = mk("post-taa-copy", postCopyWGSL, "fs", gpu.FormatRGBA16Float)
-	p.taa.uni = p.device.CreateBuffer(gpu.BufferUniform|gpu.BufferCopyDst, int(unsafe.Sizeof(taaUniforms{})))
+// taaPipelines makes sure the two passes are built (on first use), with
+// their uniforms. False: they cannot be.
+func (p *Post) taaPipelines() bool {
+	t := &p.taa
+	if t.pl != nil && t.plCopy != nil {
+		return true
+	}
+	p.pipe(&t.pl, "post-taa", postTAAWGSL, "fs", gpu.FormatRGBA16Float)
+	p.pipe(&t.plCopy, "post-taa-copy", postCopyWGSL, "fs", gpu.FormatRGBA16Float)
+	if t.pl == nil || t.plCopy == nil {
+		return false
+	}
+	if t.uni == nil {
+		t.uni = p.device.CreateBuffer(gpu.BufferUniform|gpu.BufferCopyDst, int(unsafe.Sizeof(taaUniforms{})))
+	}
+	return true
 }
 
 // preTarget makes sure p.pre, the scene with the air before the passes
@@ -191,7 +202,7 @@ func (p *Post) taaSetup(cam postCamera) {
 		t.jit = t.next
 	}
 	t.asked = false
-	t.on = p.Settings.TAA && p.Projection[0] != 0
+	t.on = p.Settings.TAA && p.Projection[0] != 0 && p.taaPipelines()
 	if !t.on {
 		t.valid = false
 		return

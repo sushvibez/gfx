@@ -69,9 +69,15 @@ const postCopyWGSL = `
 }
 `
 
-func (p *Post) temporalPipelines(mk func(label, body, entry string, format gpu.TextureFormat) *gpu.RenderPipeline) {
-	p.plTemporal = mk("post-temporal", postTemporalWGSL, "fs", gpu.FormatRGBA16Float)
-	p.plCopy = mk("post-copy", postCopyWGSL, "fs", gpu.FormatRGBA16Float)
+// temporalPipelines makes sure the temporal filter's two passes are built
+// (on first use). False: they cannot be.
+func (p *Post) temporalPipelines() bool {
+	if p.plTemporal != nil && p.plCopy != nil {
+		return true
+	}
+	p.pipe(&p.plTemporal, "post-temporal", postTemporalWGSL, "fs", gpu.FormatRGBA16Float)
+	p.pipe(&p.plCopy, "post-copy", postCopyWGSL, "fs", gpu.FormatRGBA16Float)
+	return p.plTemporal != nil && p.plCopy != nil
 }
 
 // temporalTargets makes sure the two history targets exist (the first
@@ -115,10 +121,13 @@ func (p *Post) temporalBind() {
 }
 
 // temporalOn reports whether the temporal filter runs this frame: asked
-// for, and the camera known.
+// for, the camera known, and its passes built (on first use).
 func (p *Post) temporalOn() bool {
+	if p.Settings.Temporal <= 0 || p.Projection[0] == 0 {
+		return false
+	}
 	_, ok := p.Projection.Mul(p.View).Inverse()
-	return p.Settings.Temporal > 0 && ok && p.Projection[0] != 0 && p.plTemporal != nil
+	return ok && p.temporalPipelines()
 }
 
 // temporalRender filters p.lit in place (through the history targets).
