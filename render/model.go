@@ -196,10 +196,29 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 					verts[vi].Tan = p.Tangents[vi]
 				}
 			}
-			gm := r.NewMesh(verts, p.Indices)
+			indices, joints, weights := p.Indices, p.Joints, p.Weights
+			blend := p.Material >= 0 && p.Material < len(doc.Materials) && doc.Materials[p.Material].AlphaMode == "BLEND"
+			if r.OptimizeModels && !blend {
+				// A blended primitive keeps its order: its triangles
+				// composite in the order they are drawn. Tangents are
+				// derived first, so each vertex gets the one it would have
+				// had (the sums run over the triangles in order).
+				if !hasTangents(verts) {
+					generateTangents(verts, indices)
+				}
+				var order []uint32
+				verts, indices, order = OptimizeMesh(verts, indices)
+				if len(joints) == len(order) {
+					joints = ReorderVertices(joints, order)
+				}
+				if len(weights) == len(order) {
+					weights = ReorderVertices(weights, order)
+				}
+			}
+			gm := r.newMesh(verts, indices, joints, weights)
 			m.meshes = append(m.meshes, gm)
 			pr := prim{mesh: gm, color: RGBA{1, 1, 1, 1}, roughness: 0.7, material: -1,
-				joints: p.Joints, weights: p.Weights, verts: verts}
+				joints: joints, weights: weights, verts: verts}
 			if p.Material >= 0 && p.Material < len(doc.Materials) {
 				mat := doc.Materials[p.Material]
 				pr.material, pr.double, pr.blend = p.Material, mat.DoubleSided, mat.AlphaMode == "BLEND"
@@ -423,6 +442,9 @@ func (m *Model) applyPose(r *Renderer3D, fade float32) {
 			src = it.dissolve(src, q)
 		}
 		r.uploadVerts(it.mesh, src)
+		// Dissolved triangles have their corners moved one by one, so
+		// corners that shared a position no longer do.
+		it.mesh.shadowStale = q < 1
 	}
 }
 
@@ -916,7 +938,7 @@ func (m *Model) Instance(r *Renderer3D) *Model {
 			// CPU skinning rewrites the vertex buffer per pose: give the
 			// instance its own copy of every skinned primitive's mesh.
 			if r != nil && len(it.base) > 0 {
-				own := r.NewMesh(it.base, it.mesh.idx)
+				own := r.newMesh(it.base, it.mesh.idx, it.joints, it.weights)
 				it.mesh = own
 				c.ownMeshes = append(c.ownMeshes, own)
 			}
