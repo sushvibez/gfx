@@ -108,14 +108,40 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 	}
 	m := &Model{}
 
+	// One GPU texture per distinct image, however many materials and slots
+	// read it: a parsed document hands every reference to a glTF image the
+	// same *image.RGBA. m.images holds each texture once, so Release frees
+	// each once. Uploaded with a mip chain: the material pass samples
+	// trilinearly, and a single level shimmers as soon as a map is minified.
+	uploaded := map[*image.RGBA]*Image3D{}
 	upload := func(im *image.RGBA) *Image3D {
 		if im == nil {
 			return nil
 		}
+		if img, ok := uploaded[im]; ok {
+			return img
+		}
 		b := im.Bounds()
-		img := r.NewImage3D(b.Dx(), b.Dy(), im.Pix)
+		img := r.NewImage3DMipmapped(b.Dx(), b.Dy(), im.Pix)
+		uploaded[im] = img
 		m.images = append(m.images, img)
 		return img
+	}
+	// A packed ARM image is likewise built once per distinct
+	// (metallic-roughness, occlusion, strength), not once per material.
+	type armKey struct {
+		mr, occ  *image.RGBA
+		strength float32
+	}
+	arms := map[armKey]*image.RGBA{}
+	arm := func(mr, occ *image.RGBA, strength float32) *image.RGBA {
+		k := armKey{mr, occ, strength}
+		im, ok := arms[k]
+		if !ok {
+			im = armImage(mr, occ, strength)
+			arms[k] = im
+		}
+		return im
 	}
 	type matImages struct {
 		albedo, normal, arm, emissive *Image3D
@@ -127,7 +153,7 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 		mi.albedo = upload(mat.Image)
 		mi.normal = upload(mat.NormalImage)
 		mi.normalScale = mat.NormalScale
-		mi.arm = upload(armImage(mat.MetallicRoughnessImage, mat.OcclusionImage, mat.OcclusionStrength))
+		mi.arm = upload(arm(mat.MetallicRoughnessImage, mat.OcclusionImage, mat.OcclusionStrength))
 		if mat.EmissiveImage != nil {
 			mi.emissive = upload(mat.EmissiveImage)
 			mi.emission = max(mat.EmissiveFactor[0], mat.EmissiveFactor[1], mat.EmissiveFactor[2])
@@ -830,6 +856,13 @@ func (m *Model) Release() {
 			it.fadeMat.Release()
 			it.fadeMat = nil
 		}
+		// The mapped-path material's bind groups hold the model's texture
+		// views. An instance's items point at the base's material, which
+		// the base releases.
+		if it.mat != nil && !m.shared {
+			it.mat.Release()
+		}
+		it.mat = nil
 	}
 	for _, p := range m.palettes {
 		if p != nil {

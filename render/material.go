@@ -484,12 +484,15 @@ func (r *Renderer3D) NewImage3DMipmapped(w, h int, rgba []byte) *Image3D {
 		src, lw, lh = downsampleRGBA(src, lw, lh)
 		r.queue.WriteTextureMip(tex, level, lw, lh, src)
 	}
+	// The base pipelines (DrawPBR and the rest) read the image through its
+	// own bind group: give it the trilinear sampler too, or they would
+	// snap between levels (the plain sampler has no mip filter).
 	view := tex.CreateView()
 	bind := r.device.CreateBindGroup(r.texLayout,
-		gpu.BindGroupEntry{Binding: 0, Sampler: r.sampler},
+		gpu.BindGroupEntry{Binding: 0, Sampler: r.mipSampler},
 		gpu.BindGroupEntry{Binding: 1, TextureView: view},
 	)
-	return &Image3D{tex: tex, view: view, bind: bind, holes: hasHoles(rgba)}
+	return &Image3D{tex: tex, view: view, bind: bind, holes: hasHoles(rgba), levels: levels}
 }
 
 // downsampleRGBA box-filters one mip level to the next, halving each
