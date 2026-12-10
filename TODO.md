@@ -274,13 +274,14 @@ lines of work; fix them as they are touched.
 - **Examples and scripts**: the web builds of `fps`, `partviewer` and
   `viewport3d` run in headless Chrome, and `fps` in desktop Chrome on a
   real GPU (2026-12-02); `partviewer`, `viewport3d` and Pointer Lock have
-  not been checked on screen. `fps`'s level
-  reads `../../build/textures/<name>_diff_1k.jpg`, which natively (run from
-  `examples/`) is the `build/` beside the repo, not the repo's own
-  `build/`; `fetch-assets.sh` writes `build/textures/<name>_1k/…` instead.
-  On the web both collapse to `/build/textures`, so a web build must
-  serve those flat files there (`GFX_WEB_FS` takes repo-relative
-  directories only). The macOS and Windows paths of
+  not been checked on screen. `fps`'s level reads
+  `../../build/textures/<name>_1k/<name>_diff_1k.jpg`, the layout
+  `fetch-assets.sh` writes; the path is relative to `examples/fps`, so it
+  is the repo's own `build/` from the repo root, `examples/` or
+  `examples/fps`, and `/build/textures` on the web
+  (`GFX_WEB_FS=build/textures`). `fps` does not read `GFX_TEXTURES`, and
+  its web build with the textures served has not been run. The macOS and
+  Windows paths of
   `build-apk.sh`/`build-wgpu-android.sh` are untested (no SDK on the
   machine that wrote them), and `build-apk.sh` still needs `zip`, which
   Git Bash lacks. `devcheck` keeps `-frames` only: it is the on-device

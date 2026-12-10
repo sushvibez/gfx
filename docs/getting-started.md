@@ -86,8 +86,8 @@ skipping files already present:
 | File | Used by |
 |---|---|
 | `build/assets/Duck.glb`, `build/assets/BoxTextured.glb` | `model` (Khronos glTF-Sample-Assets) and the render tests, which skip when the files are absent. |
-| `build/textures/<name>_diff_1k.jpg` for `damaged_plaster`, `cracked_concrete_wall`, `metal_plate`, `brick_pavement_02` | Poly Haven CC0 textures. Note: the `materials` example expects `build/textures/<name>_1k/<name>_{diff,nor_gl,arm}_1k.jpg`, which this script does not produce; fetch the three maps of a set by hand into that layout, or point `GFX_TEXTURES` at a directory that has it. |
-| `build/models/CesiumMan.glb` | `skinned`. |
+| `build/textures/<name>_1k/<name>_{diff,nor_gl,arm}_1k.jpg` for `red_brick`, `rocky_terrain`, `damaged_plaster`, `cracked_concrete_wall`, `metal_plate`, `brick_pavement_02` | Poly Haven CC0 texture sets: `materials` (`GFX_TEXTURES` names another directory of such sets) and the `diff` maps of `fps`'s level. |
+| `build/models/CesiumMan.glb` | `skinned`, `fps`. |
 
 Default font resolution (`ui/shell/fonts.go`): `GFX_FONT` if set; otherwise
 the system UI font (Segoe UI, then Arial on Windows; Ubuntu Sans, Ubuntu,
