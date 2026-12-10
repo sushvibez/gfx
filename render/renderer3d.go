@@ -237,6 +237,9 @@ type Image3D struct {
 	// holes: some texel's alpha is below 1, so a masked material over
 	// this map casts its shadow through the holes (matItem.mask).
 	holes bool
+	// levels is the texture's mip count (1: NewImage3D). An image with a
+	// chain is bound with the trilinear sampler in every pipeline.
+	levels int
 }
 
 // hasHoles reports whether any texel of RGBA8 pixels is less than opaque.
@@ -793,7 +796,7 @@ func (r *Renderer3D) NewImage3D(w, h int, rgba []byte) *Image3D {
 		gpu.BindGroupEntry{Binding: 0, Sampler: r.sampler},
 		gpu.BindGroupEntry{Binding: 1, TextureView: view},
 	)
-	return &Image3D{tex: tex, view: view, bind: bind, holes: hasHoles(rgba)}
+	return &Image3D{tex: tex, view: view, bind: bind, holes: hasHoles(rgba), levels: 1}
 }
 
 func (r *Renderer3D) Release() {

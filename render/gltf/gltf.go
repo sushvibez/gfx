@@ -77,7 +77,10 @@ type Primitive struct {
 
 // Material is the glTF metallic-roughness material: the factors and the
 // decoded textures. Every image is nil when the material has none (or the
-// texture could not be decoded).
+// texture could not be decoded). An image the file uses more than once is
+// decoded once: every material and slot that reads it holds the same
+// pointer (an ORM map is MetallicRoughnessImage == OcclusionImage), so the
+// pixels are shared and read-only.
 type Material struct {
 	Name      string
 	BaseColor [4]float32  // factor (defaults to 1,1,1,1)
@@ -357,6 +360,15 @@ type parser struct {
 	j       *jsonDoc
 	buffers [][]byte
 	resolve func(string) ([]byte, error)
+	// images holds each glTF image's decode (or its failure), by image
+	// index, so an image read by several textures, materials or slots is
+	// decoded once and every reference gets the same pointer.
+	images map[int]decodedImage
+}
+
+type decodedImage struct {
+	rgba *image.RGBA
+	err  error
 }
 
 // viewBytes returns the bytes of buffer view i, with the view's range
@@ -782,6 +794,11 @@ func nodeMatrix(m *[16]float32, t *[3]float32, r *[4]float32, s *[3]float32) cor
 	return out
 }
 
+// textureImage returns the decoded image behind a texture. Textures that
+// read the same image share one decode and one *image.RGBA: the renderer
+// uploads by pointer, and recognises an ORM map (metallic-roughness and
+// occlusion in one image) by it. The pixels are therefore shared between
+// materials and must be treated as read-only.
 func (p *parser) textureImage(texIdx int) (*image.RGBA, error) {
 	if texIdx < 0 || texIdx >= len(p.j.Textures) || p.j.Textures[texIdx].Source == nil {
 		return nil, fmt.Errorf("gltf: texture %d has no source", texIdx)
@@ -790,6 +807,19 @@ func (p *parser) textureImage(texIdx int) (*image.RGBA, error) {
 	if src < 0 || src >= len(p.j.Images) {
 		return nil, fmt.Errorf("gltf: texture %d: image %d out of range", texIdx, src)
 	}
+	if d, ok := p.images[src]; ok {
+		return d.rgba, d.err
+	}
+	rgba, err := p.decodeImage(src)
+	if p.images == nil {
+		p.images = map[int]decodedImage{}
+	}
+	p.images[src] = decodedImage{rgba, err}
+	return rgba, err
+}
+
+// decodeImage reads and decodes image src (in range) to RGBA.
+func (p *parser) decodeImage(src int) (*image.RGBA, error) {
 	img := p.j.Images[src]
 	var raw []byte
 	switch {

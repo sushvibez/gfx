@@ -335,8 +335,12 @@ func (r *Renderer3D) rebuildSkinBinds() {
 // and cached on the image.
 func (r *Renderer3D) skinImageBind(img *Image3D) *gpu.BindGroup {
 	if img.sbind == nil {
+		samp := r.sampler
+		if img.levels > 1 {
+			samp = r.mipSampler
+		}
 		img.sbind = r.device.CreateBindGroup(r.skinTexLayout,
-			gpu.BindGroupEntry{Binding: 0, Sampler: r.sampler},
+			gpu.BindGroupEntry{Binding: 0, Sampler: samp},
 			gpu.BindGroupEntry{Binding: 1, TextureView: img.view},
 		)
 	}
