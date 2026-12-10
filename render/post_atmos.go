@@ -90,6 +90,11 @@ type Atmosphere struct {
 	// Clouds is a layer of volumetric cloud in the sky (clouds.go); the
 	// zero value is none.
 	Clouds Clouds
+
+	// budget is the last QualityBudget.ApplyAtmosphere's share, kept apart
+	// from the game's own values so applying it again (each frame, on the
+	// Post's own Atmosphere) never compounds and a lower tier takes hold.
+	budget atmosBudget
 }
 
 // atmosUniforms mirrors the WGSL AtmU struct.
@@ -396,7 +401,7 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		u.RainVP = p.rainVP
 	}
 	if ok && p.Projection[0] != 0 {
-		u.Rain.X = a.Rain
+		u.Rain.X = a.rain()
 	}
 	plVol, bgVol := p.plVol, p.bgVol
 	if shafts && p.hazeTraced && p.bgVolTraced != nil {
@@ -448,6 +453,10 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	clouds := ok && p.cloudsOn()
 	if clouds {
 		u.Lamps.W = 1
+	} else {
+		// Off: the next time they come on, their ground shadow is drawn
+		// afresh, not the last one left from when they were on before.
+		p.cloud.shadowMap = CloudShadowMap{}
 	}
 	p.queue.WriteBuffer(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 
@@ -471,9 +480,53 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		// (their passes failed to build) the stand-in is clear sky.
 		if bg := p.cloudRender(enc); bg != nil {
 			bgAtmos = bg
+		} else {
+			// None this frame after all: the combine must not lay the
+			// stand-in's empty (black) cloud over the sky. The queue's
+			// writes land before this frame's passes run, so every pass
+			// reads this one.
+			u.Lamps.W = 0
+			p.queue.WriteBuffer(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 		}
 	}
 	pass(dst, p.plAtmos, bgAtmos, gpu.Color{})
+}
+
+// atmosBudget is what a quality tier allows of the atmosphere (set): the
+// rain's share and the clouds' march.
+type atmosBudget struct {
+	set                    bool
+	rain                   float32
+	cloudSteps, cloudLight int
+	cloudFull              bool
+}
+
+// cloudCost is the clouds' march: the game's steps, light steps and
+// resolution where it set them, else the budget's, else the defaults.
+func (a *Atmosphere) cloudCost() (steps, light int, full bool) {
+	c, b := a.Clouds, a.budget
+	steps, light = c.Steps, c.LightSteps
+	if steps <= 0 {
+		steps = b.cloudSteps
+	}
+	if light <= 0 {
+		light = b.cloudLight
+	}
+	if steps <= 0 {
+		steps = 96
+	}
+	if light <= 0 {
+		light = 6
+	}
+	return steps, light, c.Resolution == 1 || (c.Resolution == 0 && b.cloudFull)
+}
+
+// rain is how hard it rains in the air after the budget's share.
+func (a *Atmosphere) rain() float32 {
+	if a.budget.set {
+		return a.Rain * a.budget.rain
+	}
+	return a.Rain
 }
 
 func (p *Post) atmosReleaseBinds() {

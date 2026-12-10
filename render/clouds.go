@@ -209,7 +209,7 @@ func (p *Post) cloudBuild() bool {
 		l.Release()
 	}
 	div := 2
-	if p.Atmosphere.Clouds.Resolution == 1 {
+	if _, _, full := p.Atmosphere.cloudCost(); full {
 		div = 1
 	}
 	if c.hist[0].tex != nil && c.div == div {
@@ -265,6 +265,7 @@ func (p *Post) cloudRender(enc *gpu.CommandEncoder) *gpu.BindGroup {
 	s := a.Clouds
 	inv, ok := p.View.Inverse()
 	if !ok {
+		c.shadowMap = CloudShadowMap{}
 		return nil
 	}
 	k := c.n & 1
@@ -286,13 +287,7 @@ func (p *Post) cloudRender(enc *gpu.CommandEncoder) *gpu.BindGroup {
 	} else if s.Detail < 0 {
 		detail = 0
 	}
-	steps, light := s.Steps, s.LightSteps
-	if steps <= 0 {
-		steps = 96
-	}
-	if light <= 0 {
-		light = 6
-	}
+	steps, light, _ := a.cloudCost()
 	var u cloudUniforms
 	u.PrevVP = c.prevVP
 	u.Eye = core.V4(inv[12], inv[13], inv[14], inv[13]-s.Ground)
@@ -318,8 +313,11 @@ func (p *Post) cloudRender(enc *gpu.CommandEncoder) *gpu.BindGroup {
 	u.AmbBot = core.V4(ambBot[0], ambBot[1], ambBot[2], min(max(s.Kind, 0), 1))
 	u.Scale = core.V4(5000*scale, 700*scale, 30000*scale, detail)
 	// The noise repeats, so the wind's carry may wrap at a common multiple
-	// of the repeats (the weather map is read at two sizes): it stays
-	// small enough for 32-bit floats however long the wind blows.
+	// of the repeats (the weather map is read at three sizes, ×1, ×3.3 and
+	// ×0.1925, the shape and detail at 5000 and 700; 0.1925 because it
+	// divides the wrap where 0.19 did not, and the clouds jumped when the
+	// carry wrapped): it stays small enough for 32-bit floats however long
+	// the wind blows.
 	wrap := float64(30000*scale) * 3.3 * 70
 	wx := wrapf(float64(s.Wind[0])*float64(s.Time), wrap)
 	wz := wrapf(float64(s.Wind[1])*float64(s.Time), wrap)

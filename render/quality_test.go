@@ -186,7 +186,7 @@ func TestQualityBudgetApply(t *testing.T) {
 	if s.AO != 0 || s.Bloom != 0 || s.MotionBlur != 0 || s.TAA || s.LensFlare != 0 {
 		t.Fatalf("low left effects on: %+v", s)
 	}
-	if a.Shafts != 0 || a.Lamps != 0 || !qnear(a.Rain, 0.4) {
+	if a.Shafts != 0 || a.Lamps != 0 || a.Rain != 1 || !qnear(a.rain(), 0.4) {
 		t.Fatalf("low air: %+v", a)
 	}
 	// The clouds' cost follows the tier unless the game set its own; a sky
@@ -196,13 +196,20 @@ func TestQualityBudgetApply(t *testing.T) {
 	}
 	c := Atmosphere{Clouds: Clouds{Coverage: 0.5, LightSteps: 3}}
 	QualityUltra.Budget().ApplyAtmosphere(&c)
-	if c.Clouds.Steps != 160 || c.Clouds.LightSteps != 3 || c.Clouds.Resolution != 1 {
-		t.Fatalf("ultra clouds: %+v", c.Clouds)
+	if st, li, full := c.cloudCost(); st != 160 || li != 3 || !full {
+		t.Fatalf("ultra clouds: %d %d %v", st, li, full)
 	}
-	c = Atmosphere{Clouds: Clouds{Coverage: 0.5}}
-	QualityLow.Budget().ApplyAtmosphere(&c)
-	if c.Clouds.Steps != 64 || c.Clouds.LightSteps != 4 || c.Clouds.Resolution != 0 {
-		t.Fatalf("low clouds: %+v", c.Clouds)
+	// Applied again to the same Atmosphere (the package doc's every-frame
+	// use), a lower tier takes hold and the rain's share does not compound.
+	c.Rain = 1
+	for i := 0; i < 3; i++ {
+		QualityLow.Budget().ApplyAtmosphere(&c)
+	}
+	if st, li, full := c.cloudCost(); st != 64 || li != 3 || full {
+		t.Fatalf("low after ultra: %d %d %v", st, li, full)
+	}
+	if !qnear(c.rain(), 0.4) || c.Clouds.Steps != 0 || c.Clouds.Resolution != 0 {
+		t.Fatalf("low after ultra wrote over the game's values: %+v", c)
 	}
 	s = DefaultPostSettings()
 	s.MotionBlur, s.TAA = 1, true

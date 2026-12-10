@@ -147,7 +147,16 @@ type Renderer3D struct {
 	renderW, renderH       int              // the target's size, when told (SetRenderSize)
 	bounceView             *gpu.TextureView // Post's bounce pass result (not owned)
 	sheenView              *gpu.TextureView // Post's sheen visibility pass result (not owned)
-	cloudShadow            CloudShadowMap   // Post's cloud shadow on the ground (view not owned)
+	cloudShadow            CloudShadowMap   // Post's cloud shadow on the ground; View is cloudCopy's when the copy works
+	// cloudCopy is the renderer's own copy of the cloud shadow map: every
+	// group binds it, so a renderer shared by views whose Posts each have
+	// their own map never rebuilds them as it goes from view to view
+	// (SetCloudShadow).
+	cloudCopy    postTex
+	cloudCopyPl  *gpu.RenderPipeline
+	cloudCopyBG  *gpu.BindGroup
+	cloudCopySrc *gpu.TextureView
+	cloudCopyErr error
 	// The rain pass (rain.go), built the first time it rains.
 	rainPL     *gpu.RenderPipeline
 	rainBind   *gpu.BindGroup
@@ -792,6 +801,7 @@ func (r *Renderer3D) Release() {
 			m.Release()
 		}
 	}
+	r.releaseCloudCopy()
 	rel(r.white)
 	rel(r.flatNormal)
 	rel(r.black)
@@ -911,6 +921,11 @@ func (r *Renderer3D) SetBounceLight(view *gpu.TextureView) {
 // dim their sunlight by it. View3D connects the two; the view is not
 // owned. Call it before Begin.
 func (r *Renderer3D) SetCloudShadow(m CloudShadowMap) {
+	if m.View != nil {
+		if v := r.copyCloudShadow(m.View); v != nil {
+			m.View = v
+		}
+	}
 	changed := m.View != r.cloudShadow.View
 	r.cloudShadow = m
 	if !changed {
@@ -925,6 +940,59 @@ func (r *Renderer3D) SetCloudShadow(m CloudShadowMap) {
 		r.growDraws(r.draws.Size())
 	}
 	r.particleFrameBinds()
+}
+
+// cloudCopyWGSL copies a cloud shadow map texel for texel.
+const cloudCopyWGSL = `
+@group(0) @binding(0) var src : texture_2d<f32>;
+@fragment fn fs(@builtin(position) pos : vec4f) -> @location(0) vec4f {
+    return textureLoad(src, vec2i(pos.xy), 0);
+}
+`
+
+// copyCloudShadow copies a Post's cloud shadow map into the renderer's own
+// and returns that (nil when the copy cannot be made: then the Post's map
+// is bound itself, as before). A small submit of its own, before Begin.
+func (r *Renderer3D) copyCloudShadow(src *gpu.TextureView) *gpu.TextureView {
+	if r.cloudCopyErr != nil {
+		return nil
+	}
+	if r.cloudCopyPl == nil {
+		if r.cloudCopyPl, r.cloudCopyErr = postPipeline(r.device, "cloud-shadow-copy", postCommonWGSL+cloudCopyWGSL, "fs", gpu.FormatRGBA8Unorm); r.cloudCopyErr != nil {
+			return nil
+		}
+		t := r.device.CreateTexture2D(cloudShadowSize, cloudShadowSize, gpu.FormatRGBA8Unorm, gpu.TextureRenderAttachment|gpu.TextureBinding|gpu.TextureCopySrc)
+		r.cloudCopy = postTex{tex: t, view: t.CreateView(), w: cloudShadowSize, h: cloudShadowSize}
+	}
+	if src != r.cloudCopySrc {
+		if r.cloudCopyBG != nil {
+			r.cloudCopyBG.Release()
+		}
+		r.cloudCopyBG = r.device.CreateBindGroup(r.cloudCopyPl.BindGroupLayout(0), gpu.BindGroupEntry{Binding: 0, TextureView: src})
+		r.cloudCopySrc = src
+	}
+	enc := r.device.CreateCommandEncoder()
+	rp := enc.BeginRenderPass(r.cloudCopy.view, gpu.Color{R: 1, G: 1, B: 1, A: 1})
+	rp.SetPipeline(r.cloudCopyPl)
+	rp.SetBindGroup(0, r.cloudCopyBG)
+	rp.Draw(3, 1, 0, 0)
+	rp.End()
+	r.queue.Submit(enc.Finish())
+	return r.cloudCopy.view
+}
+
+// releaseCloudCopy frees the renderer's copy of the cloud shadow map.
+func (r *Renderer3D) releaseCloudCopy() {
+	if r.cloudCopyBG != nil {
+		r.cloudCopyBG.Release()
+		r.cloudCopyBG = nil
+	}
+	if r.cloudCopyPl != nil {
+		r.cloudCopyPl.Release()
+		r.cloudCopyPl = nil
+	}
+	r.cloudCopy.release()
+	r.cloudCopySrc = nil
 }
 
 // cloudShadowView is the clouds' shadow map to bind: white (all of the

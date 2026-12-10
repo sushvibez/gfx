@@ -126,24 +126,15 @@ func (b QualityBudget) Apply(s *PostSettings) {
 }
 
 // ApplyAtmosphere switches off the volumetric air the budget does not
-// allow and thins the rain to its share.
+// allow, thins the rain to its share and sets the clouds' cost where the
+// game has not set its own. The share and the cost are kept beside the
+// game's values, not written over them, so it may be applied every frame
+// to the same Atmosphere: the latest tier is the one that holds.
 func (b QualityBudget) ApplyAtmosphere(a *Atmosphere) {
 	if !b.Shafts {
 		a.Shafts, a.Lamps = 0, 0
 	}
-	a.Rain *= b.Rain
-	// The clouds' cost, where the game has not set its own.
-	if c := &a.Clouds; c.Coverage > 0 {
-		if c.Steps == 0 {
-			c.Steps = b.CloudSteps
-		}
-		if c.LightSteps == 0 {
-			c.LightSteps = b.CloudLight
-		}
-		if c.Resolution == 0 && b.CloudFull {
-			c.Resolution = 1
-		}
-	}
+	a.budget = atmosBudget{set: true, rain: b.Rain, cloudSteps: b.CloudSteps, cloudLight: b.CloudLight, cloudFull: b.CloudFull}
 }
 
 // QualityForAdapter picks a tier from the adapter's name (gpu.Adapter.Name,

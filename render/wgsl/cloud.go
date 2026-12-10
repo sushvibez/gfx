@@ -127,7 +127,7 @@ fn cl_base(p : vec3f, alt : f32) -> f32 {
     // differently (the map's second reading varies over many clouds).
     // The map a third time, small, heaps towers on it: a cloud is about
     // as tall as its lumps are wide.
-    let w3 = textureSampleLevel(cl_weather, cl_samp, q / (CL.scale.z * 0.19) + vec2f(0.13, 0.71), 0.0);
+    let w3 = textureSampleLevel(cl_weather, cl_samp, q / (CL.scale.z * 0.1925) + vec2f(0.13, 0.71), 0.0);
     let tall = mix(0.2, 1.0, pow(clamp(edge / 0.35, 0.0, 1.0), 0.6)) * mix(0.6, 1.0, w2.r)
         * mix(0.4, 1.0, smoothstep(0.3, 0.7, w3.g));
     let prof = cl_profile(hf, clamp(CL.amb_bot.w + (w1.b - 0.5) * 0.4, 0.0, 1.0), tall, 0.1 * w2.b);
