@@ -130,6 +130,10 @@ func DefaultPostSettings() PostSettings {
 // postBloomMips caps the bloom chain; the smallest mip is at least 4 px.
 const postBloomMips = 6
 
+// postNoSkip makes Render run every pass, also those whose effect is off:
+// the tests compare the picture with and without.
+var postNoSkip bool
+
 // Post owns the HDR scene target and the passes that display it.
 type Post struct {
 	// Settings is the look, read each Render.
@@ -191,12 +195,17 @@ type Post struct {
 	plDownFirst, plDown, plUp, plAdapt, plComposite, plFinal *gpu.RenderPipeline
 	plAO, plAOBlurH, plAOBlurV                               *gpu.RenderPipeline
 
-	bgDown      []*gpu.BindGroup // into down[i]
-	bgUp        []*gpu.BindGroup // into up[i]
-	bgAdapt     [2]*gpu.BindGroup
-	bgComposite [2]*gpu.BindGroup
-	bgFinal     *gpu.BindGroup
-	bgAO        *gpu.BindGroup
+	bgDown []*gpu.BindGroup // into down[i]
+	// What reads the lit picture, reading the scene target instead: for the
+	// frames whose atmosphere has nothing to add (litIsScene).
+	bgDownScene      *gpu.BindGroup
+	bgCompositeScene [2]*gpu.BindGroup
+	adaptGap         bool             // the eye was not metered last frame: no history to ease from
+	bgUp             []*gpu.BindGroup // into up[i]
+	bgAdapt          [2]*gpu.BindGroup
+	bgComposite      [2]*gpu.BindGroup
+	bgFinal          *gpu.BindGroup
+	bgAO             *gpu.BindGroup
 
 	// The atmosphere (post_atmos.go).
 	shadowView *gpu.TextureView // the sun's shadow map (not owned)
@@ -430,7 +439,9 @@ func (p *Post) Resize(w, h int) {
 		// Frame k reads adapt[1-k] and writes adapt[k].
 		p.bgAdapt[k] = group(p.plAdapt, samp, texEntry(1, small), texEntry(2, p.adapt[1-k].view), uni(3))
 		p.bgComposite[k] = group(p.plComposite, samp, texEntry(1, p.lit.view), texEntry(2, bloom), texEntry(3, p.adapt[k].view), uni(4), texEntry(5, p.ao[0].view), texEntry(6, p.depthView))
+		p.bgCompositeScene[k] = group(p.plComposite, samp, texEntry(1, p.sceneView), texEntry(2, bloom), texEntry(3, p.adapt[k].view), uni(4), texEntry(5, p.ao[0].view), texEntry(6, p.depthView))
 	}
+	p.bgDownScene = group(p.plDownFirst, samp, texEntry(1, p.sceneView))
 	p.bgFinal = group(p.plFinal, samp, texEntry(1, p.ldr.view), uni(2))
 	p.bgAO = group(p.plAO, texEntry(0, p.depthView), uni(1))
 	p.bgAOBlur[0] = group(p.plAOBlurH, texEntry(0, p.depthView), texEntry(1, p.ao[0].view), uni(2))
@@ -446,6 +457,11 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	p.time += 1.0 / 60
 	cam := p.camera()
 	p.taaSetup(cam)
+	// The bloom chain is three things' input: the bloom itself and the lens
+	// (the upsampled picture), and the eye, which meters the smallest mip.
+	// With none of them on, none of it runs: the tone curve multiplies each
+	// by zero (bloomOn and meterOn are its conditions).
+	bloom, meter := p.bloomOn() || postNoSkip, p.meterOn() || postNoSkip
 	p.queue.WriteBuffer(p.uni, 0, floatBytes(p.uniforms()))
 	black := gpu.Color{}
 	pass := func(view *gpu.TextureView, pl *gpu.RenderPipeline, bg *gpu.BindGroup) {
@@ -466,7 +482,10 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		p.preTarget()
 		lit = p.pre.view
 	}
-	p.atmosRender(enc, lit)
+	// With nothing of the air's to add, its combine pass would copy the
+	// scene into p.lit: the camera's passes read the scene target instead.
+	// Only when nothing else writes or filters p.lit this frame.
+	fromScene := !p.atmosRender(enc, lit, lit == p.lit.view && !p.temporalOn() && !postNoSkip)
 	switch {
 	case p.taa.on:
 		p.taaRender(enc, k, blur)
@@ -478,18 +497,22 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	}
 	p.motionRemember()
 	p.temporalRender(enc) // averaged over the frames before, when asked
-	if p.AfterLight != nil {
-		p.AfterLight(enc, p.lit.view, p.depthView)
+	litView, bgDown0, bgComposite := p.lit.view, p.bgDown[0], p.bgComposite
+	if fromScene {
+		litView, bgDown0, bgComposite = p.sceneView, p.bgDownScene, p.bgCompositeScene
 	}
-	if !p.UseGraph || p.bloomGraph(enc) != nil {
+	if p.AfterLight != nil {
+		p.AfterLight(enc, litView, p.depthView)
+	}
+	if (bloom || meter) && (!p.UseGraph || p.bloomGraph(enc, litView, bgDown0, bloom) != nil) {
 		for i := range p.down {
-			pl := p.plDown
+			pl, bg := p.plDown, p.bgDown[i]
 			if i == 0 {
-				pl = p.plDownFirst
+				pl, bg = p.plDownFirst, bgDown0
 			}
-			pass(p.down[i].view, pl, p.bgDown[i])
+			pass(p.down[i].view, pl, bg)
 		}
-		for i := len(p.up) - 1; i >= 0; i-- {
+		for i := len(p.up) - 1; i >= 0 && bloom; i-- {
 			pass(p.up[i].view, p.plUp, p.bgUp[i])
 		}
 	}
@@ -506,15 +529,32 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		aoPass(p.ao[1].view, p.plAOBlurH, p.bgAOBlur[0])
 		aoPass(p.ao[0].view, p.plAOBlurV, p.bgAOBlur[1])
 	}
-	pass(p.adapt[k].view, p.plAdapt, p.bgAdapt[k])
-	pass(p.ldr.view, p.plComposite, p.bgComposite[k])
+	if meter {
+		pass(p.adapt[k].view, p.plAdapt, p.bgAdapt[k])
+	}
+	p.adaptGap = !meter
+	pass(p.ldr.view, p.plComposite, bgComposite[k])
 	pass(dst, p.plFinal, p.bgFinal)
 	p.frame++
 }
 
+// bloomOn reports whether the tone curve reads the upsampled bloom chain:
+// for the bloom, or for the lens (its conditions in postCompositeWGSL).
+func (p *Post) bloomOn() bool {
+	s := &p.Settings
+	return s.Bloom != 0 || s.LensFlare+s.LensStreak+s.LensDirt > 0
+}
+
+// meterOn reports whether the exposure follows the eye (postExposureWGSL),
+// which meters the bloom chain's smallest mip. While it does not, the eye
+// is not metered at all, and adapts at once when it is again (it used to
+// keep adapting unseen).
+func (p *Post) meterOn() bool { return p.Settings.AutoExposure != 0 }
+
 // bloomGraph records the bloom chain through the graph: the lit picture
-// and the chain's targets imported, each pass declaring what it reads.
-func (p *Post) bloomGraph(enc *gpu.CommandEncoder) error {
+// (lit, read by first) and the chain's targets imported, each pass
+// declaring what it reads; without up, the downsamples alone.
+func (p *Post) bloomGraph(enc *gpu.CommandEncoder, lit *gpu.TextureView, first *gpu.BindGroup, upsample bool) error {
 	if p.graph == nil {
 		p.graph = NewGraph(p.device, p.queue)
 	}
@@ -527,16 +567,19 @@ func (p *Post) bloomGraph(enc *gpu.CommandEncoder) error {
 			rp.Draw(3, 1, 0, 0)
 		}
 	}
-	src := g.Import("lit", p.lit.view, p.w, p.h, hdr)
+	src := g.Import("lit", lit, p.w, p.h, hdr)
 	down := make([]*GraphTexture, len(p.down))
 	for i, d := range p.down {
 		down[i] = g.Import(fmt.Sprintf("bloom.down%d", i), d.view, d.w, d.h, hdr)
-		pl := p.plDown
+		pl, bg := p.plDown, p.bgDown[i]
 		if i == 0 {
-			pl = p.plDownFirst
+			pl, bg = p.plDownFirst, first
 		}
-		g.AddPass(fmt.Sprintf("bloom down %d", i), PassDesc{Color: down[i], Reads: []*GraphTexture{src}}, full(pl, p.bgDown[i]))
+		g.AddPass(fmt.Sprintf("bloom down %d", i), PassDesc{Color: down[i], Reads: []*GraphTexture{src}}, full(pl, bg))
 		src = down[i]
+	}
+	if !upsample {
+		return g.ExecuteInto(enc, nil)
 	}
 	up := make([]*GraphTexture, len(p.up))
 	for i := range p.up {
@@ -580,7 +623,7 @@ func (p *Post) uniforms() []float32 {
 		sharpen += taaSharpen
 	}
 	rate := s.AdaptRate
-	if p.frame < 2 {
+	if p.frame < 2 || p.adaptGap {
 		rate = 1 // the first frames have no history: adapt at once
 	}
 	return []float32{
@@ -610,6 +653,8 @@ func (p *Post) releaseTargets() {
 	rel(p.bgDown...)
 	rel(p.bgUp...)
 	rel(p.bgAdapt[0], p.bgAdapt[1], p.bgComposite[0], p.bgComposite[1], p.bgFinal, p.bgAO, p.bgAOBlur[0], p.bgAOBlur[1])
+	rel(p.bgDownScene, p.bgCompositeScene[0], p.bgCompositeScene[1])
+	p.bgDownScene, p.bgCompositeScene = nil, [2]*gpu.BindGroup{}
 	p.bgAO, p.bgAOBlur = nil, [2]*gpu.BindGroup{}
 	p.bgDown, p.bgUp, p.bgFinal = nil, nil, nil
 	p.bgAdapt, p.bgComposite = [2]*gpu.BindGroup{}, [2]*gpu.BindGroup{}

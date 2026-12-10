@@ -345,8 +345,10 @@ func (p *Post) atmosCombineGroup(cloud *gpu.TextureView) *gpu.BindGroup {
 }
 
 // atmosRender records the shafts and the combine pass into dst (p.lit,
-// which everything after reads, or motion blur's input).
-func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
+// which everything after reads, or motion blur's input). It reports whether
+// dst was written: with skipIdle, a combine that has nothing to add to the
+// scene is left out, and the scene target itself is the lit picture.
+func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView, skipIdle bool) bool {
 	// The shafts read the clouds' ground shadow as the frame before drew
 	// it (the clouds are drawn after them).
 	cm := p.CloudShadow()
@@ -489,7 +491,15 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 			p.queue.WriteBuffer(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 		}
 	}
+	// The combine's own conditions (postAtmosWGSL): reflections, the sky,
+	// the clouds, the shafts, the rain. With none of them it only copies
+	// the scene.
+	idle := !(u.Lamps.Z > 0.5) && !(u.Zenith.W > 0.5) && !(u.Lamps.W > 0.5) && !(u.Sun.W > 0) && !(u.Rain.X > 0)
+	if idle && skipIdle {
+		return false
+	}
 	pass(dst, p.plAtmos, bgAtmos, gpu.Color{})
+	return true
 }
 
 // atmosBudget is what a quality tier allows of the atmosphere (set): the
