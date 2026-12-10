@@ -1417,7 +1417,7 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 	if len(r.mitems) > 0 {
 		for i := 0; i < r.spotShadows; i++ {
 			sp := enc.BeginShadowPass(r.spotViews[i])
-			r.drawMatShadows(sp, r.spotBinds[i], maskSpot+i, nil)
+			r.drawMatShadows(sp, r.spotBinds[i], maskSpot+i, &r.lights.SpotVP[i])
 			sp.End()
 		}
 		if r.skyOn {
@@ -1556,8 +1556,9 @@ const (
 )
 
 // drawMatShadows records the unskinned opaque material draws into a spot
-// light's depth pass; frame is that light's group 0 and mask the index of
-// its masked twin (matMaskBinds).
+// light's or the sky's depth pass; frame is that light's group 0 and mask
+// the index of its masked twin (matMaskBinds). vp is the light's
+// view-projection: a single-instance draw wholly outside it is skipped.
 func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, mask int, vp *core.Mat4) {
 	masked := false
 	pass.SetPipeline(r.matShadowPL)

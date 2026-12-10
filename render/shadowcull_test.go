@@ -38,6 +38,37 @@ func TestOutsideLight(t *testing.T) {
 	}
 }
 
+// A spot's map is a perspective frustum: what stands beside or behind the
+// cone, or past its range, casts nothing into it.
+func TestOutsideLightSpot(t *testing.T) {
+	// A lamp 5 m up looking straight down, a 60 degree frustum, 20 m range.
+	vp := core.Mat4Perspective(1.05, 1, 0.2, 20).Mul(core.Mat4LookAt(core.V3(0, 5, 0), core.V3(0, 0, 0), core.V3(1, 0, 0)))
+	lo, hi := core.V3(-0.5, 0, -0.5), core.V3(0.5, 1, 0.5)
+	for _, c := range []struct {
+		name    string
+		x, y, z float32
+		out     bool
+	}{
+		{"under the lamp", 0, 0, 0, false},
+		{"astride the cone's edge", 2.8, 0, 0, false},
+		{"beside the cone", 8, 0, 0, true},
+		{"beside it on the other axis", 0, 0, -8, true},
+		{"behind the lamp", 0, 9, 0, true},
+		{"past its range", 0, -30, 0, true},
+		{"between the lamp and its near plane", 0, 4.3, 0, false},
+	} {
+		m := core.Mat4Translate(core.V3(c.x, c.y, c.z))
+		if got := outsideLight(&vp, lo, hi, &m); got != c.out {
+			t.Errorf("%s: outside = %v, want %v", c.name, got, c.out)
+		}
+	}
+	// The floor the cone lands on spans every side and is kept.
+	m := core.Mat4Identity()
+	if outsideLight(&vp, core.V3(-50, -0.1, -50), core.V3(50, 0, 50), &m) {
+		t.Error("the floor under the lamp was culled")
+	}
+}
+
 func TestTint(t *testing.T) {
 	if c := Tint(1, 0, 0.25); c != [4]uint8{255, 0, 128, 255} {
 		t.Errorf("Tint(1, 0, 0.25) = %v, want the square roots and a set alpha", c)
