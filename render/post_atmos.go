@@ -87,27 +87,32 @@ type Atmosphere struct {
 	// draws its own aerial perspective (a planet's), so the far field is
 	// not fogged twice; the shafts and the near haze are still added.
 	NoFarHaze bool
+	// Clouds is a layer of volumetric cloud in the sky (clouds.go); the
+	// zero value is none.
+	Clouds Clouds
 }
 
 // atmosUniforms mirrors the WGSL AtmU struct.
 type atmosUniforms struct {
-	InvView core.Mat4 // the camera's world matrix
-	LightVP core.Mat4
-	Cam     core.Vec4 // xyz eye
-	SunDir  core.Vec4 // xyz toward the sun, w 1 when there is a shadow map
-	Sun     core.Vec4 // rgb radiance, w density (0 = no shafts)
-	Amb     core.Vec4 // rgb, w height falloff
-	Zenith  core.Vec4 // rgb, w 1 when the sky is drawn
-	Horizon core.Vec4 // rgb, w max march distance
-	Proj    core.Vec4 // projection x and y scales, depth terms
-	Lamps   core.Vec4 // x light count, y how strongly lamps light the air, z 1 when scene reflections are traced
-	Rain    core.Vec4 // x how hard it rains, y time in seconds, z 1 when reflections were also traced, w the march's noise frame (0: still)
-	RainVP  core.Mat4 // the renderer's sky map (all zero: none), so rain stops under roofs
-	Depth   core.Vec4 // x log depth scale (0 = perspective), y 1 = no haze past the march, zw the projection's jitter (NDC)
-	Refl    core.Vec4 // a foreign renderer's reflections (UseReflection): x 1 = level mirrors, y 1 = a sky map, z 1 = the sky is in the scene, w blur
-	Origin  core.Vec4 // xyz the eye in a frame fixed to the world, for the ripples' phase
-	Glow    core.Vec4 // x the sky's wide glow round the sun, y its asymmetry g, z the aureole, w the broad halo
-	Halo    core.Vec4 // x the broad halo's asymmetry g, y the light shadowed air keeps, z the sky gradient's power, w ShadowedAirG
+	InvView  core.Mat4 // the camera's world matrix
+	LightVP  core.Mat4
+	Cam      core.Vec4 // xyz eye
+	SunDir   core.Vec4 // xyz toward the sun, w 1 when there is a shadow map
+	Sun      core.Vec4 // rgb radiance, w density (0 = no shafts)
+	Amb      core.Vec4 // rgb, w height falloff
+	Zenith   core.Vec4 // rgb, w 1 when the sky is drawn
+	Horizon  core.Vec4 // rgb, w max march distance
+	Proj     core.Vec4 // projection x and y scales, depth terms
+	Lamps    core.Vec4 // x light count, y how strongly lamps light the air, z 1 when scene reflections are traced, w 1 when there are clouds
+	Rain     core.Vec4 // x how hard it rains, y time in seconds, z 1 when reflections were also traced, w the march's noise frame (0: still)
+	RainVP   core.Mat4 // the renderer's sky map (all zero: none), so rain stops under roofs
+	Depth    core.Vec4 // x log depth scale (0 = perspective), y 1 = no haze past the march, zw the projection's jitter (NDC)
+	Refl     core.Vec4 // a foreign renderer's reflections (UseReflection): x 1 = level mirrors, y 1 = a sky map, z 1 = the sky is in the scene, w blur
+	Origin   core.Vec4 // xyz the eye in a frame fixed to the world, for the ripples' phase
+	Glow     core.Vec4 // x the sky's wide glow round the sun, y its asymmetry g, z the aureole, w the broad halo
+	Halo     core.Vec4 // x the broad halo's asymmetry g, y the light shadowed air keeps, z the sky gradient's power, w ShadowedAirG
+	Cloud    core.Vec4 // the clouds' ground shadow map, as the frame before drew it: xy its corner's x and z, z its side, w its strength (0: none)
+	CloudSun core.Vec4 // xy sun.xz / sun.y, z the ground's y
 }
 
 // Reflection asks Post to trace screen-space reflections of the scene for
@@ -256,6 +261,7 @@ func (p *Post) atmosTargets(tex func(w, h int, f gpu.TextureFormat) postTex, w, 
 	if p.atmosUni == nil {
 		p.atmosUni = p.device.CreateBuffer(gpu.BufferUniform|gpu.BufferCopyDst, int(unsafe.Sizeof(atmosUniforms{})))
 	}
+	p.cloudInit()
 	p.atmosDirty = true
 }
 
@@ -285,7 +291,11 @@ func (p *Post) atmosBind() {
 	if lights == nil {
 		lights = p.noLights
 	}
-	vol := []gpu.BindGroupEntry{tex(0, p.depthView), tex(1, shadow), uni(2), {Binding: 3, Buffer: lights}}
+	cloudMap := p.cloudShView
+	if cloudMap == nil {
+		cloudMap = p.noSky.view // not read: AtmU.cloud.w is 0
+	}
+	vol := []gpu.BindGroupEntry{tex(0, p.depthView), tex(1, shadow), uni(2), {Binding: 3, Buffer: lights}, tex(8, cloudMap)}
 	for i, v := range p.spotViews {
 		if v == nil {
 			v = p.noShadow.view
@@ -295,7 +305,7 @@ func (p *Post) atmosBind() {
 	p.bgVol = group(p.plVol, vol...)
 	if p.traceNodes != nil && p.plVolTraced != nil {
 		// The traced shafts read no shadow map: the trace scene instead.
-		p.bgVolTraced = group(p.plVolTraced, tex(0, p.depthView), uni(2), gpu.BindGroupEntry{Binding: 3, Buffer: lights},
+		p.bgVolTraced = group(p.plVolTraced, tex(0, p.depthView), uni(2), gpu.BindGroupEntry{Binding: 3, Buffer: lights}, tex(8, cloudMap),
 			gpu.BindGroupEntry{Binding: 10, Buffer: p.traceNodes},
 			gpu.BindGroupEntry{Binding: 11, Buffer: p.traceInsts},
 			gpu.BindGroupEntry{Binding: 13, Buffer: p.traceTris})
@@ -310,13 +320,34 @@ func (p *Post) atmosBind() {
 	if p.foreignRefl != nil && p.foreignRefl.Sky != nil {
 		reflSky = p.foreignRefl.Sky
 	}
-	p.bgAtmos = group(p.plAtmos, tex(0, p.depthView), tex(1, p.sceneView), tex(2, p.vol[0].view), uni(3), tex(4, skyMap), tex(5, p.refl.view), tex(6, reflSky))
-	p.reflDirty = true // its own group reads the same views
+	p.atmosSky, p.atmosReflSky = skyMap, reflSky
+	p.bgAtmos = p.atmosCombineGroup(p.noSky.view)
+	p.cloudReleaseCombine() // they bind the same views
+	p.reflDirty = true      // its own group reads the same views
+}
+
+// atmosCombineGroup is the combine's bind group with cloud as its cloud
+// target (a stand-in when there are no clouds).
+func (p *Post) atmosCombineGroup(cloud *gpu.TextureView) *gpu.BindGroup {
+	l := p.plAtmos.BindGroupLayout(0)
+	defer l.Release()
+	tex := func(b int, v *gpu.TextureView) gpu.BindGroupEntry {
+		return gpu.BindGroupEntry{Binding: b, TextureView: v}
+	}
+	return p.device.CreateBindGroup(l, tex(0, p.depthView), tex(1, p.sceneView), tex(2, p.vol[0].view),
+		gpu.BindGroupEntry{Binding: 3, Buffer: p.atmosUni}, tex(4, p.atmosSky), tex(5, p.refl.view), tex(6, p.atmosReflSky),
+		tex(7, cloud), gpu.BindGroupEntry{Binding: 8, Buffer: p.cloud.uni})
 }
 
 // atmosRender records the shafts and the combine pass into dst (p.lit,
 // which everything after reads, or motion blur's input).
 func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
+	// The shafts read the clouds' ground shadow as the frame before drew
+	// it (the clouds are drawn after them).
+	cm := p.CloudShadow()
+	if cm.View != p.cloudShView {
+		p.cloudShView, p.atmosDirty = cm.View, true
+	}
 	p.atmosBind()
 	a := p.Atmosphere
 	inv, ok := p.View.Inverse()
@@ -398,6 +429,11 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		u.Glow.Z = max(a.Aureole, 0)
 	}
 	u.Halo = core.V4(0.3, min(max(a.ShadowedAir, 0), 1), 0.42, min(max(a.ShadowedAirG, 0), 0.99))
+	if cm.View != nil && cm.Size > 0 {
+		u.Cloud = core.V4(cm.Origin[0], cm.Origin[1], cm.Size, min(max(cm.Strength, 0), 1))
+		sy := max(cm.Sun.Y, 0.05)
+		u.CloudSun = core.V4(cm.Sun.X/sy, cm.Sun.Z/sy, cm.Ground, 0)
+	}
 	if a.SkyGradient > 0 {
 		u.Halo.Z = a.SkyGradient
 	}
@@ -409,6 +445,10 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		u.Depth.Y = 1
 	}
 	u.Depth.Z, u.Depth.W = p.taa.jit[0], p.taa.jit[1]
+	clouds := ok && p.cloudsOn()
+	if clouds {
+		u.Lamps.W = 1
+	}
 	p.queue.WriteBuffer(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 
 	pass := func(view *gpu.TextureView, pl *gpu.RenderPipeline, bg *gpu.BindGroup, clear gpu.Color) {
@@ -425,10 +465,19 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		pass(p.vol[0].view, p.plVolBlurV, p.bgVolBlur[1], clear)
 	}
 	p.reflectRender(enc) // the mirrors' traced reflections, for the combine
-	pass(dst, p.plAtmos, p.bgAtmos, gpu.Color{})
+	bgAtmos := p.bgAtmos
+	if clouds {
+		// The clouds, for the combine to lay over the sky. Without them
+		// (their passes failed to build) the stand-in is clear sky.
+		if bg := p.cloudRender(enc); bg != nil {
+			bgAtmos = bg
+		}
+	}
+	pass(dst, p.plAtmos, bgAtmos, gpu.Color{})
 }
 
 func (p *Post) atmosReleaseBinds() {
+	p.cloudReleaseCombine()
 	for _, g := range []**gpu.BindGroup{&p.bgVol, &p.bgVolTraced, &p.bgVolBlur[0], &p.bgVolBlur[1], &p.bgAtmos} {
 		if *g != nil {
 			(*g).Release()
@@ -439,6 +488,7 @@ func (p *Post) atmosReleaseBinds() {
 
 func (p *Post) atmosReleaseTargets() {
 	p.atmosReleaseBinds()
+	p.cloudReleaseTargets()
 	p.vol[0].release()
 	p.vol[1].release()
 	p.lit.release()
@@ -446,6 +496,7 @@ func (p *Post) atmosReleaseTargets() {
 
 func (p *Post) atmosRelease() {
 	p.atmosReleaseTargets()
+	p.cloudRelease()
 	p.noShadow.release()
 	p.noSky.release()
 	for _, pl := range []**gpu.RenderPipeline{&p.plVol, &p.plVolTraced, &p.plVolBlurH, &p.plVolBlurV, &p.plAtmos} {
@@ -479,7 +530,7 @@ struct AtmU {
     zenith : vec4f,    // rgb, w 1 when the sky is drawn
     horizon : vec4f,   // rgb, w max march distance
     proj : vec4f,      // projection x, y scales; depth terms [10], [14]
-    lamps : vec4f,     // x light count, y how strongly lamps light the air, z 1 = trace reflections
+    lamps : vec4f,     // x light count, y how strongly lamps light the air, z 1 = trace reflections, w 1 = clouds
     rain : vec4f,      // x how hard it rains, y time, z 1 when reflections were also traced, w the march's noise frame
     rain_vp : mat4x4f, // the sky map's view-projection (zero: none)
     depth : vec4f,     // x log depth scale (0 = perspective), y 1 = no haze past the march, zw the projection's jitter (NDC)
@@ -487,6 +538,8 @@ struct AtmU {
     origin : vec4f,    // xyz the eye in a world-fixed frame (the ripples' phase)
     glow : vec4f,      // x the sky's wide glow round the sun, y its asymmetry g, z the aureole, w the broad halo
     halo : vec4f,      // x the broad halo's asymmetry g, y the light shadowed air keeps, z the sky gradient's power, w ShadowedAirG
+    cloud : vec4f,     // the clouds' ground shadow map: xy the x and z of its corner, z its side (m), w how dark a full shadow is (0: none)
+    cloud_sun : vec4f, // xy how far toward the sun a metre of height moves a point's place in the map, z the ground's y
 };
 // Density relative to sea level.
 fn shape(h : f32) -> f32 { return 0.28 + 0.72 * exp(-max(h, 0.0) / A.amb.w); }
@@ -544,7 +597,7 @@ func postVolSource(traced bool) string {
 	if traced {
 		step = "(i + fr) % VOL_LAMP_EVERY == 0"
 	}
-	return strings.Replace(src, "/*LAMPSTEP*/", step, 1)
+	return wgsl.CloudShadow + strings.Replace(src, "/*LAMPSTEP*/", step, 1)
 }
 
 // What a point of air asks about the sun and about a lamp, in the two ways.
@@ -576,6 +629,7 @@ const postVolWGSL = `
 @group(0) @binding(5) var spot1 : texture_depth_2d;
 @group(0) @binding(6) var spot2 : texture_depth_2d;
 @group(0) @binding(7) var spot3 : texture_depth_2d;
+@group(0) @binding(8) var cloud_map : texture_2d<f32>;
 ` + postAtmosCommonWGSL + `
 // The Renderer3D's light list (matshader.go's layout).
 struct Light {
@@ -630,6 +684,10 @@ fn lamp_light(p : vec3f) -> vec3f {
     }
     return sum * (A.lamps.y / 12.566371);
 }
+// What the clouds leave of the sunlight at a point of air: their ground
+// shadow map, read (smoothly, by hand: the pass has no sampler) where the
+// point's ray to the sun left the ground.
+fn cloud_lit(p : vec3f) -> f32 { return cloud_shadow_at(cloud_map, p, A.cloud, A.cloud_sun); }
 // Whether a point of air is in sunlight.
 fn sun_vis(p : vec3f) -> f32 {
     let sc = A.light_vp * vec4f(p, 1.0);
@@ -672,6 +730,7 @@ fn sun_vis(p : vec3f) -> f32 {
         let p = A.cam.xyz + rd * (t0 + ds * jitter);
         var lit = 1.0;
         /*SUN*/
+        lit = lit * cloud_lit(p); // a cloud overhead cuts the shaft as a wall does
         let ext = sigma * shape(p.y);
         let Ti = exp(-ext * ds);
         let sl = mix(A.halo.y, 1.0, lit); // shadowed air keeps a share (ShadowedAir)
@@ -735,7 +794,9 @@ const postAtmosWGSL = `
 @group(0) @binding(4) var sky_map : texture_depth_2d;
 @group(0) @binding(5) var refl : texture_2d<f32>;
 @group(0) @binding(6) var refl_sky_map : texture_2d<f32>;
-` + postAtmosCommonWGSL + `
+@group(0) @binding(7) var cloud : texture_2d<f32>;
+@group(0) @binding(8) var<uniform> CL : CloudU;
+` + postAtmosCommonWGSL + wgsl.CloudGeom + postCloudCombineWGSL + `
 // Whether the air at a world point is open to the sky (1) or has a roof
 // over it (0), by the renderer's sky map; open where there is no map.
 fn rain_open(w : vec3f) -> f32 {
@@ -956,6 +1017,7 @@ fn trace_reflection(c : vec2i, dims : vec2f, ripples : bool, strength : f32) -> 
         let dims = vec2f(textureDimensions(depth));
         col = sky_color(world_dir(view_ray((vec2f(c) + 0.5) / dims)));
     }
+    if (A.lamps.w > 0.5) { col = cloud_over(col, c, d, is_sky); }
     if (A.sun.w > 0.0) {
         // Joint bilateral upsample: the four half-resolution texels round
         // this pixel, weighted by how close their depth is to ours.

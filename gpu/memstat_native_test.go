@@ -48,6 +48,16 @@ func TestAllocatedBytes(t *testing.T) {
 	rt := d.CreateRenderTexture(10, 10, FormatRGBA16Float)
 	want += 10 * 10 * 8
 	check("an RGBA16F render texture")
+	vol := d.CreateTexture3D(8, 8, 8, FormatRGBA8Unorm, TextureBinding|TextureCopyDst)
+	want += 8 * 8 * 8 * 4
+	check("an 8³ volume")
+	errs := ErrorCount()
+	d.Queue().WriteTexture3D(vol, 8, 8, 8, make([]byte, 8*8*8*4))
+	vv := vol.CreateView3D()
+	vv.Release()
+	if n := ErrorCount(); n != errs {
+		t.Fatalf("%d GPU errors writing and viewing a volume", n-errs)
+	}
 
 	b.Release()
 	tex.Release()
@@ -55,6 +65,7 @@ func TestAllocatedBytes(t *testing.T) {
 	arr.Release()
 	msaa.Release()
 	rt.Release()
+	vol.Release()
 	want = base
 	check("releasing them all")
 }

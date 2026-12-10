@@ -59,7 +59,7 @@ func (r *Renderer3D) SetParticles(ps []particles.Sprite) {
 	r.pt.items = append(r.pt.items[:0], ps...)
 }
 
-const particles3DWGSL = frameWGSL + wgsl.Hash + wgsl.Depth + wgsl.Light + wgsl.Shadow + particles.Shade + `
+const particles3DWGSL = frameWGSL + wgsl.Hash + wgsl.Depth + wgsl.Light + wgsl.Shadow + wgsl.CloudShadow + particles.Shade + `
 struct Light {
     pos_range : vec4f,
     color : vec4f,
@@ -73,6 +73,7 @@ struct PtCam { right : vec4f, up : vec4f, sun : vec4f, depth : vec4f, cam : vec4
 @group(0) @binding(2) var shadow_samp : sampler_comparison;
 @group(0) @binding(3) var shadow_tex : texture_depth_2d;
 @group(0) @binding(4) var<storage, read> ptcam : PtCam;
+@group(0) @binding(5) var cloud_tex : texture_2d<f32>;
 
 fn pt_eye() -> PtEye { return PtEye(ptcam.right.xyz, ptcam.up.xyz, ptcam.sun.xyz, ptcam.right.w); }
 fn pt_clip(rel : vec3f) -> vec4f { return frame.view_proj * vec4f(rel + ptcam.cam.xyz, 1.0); }
@@ -97,7 +98,8 @@ fn pt_sun_shadow(world : vec3f) -> f32 {
 fn pt_light(rel : vec3f, radius : f32) -> PtLight {
     var l : PtLight;
     let world = rel + ptcam.cam.xyz;
-    l.sun = max(frame.sun.rgb, vec3f(0.0)) * pt_sun_shadow(world);
+    // A puff under a cloud is in its shadow, as one behind a wall is in the wall's.
+    l.sun = max(frame.sun.rgb, vec3f(0.0)) * (pt_sun_shadow(world) * cloud_shadow_at(cloud_tex, world, frame.cloud, frame.cloud_sun));
     l.sky = frame.ambient.rgb * 1.15;
     l.gnd = frame.ambient.rgb * 0.45;
     l.up = vec3f(0.0, 1.0, 0.0);
@@ -172,15 +174,7 @@ func (r *Renderer3D) initParticles() bool {
 	st.sLay0 = st.softPL.BindGroupLayout(0)
 	st.sLay = st.softPL.BindGroupLayout(1)
 	st.camBuf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, int(unsafe.Sizeof(ptCamData{})))
-	e0 := []gpu.BindGroupEntry{
-		{Binding: 0, Buffer: r.frame},
-		{Binding: 1, Buffer: r.lightBuf},
-		{Binding: 2, Sampler: r.shadowSampler},
-		{Binding: 3, TextureView: r.shadowView},
-		{Binding: 4, Buffer: st.camBuf},
-	}
-	st.b0 = r.device.CreateBindGroup(st.lay0, e0...)
-	st.sb0 = r.device.CreateBindGroup(st.sLay0, e0...)
+	r.particleFrameBinds()
 	lv := particles.SmokeAtlas()
 	aw, ah := particles.SmokeCols*particles.SmokeCell, particles.SmokeRows*particles.SmokeCell
 	st.atlas = r.device.CreateTexture2DMips(aw, ah, gpu.FormatRGBA8Unorm, gpu.TextureBinding|gpu.TextureCopyDst, len(lv))
@@ -191,6 +185,29 @@ func (r *Renderer3D) initParticles() bool {
 	st.atlasSamp = r.device.CreateSamplerMip(false, 1)
 	r.growParticles(256)
 	return true
+}
+
+// particleFrameBinds (re)builds the particles' frame groups: at first use,
+// and when the clouds' shadow map changes.
+func (r *Renderer3D) particleFrameBinds() {
+	st := &r.pt
+	if st.camBuf == nil {
+		return
+	}
+	if st.b0 != nil {
+		st.b0.Release()
+		st.sb0.Release()
+	}
+	e0 := []gpu.BindGroupEntry{
+		{Binding: 0, Buffer: r.frame},
+		{Binding: 1, Buffer: r.lightBuf},
+		{Binding: 2, Sampler: r.shadowSampler},
+		{Binding: 3, TextureView: r.shadowView},
+		{Binding: 4, Buffer: st.camBuf},
+		{Binding: 5, TextureView: r.cloudShadowView()},
+	}
+	st.b0 = r.device.CreateBindGroup(st.lay0, e0...)
+	st.sb0 = r.device.CreateBindGroup(st.sLay0, e0...)
 }
 
 // growParticles sizes the instance buffer for n particles.

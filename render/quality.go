@@ -78,6 +78,12 @@ type QualityBudget struct {
 	AO, Shafts, Bloom, Lens, MotionBlur, TAA, Reflections bool
 	// Rain is the share of the rain's drops drawn (0…1).
 	Rain float32
+	// CloudSteps and CloudLight are the volumetric clouds' samples along a
+	// view ray and toward the sun (Clouds.Steps, LightSteps), and
+	// CloudFull draws them at the picture's full resolution
+	// (Clouds.Resolution 1) rather than half.
+	CloudSteps, CloudLight int
+	CloudFull              bool
 }
 
 // Budget is the tier's table row.
@@ -85,16 +91,18 @@ func (t QualityTier) Budget() QualityBudget {
 	switch {
 	case t <= QualityLow:
 		return QualityBudget{Scale: 0.75, MinScale: 0.5, MaxPixels: 1_000_000, ShadowSize: 1024,
-			Rain: 0.4}
+			Rain: 0.4, CloudSteps: 64, CloudLight: 4}
 	case t == QualityMedium:
 		return QualityBudget{Scale: 0.85, MinScale: 0.6, MaxPixels: 1_500_000, ShadowSize: 2048,
-			AO: true, Shafts: true, Bloom: true, Lens: true, TAA: true, Rain: 0.7}
+			AO: true, Shafts: true, Bloom: true, Lens: true, TAA: true, Rain: 0.7, CloudSteps: 96, CloudLight: 6}
 	case t == QualityHigh:
 		return QualityBudget{Scale: 1, MinScale: 0.6, MaxPixels: 2_300_000, ShadowSize: 2048,
-			AO: true, Shafts: true, Bloom: true, Lens: true, MotionBlur: true, TAA: true, Reflections: true, Rain: 1}
+			AO: true, Shafts: true, Bloom: true, Lens: true, MotionBlur: true, TAA: true, Reflections: true, Rain: 1,
+			CloudSteps: 128, CloudLight: 6}
 	}
 	return QualityBudget{Scale: 1, MinScale: 0.7, MaxPixels: 3_700_000, ShadowSize: 4096,
-		AO: true, Shafts: true, Bloom: true, Lens: true, MotionBlur: true, TAA: true, Reflections: true, Rain: 1}
+		AO: true, Shafts: true, Bloom: true, Lens: true, MotionBlur: true, TAA: true, Reflections: true, Rain: 1,
+		CloudSteps: 160, CloudLight: 8, CloudFull: true}
 }
 
 // Apply switches off in s what the budget does not allow; what it allows
@@ -124,6 +132,18 @@ func (b QualityBudget) ApplyAtmosphere(a *Atmosphere) {
 		a.Shafts, a.Lamps = 0, 0
 	}
 	a.Rain *= b.Rain
+	// The clouds' cost, where the game has not set its own.
+	if c := &a.Clouds; c.Coverage > 0 {
+		if c.Steps == 0 {
+			c.Steps = b.CloudSteps
+		}
+		if c.LightSteps == 0 {
+			c.LightSteps = b.CloudLight
+		}
+		if c.Resolution == 0 && b.CloudFull {
+			c.Resolution = 1
+		}
+	}
 }
 
 // QualityForAdapter picks a tier from the adapter's name (gpu.Adapter.Name,

@@ -19,6 +19,7 @@ func TestWGSLLibraryCompiles(t *testing.T) {
 	pieces := map[string]string{
 		"Hash": wgsl.Hash, "Noise": wgsl.Noise, "Depth": wgsl.Depth, "Light": wgsl.Light,
 		"Shadow": wgsl.Shadow, "Wet": wgsl.Wet, "Sky": wgsl.Sky,
+		"CloudGeom": wgsl.CloudGeom, "CloudVolume": wgsl.CloudVolume, "CloudNoise": wgsl.CloudNoise, "CloudShadow": wgsl.CloudShadow,
 	}
 	fn := regexp.MustCompile(`(?m)^fn ([a-z_0-9]+)\(`)
 	seen := map[string]string{}

@@ -35,6 +35,8 @@ struct Frame {
     sky_light : vec4f,   // rgb the sky's light on an upward face (SkyLight), w SkyOcclusion
     sky_occl : vec4f,    // x SkyOcclusion's reach in metres, y SunSpecular (the sun's specular gain), z GroundReflection, w GroundRadiance (a share of SkyHorizon)
     sheen : vec4f,       // x SkySheen (the sun's glow in a rough reflection, times the sun), y its asymmetry g, z SkySheenReach in metres, w 1: sheen_tex holds SkySheenTrace's visibility
+    cloud : vec4f,       // the clouds' ground shadow map (cloud_tex): xy the x and z of its corner, z its side in metres, w how dark a full shadow is (0: none)
+    cloud_sun : vec4f,   // xy how far toward the sun a metre of height moves a point's place in the map, z the ground's y
     glow : vec4f,        // x GlowSkyLight (the low sky round the sun's diffuse light on faces turned to it, times the sun), y SkyView, z SkyViewReach in metres, w the sky map's depth range in metres
 }
 `
@@ -76,6 +78,7 @@ struct Lights { items : array<Light, 16>, spot_vp : array<mat4x4f, 4>, rain_vp :
 @group(0) @binding(9) var sky_tex : texture_depth_2d;
 @group(0) @binding(12) var bounce_tex : texture_2d<f32>;
 @group(0) @binding(14) var sheen_tex : texture_2d<f32>;
+@group(0) @binding(15) var cloud_tex : texture_2d<f32>;
 
 @group(1) @binding(0) var samp : sampler;
 @group(1) @binding(1) var albedo_tex : texture_2d<f32>;
@@ -459,6 +462,18 @@ fn hg_sr(mu : f32, g : f32) -> f32 {
 // casts it. The receiver is pushed along its normal by a texel or two
 // instead of a slope bias from screen derivatives (which a branchy
 // fragment stage may not take).
+// What the clouds leave of the sunlight at a point: the ground shadow map
+// read where the point's ray to the sun started from the ground. It fades
+// out toward the map's edge.
+fn cloud_shadow(world : vec3f) -> f32 {
+    if (frame.cloud.w <= 0.0) { return 1.0; }
+    let g = world.xz - frame.cloud_sun.xy * max(world.y - frame.cloud_sun.z, 0.0);
+    let uv = (g - frame.cloud.xy) / frame.cloud.z;
+    let e = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+    if (e >= 0.5) { return 1.0; }
+    let t = textureSampleLevel(cloud_tex, samp, uv, 0.0).r;
+    return mix(1.0, t, frame.cloud.w * (1.0 - smoothstep(0.42, 0.5, e)));
+}
 fn shadow_factor(world : vec3f, n : vec3f, n_dot_l : f32, frag : vec2f) -> f32 {
     if ((u32(frame.rt.x) & 1u) != 0u) {
         // Traced: one ray toward the sun, from just off the surface. With a
@@ -1026,7 +1041,8 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     let l = normalize(-frame.light_dir.xyz);
     let ndl = max(dot(shaded_n, l), 0.0);
     let sun = max(frame.sun.rgb, vec3f(0.0));
-    var lo = brdf_spec(shaded_n, v, l, albedo, metallic, roughness, frame.sky_occl.y * d.p6.x) * sun * shadow_factor(in.world, shaded_n, ndl, in.pos.xy);
+    let cloud_lit = cloud_shadow(in.world); // what the clouds leave of the sun here
+    var lo = brdf_spec(shaded_n, v, l, albedo, metallic, roughness, frame.sky_occl.y * d.p6.x) * sun * (shadow_factor(in.world, shaded_n, ndl, in.pos.xy) * cloud_lit);
     if (d.p5.w > 0.0) {
         // A mass of leaves: only the sunward ones are lit, and seen toward
         // the sun the shaded ones glow with what comes through them
@@ -1117,7 +1133,7 @@ fn fs(in : FSIn) -> @location(0) vec4f {
         // the sun behind it.
         let through = pow(max(dot(v, normalize(vec3f(-l.x, 0.15, -l.z))), 0.0), 3.0) * clamp(sea.crest + 0.35, 0.0, 1.0);
         let teal = vec3f(0.02, 0.20, 0.19);
-        c = c + teal * (sun * (0.05 + 0.5 * through) * max(l.y, 0.0) + frame.ambient.rgb * 0.15) * d.p1.y * (1.0 - foam);
+        c = c + teal * (sun * (cloud_lit * (0.05 + 0.5 * through) * max(l.y, 0.0)) + frame.ambient.rgb * 0.15) * d.p1.y * (1.0 - foam);
     }
     var mirror = 0.0; // how much of a sharp reflection this pixel shows
     // The sky reflected: what the surface mirrors of the environment, by

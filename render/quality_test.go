@@ -189,6 +189,21 @@ func TestQualityBudgetApply(t *testing.T) {
 	if a.Shafts != 0 || a.Lamps != 0 || !qnear(a.Rain, 0.4) {
 		t.Fatalf("low air: %+v", a)
 	}
+	// The clouds' cost follows the tier unless the game set its own; a sky
+	// without clouds is left alone.
+	if a.Clouds != (Clouds{}) {
+		t.Fatalf("a clear sky gained cloud settings: %+v", a.Clouds)
+	}
+	c := Atmosphere{Clouds: Clouds{Coverage: 0.5, LightSteps: 3}}
+	QualityUltra.Budget().ApplyAtmosphere(&c)
+	if c.Clouds.Steps != 160 || c.Clouds.LightSteps != 3 || c.Clouds.Resolution != 1 {
+		t.Fatalf("ultra clouds: %+v", c.Clouds)
+	}
+	c = Atmosphere{Clouds: Clouds{Coverage: 0.5}}
+	QualityLow.Budget().ApplyAtmosphere(&c)
+	if c.Clouds.Steps != 64 || c.Clouds.LightSteps != 4 || c.Clouds.Resolution != 0 {
+		t.Fatalf("low clouds: %+v", c.Clouds)
+	}
 	s = DefaultPostSettings()
 	s.MotionBlur, s.TAA = 1, true
 	QualityUltra.Budget().Apply(&s)

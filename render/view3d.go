@@ -144,6 +144,7 @@ func (v *View3D) Render(enc *gpu.CommandEncoder, r3 *Renderer3D) error {
 		r3.SetRenderSize(rw, rh)
 		r3.SetBounceLight(v.Post.BounceView())    // last frame's bounce pass
 		r3.SetSheenVisibility(v.Post.SheenView()) // and its sheen pass
+		r3.SetCloudShadow(v.Post.CloudShadow())   // and its clouds' shadow
 		// The rain is drawn after the lit picture is finished, not into it.
 		r3.DeferRain = true
 		v.Post.AfterLight = r3.RenderRain

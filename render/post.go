@@ -265,6 +265,9 @@ type Post struct {
 	hazeTraced                             bool
 	hazeFrame                              int
 	bgVol, bgAtmos                         *gpu.BindGroup
+	atmosSky, atmosReflSky                 *gpu.TextureView // what the combine's sky bindings hold (not owned)
+	cloud                                  postClouds       // volumetric clouds (clouds.go)
+	cloudShView                            *gpu.TextureView // the clouds' shadow map the shafts are bound to (not owned)
 	bgVolBlur                              [2]*gpu.BindGroup
 	bgAOBlur                               [2]*gpu.BindGroup // H: ao[0]→ao[1], V: ao[1]→ao[0]
 

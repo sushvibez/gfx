@@ -8,6 +8,7 @@ import (
 
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/gpu"
+	"github.com/sushvibez/gfx/render/wgsl"
 )
 
 // Renderer3D is the 3D renderer (DESIGN.md §9): depth-tested, back-culled
@@ -146,6 +147,7 @@ type Renderer3D struct {
 	renderW, renderH       int              // the target's size, when told (SetRenderSize)
 	bounceView             *gpu.TextureView // Post's bounce pass result (not owned)
 	sheenView              *gpu.TextureView // Post's sheen visibility pass result (not owned)
+	cloudShadow            CloudShadowMap   // Post's cloud shadow on the ground (view not owned)
 	// The rain pass (rain.go), built the first time it rains.
 	rainPL     *gpu.RenderPipeline
 	rainBind   *gpu.BindGroup
@@ -337,6 +339,8 @@ type frameUniforms struct {
 	SkyLight   core.Vec4 // rgb the sky's light on an upward face (SkyLight), w SkyOcclusion
 	SkyOccl    core.Vec4 // x SkyOcclusion's reach in metres, y SunSpecular, z GroundReflection, w GroundRadiance
 	Sheen      core.Vec4 // x SkySheen, y SkySheenG, z SkySheenReach, w 1 when SkySheenTrace reads Post's sheen pass (white until it has drawn)
+	Cloud      core.Vec4 // the clouds' ground shadow map: xy its corner's x and z, z its side, w its strength (0: none)
+	CloudSun   core.Vec4 // xy sun.xz / sun.y, z the ground's y
 	Glow       core.Vec4 // x GlowSkyLight, y SkyView, z SkyViewReach in metres, w the sky map's depth range in metres
 }
 
@@ -346,7 +350,7 @@ const sunIntensity = 2.6
 
 const shadowMapSize = 2048
 
-const shader3D = frameWGSL + `
+const shader3D = frameWGSL + wgsl.CloudShadow + `
 struct Draw {
     model : mat4x4f,
     color : vec4f,
@@ -356,6 +360,7 @@ struct Draw {
 @group(0) @binding(1) var<storage, read> draws : array<Draw>;
 @group(0) @binding(2) var shadow_samp : sampler_comparison;
 @group(0) @binding(3) var shadow_tex : texture_depth_2d;
+@group(0) @binding(4) var cloud_tex : texture_2d<f32>;
 
 @group(1) @binding(0) var samp : sampler;
 @group(1) @binding(1) var tex : texture_2d<f32>;
@@ -441,7 +446,9 @@ fn fs(in : VSOut) -> @location(0) vec4f {
     let specular = ndf * g * f / (4.0 * ndv * ndl + 1e-4);
     let kd = (vec3f(1.0) - f) * (1.0 - metallic);
 
-    let shadow = shadow_factor(in.world, ndl);
+    // The sun's shadow, and the clouds' (1 unless SetCloudShadow gave a map).
+    let cloud_lit = cloud_shadow_at(cloud_tex, in.world, frame.cloud, frame.cloud_sun);
+    let shadow = shadow_factor(in.world, ndl) * cloud_lit;
     let light = vec3f(2.6); // white directional intensity
     let lo = (kd * albedo / PI + specular) * light * ndl * shadow;
     if (d.params.z > 0.5 && d.params.z < 1.5) {
@@ -459,7 +466,7 @@ fn fs(in : VSOut) -> @location(0) vec4f {
         // DirectionalLight.castsShadow is false by default), so mode 3
         // skips the shadow map entirely.
         var sh = 1.0;
-        if (d.params.z < 2.5) { sh = shadow_factor(in.world, ndl); }
+        if (d.params.z < 2.5) { sh = shadow_factor(in.world, ndl) * cloud_lit; }
         let lam = clamp(d.params.w + ndl * sh, 0.0, 1.0);
         return vec4f(d.color.rgb * texel.rgb * lam, d.color.a * texel.a);
     }
@@ -542,8 +549,8 @@ func New3D(device *gpu.Device, queue *gpu.Queue, format gpu.TextureFormat) (*Ren
 	r.shadowMap = device.CreateShadowMap(shadowMapSize)
 	r.shadowView = r.shadowMap.CreateView()
 	r.frame = device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, int(unsafe.Sizeof(frameUniforms{})))
+	r.white = r.NewImage3D(1, 1, []byte{255, 255, 255, 255}) // before the groups: it stands in for the clouds' shadow map
 	r.growDraws(24 * 1024)
-	r.white = r.NewImage3D(1, 1, []byte{255, 255, 255, 255})
 	lineTex := linePL.BindGroupLayout(1)
 	r.lineWhite = r.device.CreateBindGroup(lineTex,
 		gpu.BindGroupEntry{Binding: 0, Sampler: r.sampler},
@@ -721,6 +728,7 @@ func (r *Renderer3D) matFrameEntries() []gpu.BindGroupEntry {
 	if sheen == nil {
 		sheen = r.white.view // no sheen pass (yet): all of the glow seen
 	}
+	e = append(e, gpu.BindGroupEntry{Binding: 15, TextureView: r.cloudShadowView()})
 	return append(e, gpu.BindGroupEntry{Binding: 9, TextureView: r.skyView},
 		gpu.BindGroupEntry{Binding: 10, Buffer: r.traceNodes},
 		gpu.BindGroupEntry{Binding: 11, Buffer: r.traceInsts},
@@ -745,6 +753,7 @@ func (r *Renderer3D) growDraws(size int) {
 		gpu.BindGroupEntry{Binding: 1, Buffer: r.draws},
 		gpu.BindGroupEntry{Binding: 2, Sampler: r.shadowSampler},
 		gpu.BindGroupEntry{Binding: 3, TextureView: r.shadowView},
+		gpu.BindGroupEntry{Binding: 4, TextureView: r.cloudShadowView()},
 	)
 	r.shadowBind = r.device.CreateBindGroup(r.shLayout,
 		gpu.BindGroupEntry{Binding: 0, Buffer: r.frame},
@@ -759,6 +768,7 @@ func (r *Renderer3D) growDraws(size int) {
 		gpu.BindGroupEntry{Binding: 1, Buffer: r.draws},
 		gpu.BindGroupEntry{Binding: 2, Sampler: r.shadowSampler},
 		gpu.BindGroupEntry{Binding: 3, TextureView: r.shadowView},
+		gpu.BindGroupEntry{Binding: 4, TextureView: r.cloudShadowView()},
 	)
 	lineLayout.Release()
 	r.rebuildSkinBinds()
@@ -894,6 +904,36 @@ func (r *Renderer3D) SetBounceLight(view *gpu.TextureView) {
 	if r.mdraws != nil {
 		r.growMDraws(r.mdraws.Size())
 	}
+}
+
+// SetCloudShadow gives the renderer the clouds' shadow on the ground
+// (Post.CloudShadow, from the frame before; a zero map: none): materials
+// dim their sunlight by it. View3D connects the two; the view is not
+// owned. Call it before Begin.
+func (r *Renderer3D) SetCloudShadow(m CloudShadowMap) {
+	changed := m.View != r.cloudShadow.View
+	r.cloudShadow = m
+	if !changed {
+		return
+	}
+	// Every group that binds the map: the materials', the plain and line
+	// pipelines' (and the skinned), the particles'.
+	if r.mdraws != nil {
+		r.growMDraws(r.mdraws.Size())
+	}
+	if r.draws != nil {
+		r.growDraws(r.draws.Size())
+	}
+	r.particleFrameBinds()
+}
+
+// cloudShadowView is the clouds' shadow map to bind: white (all of the
+// sun) when there is none.
+func (r *Renderer3D) cloudShadowView() *gpu.TextureView {
+	if v := r.cloudShadow.View; v != nil {
+		return v
+	}
+	return r.white.view
 }
 
 // SetSheenVisibility gives the renderer how much of the glow toward the
@@ -1040,6 +1080,12 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	if groundRad <= 0 {
 		groundRad = 0.25
 	}
+	var cloud, cloudSun core.Vec4
+	if m := r.cloudShadow; m.View != nil && m.Size > 0 {
+		cloud = core.V4(m.Origin[0], m.Origin[1], m.Size, min(max(m.Strength, 0), 1))
+		sy := max(m.Sun.Y, 0.05)
+		cloudSun = core.V4(m.Sun.X/sy, m.Sun.Z/sy, m.Ground, 0)
+	}
 	sheenG := fs.SkySheenG
 	if sheenG <= 0 {
 		sheenG = 0.7
@@ -1075,6 +1121,8 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 		SkyLight:   core.V4(fs.SkyLight.R, fs.SkyLight.G, fs.SkyLight.B, min(max(fs.SkyOcclusion, 0), 1)),
 		SkyOccl:    core.V4(skyReach, sunSpec, min(max(fs.GroundReflection, 0), 1), groundRad),
 		Sheen:      core.V4(max(fs.SkySheen, 0), min(sheenG, 0.99), max(fs.SkySheenReach, 0), sheenTrace),
+		Cloud:      cloud,
+		CloudSun:   cloudSun,
 		Glow:       core.V4(max(fs.GlowSkyLight, 0), min(max(fs.SkyView, 0), 1), viewReach, skyMapDepth),
 	}
 	r.queue.WriteBuffer(r.frame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))

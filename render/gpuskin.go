@@ -322,6 +322,7 @@ func (r *Renderer3D) rebuildSkinBinds() {
 		gpu.BindGroupEntry{Binding: 1, Buffer: r.draws},
 		gpu.BindGroupEntry{Binding: 2, Sampler: r.shadowSampler},
 		gpu.BindGroupEntry{Binding: 3, TextureView: r.shadowView},
+		gpu.BindGroupEntry{Binding: 4, TextureView: r.cloudShadowView()},
 	)
 	r.skinShadowBind = r.device.CreateBindGroup(r.skinShLayout,
 		gpu.BindGroupEntry{Binding: 0, Buffer: r.frame},

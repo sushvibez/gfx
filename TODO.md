@@ -154,6 +154,13 @@ Textures decode on the main thread, so the page freezes about 0.25 s per
   filtering for raster AO and volumetrics, planar reflections, lens
   flare and GPU particle simulation against the slice.
   [Traced lighting status and measurements](docs/notes/raytracing.md)
+- **`render` clouds** (2026-12-09): volumetric clouds are in `Post`
+  (`Atmosphere.Clouds`), with shadows on the ground, the sea, particles
+  and in the light shafts. Left, in order: a measurement on an RTX 3050 laptop (the tiers' budgets
+  are estimates); a look at the history in motion; flying through the
+  layer; PTG's renderer marching the shared `wgsl.CloudVolume`; mips for
+  the noise; clouds in the sky's reflection.
+  [Status and measurements](docs/notes/clouds.md)
 - **`app`** (§8): native Wayland, macOS/iOS windowing and input, and a
   GPU-free headless backend. Native child windows already work on X11
   and Win32. [Platform support matrix](docs/platforms.md)
@@ -165,6 +172,27 @@ Textures decode on the main thread, so the page freezes about 0.25 s per
 - **`render` APIs**: define a user-facing shader API and choose adaptive
   flattening defaults for pixel-space paths. Extend the render graph
   with HDR/depth attachments, buffers and per-pass instrumentation.
+- **`render` impostors** (2026-12-09): nothing draws a far tree or prop
+  as an impostor yet. Build a rasterised octahedral impostor: a bake
+  that renders a model from a hemi-octahedral grid of views (start at
+  8×8) into albedo, normal and depth+coverage atlases, frames cropped
+  to the model, mips weighted by coverage; and an instanced billboard
+  pass whose fragment shader marches the baked depth in the chosen
+  view's orthographic space (fixed step bound, front crossings only,
+  a thin shell behind the surface, coverage decided once per crossing)
+  and writes depth. Pick one of the three nearest views at random per
+  pixel and let `PostSettings.Temporal` average it, with a three-view
+  blend when the filter is off. Store the length of the averaged
+  normal per texel so a crown lights like many leaves, and dissolve
+  mesh against impostor with one shared random number so one copy
+  draws at each pixel. Both renderers need it (`Renderer3D` and the
+  games' `ptg/draw`), so the WGSL goes in `render/wgsl`. Open: atlas
+  memory without BC compression (optional in WebGPU, mostly absent on
+  phones), overdraw in dense stands on integrated graphics, shadows
+  cast by impostors. Start with a few species and measure. Reference
+  for the techniques (hardware ray traced, so not portable as it is):
+  github.com/SamG-Coder/SmartImposter, `shaders/impostor.rint` and its
+  README §2–§6.
 - **`ui`**: light, dark and scoped themes and a draggable `TextArea`
   scrollbar are implemented. Track rich text and undo, complex-script
   shaping, bidirectional text and platform IME behavior. Keep

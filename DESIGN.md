@@ -684,6 +684,18 @@ stood in front of it (a band down a door jamb in the CQB port;
 `TestPostAOSilhouette`). TAA's history clamp at moving silhouettes is not
 checked headlessly.
 
+*Status (2026-12-09):* volumetric clouds (`render/clouds.go`,
+`Atmosphere.Clouds`): a layer between two altitudes marched through noise
+volumes built on the GPU, lit by the atmosphere's sun and sky, a quarter
+of a half-resolution target marched each frame and the rest carried from
+the frames before, laid over the sky and whatever stands beyond the
+layer in the combine. The model is in the WGSL library (`wgsl.CloudVolume`)
+for `games/ptg/draw` to take up. `gpu` gained volume textures for it. The
+clouds shade the ground through a map `Renderer3D`'s materials read
+(`Post.CloudShadow`, `SetCloudShadow`), and the light shafts and the sea
+with it, particles and the plain pipeline. Not done: a measurement on a discrete GPU, a look at it in
+motion. [Status and measurements](docs/notes/clouds.md)
+
 *Status (2026-11-13):* quality tiers and dynamic resolution
 (`render/quality.go`): `QualityTier` (low, medium, high, ultra) with a
 `QualityBudget` per tier (starting render scale and floor, a pixel cap of
