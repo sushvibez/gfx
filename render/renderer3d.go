@@ -179,6 +179,10 @@ type Renderer3D struct {
 	spots    []SpotLight
 	lights   lightBlock
 	order    []int
+
+	// noStateFilter makes the draw loops set every buffer and group for
+	// every draw, as they did before they filtered: the tests' "before".
+	noStateFilter bool
 }
 
 // matVariants is the number of material pipeline variants: opaque/blended
@@ -1480,6 +1484,36 @@ func (r *Renderer3D) sortBlended() {
 	})
 }
 
+// boundBuffers is what a draw loop last bound in its pass: the vertex
+// buffer in slot 0, the skin attributes in slot 1 and the index buffer. A
+// pass keeps its buffers across draws and across pipeline changes, so a
+// draw that uses the ones already bound sets nothing (each set is a call
+// into wgpu). all sets everything regardless (Renderer3D.noStateFilter).
+type boundBuffers struct {
+	vbuf, skin, ibuf *gpu.Buffer
+	all              bool
+}
+
+// mesh binds a mesh's vertex and index buffers.
+func (b *boundBuffers) mesh(pass *gpu.RenderPass, m *Mesh) {
+	if b.all || m.vbuf != b.vbuf {
+		pass.SetVertexBuffer(0, m.vbuf)
+		b.vbuf = m.vbuf
+	}
+	if b.all || m.ibuf != b.ibuf {
+		pass.SetIndexBuffer(m.ibuf)
+		b.ibuf = m.ibuf
+	}
+}
+
+// skinAttrs binds a skinned primitive's joint/weight buffer.
+func (b *boundBuffers) skinAttrs(pass *gpu.RenderPass, attrs *gpu.Buffer) {
+	if b.all || attrs != b.skin {
+		pass.SetVertexBuffer(1, attrs)
+		b.skin = attrs
+	}
+}
+
 // drawItems records the legacy draw list into one pass (main = the lit
 // pass, false = the depth-only shadow pass). Items carrying a joint palette
 // go to the skinned pipeline, which reads the joint/weight buffer from
@@ -1488,6 +1522,7 @@ func (r *Renderer3D) sortBlended() {
 func (r *Renderer3D) drawItems(pass *gpu.RenderPass, main bool) {
 	var lastBind *gpu.BindGroup
 	var lastPal *skinPalette
+	bufs := boundBuffers{all: r.noStateFilter}
 	kind := -1
 	for i, it := range r.items {
 		k := 0
@@ -1550,10 +1585,9 @@ func (r *Renderer3D) drawItems(pass *gpu.RenderPass, main bool) {
 					pass.SetBindGroup(1, it.spal.group(r, palLegacyShadow, r.skinShPalLayout))
 				}
 			}
-			pass.SetVertexBuffer(1, it.sattrs)
+			bufs.skinAttrs(pass, it.sattrs)
 		}
-		pass.SetVertexBuffer(0, it.mesh.vbuf)
-		pass.SetIndexBuffer(it.mesh.ibuf)
+		bufs.mesh(pass, it.mesh)
 		pass.DrawIndexedInstanced(it.mesh.indices, 1, i)
 	}
 }
@@ -1571,6 +1605,8 @@ const (
 // view-projection: a single-instance draw wholly outside it is skipped.
 func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, mask int, vp *core.Mat4) {
 	masked := false
+	var lastMask *gpu.BindGroup // the masked pipeline's group 1
+	bufs := boundBuffers{all: r.noStateFilter}
 	pass.SetPipeline(r.matShadowPL)
 	pass.SetBindGroup(0, frame)
 	for i := range r.mitems {
@@ -1590,12 +1626,15 @@ func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, 
 				pass.SetPipeline(r.matShadowPL)
 				pass.SetBindGroup(0, frame)
 			}
+			lastMask = nil
 		}
 		if masked {
-			pass.SetBindGroup(1, r.maskBind(it.mat))
+			if b := r.maskBind(it.mat); b != lastMask || r.noStateFilter {
+				pass.SetBindGroup(1, b)
+				lastMask = b
+			}
 		}
-		pass.SetVertexBuffer(0, it.mesh.vbuf)
-		pass.SetIndexBuffer(it.mesh.ibuf)
+		bufs.mesh(pass, it.mesh)
 		pass.DrawIndexedInstanced(it.mesh.indices, it.count, it.base)
 	}
 }
@@ -1652,8 +1691,10 @@ func outsideLight(vp *core.Mat4, lo, hi core.Vec3, model *core.Mat4) bool {
 // only when the variant changes; in the shadow pass it draws the opaque
 // items with the single depth-only pipeline already bound.
 func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
+	bufs := boundBuffers{all: r.noStateFilter}
 	if !textures {
 		kind := -1
+		var lastGroup *gpu.BindGroup // group 1: a palette or a mask's texture
 		for i := range r.mitems {
 			it := &r.mitems[i]
 			if it.variant&2 != 0 {
@@ -1685,22 +1726,27 @@ func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 					pass.SetPipeline(r.matShadowPL)
 					pass.SetBindGroup(0, r.matShadowBind)
 				}
+				lastGroup = nil
 			}
+			var group *gpu.BindGroup
 			switch k {
 			case 1:
-				pass.SetBindGroup(1, it.spal.group(r, palMatShadow, r.matSkinShPalLayout))
-				pass.SetVertexBuffer(1, it.sattrs)
+				group = it.spal.group(r, palMatShadow, r.matSkinShPalLayout)
+				bufs.skinAttrs(pass, it.sattrs)
 			case 2:
-				pass.SetBindGroup(1, r.maskBind(it.mat))
+				group = r.maskBind(it.mat)
 			}
-			pass.SetVertexBuffer(0, it.mesh.vbuf)
-			pass.SetIndexBuffer(it.mesh.ibuf)
+			if k != 0 && (group != lastGroup || r.noStateFilter) {
+				pass.SetBindGroup(1, group)
+				lastGroup = group
+			}
+			bufs.mesh(pass, it.mesh)
 			pass.DrawIndexedInstanced(it.mesh.indices, it.count, it.base)
 		}
 		return
 	}
 	variant := -1
-	var lastBind *gpu.BindGroup
+	var lastBind, lastPal *gpu.BindGroup
 	for _, i := range r.order {
 		it := r.mitems[i]
 		if it.hidden {
@@ -1710,18 +1756,21 @@ func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 			variant = it.variant
 			pass.SetPipeline(r.matPL[variant])
 			pass.SetBindGroup(0, r.matBind[variant])
-			lastBind = nil
+			lastBind, lastPal = nil, nil
 		}
 		if b := r.bindGroup(it.mat, variant); b != lastBind {
 			pass.SetBindGroup(1, b)
 			lastBind = b
 		}
 		if it.spal != nil {
-			pass.SetBindGroup(2, it.spal.group(r, palMat+variant, r.matPalLayout[variant]))
-			pass.SetVertexBuffer(1, it.sattrs)
+			// One palette serves every primitive of a skin.
+			if b := it.spal.group(r, palMat+variant, r.matPalLayout[variant]); b != lastPal || r.noStateFilter {
+				pass.SetBindGroup(2, b)
+				lastPal = b
+			}
+			bufs.skinAttrs(pass, it.sattrs)
 		}
-		pass.SetVertexBuffer(0, it.mesh.vbuf)
-		pass.SetIndexBuffer(it.mesh.ibuf)
+		bufs.mesh(pass, it.mesh)
 		pass.DrawIndexedInstanced(it.mesh.indices, it.count, it.base)
 	}
 }
