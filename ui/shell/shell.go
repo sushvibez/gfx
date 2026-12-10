@@ -169,6 +169,12 @@ type Hooks struct {
 	// or depth: the window keeps the pure-2D path, 4x MSAA, so SVG icons
 	// and paths are anti-aliased as in a 2D-only window.
 	Offscreen3D bool
+	// Active, when set, says whether the hooks drive frames right now: a
+	// window whose FrameStart or Encode3D animates only some of the time
+	// (a launcher that hosts a 3D mode) idles like an event-driven window
+	// while it reports false. Nil: always, when FrameStart (without
+	// EventDriven) or Encode3D is set.
+	Active func(a *App) bool
 	// Close runs once when the app ends (the window closed, or a headless
 	// capture finished), after the last frame and while the device is still
 	// alive: release here what Init and the frames made. What the hooks
@@ -609,7 +615,7 @@ func Run(o Options, hooks Hooks) error {
 		}
 		if IdleFrame(FrameInputs{
 			Rendered: rendered, MaxFrames: o.MaxFrames != 0, Splash: splashA > 0 || splashEnded,
-			Hooked: (hooks.FrameStart != nil && !o.EventDriven) || hooks.Encode3D != nil,
+			Hooked: ((hooks.FrameStart != nil && !o.EventDriven) || hooks.Encode3D != nil) && (hooks.Active == nil || hooks.Active(a)),
 			Events: len(mouse) + len(keys), Dragging: drag.Active(), Resized: resized, Exposed: exposed,
 			TimeDriven: u.WantsFrame() && win.Focused(), LastRevision: lastRev,
 		}) {
