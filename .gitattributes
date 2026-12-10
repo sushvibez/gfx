@@ -1,6 +1,12 @@
-# Go sources and shell scripts always check out with LF line endings,
-# overriding core.autocrlf: gofmt requires LF, so CRLF checkouts (Windows
-# default) made scripts/check.sh's format gate flag every file.
+# Every text file checks out with LF line endings on every machine,
+# overriding core.autocrlf. With autocrlf=true (the Windows default) the
+# fixtures came out CRLF and the tests that compare them byte for byte, or
+# report columns in them, failed: scene/scenefile's room_v2.json,
+# gmlcheck's Broken.qml, examples/slice's generated .gltf files. gofmt
+# needs LF too, or scripts/check.sh's format gate flags every file.
+* text=auto eol=lf
+
+# Text whatever its content looks like.
 *.go text eol=lf
 *.sh text eol=lf
 go.mod text eol=lf
@@ -8,3 +14,11 @@ go.sum text eol=lf
 go.work text eol=lf
 *.wgsl text eol=lf
 *.gml text eol=lf
+
+# Never converted: the image, model and audio files in the tree.
+*.png binary
+*.bin binary
+*.glb binary
+*.fbx binary
+*.ogg binary
+*.mp3 binary

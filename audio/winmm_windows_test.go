@@ -5,22 +5,23 @@ import (
 	"time"
 )
 
-// openWinmm opens the real waveOut device, or skips on a machine that has
-// none. These tests write silence only.
-func openWinmm(t *testing.T) *winmmBackend {
+// realWinmm opens the real waveOut device (not openBackend's choice, which
+// is WASAPI wherever that opens), or skips on a machine that has none.
+// These tests write silence only.
+func realWinmm(t *testing.T) *winmmBackend {
 	t.Helper()
-	be, err := openBackend()
+	b, err := openWinmm()
 	if err != nil {
 		t.Skipf("no waveOut device: %v", err)
 	}
-	return be.(*winmmBackend)
+	return b
 }
 
 // A device closed with chunks still queued, which is how the mixer always
 // leaves it, gives its buffers back before the headers are unprepared:
 // every call of the shutdown succeeds.
 func TestWinmmShutdownWithQueuedBuffers(t *testing.T) {
-	b := openWinmm(t)
+	b := realWinmm(t)
 	silence := make([]int16, blockFrames*2)
 	for range 2 { // both buffers queued, neither played out
 		if err := b.write(silence); err != nil {
@@ -40,7 +41,7 @@ func TestWinmmShutdownWithQueuedBuffers(t *testing.T) {
 func TestWinmmOpenCloseCycles(t *testing.T) {
 	silence := make([]int16, blockFrames*2)
 	for i := range 3 {
-		b := openWinmm(t)
+		b := realWinmm(t)
 		for range i { // 0, 1 and 2 chunks queued at shutdown
 			if err := b.write(silence); err != nil {
 				t.Fatalf("cycle %d: write: %v", i, err)
@@ -55,7 +56,7 @@ func TestWinmmOpenCloseCycles(t *testing.T) {
 // The whole path: a Device over the real backend plays a voice and closes
 // while it sounds.
 func TestWinmmDeviceCloseDuringPlayback(t *testing.T) {
-	d := newDevice(openWinmm(t))
+	d := newDevice(realWinmm(t))
 	d.run()
 	snd := &Sound{dev: d, samples: make([]float32, SampleRate*2)} // a second of silence
 	snd.Loop()
@@ -80,7 +81,7 @@ func TestWinmmDeviceCloseDuringPlayback(t *testing.T) {
 // sound became a helicopter). A write paces itself on the device, so the
 // chunks written in a time measure it.
 func TestWinmmRecoversFromAStall(t *testing.T) {
-	b := openWinmm(t)
+	b := realWinmm(t)
 	defer b.close()
 	silence := make([]int16, blockFrames*2)
 	play := func(d time.Duration) int {

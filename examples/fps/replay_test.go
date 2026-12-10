@@ -83,14 +83,23 @@ func TestFPSTraceReplay(t *testing.T) {
 	if h.Frames != 290 || h.GPUTiming != frametrace.GPUTimingUnsupported || h.Build != "test" || h.Units != "ns" {
 		t.Fatalf("header %+v", h)
 	}
+	// A frame's CPU time may read zero: the recorder's clock is Go's
+	// monotonic one, which on Windows steps about every half millisecond,
+	// and a frame here takes less. No frame runs backwards, and the run
+	// as a whole took time.
+	var cpu int64
 	for i, fr := range frames {
-		if fr.Draws == 0 || fr.Submits != 1 || fr.CPUNs <= 0 || len(fr.Phases) != 2 {
+		if fr.Draws == 0 || fr.Submits != 1 || fr.CPUNs < 0 || len(fr.Phases) != 2 {
 			t.Fatalf("frame %d: %+v", i, fr)
 		}
+		cpu += fr.CPUNs
 		// Offscreen: nothing presents, so the cadence is the submit
 		// interval and the present interval is null on every frame.
 		if fr.PresentIntervalNs != nil || (i == 0) != (fr.SubmitIntervalNs == nil) {
 			t.Fatalf("frame %d present interval %v, submit interval %v", i, fr.PresentIntervalNs, fr.SubmitIntervalNs)
 		}
+	}
+	if cpu <= 0 {
+		t.Fatalf("%d frames took %d ns of CPU time in all: none was timed", len(frames), cpu)
 	}
 }
