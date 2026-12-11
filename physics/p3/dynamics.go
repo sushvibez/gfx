@@ -2,8 +2,8 @@ package p3
 
 // P2 — rigid-body dynamics (physics/PLAN.md): semi-implicit Euler
 // integration, sequential-impulse contact solving (solver.go) over
-// narrowphase manifolds (contact.go), Baumgarte position correction,
-// island-free sleeping. Dynamic shapes v1: sphere and box; they collide
+// narrowphase manifolds (contact.go), split-impulse position correction,
+// sleeping by contact island. Dynamic shapes v1: sphere and box; they collide
 // with each other and with every static shape. Deterministic: bodies
 // iterate in slice order, no map iteration anywhere in the step.
 
@@ -42,7 +42,9 @@ type Material struct {
 var DefaultMaterial = Material{Restitution: 0.1, Friction: 0.6}
 
 // AddDynamicBody inserts a simulated rigid body (shape must be Sphere or
-// Box in v1). Mass in kg; the inertia tensor derives from the shape.
+// Box in v1: a capsule or hull is accepted and given an approximate
+// inertia, but makes contacts only with dynamic spheres). Mass in kg; the
+// inertia tensor derives from the shape.
 func (w *World) AddDynamicBody(shape Shape, pos core.Vec3, rot core.Quat, mass float32, mat Material, layer Layer) BodyID {
 	id := w.add(shape, pos, rot, layer, false)
 	b := w.get(id)
