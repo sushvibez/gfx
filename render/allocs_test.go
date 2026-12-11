@@ -248,6 +248,7 @@ func TestAllocsFrameView3DPost(t *testing.T) {
 // per draw bound (and made, and never released) one for every draw.
 func TestNilMaterialDrawsShareOne(t *testing.T) {
 	s := newAllocScene(t)
+	s.r.noShadowCache = true // the same frame twice: the shadow pass is counted too
 	frame := func() drawCalls {
 		s.begin()
 		for i := 0; i < 200; i++ {

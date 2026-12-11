@@ -150,7 +150,9 @@ Textures decode on the main thread, so the page freezes about 0.25 s per
 - **`render` post and lighting** (§9): HDR post, camera-reprojected TAA,
   spot shadow maps, quality tiers and optional software-traced lighting
   are implemented. Improve temporal stability for moving objects, add
-  environment lighting, and budget shadow updates. Evaluate temporal
+  environment lighting, and budget shadow updates (a map whose light
+  and casters are unchanged is already left alone; static and moving
+  casters still share one map). Evaluate temporal
   filtering for raster AO and volumetrics, planar reflections, lens
   flare and GPU particle simulation against the slice.
   [Traced lighting status and measurements](docs/notes/raytracing.md)
