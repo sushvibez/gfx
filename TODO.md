@@ -173,6 +173,15 @@ recorded here (2026-12-11).
   layer; PTG's renderer marching the shared `wgsl.CloudVolume`; mips for
   the noise; clouds in the sky's reflection.
   [Status and measurements](docs/notes/clouds.md)
+- **`render` inverse kinematics** (2026-12-11): `Model.IK()` has
+  two-bone, FABRIK and aim goals with weights, model- or world-space
+  targets, solved in hierarchy order on the world matrices after the
+  clip is sampled (`render/ik.go`, `docs/3d.md`). Open: per-joint angle
+  limits and hinge axes (FABRIK and the pole are unconstrained), twist
+  spread over twist bones, a pelvis offset and ground query for foot
+  placement on a locomotion fixture (roadmap G3-28), an example. Tested
+  on synthetic rigs and the chain fixture only: no run on a real rigged
+  character yet (`GFX_FBX_ASSETS`).
 - **`app`** (§8): native Wayland, macOS/iOS windowing and input, and a
   GPU-free headless backend. Native child windows already work on X11
   and Win32. [Platform support matrix](docs/platforms.md)

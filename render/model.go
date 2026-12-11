@@ -37,6 +37,7 @@ type Model struct {
 	seen      []bool      // updateWorlds scratch (kept: the walk runs per frame)
 	byName    map[string]int
 	jbox      [][]jointBox // per skin, the box each joint moves (movers.go)
+	ik        *IKRig       // inverse-kinematics goals, nil until IK() (ik.go)
 
 	// GPU skinning (gpuskin.go): one joint palette per skin, uploaded when
 	// the pose moves, instead of the whole deformed vertex buffer. gpuSkin
@@ -359,6 +360,11 @@ func (m *Model) updateWorlds() {
 			}
 			m.worlds[i] = m.nodes[i].Local
 		}
+	}
+	// The IK goals turn their joints here, on the world matrices of the
+	// sampled pose (ik.go).
+	if m.ik != nil && m.ik.solve() {
+		moved = true
 	}
 	for i := range m.items {
 		if s := m.items[i].skin; s >= 0 && s < len(m.skins) {
