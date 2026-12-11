@@ -37,13 +37,13 @@ no-op or returns an error.
 | `Options.Transparent` (per-pixel alpha) | ARGB visual; needs a compositor | Accepted, not implemented | Accepted, not implemented | Accepted, not implemented |
 | `Options.Hidden` | Created unmapped, mapped by `Show` | Created without `WS_VISIBLE` | Canvas starts `visibility: hidden` | Accepted (the system shows the window) |
 | `Unmovable`, `Unresizable`, `Unminimizable` | Motif and `WM_NORMAL_HINTS` hints, which a window manager may ignore | Implemented | Accepted (the browser owns the canvas) | Accepted |
-| `Scale()` (DPI) | `Xft.dpi` at creation | Per-monitor DPI | `devicePixelRatio` | 1 |
+| `Scale()` (DPI) | `Xft.dpi` at creation | Per-monitor DPI | `devicePixelRatio` at creation | The display's density / 160, at least 1 |
 | `ClipboardText` / `SetClipboardText` | X11 selections with INCR | Win32 clipboard | `navigator.clipboard` plus the `paste` event (compile-checked, not verified in a browser) | `ClipboardManager` over JNI (verified on a phone) |
 | Gamepad | joydev (`/dev/input/jsN`) | XInput, with a WinMM fallback for DirectInput-only sticks | `navigator.getGamepads()` | None yet |
-| Touch (`TouchEvents`, `app.Gestures`) | None | None (`WM_TOUCH` not wired) | Multi-touch | Multi-touch |
+| Touch (`TouchEvents`, `app.Gestures`) | None | Multi-touch (`WM_TOUCH`; the primary contact is also mirrored onto the mouse stream) | Multi-touch | Multi-touch |
 | `app.Accelerometer` / `app.Orientation` | Stub (`ok=false`) | Stub | Stub | Real |
 | `app.Asset` / `app.DataDir` | Error / `""` | Error / `""` | Error / `""` | APK assets copied into the data directory on demand / the activity's data path |
-| Audio (`audio/`) | ALSA via dlopen | winmm waveOut | Web Audio (compile-checked only) | AAudio (verified on a phone) |
+| Audio (`audio/`) | ALSA via dlopen | WASAPI (shared mode, event driven; 64-bit), winmm waveOut where it cannot be opened | Web Audio (compile-checked only) | AAudio (verified on a phone) |
 
 GPU readback (`Device.ReadTexture`, `Device.ReadBuffer`) exists on both
 sides: `gpu/resources_native.go` and `gpu/compute_native.go` natively,
@@ -105,7 +105,7 @@ page the headless path (`settings`, `kitchensink`, `cubes`, `qml` with
 `-screenshot`, and `probe`) was run on Windows 11 with Go 1.27 and
 wgpu-native 29.0.0.0 on D3D12 and produced correct PNGs, which also exercises
 the by-pointer request calls. Windowed runs, input, DPI scaling (the only
-backend reporting scales other than 1), the DirectComposition swapchain and
+backend whose scale follows the window from monitor to monitor), the DirectComposition swapchain and
 XInput/WinMM gamepads were not exercised for this page. Windows-only
 `Options`: `Hidden` (create unshown, `Show` after the first present),
 `Unmovable`, `Unresizable`, `Unminimizable`. `scripts/check.sh` runs from Git
@@ -117,6 +117,12 @@ The web target is `GOOS=js GOARCH=wasm`. `app/web_js.go` wraps a `<canvas>`:
 if the host page has an element with id `gfx-canvas` it is used, otherwise a
 canvas is appended to `<body>`. `gpu/api_js.go` calls `navigator.gpu`
 directly; there is no wgpu-native on the web (`plat.LibPaths()` returns nil).
+
+The canvas never resizes (2026-12-11): `NewWindow` sets its backing store
+to `Options.Width` × `Height` times `devicePixelRatio` and its CSS box to
+the logical size, once. `app/web_js.go` listens for no resize, so `Size()`
+and `Scale()` keep those values when the browser window, the page zoom or
+the screen changes, and in fullscreen.
 
 `scripts/build-web.sh [example]` (default `triangle`) builds one example into
 `examples/<name>/web/`:
