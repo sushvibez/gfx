@@ -886,6 +886,18 @@ normally, so caps, joins and widths keep working and the dashes are measured
 along the outline (they stay put when the shape animates). That covers
 canvas `setLineDash`, `ShapePath.strokeStyle`/`dashPattern` (pen-width
 units) and SVG `stroke-dasharray`.
+*(2026-12-11)* **Path fill cache.** A `Path` is flattened when it is built,
+in its own units, so its triangles depend only on its points and the fill
+rule; scale, camera and transforms are applied to them afterwards. The
+renderer keeps the triangulations of the paths it is asked to fill again
+(`render/pathcache.go`): keyed by a hash of the points, checked against a
+copy of them, kept from the second frame a path is seen, 32 MiB at most
+(`SetPathCacheBudget`), least recently drawn out first, and dropped after
+600 undrawn frames. It is the renderer's and not the `Path`'s because
+callers rebuild their paths every frame (a Shape fills a `Translated` copy,
+a canvas repaints). The scanline keeps its edges as a sweep instead of
+testing each against every slab, and the tessellator's buffers are the
+renderer's, so a warm path fill allocates nothing.
 *(2026-09-14)* **3D material and light model.** `Renderer3D` grew a second
 pipeline family beside the original PBR one (`render/material.go`,
 `lights.go`, `matshader.go`); the legacy `Draw*` entry points are untouched
