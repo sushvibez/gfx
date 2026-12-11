@@ -360,6 +360,15 @@ type Mesh struct {
 	// Its rank among the frame's meshes (Renderer3D.orderDraws).
 	orderStamp uint64
 	orderRank  int32
+
+	// For picking (pick.go): the vertices the buffer holds once they are
+	// not verts (uploadVerts), a skinned primitive's joints and weights
+	// (one per vertex, the slices newMesh was given), and what a pick has
+	// built for the mesh.
+	shown   []Vertex3D
+	joints  [][4]uint16
+	weights [][4]float32
+	pick    *meshPick
 }
 
 // Bounds returns the mesh's model-space AABB.
@@ -960,6 +969,9 @@ func (r *Renderer3D) newMesh(verts []Vertex3D, indices []uint32, joints [][4]uin
 	r.queue.WriteBuffer(ib, 0, unsafe.Slice((*byte)(unsafe.Pointer(&indices[0])), len(indices)*4))
 	m := &Mesh{vbuf: vb, ibuf: ib, indices: len(indices), verts: verts, idx: indices}
 	m.sbuf = r.newShadowIndexBuffer(verts, indices, joints, weights)
+	if len(joints) == len(verts) && len(weights) == len(verts) {
+		m.joints, m.weights = joints, weights // a pick poses the vertices with them
+	}
 	m.bmin, m.bmax = verts[0].Pos, verts[0].Pos
 	for _, v := range verts[1:] {
 		m.bmin = core.V3(min(m.bmin.X, v.Pos.X), min(m.bmin.Y, v.Pos.Y), min(m.bmin.Z, v.Pos.Z))
@@ -975,7 +987,7 @@ func (r *Renderer3D) uploadVerts(m *Mesh, verts []Vertex3D) {
 		return
 	}
 	r.queue.WriteBuffer(m.vbuf, 0, unsafe.Slice((*byte)(unsafe.Pointer(&verts[0])), len(verts)*int(unsafe.Sizeof(Vertex3D{}))))
-	m.version++ // a depth map drawn from the old vertices is out of date
+	m.rewritten(verts) // a depth map drawn from the old vertices is out of date, a pick tests these
 }
 
 // SetBounceLight gives the renderer the bounced light to add to its

@@ -259,7 +259,6 @@ lines of work; fix them as they are touched.
   normal 2D UI path bypass it. Legacy draws use single instances and
   LDR shading. The material path supports instancing, HDR and local
   lights with a 16-light budget and up to four opted-in spot shadow maps.
-  Extend picking to all instances and posed skinned geometry.
 - **glTF / FBX**: `AlphaMode == "MASK"` and `AlphaCutoff` are parsed but
   the shaders use a fixed 0.5 cutout; only
   `KHR_materials_pbrSpecularGlossiness` is handled (no
