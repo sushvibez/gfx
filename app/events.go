@@ -1,8 +1,12 @@
 package app
 
-// clipboardFallback backs ClipboardText/SetClipboardText on backends
-// without OS clipboard integration yet (X11 selections, the async browser
-// clipboard API): in-process copy/paste keeps working everywhere.
+// clipboardFallback is the in-process copy of the clipboard text. Every
+// backend has OS clipboard integration (Win32, X11 selections, Android's
+// ClipboardManager, the browser's clipboard API); SetClipboardText also
+// stores the text here and ClipboardText returns it when the OS clipboard
+// cannot be read, so copy and paste within the program keep working. On
+// the web it is also where the paste event and the asynchronous readText
+// leave the system's text (web_js.go).
 var clipboardFallback string
 
 // MouseKind classifies a mouse event.
