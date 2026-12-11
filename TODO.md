@@ -1,7 +1,7 @@
 # TODO — the engine
 
 The framework's own list: `core`, `mem`, `ffi`, `gpu`, `app`, `ecs`,
-`scene`, `render`, `ui`, `physics`, `audio`, `md`, `script`. Kept
+`scene`, `render`, `ui`, `physics`, `audio`, `content`, `md`, `script`. Kept
 current by hand — when something here changes state, this file changes
 in the same commit.
 
@@ -15,7 +15,7 @@ Layers big enough to have their own story keep their own list:
 | --- | --- |
 | [`script/TODO.md`](script/TODO.md) | the .gml engine: the QML parity review (all 65 pages listed) and frame cost |
 | [`md/TODO.md`](md/TODO.md) | Markdown: parser done, what the renderer and ui element still lack |
-| [`physics/PLAN.md`](physics/PLAN.md) | P0–P2 implemented (2026-08-14); P3+ planned |
+| [`physics/PLAN.md`](physics/PLAN.md) | P0–P2 implemented (2026-08-14); of P3 a ball joint and a sweep for fast bodies, of P4 `physics/p2` (2026-12-11); the rest planned |
 | [`docs/notes/sdf-ideas.md`](docs/notes/sdf-ideas.md) | signed distance fields: the MSDF glyph atlas is done, the rest is an idea list |
 | [GPUI and QML parity](docs/roadmap-gpui-qml.md) | prioritized UI tickets with dependencies and acceptance checks |
 | [Godot and Unreal parity](docs/roadmap-godot-unreal.md) | prioritized game-engine tickets for shared systems, 2D and 3D |
@@ -92,7 +92,7 @@ DCO app and add the ruleset as the README's "Maintainers" section says
 `scripts/fetch-fonts.sh` downloads the images the `.gml` gallery pages
 reference (`build/images/img1..6.jpg`, `anim.gif`); the pages reach them
 by a relative path from `examples/qml/gpui/`. A fetched sample set for
-the FBX pipeline is missing: `render/fbx`, the `render` skinning
+the FBX pipeline is missing: `render/fbx`'s real-asset tests, the `render` skinning
 benchmarks, `examples/actor` and `examples/actorblend` want a rigged
 Mixamo-style character under `GFX_FBX_ASSETS` and skip without one. Find
 a CC0/CC-BY rigged FBX and add it to `scripts/fetch-assets.sh`.
@@ -133,7 +133,10 @@ pass; headless Chrome blanks a presented WebGPU canvas. In desktop Chrome
 on an NVIDIA GPU (2026-12-02) `cubes`, `materials` and `fps` hold about
 60 fps without errors and `gfx.captureFrame()` works (`materials`, `fps`).
 Textures decode on the main thread, so the page freezes about 0.25 s per
-1K JPEG while a scene loads. Win32 `WM_TOUCH` is not handled.
+1K JPEG while a scene loads. Win32 handles `WM_TOUCH`
+(`app/win32_windows.go`: `TouchEvents` in logical pixels, the primary
+contact mirrored onto the mouse stream); no run on a touch screen is
+recorded here (2026-12-11).
 
 ## Missing features (DESIGN.md Phase 4 and the status notes)
 
@@ -146,16 +149,22 @@ Textures decode on the main thread, so the page freezes about 0.25 s per
   system scheduler (and the js/wasm single-thread policy it must carry);
   no change detection beyond the GPU-shared pools.
 - **`scene`** (§4.1, §6.3): `gml.SceneView` already builds draw data
-  and mirrors colliders. Add typed components, lifecycle, versioned scene
-  resources, stable instance IDs and overrides for the editor and runtime.
+  and mirrors colliders. `scene/scenefile` (2026-12-11) has the saved
+  form: a versioned document with migration, stable node IDs, typed
+  components (`mesh`, `light`, `collider`, or registered), instances with
+  overrides, and `Live` with `Create`/`Ready`/`Destroy` hooks. The gap is
+  the runtime: only `examples/sceneeditor` uses it, nothing turns its
+  components into draws, lights or physics bodies, and `scene.Tree` itself
+  has no typed nodes, names or signals.
 - **`render` post and lighting** (§9): HDR post, camera-reprojected TAA,
   spot shadow maps, quality tiers and optional software-traced lighting
   are implemented. Improve temporal stability for moving objects, add
   environment lighting, and budget shadow updates (a map whose light
   and casters are unchanged is already left alone; static and moving
   casters still share one map). Evaluate temporal
-  filtering for raster AO and volumetrics, planar reflections, lens
-  flare and GPU particle simulation against the slice.
+  filtering for raster AO and volumetrics, planar reflections
+  and GPU particle simulation against the slice. Lens flare is in
+  (`PostSettings.LensFlare`, `LensStreak`, `LensDirt`; `TestPostLens`).
   [Traced lighting status and measurements](docs/notes/raytracing.md)
 - **`render` clouds** (2026-12-09): volumetric clouds are in `Post`
   (`Atmosphere.Clouds`), with shadows on the ground, the sea, particles
@@ -173,8 +182,11 @@ Textures decode on the main thread, so the page freezes about 0.25 s per
   when the measurements justify them. Explore persistent pipeline
   caching separately from manifest-driven warmup.
 - **`render` APIs**: define a user-facing shader API and choose adaptive
-  flattening defaults for pixel-space paths. Extend the render graph
-  with HDR/depth attachments, buffers and per-pass instrumentation.
+  flattening defaults for pixel-space paths. The render graph has HDR
+  and depth transients, buffers, imports and history pairs (roadmap
+  G3-11); what uses it is `Post`'s bloom chain behind `Post.UseGraph`.
+  Left: `Renderer3D`, the rest of `Post` and the 2D UI path on it, and
+  per-pass instrumentation (2026-12-11).
 - **`render` impostors** (2026-12-09): nothing draws a far tree or prop
   as an impostor yet. Build a rasterised octahedral impostor: a bake
   that renders a model from a hemi-octahedral grid of views (start at
@@ -197,17 +209,29 @@ Textures decode on the main thread, so the page freezes about 0.25 s per
   github.com/SamG-Coder/SmartImposter, `shaders/impostor.rint` and its
   README §2–§6.
 - **`ui`**: light, dark and scoped themes and a draggable `TextArea`
-  scrollbar are implemented. Track rich text and undo, complex-script
+  scrollbar are implemented, and so is text undo and redo (`ui/undo.go`,
+  one history per `InputState`). `ui.Rich` is read-only coloured spans.
+  Track rich-text editing, complex-script
   shaping, bidirectional text and platform IME behavior. Keep
   QML-specific behavior gaps in [the GML TODO](script/TODO.md).
 - **`script`** (§6.2, Phase 4): XGo integration, hot reload of Go-level
   code, editor seeds. The `.gml` engine is the DSL that shipped instead;
   full QML compatibility is staged in `script/TODO.md`.
-- **`audio`**: the software mixer supports voices and stereo pan.
-  Add spatial audio and streaming decode. Exercise stalled-device close
-  on real ALSA, WinMM, Web Audio and AAudio backends.
-- **`physics`**: P3+ of `physics/PLAN.md` (joints, continuous collision,
-  a 2D variant).
+- **`audio`** (2026-12-11): the software mixer has voices, stereo pan,
+  buses with ducking and a limiter on the master; `Voice.Place` sets
+  volume and pan from a listener and a distance model (no HRTF, Doppler
+  or reverb); `Device.Stream` decodes WAV, Ogg Vorbis and MP3 a chunk at
+  a time; Windows plays through WASAPI, with waveOut where it cannot be
+  opened. Exercise stalled-device close
+  on real ALSA, WASAPI, WinMM, Web Audio and AAudio backends.
+- **`physics`** (2026-12-11): of P3+ of `physics/PLAN.md`, `p3` has a
+  ball joint (`AddBallJoint`) and a sweep that stops fast spheres and
+  boxes at the first surface (`sweepFast`), and `physics/p2` is the 2D
+  variant (circles, boxes and slopes, queries, a character controller,
+  areas, dynamic bodies without rotation, distance joints; no broad
+  phase). Left: the other joint types, limits and motors, ragdolls,
+  GJK/EPA with dynamic capsules and hulls, and in 2D polygons, rotation
+  and a broad phase.
 - **Accessibility bridges** (2026-11-08): `ui.AccessTree` and the kit's
   roles exist (`ui/access.go`, gml's `Accessible.*`); nothing presents
   them yet. In order of effort: the web (mirror the tree into hidden DOM
@@ -220,7 +244,7 @@ Textures decode on the main thread, so the page freezes about 0.25 s per
 
 ## Missing tests
 
-- `mem` has nothing to test yet; `gpu/plat`, `ui/icons`,
+- `mem` has nothing to test yet; `gpu/plat`,
   `ffi/cmd/ffigen`, `script/cmd/gfx` (a golden test over the generated
   WGSL would do) have no tests.
 - `scripts/check.sh` captures settings, kitchensink, frost and controls.
@@ -230,13 +254,23 @@ Textures decode on the main thread, so the page freezes about 0.25 s per
   `core`, `ui` and `md` would cover the platform-independent layers.
 - The FBX real-asset tests and skinning benchmarks need `GFX_FBX_ASSETS`
   and skip without it; see "Sample assets" above.
-- No alloc-count guards run in CI although hot paths target 0 allocs/op;
-  add `testing.AllocsPerRun` checks for the 2D batcher, property
-  re-evaluation and the frame loop.
+- Alloc-count guards (2026-12-11) hold the warm 3D frame
+  (`render/allocs_test.go`), the bloom chain through the graph
+  (`TestAllocsPostGraph`), `p3` queries (`TestQueryAllocs`) and a few
+  others; add `testing.AllocsPerRun` checks for the 2D batcher, property
+  re-evaluation and the UI frame loop.
 - Android and device checks (`examples/devcheck`) are manual.
-- `render/fbx`, `gpuskin_test.go` and `skin_test.go` skip entirely in
-  CI: no self-contained FBX fixture, so `Parse`/`ToGLTF`/`Retarget` are
-  never exercised there.
+- `render/fbx` has a generated fixture (2026-12-11):
+  `testdata/chain.fbx` and `chain.glb`, on which `Parse`, `ToGLTF`,
+  `Retarget` and the weld run without assets (`TestSliceFBXImport`,
+  `TestSliceRetarget`, `TestWeldChain`, `TestSliceCorruptVariantsFail`).
+  Still skipped without `GFX_FBX_ASSETS` (Mixamo characters and
+  clips): `TestHostileMeshSkin`, `TestHostileMaterials`,
+  `TestExternalTextures`, `TestIdleClip` and `TestRetargetPairs` in
+  `render/fbx`, and in `render` the benchmarks `BenchmarkSquad`,
+  `BenchmarkSkinCQBSoldier`, `BenchmarkJointPaletteCQB` and
+  `BenchmarkSkinScene18`; the tests of `gpuskin_test.go` and
+  `skin_test.go` need no assets.
 
 ## Found while writing the docs (2026-10-31)
 
@@ -255,13 +289,16 @@ lines of work; fix them as they are touched.
   readback); `gfx gen` supports only `float32/int32/uint32/Vec2/Vec4/
   Mat4` (no arrays, nested structs, `Vec3` padding helpers), writes
   `gfx_gen.go` only, and is used by exactly one package.
-- **`render` 3D**: render graph v0 is RGBA8 transients and colour-only
-  passes with no depth attachments or aliasing, and `Renderer3D` and the
+- **`render` 3D**: the render graph has HDR, depth and RGBA8 transients
+  with aliasing, buffers and history pairs (2026-12-11; it was RGBA8
+  colour-only passes), and `Renderer3D` and the
   normal 2D UI path bypass it. Legacy draws use single instances and
   LDR shading. The material path supports instancing, HDR and local
   lights with a 16-light budget and up to four opted-in spot shadow maps.
-- **glTF / FBX**: `AlphaMode == "MASK"` and `AlphaCutoff` are parsed but
-  the shaders use a fixed 0.5 cutout; of the extensions
+- **glTF / FBX**: `AlphaMode == "MASK"` and `AlphaCutoff` are honoured
+  on the material path, which `Model.Draw` takes for a masked primitive
+  (2026-12-11); the base path, which a CPU-skinned item keeps, cuts
+  texture alpha at a fixed 0.5; of the extensions
   `KHR_materials_pbrSpecularGlossiness` (diffuse only),
   `KHR_materials_emissive_strength` and `KHR_texture_transform` are
   handled (no Draco). A material has one UV transform and one UV set:

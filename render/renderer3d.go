@@ -15,12 +15,18 @@ import (
 
 // Renderer3D is the 3D renderer (DESIGN.md §9): depth-tested, back-culled
 // forward rendering of indexed meshes with Cook-Torrance PBR shading
-// (metallic/roughness), one directional light with a PCF-sampled shadow
-// map, and per-draw data in an instance-indexed storage buffer. Clustered
-// lighting arrives later; the mesh/draw API is the part that stays.
+// (metallic/roughness), one directional light with a shadow map, and
+// per-draw data in an instance-indexed storage buffer. The legacy Draw*
+// calls take the original shader, one instance a draw; DrawMaterial and
+// DrawInstanced take the material pipelines (material.go, lights.go):
+// texture sets, up to maxLights point and spot lights, of which
+// MaxSpotShadows spot lights may cast shadows, and HDR output for Post.
+// Lights are not clustered.
 //
-// Render records two passes: a depth-only shadow pass from the light's
-// view, then the main pass sampling it.
+// Render records the depth-only passes whose maps may have changed
+// (shadowcache.go: the directional light's, one per shadow-casting spot
+// light, the sky map when the frame needs one), then the main pass
+// sampling them.
 type Renderer3D struct {
 	// KeepDepth stores the depth buffer after Render instead of discarding
 	// it, for what reads it afterwards (Post's ambient occlusion). The

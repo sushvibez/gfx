@@ -62,7 +62,8 @@ func applyPair(a, b *body, rA, rB, imp core.Vec3) {
 }
 
 // cachedContact persists a contact's accumulated impulses across steps
-// (warm starting) — deep stacks never converge from zero in 10 iterations.
+// (warm starting) — deep stacks never converge from zero in velIterations
+// (16) iterations.
 type cachedContact struct {
 	pos          core.Vec3
 	jn, jt0, jt1 float32

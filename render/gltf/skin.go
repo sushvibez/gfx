@@ -3,8 +3,8 @@ package gltf
 // glTF skins: a joint set (node indices) with inverse bind matrices, plus
 // per-vertex JOINTS_0/WEIGHTS_0 attributes on skinned primitives. The
 // render package combines these with the animated node worlds into joint
-// palettes and deforms vertices (CPU skinning v1; compute skinning is the
-// recorded upgrade path).
+// palettes and deforms vertices: in the vertex shader by default
+// (render/gpuskin.go), on the CPU as the fallback (render/skin.go).
 
 import (
 	"encoding/binary"

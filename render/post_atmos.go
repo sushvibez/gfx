@@ -44,8 +44,9 @@ type Atmosphere struct {
 	// Lamps is how strongly the Renderer3D's point and spot lights light
 	// the air (0 = not at all; 1 = as they light surfaces): a spot lamp
 	// then shows its cone as a beam in the haze. It needs Shafts > 0 (the
-	// air must have something in it) and a renderer (UseShadow). Lamps
-	// cast no shadows, so a beam passes through what stands in it.
+	// air must have something in it) and a renderer (UseShadow). The
+	// beam of a spot lamp with SpotLight.Shadow is cut by what stands in
+	// it; the beam of any other lamp passes through.
 	Lamps float32
 	// Rain (0…1) draws rain in the air: streaks falling past the camera in
 	// three layers of depth, hidden behind whatever is nearer than they

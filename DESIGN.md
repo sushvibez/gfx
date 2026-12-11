@@ -81,6 +81,34 @@ test that fails on any import of an equal or higher layer. *(Until
 2026-10-31 each layer was its own module in a `go.work` workspace and the
 module graph was the fence.)*
 
+*Status (2026-12-11):* the diagram and the table are the original plan;
+the ranks in `internal/layering` are what holds. Four layers have joined
+that neither shows, and none of them has a section below:
+
+- `md` (above `ui`, below `script`): the Markdown parser, layout and ui
+  element.
+- `content` (beside `gpu`, importing only `core`): content IDs in `.meta`
+  sidecars, cook manifests with dependency hashes, the image, glTF, data
+  and blob cookers, packs and packages; `content/stream` loads by ID
+  through bounded read, decode and upload stages. `script/cmd/cook` and
+  `script/cmd/package` are its tools.
+- `physics` (beside `app`, importing only `core`): `physics/p3` is 3D
+  (queries, a character controller, rigid bodies of spheres and boxes, a
+  ball joint), `physics/p2` 2D (circles, axis-aligned boxes and slopes;
+  queries, a character controller, areas, dynamic bodies that do not
+  rotate, distance joints), `physics/nav` a navigation mesh baked from
+  level boxes with A* and funnel paths. [physics/PLAN.md](physics/PLAN.md)
+  is its plan and status.
+- `audio` (beside `app`, over `ffi`): a software mixer running ahead of
+  the device (voices, buses with ducking, a master limiter, volume and
+  pan from a listener, streamed WAV/Ogg Vorbis/MP3) over WASAPI (waveOut
+  as the fallback), ALSA, AAudio and Web Audio; the package comment of
+  `audio/audio.go` is its design text.
+
+`scene` has also grown `scene/scenefile` (§4.1), `scene/scene2d` (the 2D
+gameplay tree and camera) and `scene/replicate` (a prototype of
+authoritative multiplayer).
+
 ## 3. Properties & signals — QML's machinery in Go
 
 Qt implements properties/signals with moc, a meta-object compiler, because C++
@@ -242,6 +270,20 @@ rescans the full column per depth level rather than walking dirty subtrees, and
 typed node kinds, names/child order, lifecycle callbacks, and signals are still
 missing (Phase 4 scope along with the §6.3 Task API).
 
+*Status (2026-12-11):* `Tree.Update` is one pass over the rows in depth
+order (the order rebuilt each call by a counting sort, linear in the node
+count; since 2026-11-15). It still recomputes every node, not dirty
+subtrees only. `scene/scenefile` is the saved form of a scene: a versioned
+JSON document (older versions migrated on `Decode`) of nodes with stable
+IDs (`content.ID`), names, parents by ID, local transforms and typed
+components (`mesh`, `light`, `collider`, or one an application registers),
+with instances of other scenes and per-node overrides; `Doc.Instantiate`
+loads one into a `scene.Tree`, and `Live` adds and removes documents with
+`Create`/`Ready`/`Destroy` hooks. `examples/sceneeditor` is its one user:
+nothing in the framework yet draws a `mesh` component or makes a body of
+a `collider`. The tree's own nodes are still untyped, unnamed and without
+signals.
+
 ## 5. GPU layer — WebGPU and nothing else
 
 - **Native**: [wgpu-native] (the C API of Rust wgpu, the same implementation
@@ -263,8 +305,9 @@ missing (Phase 4 scope along with the §6.3 Task API).
 wgpu-native **v29.x** ABI, upgraded from the original v0.19.4.1 pin) covers
 render + compute pipelines, depth/shadow, MSAA resolve, and offscreen
 texture/buffer readback; the browser backend mirrors the API surface except
-`DualSrcBlend` and MSAA textures (readback joined it 2026-12-02,
-`gpu/readback_js.go`). Two design points are not yet
+`DualSrcBlend` (readback joined it 2026-12-02,
+`gpu/readback_js.go`; MSAA textures are there too, `CreateMSAATexture`
+and `BeginRenderPassResolve` in `gpu/api_js.go`, noted 2026-12-11). Two design points are not yet
 reality: WGSL-reflection codegen for bind group layouts (pipelines use
 auto-derived layouts instead; `gfx gen` covers the inverse Go→WGSL direction),
 and batched command recording on web (each encoder call is one JS call today).
@@ -485,7 +528,7 @@ of this section that's real. Value-type APIs are followed throughout.
 | Platform | Window/input | GPU | Notes |
 |----------|--------------|-----|-------|
 | Windows  | Win32 via `syscall` | wgpu-native (D3D12) | *implemented; verified on Windows 11 (D3D12), headless and windowed, 2026-10* |
-| Linux    | X11 via purego today; native Wayland follows later | wgpu-native (Vulkan) | dev platform; the only backend with multi-window (`NewChild`) so far |
+| Linux    | X11 via purego today; native Wayland follows later | wgpu-native (Vulkan) | dev platform; multi-window (`NewChild`) works here and on Win32 |
 | Android  | `NativeActivity` + a small cgo glue (`app/android_glue.c`) | wgpu-native (Vulkan) | **min API 29**; *WORKING (2026-06-13)* — `scripts/build-apk.sh` packages a signed APK with no Gradle/Java, verified on the API-36 x86_64 emulator (the triangle renders through Vulkan). wgpu-native is cross-compiled from source for Android by `scripts/build-wgpu-android.sh` (upstream ships no Android prebuilt). |
 | Web      | canvas + DOM events via `syscall/js` | browser WebGPU | **first-class target** — see below |
 | Headless | virtual window + synthetic input | offscreen wgpu, or null GPU | no display server needed — see §8.1 |
@@ -528,6 +571,11 @@ porting notes:
   option.
 - JS boundary cost shapes the `gpu` API (§5): record native-side, cross the
   boundary in batches.
+
+*Status (2026-12-11):* `gfx pack` does not exist: the `gfx` tool
+(`script/cmd/gfx`) has one subcommand, `gen`. A web build is
+`scripts/build-web.sh <example>` (the wasm, `wasm_exec.js` and a host
+page in `examples/<name>/web/`) and an APK is `scripts/build-apk.sh`.
 
 ### 8.1 Headless mode (Godot-style)
 
@@ -949,6 +997,25 @@ open: the pass is LDR (tone mapping happens at the end of the fragment
 shader, not on an HDR target), local lights cast no shadows, there is no
 IBL/reflection probe, no clustered light culling, and the legacy `Draw*`
 path sees none of the new environment settings.
+
+*Status (2026-12-11):* several things the notes above call open have
+since been built. The render graph (`render/graph.go`) has transient
+textures of any format (HDR, depth, RGBA8), taken from its pool before
+their first pass and returned after their last so that later passes reuse
+them, transient buffers, imported textures and history pairs, and it
+validates a frame before recording it. `Post`'s bloom chain runs through
+it when `Post.UseGraph` is set (off by default); `Renderer3D`, the rest
+of `Post` and the 2D path still record their own passes. The material
+path draws instanced (`DrawInstanced`); a legacy `Draw*` item still draws
+one instance. `Renderer3D.Cull` (off by default) leaves static draws
+outside the camera's frustum out of the main pass, and the depth passes
+leave out what lies outside their light's volume (`render/cull.go`). A
+`SpotLight` with `Shadow` set casts shadows: the first `MaxSpotShadows`
+(4) such lights of a frame get a map each, for material draws and
+unskinned casters. Point lights cast none, and the lights are still a
+flat budget of 16 a frame, not clustered. The material pass writes HDR
+for `render.Post` (`TonemapHDR`). The scene format is `scene/scenefile`
+(§4.1).
 
 *Status (2026-12-06)*: `Vertex3D` also carries `Color`, a per-vertex tint
 the material pipelines multiply into the base colour (`render.Tint`; zero

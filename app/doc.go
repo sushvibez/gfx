@@ -1,14 +1,16 @@
 // Package app owns the platform layer: window/surface creation, the input
-// event stream, and lifecycle. High-DPI handling and lifecycle events
-// (suspend/resume on Android, visibilitychange on web) are still to come.
+// event stream, and lifecycle. High-DPI is handled: Window.Scale is the
+// display scale on every backend and mouse and touch events are in logical
+// pixels. Lifecycle events (suspend/resume on Android, visibilitychange on
+// web) are still to come.
 //
 // Per-platform status (see /DESIGN.md §8):
 //   - Windows: Win32 via stdlib syscall; D3D12 through wgpu-native, verified
 //     on Windows 11 (headless and windowed).
 //   - Linux: X11 via ffi/purego; native Wayland follows later.
 //   - Android: NativeActivity via a small cgo glue (the one sanctioned
-//     cgo exception); touch mapped onto the mouse stream, soft keyboard
-//     later.
+//     cgo exception); touch as TouchEvents and mapped onto the mouse
+//     stream, soft keyboard later.
 //   - Web: canvas element + DOM and touch events via syscall/js.
 //   - Headless (Godot-style, /DESIGN.md §8.1): no display needed —
 //     offscreen GPU, synthetic input injection (InjectMouse/InjectKey,

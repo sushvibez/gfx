@@ -1,9 +1,11 @@
 package p3
 
-// World: static bodies in flat slices addressed by generation handles, with
-// a rebuilt-on-change AABB BVH for query acceleration. P0 worlds are mostly
+// World: bodies (static ones, triggers, and dynamic ones, see
+// dynamics.go) in flat slices addressed by generation handles, with a
+// rebuilt-on-change AABB BVH for query acceleration. P0 worlds are mostly
 // static (level geometry + a few movers), so a full rebuild on mutation is
-// simple and fast enough; incremental refit arrives with dynamics.
+// simple and fast enough. Dynamics did not bring a refit: a step that
+// moves a body marks the BVH dirty and the next refresh rebuilds it whole.
 
 import (
 	"slices"

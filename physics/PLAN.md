@@ -52,6 +52,17 @@ That priority order is the whole plan: queries → characters → dynamics.
   determinism (careful math, no FMA divergence — validate wasm vs native in
   CI) → T2 fixed-point (only if lockstep multiplayer ever demands it).
 
+*Status (2026-12-11):* three claims above are the plan, not the code.
+Bodies do live in flat slices behind generation handles and the `p3`
+queries allocate nothing (`TestQueryAllocs`), but `Step` allocates (the
+manifold list is built anew every step) and no test holds it to zero.
+There are no ECS components: a world is driven directly, and
+`gml.SceneView` (`script/gml/scene3d.go`) mirrors a Scene3D's colliders
+into a `p3.World` it owns. There is no 3D debug-draw overlay; in 2D,
+`scene2d.DrawJoints` draws `p2`'s joints. `physics/nav`
+(a navigation mesh baked from level boxes, A* and funnel paths, an
+`Agent`; roadmap G3-18) is a third package this plan does not describe.
+
 ## Phases
 
 ### P0 — Collision queries (static world)   ← first; the trainer's real need
@@ -112,12 +123,26 @@ sleep), GJK/EPA convex pairs, dynamic capsules, broadphase pair cache,
 per-body CCD for bullets, energy-drift CI gate.
 
 ### P3 — Constraints & vehicles
+*Status (2026-12-11): started. `p3/joints.go` has the ball joint
+(`AddBallJoint`: two bodies, or a body and the world, pinned at an anchor;
+solved in the velocity iterations with a Baumgarte term, then
+`JointPasses` position passes; generation handles, removed with either
+body). There is no fixed, hinge, slider, 6-DOF, distance or spring joint
+in 3D, no limits or motors, no ragdoll preset and no vehicle. The same
+file has the sweep P2 deferred (`sweepFast`: a dynamic sphere, or a box by
+its inscribed sphere, that would move more than half that radius in a
+step is stopped at the first surface a sphere cast meets).*
 - Joints: fixed, hinge (+limits/motor), slider, ball, 6-DOF (subset),
   distance/spring. Solved inside the same impulse loop.
 - Ragdoll preset (capsule chain + cone limits) — pairs with skinning.
 - Simple raycast vehicle (wheels as shapecasts) if a game needs it.
 
 ### P4 — 2D (`physics/p2`) for 2D games
+*Status (2026-12-11): partly done, ahead of P3 as allowed below; the
+paragraph at the top of this page lists what `physics/p2` has. Against
+this phase's list: circles, axis-aligned boxes and right-triangle slopes,
+no polygons or segments; bodies do not rotate; no broad phase (queries
+scan every body); its only joint is the distance joint.*
 - Same architecture, circle/box/polygon/segment shapes, spatial hash or
   AABB-tree broadphase; a swarm game's steering keeps its own flow-field
   logic and uses p2 for obstacles/projectiles/triggers.
