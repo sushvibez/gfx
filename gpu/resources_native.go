@@ -392,6 +392,12 @@ var mapCallback = sync.OnceValue(func() uintptr {
 // RGBA8/BGRA8, 1 for R8, 8 half floats for RGBA16Float). It blocks until the GPU is done —
 // a tool for tests, screenshots and goldens, not for per-frame use.
 func (d *Device) ReadTexture(q *Queue, t *Texture, width, height int) ([]byte, error) {
+	return d.readTextureAt(q, t, 0, 0, width, height)
+}
+
+// readTextureAt is ReadTexture for one mip level and one array layer (or
+// depth slice); width and height are that level's.
+func (d *Device) readTextureAt(q *Queue, t *Texture, mip, layer, width, height int) ([]byte, error) {
 	const rowAlign = 256 // WebGPU requires 256-byte-aligned rows for copies
 	bpt := max(1, t.bpt)
 	row := width * bpt
@@ -402,7 +408,7 @@ func (d *Device) ReadTexture(q *Queue, t *Texture, width, height int) ([]byte, e
 	defer staging.Release()
 
 	enc := d.CreateCommandEncoder()
-	src := imageCopyTexture{texture: t.h, aspect: aspectAll}
+	src := imageCopyTexture{texture: t.h, mipLevel: uint32(mip), aspect: aspectAll, origin: origin3D{0, 0, uint32(layer)}}
 	dst := imageCopyBuffer{
 		layout: textureDataLayout{bytesPerRow: uint32(paddedRow), rowsPerImage: uint32(height)},
 		buffer: staging.h,

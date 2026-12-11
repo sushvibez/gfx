@@ -3,7 +3,6 @@
 package gpu
 
 import (
-	"runtime"
 	"unsafe"
 )
 
@@ -53,17 +52,11 @@ func (q *Queue) WriteTexture3D(t *Texture, width, height, depth int, data []byte
 	// In bands of at most writeChunk bytes, as WriteTextureRows does (a
 	// larger staging write takes wgpu-native's slow dedicated path).
 	rowBytes := width * max(1, t.bpt)
-	rowsPer := max(1, writeChunk/max(1, rowBytes))
 	for z := 0; z < depth; z++ {
 		slice := data[z*height*rowBytes:]
-		for r := 0; r < height; r += rowsPer {
-			n := min(rowsPer, height-r)
-			dst := imageCopyTexture{texture: t.h, aspect: aspectAll, origin: origin3D{0, uint32(r), uint32(z)}}
-			layout := textureDataLayout{bytesPerRow: uint32(rowBytes), rowsPerImage: uint32(n)}
-			ext := extent3D{uint32(width), uint32(n), 1}
-			wgpuQueueWriteTexture(q.h, &dst, unsafe.Pointer(&slice[r*rowBytes]), uintptr(n*rowBytes), &layout, &ext)
-			q.noteStaging(n * rowBytes)
+		if len(slice) > height*rowBytes {
+			slice = slice[:height*rowBytes]
 		}
+		q.writeTextureBands(t, 0, 0, 0, z, width, height, rowBytes, writeChunk, slice)
 	}
-	runtime.KeepAlive(data)
 }

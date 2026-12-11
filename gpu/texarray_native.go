@@ -2,10 +2,7 @@
 
 package gpu
 
-import (
-	"runtime"
-	"unsafe"
-)
+import "unsafe"
 
 // textureViewDescriptor mirrors WGPUTextureViewDescriptor (29.x).
 type textureViewDescriptor struct {
@@ -59,15 +56,12 @@ func (q *Queue) WriteTextureLayer(t *Texture, layer, width, height int, data []b
 }
 
 // WriteTextureRegion uploads a width×height RGBA8 block at (x, y) of one
-// array layer (several small images share a layer).
+// array layer (several small images share a layer), in bands of at most
+// writeChunk bytes as WriteTextureRows does.
 func (q *Queue) WriteTextureRegion(t *Texture, layer, x, y, width, height int, data []byte) {
 	countUpload(len(data))
 	if len(data) == 0 {
 		return
 	}
-	dst := imageCopyTexture{texture: t.h, aspect: aspectAll, origin: origin3D{uint32(x), uint32(y), uint32(layer)}}
-	layout := textureDataLayout{bytesPerRow: uint32(width * 4), rowsPerImage: uint32(height)}
-	ext := extent3D{uint32(width), uint32(height), 1}
-	wgpuQueueWriteTexture(q.h, &dst, unsafe.Pointer(&data[0]), uintptr(len(data)), &layout, &ext)
-	runtime.KeepAlive(data)
+	q.writeTextureBands(t, 0, x, y, layer, width, height, width*4, writeChunk, data)
 }
