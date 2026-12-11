@@ -151,6 +151,7 @@ type Post struct {
 	// what they read and write. The picture is the same either way.
 	UseGraph bool
 	graph    *Graph
+	bloomVia bloomGraphState // what bloomGraph keeps from frame to frame
 	// Projection is the camera's projection matrix (perspective, depth 0…1)
 	// for the frame in the scene target: ambient occlusion rebuilds
 	// positions from depth with it. Zero disables the depth-based passes.
@@ -831,41 +832,86 @@ func (p *Post) bloomGraph(enc *gpu.CommandEncoder, lit *gpu.TextureView, first *
 	if p.graph == nil {
 		p.graph = NewGraph(p.device, p.queue)
 	}
-	g := p.graph
+	g, k := p.graph, &p.bloomVia
+	k.size(len(p.down), len(p.up))
 	hdr := gpu.FormatRGBA16Float
-	full := func(pl *gpu.RenderPipeline, bg *gpu.BindGroup) func(*gpu.RenderPass) {
-		return func(rp *gpu.RenderPass) {
-			rp.SetPipeline(pl)
-			rp.SetBindGroup(0, bg)
-			rp.Draw(3, 1, 0, 0)
-		}
-	}
 	src := g.Import("lit", lit, p.w, p.h, hdr)
-	down := make([]*GraphTexture, len(p.down))
+	down, up := k.down, k.up
 	for i, d := range p.down {
-		down[i] = g.Import(fmt.Sprintf("bloom.down%d", i), d.view, d.w, d.h, hdr)
+		down[i] = g.Import(k.downName[i], d.view, d.w, d.h, hdr)
 		pl, bg := p.plDown, p.bgDown[i]
 		if i == 0 {
 			pl, bg = p.plDownFirst, first
 		}
-		g.AddPass(fmt.Sprintf("bloom down %d", i), PassDesc{Color: down[i], Reads: []*GraphTexture{src}}, full(pl, bg))
+		reads := k.reads[i : i+1 : i+1]
+		reads[0] = src
+		g.AddPass(k.downPass[i], PassDesc{Color: down[i], Reads: reads}, k.downDraw[i].of(pl, bg))
 		src = down[i]
 	}
 	if !upsample {
 		return g.ExecuteInto(enc, nil)
 	}
-	up := make([]*GraphTexture, len(p.up))
 	for i := range p.up {
-		up[i] = g.Import(fmt.Sprintf("bloom.up%d", i), p.up[i].view, p.up[i].w, p.up[i].h, hdr)
+		up[i] = g.Import(k.upName[i], p.up[i].view, p.up[i].w, p.up[i].h, hdr)
 	}
 	for i := len(p.up) - 1; i >= 0; i-- {
 		low := down[len(down)-1]
 		if i+1 < len(up) {
 			low = up[i+1]
 		}
-		g.AddPass(fmt.Sprintf("bloom up %d", i), PassDesc{Color: up[i], Reads: []*GraphTexture{low, down[i]}}, full(p.plUp, p.bgUp[i]))
+		at := len(down) + 2*i
+		reads := k.reads[at : at+2 : at+2]
+		reads[0], reads[1] = low, down[i]
+		g.AddPass(k.upPass[i], PassDesc{Color: up[i], Reads: reads}, k.upDraw[i].of(p.plUp, p.bgUp[i]))
 	}
 	return g.ExecuteInto(enc, nil)
+}
+
+// bloomGraphState is what bloomGraph declares its frame with, kept so that
+// a frame makes none of it again: the names, the handle lists, the lists
+// of what each pass reads, and the passes' draws.
+type bloomGraphState struct {
+	downName, downPass, upName, upPass []string
+	down, up, reads                    []*GraphTexture
+	downDraw, upDraw                   []fullDraw
+}
+
+// size makes the state fit a chain of nDown downsamples and nUp upsamples.
+func (k *bloomGraphState) size(nDown, nUp int) {
+	for i := len(k.downName); i < nDown; i++ {
+		k.downName = append(k.downName, fmt.Sprintf("bloom.down%d", i))
+		k.downPass = append(k.downPass, fmt.Sprintf("bloom down %d", i))
+	}
+	for i := len(k.upName); i < nUp; i++ {
+		k.upName = append(k.upName, fmt.Sprintf("bloom.up%d", i))
+		k.upPass = append(k.upPass, fmt.Sprintf("bloom up %d", i))
+	}
+	if len(k.down) != nDown || len(k.up) != nUp {
+		k.down, k.up = make([]*GraphTexture, nDown), make([]*GraphTexture, nUp)
+		k.reads = make([]*GraphTexture, nDown+2*nUp)
+		k.downDraw, k.upDraw = make([]fullDraw, nDown), make([]fullDraw, nUp)
+	}
+}
+
+// fullDraw is a pass that draws one triangle over its target with a
+// pipeline and a bind group; of returns its callback, the one it returned
+// before while the two are the same.
+type fullDraw struct {
+	pl *gpu.RenderPipeline
+	bg *gpu.BindGroup
+	fn func(*gpu.RenderPass)
+}
+
+func (d *fullDraw) of(pl *gpu.RenderPipeline, bg *gpu.BindGroup) func(*gpu.RenderPass) {
+	if d.fn == nil || d.pl != pl || d.bg != bg {
+		d.pl, d.bg = pl, bg
+		d.fn = func(rp *gpu.RenderPass) {
+			rp.SetPipeline(pl)
+			rp.SetBindGroup(0, bg)
+			rp.Draw(3, 1, 0, 0)
+		}
+	}
+	return d.fn
 }
 
 // postUniformSize is the uniform block: ten vec4f.
