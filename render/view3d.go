@@ -194,6 +194,52 @@ func (v *View3D) ReadImage(q *gpu.Queue) (*image.RGBA, error) {
 	return &image.RGBA{Pix: pix, Stride: v.pw * 4, Rect: image.Rect(0, 0, v.pw, v.ph)}, nil
 }
 
+// ImageReadback is a View3D picture on its way back to the CPU
+// (ReadImageAsync); Poll it on later frames.
+type ImageReadback struct {
+	rb   *gpu.Readback
+	w, h int
+	bgra bool
+}
+
+// ReadImageAsync starts copying the view's last rendered picture back
+// without waiting for the GPU (ReadImage waits for the whole queue, so it
+// stalls the frame); call it after the frame that drew the view is
+// submitted. RGBA8 and BGRA8 targets are supported.
+func (v *View3D) ReadImageAsync(q *gpu.Queue) (*ImageReadback, error) {
+	if v.color == nil || v.device == nil {
+		return nil, fmt.Errorf("render: View3D.ReadImageAsync: the view has no target yet")
+	}
+	if v.format != gpu.FormatRGBA8Unorm && v.format != gpu.FormatBGRA8Unorm {
+		return nil, fmt.Errorf("render: View3D.ReadImageAsync: unsupported target format %v", v.format)
+	}
+	return &ImageReadback{rb: v.device.ReadTextureAsync(q, v.color, v.pw, v.ph), w: v.pw, h: v.ph,
+		bgra: v.format == gpu.FormatBGRA8Unorm}, nil
+}
+
+// Poll returns the picture once the GPU has copied it (ready), without
+// blocking; BGRA comes back swizzled to RGBA. Release it afterwards.
+func (r *ImageReadback) Poll() (img *image.RGBA, ready bool, err error) {
+	pix, ok, err := r.rb.Poll()
+	if err != nil || !ok {
+		return nil, false, err
+	}
+	if r.bgra {
+		r.bgra = false // swizzled once
+		for i := 0; i+3 < len(pix); i += 4 {
+			pix[i], pix[i+2] = pix[i+2], pix[i]
+		}
+	}
+	return &image.RGBA{Pix: pix, Stride: r.w * 4, Rect: image.Rect(0, 0, r.w, r.h)}, true, nil
+}
+
+// Release frees the copy's staging buffer.
+func (r *ImageReadback) Release() {
+	if r != nil {
+		r.rb.Release()
+	}
+}
+
 func (v *View3D) release() {
 	if v.img != nil {
 		v.img.Release()
