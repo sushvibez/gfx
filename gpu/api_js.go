@@ -602,6 +602,7 @@ func (d *Device) CreateRenderTexture(width, height int, format TextureFormat) *T
 }
 
 func (d *Device) CreateCommandEncoder() *CommandEncoder {
+	openEncoders++
 	return &CommandEncoder{d.v.Call("createCommandEncoder")}
 }
 
@@ -656,6 +657,7 @@ func (s *Surface) Configure(d *Device, width, height int, format TextureFormat) 
 // CurrentTexture acquires this frame's texture. In the browser this cannot
 // go stale the way a native swap chain can, so ok is always true.
 func (s *Surface) CurrentTexture() (*Texture, bool) {
+	// Not owned: the canvas's texture is the browser's to destroy.
 	s.cur = &Texture{v: s.ctx.Call("getCurrentTexture"), bpt: 4}
 	return s.cur, true
 }
@@ -678,19 +680,90 @@ type Texture struct {
 	// AllocatedBytes, given back once on Release.
 	acct  *memAccount
 	bytes int64
+	// owned is set for a texture this package created (newTexture) and
+	// cleared by Release; the canvas's current texture is never owned.
+	owned bool
 }
 
-// Release gives the texture's bytes back to the device's count; the
-// browser frees the texture itself when it is collected.
+// Release gives the texture's bytes back to the device's count and
+// destroys the texture, so its memory is freed now and not when the
+// JavaScript wrapper happens to be collected (a resize of the post stack
+// otherwise leaves every old full-size target alive for a while).
+//
+// Unlike the native backend, where a view or a recorded command keeps the
+// texture alive, the browser fails the submit of a command buffer that
+// uses a destroyed texture. So the destroy waits while a command encoder
+// is open (see doomed): a frame may release a target it has drawn
+// into before it submits. What cannot be kept is a view used in a frame
+// recorded after its texture was released: release the two together, as
+// the framework does everywhere.
 func (t *Texture) Release() {
 	t.acct.sub(t.bytes)
 	t.acct = nil
+	if !t.owned {
+		return
+	}
+	t.owned = false
+	if openEncoders == 0 {
+		t.v.Call("destroy")
+		return
+	}
+	doomed = append(doomed, doomedTexture{t.v, submits})
+}
+
+// Textures released while a command encoder was open, which may use them:
+// they are destroyed after the Submit that leaves no encoder open. All of
+// this is package state, not per device: the browser backend runs on one
+// goroutine, and counting the encoders of every device together only makes
+// the wait longer.
+var (
+	openEncoders int             // encoders created and not yet submitted
+	submits      int             // Submit calls so far
+	doomed       []doomedTexture // released, waiting for the open encoders
+)
+
+type doomedTexture struct {
+	v  js.Value
+	at int // submits when it was released
+}
+
+// doomedMaxAge is how many submits a released texture waits for the open
+// encoders before it is given up to the garbage collector instead. An
+// encoder that is created and never submitted keeps openEncoders above
+// zero for good; without the bound every texture released after it would
+// be held here, alive, for ever.
+const doomedMaxAge = 16
+
+// destroyDoomed runs after a Submit.
+func destroyDoomed() {
+	if len(doomed) == 0 {
+		return
+	}
+	if openEncoders == 0 {
+		for i := range doomed {
+			doomed[i].v.Call("destroy")
+			doomed[i] = doomedTexture{}
+		}
+		doomed = doomed[:0]
+		return
+	}
+	// Still waiting: let go of the ones that have waited too long (they
+	// are in release order, so those are at the front).
+	n := 0
+	for n < len(doomed) && submits-doomed[n].at >= doomedMaxAge {
+		n++
+	}
+	if n > 0 {
+		m := copy(doomed, doomed[n:])
+		clear(doomed[m:])
+		doomed = doomed[:m]
+	}
 }
 
 // newTexture wraps a created texture and counts its memory.
 func (d *Device) newTexture(v js.Value, width, height, layers, mips, samples int, format TextureFormat) *Texture {
 	n := textureBytes(width, height, layers, mips, samples, format)
-	return &Texture{v: v, bpt: BytesPerTexel(format), acct: d.mem.add(n), bytes: n}
+	return &Texture{v: v, bpt: BytesPerTexel(format), acct: d.mem.add(n), bytes: n, owned: true}
 }
 
 func (t *Texture) CreateView() *TextureView {
@@ -859,6 +932,9 @@ func (q *Queue) Submit(bufs ...*CommandBuffer) {
 		arr[i] = b.v
 	}
 	q.v.Call("submit", arr)
+	submits++
+	openEncoders = max(0, openEncoders-len(bufs))
+	destroyDoomed()
 }
 
 // WriteBuffer schedules a copy of data into b at offset.
