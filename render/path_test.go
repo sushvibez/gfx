@@ -73,7 +73,7 @@ func TestDropCollinearKeepsCurvesAndDropsStraights(t *testing.T) {
 		a := float64(i) * math.Pi / 2 / 180
 		arc = append(arc, core.Vec2{X: float32(40 * math.Cos(a)), Y: float32(40 * math.Sin(a))})
 	}
-	kept := dropCollinear(arc)
+	kept := new(tessScratch).dropCollinear(arc)
 	if len(kept) < 20 {
 		t.Errorf("kept %d of %d arc points: the curve was decimated", len(kept), len(arc))
 	}
@@ -97,7 +97,7 @@ func TestDropCollinearKeepsCurvesAndDropsStraights(t *testing.T) {
 		edge = append(edge, core.Vec2{X: float32(i), Y: 0})
 	}
 	edge = append(edge, core.Vec2{X: 50, Y: 30})
-	if got := dropCollinear(edge); len(got) > 4 {
+	if got := new(tessScratch).dropCollinear(edge); len(got) > 4 {
 		t.Errorf("a straight run kept %d points: %v", len(got), got)
 	}
 }

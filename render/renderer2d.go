@@ -164,6 +164,7 @@ type Renderer2D struct {
 	mergeScratch []batch
 	clips        []clipRect  // intersection stack; top is the active clip
 	tmpTris      []core.Vec2 // scratch triangle buffer for path tessellation
+	paths        pathState   // path tessellation scratch and the fill cache (pathcache.go)
 	width        float32
 	height       float32
 	scale        float32 // DPI scale (SetScale); 0 means 1
@@ -1682,6 +1683,7 @@ func (r *Renderer2D) Begin(width, height int) {
 	r.groupCut = r.groupCut[:0]
 	r.compVerts = r.compVerts[:0]
 	r.sweepShapes()
+	r.paths.beginFrame()
 	r.sweepSVGRasters()
 	r.sweepRetired(false)
 	// The distance-field text parameters start each frame uncommitted,
