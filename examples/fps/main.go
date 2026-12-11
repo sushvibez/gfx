@@ -337,15 +337,22 @@ func (s *sounds) play(snd *audio.Sound) {
 // ---- app --------------------------------------------------------------------
 
 func fontBytes() []byte {
+	_, b := fontSource()
+	return b
+}
+
+// fontSource is the HUD font and where it came from (the report names it:
+// which font is rasterised changes the glyph uploads).
+func fontSource() (string, []byte) {
 	for _, p := range []string{
 		"/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
 		"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 	} {
 		if b, err := os.ReadFile(p); err == nil {
-			return b
+			return p, b
 		}
 	}
-	return goregular.TTF
+	return "built-in Go Regular (golang.org/x/image/font/gofont/goregular)", goregular.TTF
 }
 
 func main() {
@@ -357,9 +364,17 @@ func main() {
 	bench := flag.Bool("bench", false, "run the benchmark route (replay/bench.json) rendered offscreen every tick; prints checkpoint telemetry; with -trace and -shots dir")
 	shots := flag.String("shots", "", "with -bench: write a PNG per checkpoint into this directory")
 	every := flag.Uint64("every", 60, "with -replay: print a checkpoint every N ticks")
+	reportPath := flag.String("report", "", "with -replay: render the route offscreen twice (cold, then warm) at one tick per frame, at most -frames each, and write the baseline report (JSON)")
+	size := flag.String("size", "", "with -report: the offscreen target, WIDTHxHEIGHT (default 1024x640)")
 	flag.Parse()
 	var err error
 	switch {
+	case *reportPath != "":
+		if *replayPath == "" {
+			err = fmt.Errorf("-report needs -replay route.json (the benchmark route is %s)", filepath.Join(replayDir(), "bench.json"))
+			break
+		}
+		err = runReport(*replayPath, *reportPath, *build, *size, *frames)
 	case *bench:
 		err = runBench(replayDir(), *tracePath, *shots, *build)
 	case *replayPath != "" && *tracePath != "":
@@ -383,24 +398,54 @@ func main() {
 func frame(dev *gpu.Device, q *gpu.Queue, r3 *render.Renderer3D, r2 *render.Renderer2D,
 	u *ui.UI, l *level, cam pose,
 	view, depthView *gpu.TextureView, w, h int) error {
+	return framePhased(dev, q, r3, r2, u, l, cam, view, depthView, w, h, noPhase)
+}
+
+func noPhase(string) func() { return func() {} }
+
+// The phases of a rendered frame, as framePhased names them (the report
+// adds "update" before them and "gpuWait" after).
+const (
+	phaseBuild  = "build"  // the scene's frame: its draw list queued into the 3D renderer
+	phaseEncode = "encode" // the 3D renderer's passes encoded (its uploads included)
+	phaseHUD    = "hud"    // the HUD laid out, batched and encoded
+	phaseSubmit = "submit" // the command buffer finished and submitted
+)
+
+// framePhased is frame with each phase timed: phase opens a named span
+// and returns the func that closes it.
+func framePhased(dev *gpu.Device, q *gpu.Queue, r3 *render.Renderer3D, r2 *render.Renderer2D,
+	u *ui.UI, l *level, cam pose,
+	view, depthView *gpu.TextureView, w, h int, phase func(string) func()) error {
+	end := phase(phaseBuild)
 	vp, eye := cam.viewProj(w, h)
 	r3.Begin(vp, lightDir, eye)
-	if err := l.draw(r3); err != nil {
+	err := l.draw(r3)
+	end()
+	if err != nil {
 		return err
 	}
 
+	end = phase(phaseEncode)
 	enc := dev.CreateCommandEncoder()
-	if err := r3.Render(enc, view, depthView, gpu.Color{R: 0.10, G: 0.11, B: 0.14, A: 1}); err != nil {
+	err = r3.Render(enc, view, depthView, gpu.Color{R: 0.10, G: 0.11, B: 0.14, A: 1})
+	end()
+	if err != nil {
 		return err
 	}
+	end = phase(phaseHUD)
 	r2.Begin(w, h)
 	u.Frame(float32(w), float32(h))
 	pass := enc.BeginRenderPassLoad(view)
-	if err := r2.Flush(pass); err != nil {
+	err = r2.Flush(pass)
+	pass.End()
+	end()
+	if err != nil {
 		return err
 	}
-	pass.End()
+	end = phase(phaseSubmit)
 	q.Submit(enc.Finish())
+	end()
 	return nil
 }
 
@@ -583,11 +628,17 @@ type offscreen struct {
 	r3        *render.Renderer3D
 	r2        *render.Renderer2D
 	u         *ui.UI
+	p         *player // whose state the HUD shows
+	adapter   string  // the GPU adapter's name and backend
+	w, h      int
 }
 
 const offW, offH = 1024, 640
 
-func newOffscreen(s *fpsSim) (*offscreen, error) {
+func newOffscreen(s *fpsSim) (*offscreen, error) { return newOffscreenSized(s, offW, offH) }
+
+// newOffscreenSized is newOffscreen with a target of w by h pixels.
+func newOffscreenSized(s *fpsSim, w, h int) (*offscreen, error) {
 	inst, err := gpu.NewInstance(plat.LibPaths()...)
 	if err != nil {
 		return nil, err
@@ -600,10 +651,10 @@ func newOffscreen(s *fpsSim) (*offscreen, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &offscreen{device: device, queue: device.Queue()}
-	o.target = device.CreateRenderTexture(offW, offH, gpu.FormatRGBA8Unorm)
+	o := &offscreen{device: device, queue: device.Queue(), adapter: adapter.Name(), p: s.p, w: w, h: h}
+	o.target = device.CreateRenderTexture(w, h, gpu.FormatRGBA8Unorm)
 	o.view = o.target.CreateView()
-	o.depthView = device.CreateDepthTexture(offW, offH).CreateView()
+	o.depthView = device.CreateDepthTexture(w, h).CreateView()
 	if o.r3, err = render.New3D(device, o.queue, gpu.FormatRGBA8Unorm); err != nil {
 		return nil, err
 	}
@@ -615,23 +666,22 @@ func newOffscreen(s *fpsSim) (*offscreen, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := s.p
-	o.u = ui.New(o.r2, font, func() ui.Element { return hud(p, offW, offH) })
+	o.u = ui.New(o.r2, font, func() ui.Element { return hud(o.p, float32(o.w), float32(o.h)) })
 	return o, nil
 }
 
 // render draws the simulation's current state into the offscreen target.
 func (o *offscreen) render(s *fpsSim) error {
-	return frame(o.device, o.queue, o.r3, o.r2, o.u, s.l, s.pose(), o.view, o.depthView, offW, offH)
+	return frame(o.device, o.queue, o.r3, o.r2, o.u, s.l, s.pose(), o.view, o.depthView, o.w, o.h)
 }
 
 // png reads the target back into a PNG file.
 func (o *offscreen) png(path string) error {
-	pix, err := o.device.ReadTexture(o.queue, o.target, offW, offH)
+	pix, err := o.device.ReadTexture(o.queue, o.target, o.w, o.h)
 	if err != nil {
 		return err
 	}
-	img := &image.RGBA{Pix: pix, Stride: offW * 4, Rect: image.Rect(0, 0, offW, offH)}
+	img := &image.RGBA{Pix: pix, Stride: o.w * 4, Rect: image.Rect(0, 0, o.w, o.h)}
 	f, err := os.Create(path)
 	if err != nil {
 		return err
