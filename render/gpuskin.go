@@ -19,9 +19,11 @@ package render
 //   - Per-vertex joint indices (uint16x4) and weights (float32x4) go into a
 //     SECOND vertex buffer (slot 1, locations 4 and 5), built once per
 //     skinned primitive.
-//   - The palette (array<mat4x4f>, one matrix per joint) is a storage
-//     buffer in its OWN bind group (group 2), so it can be rebound per
-//     draw while group 0 (frame) and group 1 (textures) stay put.
+//   - The palettes (array<mat4x4f>, one matrix per joint) of every skinned
+//     draw of a frame lie back to back in ONE storage buffer the renderer
+//     owns (framePalettes), written once at Render and bound once per
+//     pipeline family in its OWN bind group (group 2); each draw carries
+//     the index of its first matrix.
 //   - Each shader family gains skinned vertex entry points; the pipelines
 //     are built lazily on first use and cached, like the material variants.
 //
@@ -35,7 +37,9 @@ package render
 // CPU path for A/B comparison.
 
 import (
+	"math"
 	"os"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/sushvibez/gfx/core"
@@ -103,7 +107,7 @@ func (r *Renderer3D) newSkinAttrBuffer(joints [][4]uint16, weights [][4]float32)
 // palette slots: which pipeline family a group-2 (or group-1, in the
 // shadow modules) bind group was derived from. Bind groups are not shared
 // between pipeline families — an auto-derived layout is only guaranteed
-// compatible with the pipeline it came from — so one palette buffer keeps a
+// compatible with the pipeline it came from — so the palette buffer keeps a
 // small array of bind groups, built on demand.
 const (
 	palLegacy       = iota // legacy Draw*/DrawTinted main pass
@@ -113,50 +117,250 @@ const (
 	palSlots        = palMat + matVariants
 )
 
-// skinPalette is one skin's joint palette on the GPU: a storage buffer of
-// array<mat4x4f>, rewritten only when the pose actually moves, plus the
-// bind groups that expose it to each pipeline family that has drawn it.
-type skinPalette struct {
-	buf     *gpu.Buffer
-	joints  int
-	bind    [palSlots]*gpu.BindGroup
-	scratch []core.Mat4
+// palStamps numbers the frames of every renderer (Begin takes one), so
+// that a palette knows whether its place in a frame's buffer is this
+// frame's and this renderer's.
+var palStamps atomic.Uint64
+
+// framePalettes is the renderer's one joint-palette buffer: every skinned
+// draw's matrices of the frame back to back, written once at Render, and
+// one bind group per pipeline family. A skinned draw carries the index of
+// its first matrix: the material record in p6.w, a legacy draw (whose
+// record has no spare member) in bases, an array<u32> beside the palette
+// that the vertex stage reads by instance index.
+//
+// What is written is only what changed: a frame whose palettes all lie
+// where the buffer already holds them, in the pose it holds, uploads
+// nothing (a crowd standing still costs no palette traffic).
+type framePalettes struct {
+	stamp uint64      // this frame (palStamps)
+	live  uint64      // the frame whose layout buf holds
+	data  []core.Mat4 // the frame's palettes
+	dirty bool        // data differs from what buf holds
+	// seen finds a palette already in data by its paletteKey: models in one
+	// pose (instances of a model standing as it stands) share one copy.
+	seen map[uint64]int32
+	buf  *gpu.Buffer // array<mat4x4f>; grows by doubling, never shrinks
+
+	bases   []uint32    // per legacy draw item (up to the last skinned one), its first matrix
+	baseBuf *gpu.Buffer // array<u32>
+
+	bind [palSlots]*gpu.BindGroup
+
+	// own (tests only) is the path before the shared buffer: every palette
+	// in a storage buffer of its own with its own bind groups, written when
+	// its pose moves, and every draw's first matrix 0.
+	own bool
 }
 
-// upload writes the palette, allocating (or growing) the buffer first.
-func (p *skinPalette) upload(r *Renderer3D, palette []core.Mat4) {
-	if len(palette) == 0 {
+// skinPalette is one skin's joint palette: the matrices of the model's
+// current pose, and where they lie in the frame's buffer.
+type skinPalette struct {
+	mats []core.Mat4
+	rev  uint64 // counts the poses (Model.applyPose)
+
+	stamp uint64 // the frame base belongs to
+	base  int    // first matrix in that frame's buffer
+
+	// Where the renderer's buffer last held this palette, and in which
+	// pose: the same place in the same pose the frame after needs no write.
+	liveStamp, liveRev uint64
+	liveBase           int
+
+	// The path before the shared buffer (framePalettes.own).
+	buf      *gpu.Buffer
+	joints   int
+	bufRev   uint64
+	bind     [palSlots]*gpu.BindGroup
+	bindBase *gpu.Buffer // the bases buffer the legacy groups were built with
+}
+
+// beginPalettes starts a frame's palettes (Begin).
+func (r *Renderer3D) beginPalettes() {
+	f := &r.pal
+	f.stamp = palStamps.Add(1)
+	f.data = f.data[:0]
+	f.bases = f.bases[:0]
+	clear(f.seen)
+}
+
+// stagePalette gives a palette its place in the frame's buffer, once per
+// frame and pose: a model drawn again in the pose it was drawn in keeps the
+// place it has, and one in a pose the frame already holds takes that copy's.
+func (r *Renderer3D) stagePalette(p *skinPalette) {
+	f := &r.pal
+	n := len(p.mats)
+	if n == 0 {
 		return
 	}
-	size := len(palette) * int(unsafe.Sizeof(core.Mat4{}))
-	if p.buf == nil || p.joints < len(palette) {
-		p.release()
-		p.buf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, size)
-		p.joints = len(palette)
+	if f.own {
+		if p.buf == nil || p.joints < n {
+			p.release()
+			p.buf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, n*int(unsafe.Sizeof(core.Mat4{})))
+			p.joints, p.bufRev = n, 0
+		}
+		if p.bufRev != p.rev {
+			r.queue.WriteBuffer(p.buf, 0, mat4Bytes(p.mats))
+			p.bufRev = p.rev
+		}
+		p.base, p.stamp, p.liveStamp = 0, 0, 0
+		return
 	}
-	r.queue.WriteBuffer(p.buf, 0, unsafe.Slice((*byte)(unsafe.Pointer(&palette[0])), size))
+	if p.stamp == f.stamp {
+		return
+	}
+	p.stamp = f.stamp
+	key := paletteKey(p.mats)
+	if b, ok := f.seen[key]; ok && samePalette(f.data, int(b), p.mats) {
+		p.base = int(b)
+		return
+	}
+	base := len(f.data)
+	f.data = append(f.data, p.mats...)
+	if p.liveStamp != f.live || p.liveBase != base || p.liveRev != p.rev {
+		f.dirty = true
+	}
+	p.base, p.liveBase, p.liveStamp, p.liveRev = base, base, f.stamp, p.rev
+	if f.seen == nil {
+		f.seen = map[uint64]int32{}
+	}
+	f.seen[key] = int32(base)
 }
 
-// group returns the bind group exposing this palette to one pipeline
-// family, building it the first time that family draws the palette.
-func (p *skinPalette) group(r *Renderer3D, slot int, layout *gpu.BindGroupLayout) *gpu.BindGroup {
-	if p.buf == nil || layout == nil {
-		return nil
+// paletteKey hashes a palette's first, middle and last matrices: enough to
+// tell poses apart nearly always, and a fraction of the palette to read.
+// Equal keys are only a hint (samePalette decides).
+func paletteKey(mats []core.Mat4) uint64 {
+	h := uint64(len(mats)) * 0x9e3779b97f4a7c15
+	for _, i := range [3]int{0, len(mats) / 2, len(mats) - 1} {
+		for _, v := range &mats[i] {
+			h = (h ^ uint64(math.Float32bits(v))) * 0x100000001b3
+		}
 	}
-	if p.bind[slot] == nil {
-		p.bind[slot] = r.device.CreateBindGroup(layout,
-			gpu.BindGroupEntry{Binding: 0, Buffer: p.buf})
-	}
-	return p.bind[slot]
+	return h
 }
 
-func (p *skinPalette) release() {
+// samePalette reports whether data holds mats at base.
+func samePalette(data []core.Mat4, base int, mats []core.Mat4) bool {
+	if base < 0 || base+len(mats) > len(data) {
+		return false
+	}
+	for i := range mats {
+		if data[base+i] != mats[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// skinBase records a legacy skinned draw's first matrix against its item
+// index (the instance index its draw is given).
+func (f *framePalettes) skinBase(item int, p *skinPalette) {
+	for len(f.bases) < item {
+		f.bases = append(f.bases, 0)
+	}
+	f.bases = append(f.bases, uint32(p.base))
+}
+
+func mat4Bytes(m []core.Mat4) []byte {
+	return unsafe.Slice((*byte)(unsafe.Pointer(&m[0])), len(m)*int(unsafe.Sizeof(core.Mat4{})))
+}
+
+// uploadPalettes writes the frame's palettes and the legacy draws' bases
+// (Render, before any pass): one write each at most. Either buffer grows by
+// doubling, here and nowhere else, so neither changes under a frame's
+// passes; the bind groups that held the old one are rebuilt on demand.
+func (r *Renderer3D) uploadPalettes() {
+	f := &r.pal
+	if n := len(f.bases) * 4; n > 0 {
+		if f.baseBuf == nil || f.baseBuf.Size() < n {
+			size := max(n, 1024)
+			if f.baseBuf != nil {
+				size = max(n, 2*f.baseBuf.Size())
+			}
+			rel(f.baseBuf)
+			f.baseBuf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, size)
+			f.releaseBinds()
+		}
+		r.queue.WriteBuffer(f.baseBuf, 0, unsafe.Slice((*byte)(unsafe.Pointer(&f.bases[0])), n))
+	}
+	if len(f.data) == 0 {
+		return
+	}
+	data := mat4Bytes(f.data)
+	if f.buf == nil || f.buf.Size() < len(data) {
+		size := max(len(data), 16*1024)
+		if f.buf != nil {
+			size = max(len(data), 2*f.buf.Size())
+		}
+		rel(f.buf)
+		f.buf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, size)
+		f.releaseBinds()
+		f.dirty = true
+	}
+	if f.dirty {
+		r.queue.WriteBuffer(f.buf, 0, data)
+		f.dirty = false
+	}
+	f.live = f.stamp
+}
+
+// paletteGroup returns the bind group that exposes a skinned draw's palette
+// to one pipeline family: the frame's, whichever palette the draw reads.
+func (r *Renderer3D) paletteGroup(p *skinPalette, slot int, layout *gpu.BindGroupLayout) *gpu.BindGroup {
+	f := &r.pal
+	if f.own {
+		if p.bindBase != f.baseBuf {
+			p.releaseBinds()
+			p.bindBase = f.baseBuf
+		}
+		if p.bind[slot] == nil {
+			p.bind[slot] = r.newPaletteGroup(slot, layout, p.buf)
+		}
+		return p.bind[slot]
+	}
+	if f.bind[slot] == nil {
+		f.bind[slot] = r.newPaletteGroup(slot, layout, f.buf)
+	}
+	return f.bind[slot]
+}
+
+// newPaletteGroup builds a palette bind group: the matrices, and for the
+// legacy pipelines the draws' bases.
+func (r *Renderer3D) newPaletteGroup(slot int, layout *gpu.BindGroupLayout, buf *gpu.Buffer) *gpu.BindGroup {
+	if slot == palLegacy || slot == palLegacyShadow {
+		return r.device.CreateBindGroup(layout,
+			gpu.BindGroupEntry{Binding: 0, Buffer: buf},
+			gpu.BindGroupEntry{Binding: 1, Buffer: r.pal.baseBuf})
+	}
+	return r.device.CreateBindGroup(layout, gpu.BindGroupEntry{Binding: 0, Buffer: buf})
+}
+
+func (f *framePalettes) releaseBinds() {
+	for i := range f.bind {
+		rel(f.bind[i])
+		f.bind[i] = nil
+	}
+}
+
+func (f *framePalettes) release() {
+	f.releaseBinds()
+	rel(f.buf)
+	rel(f.baseBuf)
+	f.buf, f.baseBuf, f.live = nil, nil, 0
+}
+
+func (p *skinPalette) releaseBinds() {
 	for i := range p.bind {
 		if p.bind[i] != nil {
 			p.bind[i].Release()
 			p.bind[i] = nil
 		}
 	}
+}
+
+func (p *skinPalette) release() {
+	p.releaseBinds()
 	if p.buf != nil {
 		p.buf.Release()
 		p.buf = nil
@@ -175,9 +379,10 @@ func (p *skinPalette) release() {
 const skinCommonWGSL = `
 @group(2) @binding(0) var<storage, read> palette : array<mat4x4f>;
 
-fn skin_matrix(j : vec4<u32>, w : vec4f) -> mat4x4f {
-    return palette[j.x] * w.x + palette[j.y] * w.y +
-           palette[j.z] * w.z + palette[j.w] * w.w;
+// base: the draw's first matrix in the frame's palette buffer.
+fn skin_matrix(base : u32, j : vec4<u32>, w : vec4f) -> mat4x4f {
+    return palette[base + j.x] * w.x + palette[base + j.y] * w.y +
+           palette[base + j.z] * w.z + palette[base + j.w] * w.w;
 }
 
 // Match the CPU path, which normalizes the deformed normal per vertex
@@ -192,29 +397,40 @@ fn skin_dir(v : vec3f) -> vec3f {
 `
 
 // skinShadowWGSL builds the standalone depth-only skinning module for one
-// shader family. draws is the WGSL for that family's per-draw struct (only
-// its leading model matrix is read, but the array stride must match).
-func skinShadowWGSL(draws string) string {
+// shader family. draws is the WGSL for that family's per-draw struct (its
+// leading model matrix is read, and the array stride must match), decl what
+// else the family binds beside the palette and base the expression for the
+// draw's first matrix.
+func skinShadowWGSL(draws, decl, base string) string {
 	return frameWGSL + draws + `
 @group(0) @binding(0) var<storage, read> frame : Frame;
 @group(0) @binding(1) var<storage, read> draws : array<Draw>;
 @group(1) @binding(0) var<storage, read> palette : array<mat4x4f>;
-
-fn skin_matrix(j : vec4<u32>, w : vec4f) -> mat4x4f {
-    return palette[j.x] * w.x + palette[j.y] * w.y +
-           palette[j.z] * w.z + palette[j.w] * w.w;
+` + decl + `
+fn skin_matrix(base : u32, j : vec4<u32>, w : vec4f) -> mat4x4f {
+    return palette[base + j.x] * w.x + palette[base + j.y] * w.y +
+           palette[base + j.z] * w.z + palette[base + j.w] * w.w;
 }
 
 @vertex
 fn vs_shadow_skin(@location(0) pos : vec3f,
                   @location(4) joints : vec4<u32>, @location(5) weights : vec4f,
                   @builtin(instance_index) iid : u32) -> @builtin(position) vec4f {
-    let s = skin_matrix(joints, weights);
+    let s = skin_matrix(` + base + `, joints, weights);
     let local = (s * vec4f(pos, 1.0)).xyz;
     return frame.light_vp * (draws[iid].model * vec4f(local, 1.0));
 }
 `
 }
+
+// Where each family's skinned vertex stage finds its draw's first matrix:
+// the legacy one in the bases array beside the palette (skinBasesWGSL, with
+// the palette's group number before it), the material one in its record.
+const (
+	skinBasesWGSL  = `@binding(1) var<storage, read> skin_base : array<u32>;`
+	legacySkinBase = `skin_base[iid]`
+	matSkinBase    = `u32(draws[iid].p6.w)`
+)
 
 // The two per-draw record shapes, as the shadow modules see them. Only the
 // model matrix is read; the rest is there so the array stride is right.
@@ -279,7 +495,7 @@ func (r *Renderer3D) ensureLegacySkin() bool {
 		r.skinFailed = true
 		return false
 	}
-	smod, err := shaderModule(r.device, "renderer3d-skin-shadow", skinShadowWGSL(legacyDrawWGSL))
+	smod, err := shaderModule(r.device, "renderer3d-skin-shadow", skinShadowWGSL(legacyDrawWGSL, "@group(1) "+skinBasesWGSL, legacySkinBase))
 	if err != nil {
 		pl.Release()
 		r.skinFailed = true
@@ -385,7 +601,7 @@ func (r *Renderer3D) ensureMatSkin(variant int) bool {
 		r.notePipeline("material", variant) // warm.go
 	}
 	if r.matSkinShadowPL == nil {
-		mod, err := shaderModule(r.device, "renderer3d-material-skin-shadow", skinShadowWGSL(matDrawWGSL))
+		mod, err := shaderModule(r.device, "renderer3d-material-skin-shadow", skinShadowWGSL(matDrawWGSL, "", matSkinBase))
 		if err != nil {
 			r.skinFailed = true
 			return false
@@ -437,4 +653,5 @@ func (r *Renderer3D) releaseSkin() {
 	for v := range matVariants {
 		rel(r.matPalLayout[v])
 	}
+	r.pal.release()
 }

@@ -56,7 +56,7 @@ struct MDraw {
     p3 : vec4f,   // splat: the steep layer's colour
     p4 : vec4f,   // splat: metallic, roughness, normal scale, jitter noise frequency (per metre)
     p5 : vec4f,   // macro: strength, noise frequency (per metre); z alpha cutoff (0: none); w canopy
-    p6 : vec4f,   // x the sun's specular gain (Material.SunSpecular, 1 when unset), y GlowSky, z CanopyTransmit (0.2 when unset)
+    p6 : vec4f,   // x the sun's specular gain (Material.SunSpecular, 1 when unset), y GlowSky, z CanopyTransmit (0.2 when unset), w a skinned draw's first matrix in the frame's joint palettes
 }
 struct Light {
     pos_range : vec4f,  // xyz position, w range
@@ -1224,7 +1224,7 @@ fn vs_skin(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) u
            @location(4) joints : vec4<u32>, @location(5) weights : vec4f,
            @location(6) color : vec4f,
            @builtin(instance_index) iid : u32) -> VSOut {
-    let s = skin_matrix(joints, weights);
+    let s = skin_matrix(` + matSkinBase + `, joints, weights);
     let m = draws[iid].model;
     let world = m * vec4f((s * vec4f(pos, 1.0)).xyz, 1.0);
     var out : VSOut;

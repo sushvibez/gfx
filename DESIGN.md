@@ -849,6 +849,15 @@ skinner stays as the fallback (`render.GPUSkinning = false`, or
 `GFX_CPU_SKIN=1`) and both paths render the same pixels. With real alpha now
 reachable, `Model.DrawFaded` routes through the material pipeline's blended
 variant instead of the CPU triangle dissolve (which remains the fallback).
+*(2026-12-11)* **One palette buffer a frame**: every skinned draw's
+matrices lie back to back in one storage buffer the renderer owns
+(`framePalettes`), written once at `Render` and bound once per pipeline
+family; a draw carries the index of its first matrix (the material record's
+`p6.w`; a legacy draw, whose record is full, in an `array<u32>` beside the
+palette). A model drawn again in one pose, and models in the same pose,
+store one copy, and a frame whose palettes all lie where the buffer holds
+them writes none. 200 animated instances: 200 palette writes and 400
+palette bind-group sets a frame became 1 and 2 (`TestSkinPaletteCost`).
 *(2026-08-29)* **Offscreen 2D layers** (`render.Layer2D`): part of a UI
 renders into its own texture and the frame samples the result — QML's
 `layer.enabled`, and the prerequisite for any effect that reads pixels back.
