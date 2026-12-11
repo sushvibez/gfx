@@ -152,7 +152,7 @@ const F_SEA = 4096u;
 struct SeaSum { d : vec3f, slope : vec2f, fold : f32, lost : f32 }
 // Waves shorter than a few times fine are left out; lost is the variance of
 // the slopes they would have had.
-fn sea_sum(p : vec2f, fine : f32, d : MDraw) -> SeaSum {
+fn sea_sum(p : vec2f, fine : f32, d : MMat) -> SeaSum {
     var o : SeaSum;
     let t = frame.env.y;
     for (var i = 0; i < SEA_COUNT; i++) {
@@ -175,7 +175,7 @@ fn sea_sum(p : vec2f, fine : f32, d : MDraw) -> SeaSum {
 }
 // The hull's half width at the waterline, x along it from its middle: full
 // amidships, pointed forward, rounded aft.
-fn sea_hull(x : f32, d : MDraw) -> f32 {
+fn sea_hull(x : f32, d : MMat) -> f32 {
     let u = (x - d.p4.w) / max(d.p4.x, 1e-3);
     if (abs(u) >= 1.0) { return 0.0; }
     let f = clamp((u - 0.42) / 0.58, 0.0, 1.0);
@@ -183,7 +183,7 @@ fn sea_hull(x : f32, d : MDraw) -> f32 {
     return d.p4.y * (1.0 - pow(f, 1.7)) * sqrt(max(1.0 - a * a * a * 0.85, 0.0));
 }
 struct SeaShade { n : vec3f, foam : f32, rough : f32, crest : f32 }
-fn sea_shade(q : vec2f, fp : f32, world : vec3f, d : MDraw) -> SeaShade {
+fn sea_shade(q : vec2f, fp : f32, world : vec3f, d : MMat) -> SeaShade {
     let p = q + d.p3.xy;
     let w = sea_sum(p, fp, d);
     var slope = w.slope;

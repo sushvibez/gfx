@@ -852,12 +852,30 @@ variant instead of the CPU triangle dissolve (which remains the fallback).
 *(2026-12-11)* **One palette buffer a frame**: every skinned draw's
 matrices lie back to back in one storage buffer the renderer owns
 (`framePalettes`), written once at `Render` and bound once per pipeline
-family; a draw carries the index of its first matrix (the material record's
-`p6.w`; a legacy draw, whose record is full, in an `array<u32>` beside the
-palette). A model drawn again in one pose, and models in the same pose,
+family; a draw carries the index of its first matrix (a material draw in
+its instance record, `MInst.palette`; a legacy draw, whose record is full,
+in an `array<u32>` beside the palette). A model drawn again in one pose, and models in the same pose,
 store one copy, and a frame whose palettes all lie where the buffer holds
 them writes none. 200 animated instances: 200 palette writes and 400
 palette bind-group sets a frame became 1 and 2 (`TestSkinPaletteCost`).
+*(2026-12-11)* **Material draws: instance records apart from material
+constants** (issue 148, stage B). A material draw wrote 224 bytes an
+instance, 160 of them the material's constants; now an instance is a
+64-byte `MInst` (the three rows of its affine model matrix, the index of its
+material, a skinned draw's palette base as a `u32`, two reserved words) and
+a material's 160-byte `MMat` is written once per material and frame, found
+by content (`Renderer3D.matIndex`: a `Material` changed between two draws of
+one frame takes a second record). The vertex stages rebuild the `mat4x4f`
+from the rows, so the pictures are byte for byte what they were (2972 of the
+render suite's 2974 readbacks, the other two unstable before; and
+`TestMaterialIdentity`, whose scene list is the tool for the next such
+change). Storage buffers a stage, of the default 8: main pass vertex 3,
+fragment 6; depth 2; masked depth 2 and 1; skinned depth 3 (the depth
+passes leave a sea out on the CPU instead of reading its flag). 10,000
+instances upload 642 KB a frame where they uploaded 2.24 MB, and `Render`
+takes about 110 µs where it took 200 to 235. A model matrix that is not
+affine is drawn as its affine part and reported once; the legacy `Draw*`
+path and its 96-byte record are as they were.
 *(2026-08-29)* **Offscreen 2D layers** (`render.Layer2D`): part of a UI
 renders into its own texture and the frame samples the result — QML's
 `layer.enabled`, and the prerequisite for any effect that reads pixels back.

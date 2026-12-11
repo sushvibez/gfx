@@ -165,6 +165,10 @@ type Material struct {
 	// Its rank among the frame's materials (Renderer3D.orderDraws).
 	orderStamp uint64
 	orderRank  int32
+	// Its record in the frame's material table (Renderer3D.matIndex): the
+	// last one written for it, in the frame recStamp numbers.
+	recStamp uint64
+	recIndex uint32
 }
 
 // SplatLayer is a Material's steep layer: a second texture set sampled

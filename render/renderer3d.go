@@ -4,7 +4,11 @@ import (
 	"github.com/chewxy/math32"
 
 	"cmp"
+	"fmt"
+	"io"
+	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"unsafe"
 
@@ -181,14 +185,20 @@ type Renderer3D struct {
 	pt         particlePass
 	sunDir     core.Vec3 // toward the sun, this frame
 	lastRainVP core.Mat4
-	mdraws     *gpu.Buffer
+	// The material draws' two storage buffers: an instance record per
+	// instance (minst) and a record per material the frame draws with
+	// (mmats); see matInst and matRec.
+	minstBuf   *gpu.Buffer
+	mmatBuf    *gpu.Buffer
 	lightBuf   *gpu.Buffer
 	mipSampler *gpu.Sampler
 	flatNormal *Image3D // 1x1 (0.5,0.5,1) tangent-space "no bump"
 	black      *Image3D // 1x1 black for the emissive fallback
 
 	mitems   []matItem
-	mdata    []float32
+	minst    []matInst // the frame's instance records, in the order queued
+	mmats    []matRec  // the frame's material table
+	matStamp uint64    // this Begin's number: whose records the materials' indices name
 	settings FrameSettings
 	points   []PointLight
 	spots    []SpotLight
@@ -246,8 +256,8 @@ func matVariant(blend, doubleSided, skinned bool) int {
 }
 
 // matItem is one queued material draw: a mesh, its material, and the range
-// of per-draw records it occupies in the material draw buffer (more than
-// one for DrawInstanced, which issues a single instanced draw call).
+// of instance records it occupies in the frame's list (more than one for
+// DrawInstanced, which issues a single instanced draw call).
 type matItem struct {
 	mesh    *Mesh
 	mat     *Material
@@ -259,6 +269,7 @@ type matItem struct {
 	tag     int
 	hidden  bool // outside the view's frustum: left out of the main pass (cull.go)
 	mask    bool // casts its shadow through its base colour's holes (fs_shadow_mask)
+	noCast  bool // a sea: left out of every depth pass (shadowSignatures marks it out)
 	// An instanced draw's world box: around every instance's bounds, a
 	// little larger. boxed says there is one (more than one instance of a
 	// mesh that has bounds); the depth passes cull the draw by it.
@@ -732,13 +743,14 @@ func (r *Renderer3D) initMaterialPass(format gpu.TextureFormat) error {
 	r.flatNormal = r.NewImage3D(1, 1, []byte{128, 128, 255, 255})
 	r.black = r.NewImage3D(1, 1, []byte{0, 0, 0, 255})
 	r.settings = DefaultFrameSettings()
-	r.growMDraws(16 * 1024)
+	r.growMDraws(16*1024, 16*1024)
 	return nil
 }
 
-// growMDraws (re)allocates the material per-draw storage buffer and the
-// bind groups that reference it.
-func (r *Renderer3D) growMDraws(size int) {
+// growMDraws (re)allocates the material draws' storage buffers (the
+// instance records and the material table, of these sizes) and the bind
+// groups that reference them.
+func (r *Renderer3D) growMDraws(size, matSize int) {
 	for v := range matVariants {
 		if r.matBind[v] != nil {
 			r.matBind[v].Release()
@@ -761,10 +773,10 @@ func (r *Renderer3D) growMDraws(size int) {
 	if r.skyBind != nil {
 		r.skyBind.Release()
 	}
-	if r.mdraws != nil {
-		r.mdraws.Release()
-	}
-	r.mdraws = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, size)
+	rel(r.minstBuf)
+	rel(r.mmatBuf)
+	r.minstBuf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, size)
+	r.mmatBuf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, matSize)
 	for v := range matVariants {
 		if r.matLayout[v] == nil {
 			continue // a skinned variant no draw has asked for yet
@@ -773,17 +785,17 @@ func (r *Renderer3D) growMDraws(size int) {
 	}
 	r.matShadowBind = r.device.CreateBindGroup(r.matShLayout,
 		gpu.BindGroupEntry{Binding: 0, Buffer: r.frame},
-		gpu.BindGroupEntry{Binding: 1, Buffer: r.mdraws},
+		gpu.BindGroupEntry{Binding: 1, Buffer: r.minstBuf},
 	)
 	for i := range r.spotBinds {
 		r.spotBinds[i] = r.device.CreateBindGroup(r.matShLayout,
 			gpu.BindGroupEntry{Binding: 0, Buffer: r.spotFrames[i]},
-			gpu.BindGroupEntry{Binding: 1, Buffer: r.mdraws},
+			gpu.BindGroupEntry{Binding: 1, Buffer: r.minstBuf},
 		)
 	}
 	r.skyBind = r.device.CreateBindGroup(r.matShLayout,
 		gpu.BindGroupEntry{Binding: 0, Buffer: r.skyFrame},
-		gpu.BindGroupEntry{Binding: 1, Buffer: r.mdraws},
+		gpu.BindGroupEntry{Binding: 1, Buffer: r.minstBuf},
 	)
 	for i := range r.matMaskBinds {
 		frame := r.frame
@@ -795,18 +807,25 @@ func (r *Renderer3D) growMDraws(size int) {
 		}
 		r.matMaskBinds[i] = r.device.CreateBindGroup(r.matMaskLayout,
 			gpu.BindGroupEntry{Binding: 0, Buffer: frame},
-			gpu.BindGroupEntry{Binding: 1, Buffer: r.mdraws},
+			gpu.BindGroupEntry{Binding: 1, Buffer: r.minstBuf},
+			gpu.BindGroupEntry{Binding: 16, Buffer: r.mmatBuf},
 		)
 	}
 	r.rebuildMatSkinShadowBind()
 }
 
+// rebuildMDraws makes the material bind groups again, for a buffer or a
+// view they hold that was replaced.
+func (r *Renderer3D) rebuildMDraws() { r.growMDraws(r.minstBuf.Size(), r.mmatBuf.Size()) }
+
 // matFrameEntries is group 0 of the material pass: the frame block, the
-// draws, the sun's shadow map, the lights and the spot lights' shadow maps.
+// instances and the material table, the sun's shadow map, the lights and
+// the spot lights' shadow maps.
 func (r *Renderer3D) matFrameEntries() []gpu.BindGroupEntry {
 	e := []gpu.BindGroupEntry{
 		{Binding: 0, Buffer: r.frame},
-		{Binding: 1, Buffer: r.mdraws},
+		{Binding: 1, Buffer: r.minstBuf},
+		{Binding: 16, Buffer: r.mmatBuf},
 		{Binding: 2, Sampler: r.shadowSampler},
 		{Binding: 3, TextureView: r.shadowView},
 		{Binding: 4, Buffer: r.lightBuf},
@@ -904,7 +923,8 @@ func (r *Renderer3D) Release() {
 	rel(r.draws)
 	rel(r.frame)
 	rel(r.lightBuf)
-	rel(r.mdraws)
+	rel(r.minstBuf)
+	rel(r.mmatBuf)
 	rel(r.matShadowBind)
 	for _, b := range r.matMaskBinds {
 		rel(b)
@@ -1009,8 +1029,8 @@ func (r *Renderer3D) SetBounceLight(view *gpu.TextureView) {
 		return
 	}
 	r.bounceView = view
-	if r.mdraws != nil {
-		r.growMDraws(r.mdraws.Size())
+	if r.minstBuf != nil {
+		r.rebuildMDraws()
 	}
 }
 
@@ -1022,8 +1042,8 @@ func (r *Renderer3D) setPostViews(bounce, sheen *gpu.TextureView) {
 		return
 	}
 	r.bounceView, r.sheenView = bounce, sheen
-	if r.mdraws != nil {
-		r.growMDraws(r.mdraws.Size())
+	if r.minstBuf != nil {
+		r.rebuildMDraws()
 	}
 }
 
@@ -1046,8 +1066,8 @@ func (r *Renderer3D) SetCloudShadow(m CloudShadowMap) {
 	}
 	// Every group that binds the map: the materials', the plain and line
 	// pipelines' (and the skinned), the particles'.
-	if r.mdraws != nil {
-		r.growMDraws(r.mdraws.Size())
+	if r.minstBuf != nil {
+		r.rebuildMDraws()
 	}
 	if r.draws != nil {
 		r.growDraws(r.draws.Size())
@@ -1131,8 +1151,8 @@ func (r *Renderer3D) SetSheenVisibility(view *gpu.TextureView) {
 		return
 	}
 	r.sheenView = view
-	if r.mdraws != nil {
-		r.growMDraws(r.mdraws.Size())
+	if r.minstBuf != nil {
+		r.rebuildMDraws()
 	}
 }
 
@@ -1167,7 +1187,7 @@ func (r *Renderer3D) SetShadowMapSize(n int) {
 	r.shadowView = r.shadowMap.CreateView()
 	r.sc.valid[maskSun] = false // a new map holds nothing
 	r.growDraws(r.draws.Size())
-	r.growMDraws(r.mdraws.Size())
+	r.rebuildMDraws()
 	items := r.pt.items
 	r.releaseParticles() // rebuilt with the new map at the next frame that has particles
 	r.pt.items = items
@@ -1329,7 +1349,9 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	r.items = r.items[:0]
 	r.data = r.data[:0]
 	r.mitems = r.mitems[:0]
-	r.mdata = r.mdata[:0]
+	r.minst = r.minst[:0]
+	r.mmats = r.mmats[:0]
+	r.matStamp = matStamps.Add(1)
 	r.camPos = camPos
 	r.frustum, r.cullStats = frustumPlanes(viewProj), CullStats{}
 	r.pickTag = -1
@@ -1364,9 +1386,16 @@ func (r *Renderer3D) DrawMaterial(mesh *Mesh, model core.Mat4, m *Material) {
 
 // DrawInstanced queues one mesh drawn once per model matrix as a single
 // instanced draw call — the path for thousands of foliage or debris
-// instances. Every instance shares the material; per-instance transforms go
-// into the material draw buffer, which the vertex stage indexes by
+// instances. Every instance shares the material: the material's constants
+// are written once, and each instance is a 64-byte record (its transform
+// and the material's index) that the vertex stage indexes by
 // instance_index.
+//
+// A model matrix must be affine, its bottom row (0, 0, 0, 1), as every
+// translation, rotation, scale and shear and their products are: the record
+// holds the other three rows. A matrix that is not (a projection) is drawn
+// as its affine part, and the first one is reported on standard error. This
+// holds for DrawMaterial and for models too.
 func (r *Renderer3D) DrawInstanced(mesh *Mesh, models []core.Mat4, m *Material) {
 	r.drawInstanced(mesh, models, m, nil, nil)
 }
@@ -1387,32 +1416,41 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		m = &r.defaultMat
 	}
 	res := m.resolve()
-	base := len(r.mdata) / matDrawFloats
-	var palBase float32 // a skinned draw's first matrix in the frame's palettes
+	base := len(r.minst)
+	inst := matInst{mat: r.matIndex(m, &res)}
 	if spal != nil {
-		palBase = float32(spal.base)
+		inst.palette = uint32(spal.base) // its first matrix in the frame's palettes
 	}
+	first := models[0]
 	// The instances' world box, found in the walk that writes their records
 	// (the main pass's cull stops at the first instance in view, and is not
 	// made with Cull off).
 	var ub unionBox
 	boxed := len(models) > 1 && spal == nil && !r.noInstCull && ub.start(mesh)
+	// The records are written in place: one growth of the list, then the
+	// twelve floats and the indices of each.
+	r.minst = slices.Grow(r.minst, len(models))[:base+len(models)]
+	out := r.minst[base:]
 	for i := range models {
 		model := &models[i]
 		if boxed {
 			ub.add(model)
 		}
-		r.mdata = append(r.mdata, model[:]...)
-		r.mdata = append(r.mdata, res.color.R, res.color.G, res.color.B, res.color.A)
-		r.mdata = append(r.mdata, res.metallic, res.roughness, res.normalScale, res.uvScale)
-		r.mdata = append(r.mdata, res.flags, res.emission, res.alpha, res.rchan)
-		r.mdata = append(r.mdata, res.antiRot, res.splatP2[0], res.splatP2[1], res.splatP2[2])
-		r.mdata = append(r.mdata, res.splatColor.R, res.splatColor.G, res.splatColor.B, res.splatColor.A)
-		r.mdata = append(r.mdata, res.splatP4[:]...)
-		r.mdata = append(r.mdata, res.macro[0], res.macro[1], res.cutoff, res.canopy)
-		r.mdata = append(r.mdata, res.sunSpec, res.glowSky, res.transmit, palBase)
-		r.mdata = append(r.mdata, res.uvXform[0], res.uvXform[1], res.uvXform[2], res.uvXform[3])
-		r.mdata = append(r.mdata, res.uvXform[4], res.uvXform[5], 0, 0)
+		if model[3] != 0 || model[7] != 0 || model[11] != 0 || model[15] != 1 {
+			// Not affine: the record has no place for the bottom row, and
+			// the draw is of the other three (the culls read those alone).
+			warnNonAffine(model)
+			if i == 0 {
+				first[3], first[7], first[11], first[15] = 0, 0, 0, 1
+			}
+		}
+		o := &out[i]
+		o.rows = [12]float32{
+			model[0], model[4], model[8], model[12],
+			model[1], model[5], model[9], model[13],
+			model[2], model[6], model[10], model[14],
+		}
+		o.mat, o.palette, o.tint, o.user = inst.mat, inst.palette, 0, 0
 	}
 	blend := res.alpha < 1
 	if spal != nil && !r.ensureMatSkin(matVariant(blend, m.DoubleSided, true)) {
@@ -1427,10 +1465,11 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		base:    base,
 		count:   len(models),
 		variant: matVariant(blend, m.DoubleSided, spal != nil),
-		model:   models[0],
+		model:   first,
 		tag:     r.pickTag,
 		sattrs:  sattrs,
 		spal:    spal,
+		noCast:  spal == nil && int(res.flags)&matSea != 0,
 		mask:    !blend && spal == nil && res.cutoff > 0 && int(res.flags)&(matSea|matWater) == 0 && (res.color.A < 1 || m.Albedo != nil && m.Albedo.holes),
 	}
 	if boxed {
@@ -1448,15 +1487,81 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 	r.mitems = append(r.mitems, it)
 }
 
-// matDrawFloats is the float count of one WGSL MDraw record: a mat4x4 plus
-// ten vec4s.
-const matDrawFloats = 16 + 10*4
+// matInst is one instance of a material draw as the shaders read it (WGSL
+// MInst, 64 bytes): the three rows of its affine model matrix, then the
+// index of its material's record and, for a skinned draw, of its first
+// matrix in the frame's joint palettes. The last two words are reserved.
+type matInst struct {
+	rows       [12]float32
+	mat        uint32
+	palette    uint32
+	tint, user uint32
+}
 
-// matDrawFlags is where a record's material flags are (MDraw.p1.x).
-const matDrawFlags = 16 + 2*4
+// model is the instance's model matrix.
+func (i *matInst) model() core.Mat4 {
+	r := &i.rows
+	return core.Mat4{
+		r[0], r[4], r[8], 0,
+		r[1], r[5], r[9], 0,
+		r[2], r[6], r[10], 0,
+		r[3], r[7], r[11], 1,
+	}
+}
 
-// matDrawPalette is where a skinned draw's palette base is (MDraw.p6.w).
-const matDrawPalette = 16 + 7*4 + 3
+// matRecFloats is the float count of one WGSL MMat record: ten vec4s.
+const matRecFloats = 10 * 4
+
+// matRec is one material's constants as the shaders read them (WGSL MMat,
+// 160 bytes): what Material.resolve made of it when it was queued.
+type matRec [matRecFloats]float32
+
+// matStamps numbers the frames (Begin), so that a material knows whether
+// the index it holds is into this frame's table and this renderer's.
+var matStamps atomic.Uint64
+
+// matIndex is the place of a material's constants in the frame's table.
+// The table is deduplicated by content, not by pointer: a Material may be
+// changed between two draws of one frame (a model's shared material takes
+// each primitive's colour, Model.mappedMaterial), so it keeps the index of
+// the record last written for it and takes a new one when what it resolves
+// to is no longer that record, bit for bit.
+func (r *Renderer3D) matIndex(m *Material, res *resolved) uint32 {
+	rec := matRec{
+		res.color.R, res.color.G, res.color.B, res.color.A,
+		res.metallic, res.roughness, res.normalScale, res.uvScale,
+		res.flags, res.emission, res.alpha, res.rchan,
+		res.antiRot, res.splatP2[0], res.splatP2[1], res.splatP2[2],
+		res.splatColor.R, res.splatColor.G, res.splatColor.B, res.splatColor.A,
+		res.splatP4[0], res.splatP4[1], res.splatP4[2], res.splatP4[3],
+		res.macro[0], res.macro[1], res.cutoff, res.canopy,
+		res.sunSpec, res.glowSky, res.transmit, 0,
+		res.uvXform[0], res.uvXform[1], res.uvXform[2], res.uvXform[3],
+		res.uvXform[4], res.uvXform[5], 0, 0,
+	}
+	if m.recStamp == r.matStamp && int(m.recIndex) < len(r.mmats) &&
+		*(*[matRecFloats]uint32)(unsafe.Pointer(&r.mmats[m.recIndex])) == *(*[matRecFloats]uint32)(unsafe.Pointer(&rec)) {
+		return m.recIndex
+	}
+	m.recStamp, m.recIndex = r.matStamp, uint32(len(r.mmats))
+	r.mmats = append(r.mmats, rec)
+	return m.recIndex
+}
+
+var (
+	nonAffineOnce sync.Once
+	nonAffineOut  io.Writer = os.Stderr
+)
+
+// warnNonAffine reports, once, a model matrix the material path cannot
+// hold (DrawInstanced).
+func warnNonAffine(m *core.Mat4) {
+	row := [4]float32{m[3], m[7], m[11], m[15]}
+	nonAffineOnce.Do(func() {
+		fmt.Fprintf(nonAffineOut, "render: DrawMaterial/DrawInstanced: a model matrix with the bottom row %v is not affine; "+
+			"its bottom row is taken as (0, 0, 0, 1) (reported once)\n", row)
+	})
+}
 
 // Draw queues one mesh with a model transform and base color
 // (non-metallic, mid roughness).
@@ -1547,11 +1652,19 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 		r.queue.WriteBuffer(r.draws, 0, data)
 	}
 	if len(r.mitems) > 0 {
-		data := floatBytes(r.mdata)
-		if r.mdraws.Size() < len(data) {
-			r.growMDraws(max(len(data), 2*r.mdraws.Size()))
+		inst := unsafe.Slice((*byte)(unsafe.Pointer(&r.minst[0])), len(r.minst)*int(unsafe.Sizeof(matInst{})))
+		mats := unsafe.Slice((*byte)(unsafe.Pointer(&r.mmats[0])), len(r.mmats)*int(unsafe.Sizeof(matRec{})))
+		if is, ms := r.minstBuf.Size(), r.mmatBuf.Size(); is < len(inst) || ms < len(mats) {
+			if is < len(inst) {
+				is = max(len(inst), 2*is)
+			}
+			if ms < len(mats) {
+				ms = max(len(mats), 2*ms)
+			}
+			r.growMDraws(is, ms)
 		}
-		r.queue.WriteBuffer(r.mdraws, 0, data)
+		r.queue.WriteBuffer(r.minstBuf, 0, inst)
+		r.queue.WriteBuffer(r.mmatBuf, 0, mats)
 		r.orderDraws()
 	}
 	r.uploadPalettes()

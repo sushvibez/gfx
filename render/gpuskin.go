@@ -125,7 +125,7 @@ var palStamps atomic.Uint64
 // framePalettes is the renderer's one joint-palette buffer: every skinned
 // draw's matrices of the frame back to back, written once at Render, and
 // one bind group per pipeline family. A skinned draw carries the index of
-// its first matrix: the material record in p6.w, a legacy draw (whose
+// its first matrix: a material draw in its instance record (matInst.palette), a legacy draw (whose
 // record has no spare member) in bases, an array<u32> beside the palette
 // that the vertex stage reads by instance index.
 //
@@ -397,11 +397,11 @@ fn skin_dir(v : vec3f) -> vec3f {
 `
 
 // skinShadowWGSL builds the standalone depth-only skinning module for one
-// shader family. draws is the WGSL for that family's per-draw struct (its
-// leading model matrix is read, and the array stride must match), decl what
-// else the family binds beside the palette and base the expression for the
-// draw's first matrix.
-func skinShadowWGSL(draws, decl, base string) string {
+// shader family. draws is the WGSL for that family's per-draw struct (the
+// array stride must match), decl what else the family binds beside the
+// palette, model the expression for the draw's model matrix and base the
+// one for its first matrix in the palette.
+func skinShadowWGSL(draws, decl, model, base string) string {
 	return frameWGSL + draws + `
 @group(0) @binding(0) var<storage, read> frame : Frame;
 @group(0) @binding(1) var<storage, read> draws : array<Draw>;
@@ -418,22 +418,28 @@ fn vs_shadow_skin(@location(0) pos : vec3f,
                   @builtin(instance_index) iid : u32) -> @builtin(position) vec4f {
     let s = skin_matrix(` + base + `, joints, weights);
     let local = (s * vec4f(pos, 1.0)).xyz;
-    return frame.light_vp * (draws[iid].model * vec4f(local, 1.0));
+    return frame.light_vp * (` + model + ` * vec4f(local, 1.0));
 }
 `
 }
 
 // Where each family's skinned vertex stage finds its draw's first matrix:
 // the legacy one in the bases array beside the palette (skinBasesWGSL, with
-// the palette's group number before it), the material one in its record.
+// the palette's group number before it), the material one in its instance
+// record (MInst.palette); and where each finds its model matrix.
 const (
 	skinBasesWGSL  = `@binding(1) var<storage, read> skin_base : array<u32>;`
 	legacySkinBase = `skin_base[iid]`
-	matSkinBase    = `u32(draws[iid].p6.w)`
+	matSkinBase    = `insts[iid].palette`
+	legacyModel    = `draws[iid].model`
+	matShadowModel = `inst_model(draws[iid])`
+	matShadowBase  = `draws[iid].palette`
 )
 
-// The two per-draw record shapes, as the shadow modules see them. Only the
-// model matrix is read; the rest is there so the array stride is right.
+// The two per-draw record shapes, as the shadow modules see them: the
+// legacy record, of which only the model matrix is read (the rest is there
+// so the array stride is right), and the material family's instance record
+// (MInst in matshader.go) with the function that makes its matrix.
 const (
 	legacyDrawWGSL = `
 struct Draw {
@@ -444,17 +450,17 @@ struct Draw {
 `
 	matDrawWGSL = `
 struct Draw {
-    model : mat4x4f,
-    color : vec4f,
-    p0 : vec4f,
-    p1 : vec4f,
-    p2 : vec4f,
-    p3 : vec4f,
-    p4 : vec4f,
-    p5 : vec4f,
-    p6 : vec4f,
-    p7 : vec4f,
-    p8 : vec4f,
+    r0 : vec4f,
+    r1 : vec4f,
+    r2 : vec4f,
+    mat : u32,
+    palette : u32,
+    tint : u32,
+    user : u32,
+}
+fn inst_model(i : Draw) -> mat4x4f {
+    return mat4x4f(vec4f(i.r0.x, i.r1.x, i.r2.x, 0.0), vec4f(i.r0.y, i.r1.y, i.r2.y, 0.0),
+                   vec4f(i.r0.z, i.r1.z, i.r2.z, 0.0), vec4f(i.r0.w, i.r1.w, i.r2.w, 1.0));
 }
 `
 )
@@ -497,7 +503,7 @@ func (r *Renderer3D) ensureLegacySkin() bool {
 		r.skinFailed = true
 		return false
 	}
-	smod, err := shaderModule(r.device, "renderer3d-skin-shadow", skinShadowWGSL(legacyDrawWGSL, "@group(1) "+skinBasesWGSL, legacySkinBase))
+	smod, err := shaderModule(r.device, "renderer3d-skin-shadow", skinShadowWGSL(legacyDrawWGSL, "@group(1) "+skinBasesWGSL, legacyModel, legacySkinBase))
 	if err != nil {
 		pl.Release()
 		r.skinFailed = true
@@ -603,7 +609,7 @@ func (r *Renderer3D) ensureMatSkin(variant int) bool {
 		r.notePipeline("material", variant) // warm.go
 	}
 	if r.matSkinShadowPL == nil {
-		mod, err := shaderModule(r.device, "renderer3d-material-skin-shadow", skinShadowWGSL(matDrawWGSL, "", matSkinBase))
+		mod, err := shaderModule(r.device, "renderer3d-material-skin-shadow", skinShadowWGSL(matDrawWGSL, "", matShadowModel, matShadowBase))
 		if err != nil {
 			r.skinFailed = true
 			return false
@@ -633,7 +639,7 @@ func (r *Renderer3D) rebuildMatSkinShadowBind() {
 	rel(r.matSkinShadowBind)
 	r.matSkinShadowBind = r.device.CreateBindGroup(r.matSkinShLayout,
 		gpu.BindGroupEntry{Binding: 0, Buffer: r.frame},
-		gpu.BindGroupEntry{Binding: 1, Buffer: r.mdraws},
+		gpu.BindGroupEntry{Binding: 1, Buffer: r.minstBuf},
 	)
 }
 

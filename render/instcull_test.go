@@ -313,7 +313,7 @@ func TestInstanceMeasureUnionBox(t *testing.T) {
 		const reps = 600
 		var with, without, alone []time.Duration
 		pack := func() time.Duration {
-			r.mitems, r.mdata = r.mitems[:0], r.mdata[:0]
+			r.mitems, r.minst, r.mmats = r.mitems[:0], r.minst[:0], r.mmats[:0]
 			t0 := instNow()
 			r.DrawInstanced(s.mesh, models, s.mats[0])
 			return instNow() - t0

@@ -47,8 +47,20 @@ struct Frame {
 const canopyTransmitDefault = 0.2
 
 var shaderMaterial = frameWGSL + traceWGSL + wgsl.Hash + wgsl.Noise + wgsl.Light + wgsl.Shadow + wgsl.Wet + `
-struct MDraw {
-    model : mat4x4f,
+// One instance of a material draw: where it stands, and which material
+// constants it is shaded with. 64 bytes; an instanced draw writes one per
+// instance and its material once (matInst, Renderer3D.drawInstanced).
+struct MInst {
+    r0 : vec4f,       // the rows of the affine model matrix: its bottom row is (0, 0, 0, 1)
+    r1 : vec4f,
+    r2 : vec4f,
+    mat : u32,        // its material's record in mats
+    palette : u32,    // a skinned draw's first matrix in the frame's joint palettes
+    tint : u32,       // reserved, 0
+    user : u32,       // reserved, 0
+}
+// A material's constants, once per material a frame draws with (matRec).
+struct MMat {
     color : vec4f,
     p0 : vec4f,   // metallic, roughness, normal scale, uv scale
     p1 : vec4f,   // flags, emission, alpha, roughness channel
@@ -56,7 +68,7 @@ struct MDraw {
     p3 : vec4f,   // splat: the steep layer's colour
     p4 : vec4f,   // splat: metallic, roughness, normal scale, jitter noise frequency (per metre)
     p5 : vec4f,   // macro: strength, noise frequency (per metre); z alpha cutoff (0: none); w canopy
-    p6 : vec4f,   // x the sun's specular gain (Material.SunSpecular, 1 when unset), y GlowSky, z CanopyTransmit (0.2 when unset), w a skinned draw's first matrix in the frame's joint palettes
+    p6 : vec4f,   // x the sun's specular gain (Material.SunSpecular, 1 when unset), y GlowSky, z CanopyTransmit (0.2 when unset); w unused
     p7 : vec4f,   // the UV transform (Material.UVTransform, read under F_UV_TRANSFORM): xy its first column, zw its second
     p8 : vec4f,   // xy the UV transform's third column (the offset)
 }
@@ -69,7 +81,7 @@ struct Light {
 struct Lights { items : array<Light, 16>, spot_vp : array<mat4x4f, 4>, rain_vp : mat4x4f }
 
 @group(0) @binding(0) var<storage, read> frame : Frame;
-@group(0) @binding(1) var<storage, read> draws : array<MDraw>;
+@group(0) @binding(1) var<storage, read> insts : array<MInst>;
 @group(0) @binding(2) var shadow_samp : sampler_comparison;
 @group(0) @binding(3) var shadow_tex : texture_depth_2d;
 @group(0) @binding(4) var<storage, read> lights : Lights;
@@ -81,6 +93,13 @@ struct Lights { items : array<Light, 16>, spot_vp : array<mat4x4f, 4>, rain_vp :
 @group(0) @binding(12) var bounce_tex : texture_2d<f32>;
 @group(0) @binding(14) var sheen_tex : texture_2d<f32>;
 @group(0) @binding(15) var cloud_tex : texture_2d<f32>;
+@group(0) @binding(16) var<storage, read> mats : array<MMat>;
+
+// An instance's model matrix, from its three rows.
+fn inst_model(i : MInst) -> mat4x4f {
+    return mat4x4f(vec4f(i.r0.x, i.r1.x, i.r2.x, 0.0), vec4f(i.r0.y, i.r1.y, i.r2.y, 0.0),
+                   vec4f(i.r0.z, i.r1.z, i.r2.z, 0.0), vec4f(i.r0.w, i.r1.w, i.r2.w, 1.0));
+}
 
 @group(1) @binding(0) var samp : sampler;
 @group(1) @binding(1) var albedo_tex : texture_2d<f32>;
@@ -117,7 +136,7 @@ struct VSOut {
     @location(1) normal : vec3f,
     @location(2) uv : vec2f,
     @location(3) tangent : vec4f,
-    @location(4) @interpolate(flat) draw_id : u32,
+    @location(4) @interpolate(flat) mat_id : u32,
     @location(5) tint : vec3f,
 }
 
@@ -128,7 +147,7 @@ struct FSIn {
     @location(1) normal : vec3f,
     @location(2) uv : vec2f,
     @location(3) tangent : vec4f,
-    @location(4) @interpolate(flat) draw_id : u32,
+    @location(4) @interpolate(flat) mat_id : u32,
     @location(5) tint : vec3f,
 }
 
@@ -137,7 +156,7 @@ struct FSIn {
 // zero is a vertex that was given none, which is white.
 // The mesh's UV as the material's maps read it: moved by the material's UV
 // transform when it has one, and bit for bit the mesh's when it has none.
-fn material_uv(uv : vec2f, d : MDraw, on : bool) -> vec2f {
+fn material_uv(uv : vec2f, d : MMat, on : bool) -> vec2f {
     return select(uv, d.p7.xy * uv.x + d.p7.zw * uv.y + d.p8.xy, on);
 }
 
@@ -150,13 +169,14 @@ fn vertex_tint(c : vec4f) -> vec3f {
 fn vs(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : vec2f,
       @location(3) tangent : vec4f, @location(6) color : vec4f,
       @builtin(instance_index) iid : u32) -> VSOut {
-    let m = draws[iid].model;
+    let mid = insts[iid].mat;
+    let m = inst_model(insts[iid]);
     var world = m * vec4f(pos, 1.0);
     var out : VSOut;
-    let sea = (u32(draws[iid].p1.x) & F_SEA) != 0u;
+    let sea = (u32(mats[mid].p1.x) & F_SEA) != 0u;
     let flat = world.xz;
     if (sea) {
-        world = vec4f(world.xyz + sea_sum(flat + draws[iid].p3.xy, uv.x, draws[iid]).d, 1.0);
+        world = vec4f(world.xyz + sea_sum(flat + mats[mid].p3.xy, uv.x, mats[mid]).d, 1.0);
     }
     out.pos = frame.view_proj * world;
     out.world = world.xyz;
@@ -164,7 +184,7 @@ fn vs(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : v
     out.normal = (m * vec4f(normal, 0.0)).xyz;
     out.uv = select(uv, flat, sea); // a sea's pixels must know where they were in calm
     out.tangent = vec4f((m * vec4f(tangent.xyz, 0.0)).xyz, tangent.w);
-    out.draw_id = iid;
+    out.mat_id = mid;
     out.tint = vertex_tint(color);
     return out;
 }
@@ -172,10 +192,9 @@ fn vs(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : v
 @vertex
 fn vs_shadow(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : vec2f,
              @location(3) tangent : vec4f, @builtin(instance_index) iid : u32) -> @builtin(position) vec4f {
-    if ((u32(draws[iid].p1.x) & F_SEA) != 0u) {
-        return vec4f(0.0, 0.0, -1.0, 1.0); // the sea casts no shadow: clipped away
-    }
-    return frame.light_vp * (draws[iid].model * vec4f(pos, 1.0));
+    // (The sea casts no shadow: the depth passes leave its draws out,
+    // matItem.noCast, so this stage reads no material.)
+    return frame.light_vp * (inst_model(insts[iid]) * vec4f(pos, 1.0));
 }
 
 // The shadow of a masked material (foliage, grates: an alpha cutoff over
@@ -188,29 +207,26 @@ struct ShadowMaskOut {
     @location(0) world : vec3f,
     @location(1) normal : vec3f,
     @location(2) uv : vec2f,
-    @location(3) @interpolate(flat) draw_id : u32,
+    @location(3) @interpolate(flat) mat_id : u32,
 }
 
 @vertex
 fn vs_shadow_mask(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : vec2f,
                   @builtin(instance_index) iid : u32) -> ShadowMaskOut {
     var out : ShadowMaskOut;
-    let m = draws[iid].model;
+    let m = inst_model(insts[iid]);
     let world = m * vec4f(pos, 1.0);
-    out.pos = frame.light_vp * world;
-    if ((u32(draws[iid].p1.x) & F_SEA) != 0u) {
-        out.pos = vec4f(0.0, 0.0, -1.0, 1.0);
-    }
+    out.pos = frame.light_vp * world; // never a sea: a masked caster is not one (matItem.mask)
     out.world = world.xyz;
     out.normal = (m * vec4f(normal, 0.0)).xyz;
     out.uv = uv;
-    out.draw_id = iid;
+    out.mat_id = insts[iid].mat;
     return out;
 }
 
 @fragment
 fn fs_shadow_mask(in : ShadowMaskOut) {
-    let d = draws[in.draw_id];
+    let d = mats[in.mat_id];
     let flags = u32(d.p1.x);
     let uvs = d.p0.w;
     let uv = material_uv(in.uv, d, (flags & F_UV_TRANSFORM) != 0u) * uvs;
@@ -810,7 +826,7 @@ fn tonemap(c : vec3f) -> vec3f {
 
 @fragment
 fn fs(in : FSIn) -> @location(0) vec4f {
-    let d = draws[in.draw_id];
+    let d = mats[in.mat_id];
     let flags = u32(d.p1.x);
     let anti = (flags & F_ANTITILE) != 0u;
     let rot_scale = d.p2.x;
@@ -1240,7 +1256,7 @@ fn vs_skin(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) u
            @location(6) color : vec4f,
            @builtin(instance_index) iid : u32) -> VSOut {
     let s = skin_matrix(` + matSkinBase + `, joints, weights);
-    let m = draws[iid].model;
+    let m = inst_model(insts[iid]);
     let world = m * vec4f((s * vec4f(pos, 1.0)).xyz, 1.0);
     var out : VSOut;
     out.pos = frame.view_proj * world;
@@ -1248,7 +1264,7 @@ fn vs_skin(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) u
     out.normal = (m * vec4f(skin_dir((s * vec4f(normal, 0.0)).xyz), 0.0)).xyz;
     out.uv = uv;
     out.tangent = vec4f((m * vec4f(skin_dir((s * vec4f(tangent.xyz, 0.0)).xyz), 0.0)).xyz, tangent.w);
-    out.draw_id = iid;
+    out.mat_id = insts[iid].mat;
     out.tint = vertex_tint(color);
     return out;
 }`
