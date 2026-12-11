@@ -168,7 +168,7 @@ func (r *Renderer3D) shadowSignatures() {
 			volatile = true
 			continue
 		}
-		if it.count == 1 && outsideLight(&r.lastLightVP, it.mesh.bmin, it.mesh.bmax, &it.model) {
+		if r.outsidePass(it, &r.lastLightVP) {
 			sc.out[i] |= 1 << maskSun
 			continue
 		}
@@ -186,13 +186,30 @@ func (r *Renderer3D) shadowSignatures() {
 	}
 }
 
+// outsidePass reports whether a material item casts nothing into the depth
+// pass of the light whose view-projection is vp: a single draw by its
+// mesh's bounds at its model, an instanced draw by the world box around
+// all its instances (matItem.blo). The one test, outsideLight, serves both,
+// so both keep what stands on the light's near side of its volume.
+func (r *Renderer3D) outsidePass(it *matItem, vp *core.Mat4) bool {
+	if it.count == 1 {
+		return outsideLight(vp, it.mesh.bmin, it.mesh.bmax, &it.model)
+	}
+	if !it.boxed || r.noInstCull {
+		return false
+	}
+	return outsideLight(vp, it.blo, it.bhi, &identity4)
+}
+
+var identity4 = core.Mat4Identity()
+
 // sigPass starts a pass's signature: which pass, its map's size, its
 // light's view-projection. The tests' switches over how a pass is drawn
 // are in it too: they draw the same image by other calls, and a test that
 // turns one wants the pass drawn that way.
 func (r *Renderer3D) sigPass(pass, size int, vp *core.Mat4) uint64 {
 	how := uint64(0)
-	for i, on := range [...]bool{r.noStateFilter, r.noDrawSort, r.noShadowIndex} {
+	for i, on := range [...]bool{r.noStateFilter, r.noDrawSort, r.noShadowIndex, r.noInstCull} {
 		if on {
 			how |= 1 << i
 		}
@@ -212,7 +229,7 @@ func (r *Renderer3D) sigMatPass(order []int, pass, size int, vp *core.Mat4) uint
 		if it.spal != nil {
 			continue
 		}
-		if it.count == 1 && outsideLight(vp, it.mesh.bmin, it.mesh.bmax, &it.model) {
+		if r.outsidePass(it, vp) {
 			sc.out[i] |= 1 << pass
 			continue
 		}
