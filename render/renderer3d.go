@@ -206,6 +206,12 @@ type Renderer3D struct {
 	// index buffer, as they did before Mesh.sbuf.
 	noShadowIndex bool
 
+	// sc knows what each depth map holds, so a pass that would draw the
+	// same again is left out (shadowcache.go); noShadowCache draws every
+	// pass every frame, as before.
+	sc            shadowCache
+	noShadowCache bool
+
 	// defaultMat is what a draw with a nil material uses; the renderer
 	// owns its bind groups and releases them in Release.
 	defaultMat Material
@@ -270,6 +276,7 @@ type Image3D struct {
 	// levels is the texture's mip count (1: NewImage3D). An image with a
 	// chain is bound with the trilinear sampler in every pipeline.
 	levels int
+	sigid  uint64 // its number in the depth passes' signatures (shadowcache.go)
 }
 
 // hasHoles reports whether any texel of RGBA8 pixels is less than opaque.
@@ -342,6 +349,11 @@ type Mesh struct {
 	// made from (a dissolve), so the depth passes use ibuf.
 	sbuf        *gpu.Buffer
 	shadowStale bool
+
+	// For the depth passes' signatures (shadowcache.go): the mesh's
+	// number, and how many times its vertices were rewritten.
+	sigid   uint64
+	version uint32
 
 	// Its rank among the frame's meshes (Renderer3D.orderDraws).
 	orderStamp uint64
@@ -960,6 +972,7 @@ func (r *Renderer3D) uploadVerts(m *Mesh, verts []Vertex3D) {
 		return
 	}
 	r.queue.WriteBuffer(m.vbuf, 0, unsafe.Slice((*byte)(unsafe.Pointer(&verts[0])), len(verts)*int(unsafe.Sizeof(Vertex3D{}))))
+	m.version++ // a depth map drawn from the old vertices is out of date
 }
 
 // SetBounceLight gives the renderer the bounced light to add to its
@@ -1128,6 +1141,7 @@ func (r *Renderer3D) SetShadowMapSize(n int) {
 	r.shadowSize = n
 	r.shadowMap = r.device.CreateShadowMap(n)
 	r.shadowView = r.shadowMap.CreateView()
+	r.sc.valid[maskSun] = false // a new map holds nothing
 	r.growDraws(r.draws.Size())
 	r.growMDraws(r.mdraws.Size())
 	items := r.pt.items
@@ -1395,6 +1409,9 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 // eight vec4s.
 const matDrawFloats = 16 + 8*4
 
+// matDrawFlags is where a record's material flags are (MDraw.p1.x).
+const matDrawFlags = 16 + 2*4
+
 // Draw queues one mesh with a model transform and base color
 // (non-metallic, mid roughness).
 func (r *Renderer3D) Draw(mesh *Mesh, model core.Mat4, color RGBA) {
@@ -1489,25 +1506,33 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 		r.orderDraws()
 	}
 
-	// One shadow pass for both draw lists — the second BeginShadowPass
-	// would clear what the first wrote.
-	sp := enc.BeginShadowPass(r.shadowView)
-	if len(r.items) > 0 {
-		r.drawItems(sp, false)
+	// A depth pass is recorded only when its map would come out different
+	// from what it holds (shadowcache.go): beginning one clears the map.
+	r.shadowSignatures()
+	if r.sc.draw[maskSun] {
+		// One shadow pass for both draw lists — the second BeginShadowPass
+		// would clear what the first wrote.
+		sp := enc.BeginShadowPass(r.shadowView)
+		if len(r.items) > 0 {
+			r.drawItems(sp, false)
+		}
+		if len(r.mitems) > 0 {
+			r.drawMatItems(sp, false)
+		}
+		sp.End()
 	}
-	if len(r.mitems) > 0 {
-		r.drawMatItems(sp, false)
-	}
-	sp.End()
 	if len(r.mitems) > 0 {
 		for i := 0; i < r.spotShadows; i++ {
+			if !r.sc.draw[maskSpot+i] {
+				continue
+			}
 			sp := enc.BeginShadowPass(r.spotViews[i])
-			r.drawMatShadows(sp, r.spotBinds[i], maskSpot+i, &r.lights.SpotVP[i])
+			r.drawMatShadows(sp, r.spotBinds[i], maskSpot+i)
 			sp.End()
 		}
-		if r.skyOn {
+		if r.skyOn && r.sc.draw[maskSky] {
 			sp := enc.BeginShadowPass(r.skyView)
-			r.drawMatShadows(sp, r.skyBind, maskSky, &r.lastRainVP)
+			r.drawMatShadows(sp, r.skyBind, maskSky)
 			sp.End()
 		}
 	}
@@ -1749,9 +1774,10 @@ const (
 
 // drawMatShadows records the unskinned opaque material draws, in r.order,
 // into a spot light's or the sky's depth pass; frame is that light's group 0 and mask
-// the index of its masked twin (matMaskBinds). vp is the light's
-// view-projection: a single-instance draw wholly outside it is skipped.
-func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, mask int, vp *core.Mat4) {
+// the index of its masked twin (matMaskBinds), which is also the pass's
+// number: a draw that shadowSignatures found wholly outside the light's
+// volume (a single instance, by outsideLight) is skipped.
+func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, mask int) {
 	masked := false
 	var lastMask *gpu.BindGroup // the masked pipeline's group 1
 	bufs := boundBuffers{all: r.noStateFilter, plainIndex: r.noShadowIndex}
@@ -1762,7 +1788,7 @@ func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, 
 		if it.spal != nil {
 			continue
 		}
-		if vp != nil && it.count == 1 && outsideLight(vp, it.mesh.bmin, it.mesh.bmax, &it.model) {
+		if r.sc.out[i]&(1<<mask) != 0 {
 			continue
 		}
 		if it.mask != masked {
@@ -1850,8 +1876,9 @@ func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 			it := &r.mitems[i]
 			// What lies wholly outside the light's volume casts nothing
 			// into the map: a city queues thousands of meshes and the
-			// shadow area holds a street of them.
-			if it.count == 1 && it.spal == nil && outsideLight(&r.lastLightVP, it.mesh.bmin, it.mesh.bmax, &it.model) {
+			// shadow area holds a street of them (shadowSignatures marks
+			// them, single instances, by outsideLight).
+			if r.sc.out[i]&(1<<maskSun) != 0 {
 				continue
 			}
 			k := 0

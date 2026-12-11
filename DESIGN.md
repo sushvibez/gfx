@@ -942,6 +942,26 @@ pipeline whose fragment stage reads the base colour's alpha as `fs` does and
 discards (at the map's finest level, since mips average small holes
 away); every other draw stays depth-only.
 
+*Status (2026-12-11)*: a depth map that cannot have changed is not drawn
+again (`render/shadowcache.go`). The renderer stays immediate, so this is
+found out per pass (the sun, each spot slot, the sky): a 64-bit signature
+of the light's view-projection as the pass reads it, the map's size, and
+for every draw inside the light's volume its mesh (a number, and a count of
+vertex rewrites: CPU skinning, a dissolve), its range in the draw buffer,
+its model matrices and sea flag, and for a masked caster its whole record
+and base colour map. Equal to what the map holds: the pass is not begun,
+so the map is not cleared. The signature belongs to the map, so a renderer
+serving several views redraws where the last view left something else. A
+pass holding a GPU-skinned caster is drawn every frame (its palette is not
+read; only the sun's pass draws them), and so is the sun's whenever its
+texel-snapped volume moves with the camera. Measured (400 cubes, sun, two
+lamps, sky map): 966 depth-pass draws a frame become 0 when nothing moves,
+and one lamp's pass is saved when a caster moves under the other. Open:
+maps split into a static and a moving layer, so that one moving caster
+does not redraw the rest of the sun's map; a version on the skin palette.
+`Renderer3D.InvalidateShadows` is for a caller that discards an encoder
+after `Render`.
+
 *Status (2026-11-23):* `Material.Splat` (a `SplatLayer`) blends a second
 texture set — albedo, normal, ARM and their factors — over the material by the
 surface's slope, for terrain that reads as grass on the flats and rock on the
