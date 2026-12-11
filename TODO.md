@@ -34,6 +34,7 @@ the baseline before setting content and memory limits.
    the HUD. Capture CPU phase and Go GC timings, GPU pass timings where
    available, present intervals, draws, uploads and resident bytes.
    Report cold and warm runs, p95/p99 intervals and the worst hitches.
+   *Status (2026-12-11):* `go run ./fps -replay fps/replay/bench.json -frames N -report out.json` exists (offscreen, fixed tick, cold and warm passes, CPU phases, GC, draws, uploads, working set, per-frame counts deterministic) and one report is in [docs/baseline](docs/baseline/README.md). Still missing: GPU pass timings (no timestamp queries in `gpu`), present intervals (the replay is offscreen only), a run with the textures and the skinned figure fetched, and the run on the agreed minimum-spec machine.
 2. **Cook and ship the slice.** Give assets stable IDs and versioned
    cooked manifests with dependency hashes. Stream scene cells with
    bounded read, decode and upload queues, a residency budget, and
