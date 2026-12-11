@@ -1381,6 +1381,8 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		r.mdata = append(r.mdata, res.splatP4[:]...)
 		r.mdata = append(r.mdata, res.macro[0], res.macro[1], res.cutoff, res.canopy)
 		r.mdata = append(r.mdata, res.sunSpec, res.glowSky, res.transmit, palBase)
+		r.mdata = append(r.mdata, res.uvXform[0], res.uvXform[1], res.uvXform[2], res.uvXform[3])
+		r.mdata = append(r.mdata, res.uvXform[4], res.uvXform[5], 0, 0)
 	}
 	blend := res.alpha < 1
 	if spal != nil && !r.ensureMatSkin(matVariant(blend, m.DoubleSided, true)) {
@@ -1414,8 +1416,8 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 }
 
 // matDrawFloats is the float count of one WGSL MDraw record: a mat4x4 plus
-// eight vec4s.
-const matDrawFloats = 16 + 8*4
+// ten vec4s.
+const matDrawFloats = 16 + 10*4
 
 // matDrawFlags is where a record's material flags are (MDraw.p1.x).
 const matDrawFlags = 16 + 2*4

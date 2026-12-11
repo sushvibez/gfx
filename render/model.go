@@ -3,6 +3,7 @@ package render
 import (
 	"fmt"
 	"image"
+	"os"
 	"strings"
 
 	"github.com/sushvibez/gfx/core"
@@ -58,11 +59,15 @@ type modelItem struct {
 	// The glTF material's other maps; an item with any of them draws
 	// through the material pipeline (see draw), the base-colour-only path
 	// has no slot for them.
-	normal    *Image3D
-	arm       *Image3D
-	emissive  *Image3D
-	nscale    float32
-	emission  float32
+	normal   *Image3D
+	arm      *Image3D
+	emissive *Image3D
+	nscale   float32
+	emission float32
+	// uvXform is the material's UV transform (KHR_texture_transform), all
+	// zero when it has none; an item with one draws through the material
+	// pipeline too.
+	uvXform   [6]float32
 	mat       *Material // cached material for the mapped path
 	color     RGBA
 	metallic  float32
@@ -147,6 +152,7 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 	type matImages struct {
 		albedo, normal, arm, emissive *Image3D
 		normalScale, emission         float32
+		uvXform                       [6]float32
 	}
 	images := make([]matImages, len(doc.Materials))
 	for i, mat := range doc.Materials {
@@ -158,6 +164,20 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 		if mat.EmissiveImage != nil {
 			mi.emissive = upload(mat.EmissiveImage)
 			mi.emission = max(mat.EmissiveFactor[0], mat.EmissiveFactor[1], mat.EmissiveFactor[2])
+			// KHR_materials_emissive_strength: past 1 is the point of it,
+			// and nothing on the way to the shader clamps Emission.
+			if s := mat.EmissiveStrength; s != 0 {
+				mi.emission *= s
+			}
+		}
+		// KHR_texture_transform: the material pass has one UV transform
+		// for all of a material's maps, and one UV set.
+		xf, warn := mat.UVTransform()
+		if !xf.IsIdentity() {
+			mi.uvXform = xf.Matrix()
+		}
+		if warn != "" {
+			fmt.Fprintf(os.Stderr, "render: glTF material %d %q: %s\n", i, mat.Name, warn)
 		}
 	}
 
@@ -173,6 +193,7 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 		emissive  *Image3D
 		nscale    float32
 		emission  float32
+		uvXform   [6]float32
 		material  int
 		double    bool
 		blend     bool
@@ -233,7 +254,7 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 				pr.metallic, pr.roughness = mat.Metallic, mat.Roughness
 				mi := images[p.Material]
 				pr.img, pr.normal, pr.arm, pr.emissive = mi.albedo, mi.normal, mi.arm, mi.emissive
-				pr.nscale, pr.emission = mi.normalScale, mi.emission
+				pr.nscale, pr.emission, pr.uvXform = mi.normalScale, mi.emission, mi.uvXform
 			}
 			prims[mi] = append(prims[mi], pr)
 		}
@@ -256,7 +277,7 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 				it := modelItem{
 					mesh: p.mesh, img: p.img, color: p.color,
 					normal: p.normal, arm: p.arm, emissive: p.emissive,
-					nscale: p.nscale, emission: p.emission,
+					nscale: p.nscale, emission: p.emission, uvXform: p.uvXform,
 					metallic: p.metallic, roughness: p.roughness,
 					material: p.material, double: p.double, blend: p.blend, cutoff: p.cutoff,
 					node: idx, skin: -1,
@@ -624,7 +645,7 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 // mapped reports whether the item carries maps only the material pipeline
 // can apply.
 func (it *modelItem) mapped() bool {
-	return it.normal != nil || it.arm != nil || it.emissive != nil
+	return it.normal != nil || it.arm != nil || it.emissive != nil || it.uvXform != ([6]float32{})
 }
 
 // material is the item's cached material for the mapped path; the colour
@@ -635,7 +656,7 @@ func (it *modelItem) mappedMaterial(c RGBA) *Material {
 			Albedo: it.img, Normal: it.normal, ARM: it.arm, Emissive: it.emissive,
 			Metallic: it.metallic, Roughness: it.roughness,
 			NormalScale: it.nscale, Emission: it.emission, DoubleSided: it.double,
-			AlphaCutoff: it.cutoff,
+			AlphaCutoff: it.cutoff, UVTransform: it.uvXform,
 		}
 	}
 	f := it.mat
@@ -692,7 +713,7 @@ func (it *modelItem) fadeMaterial(c RGBA, alpha float32) *Material {
 		it.fadeMat = &Material{}
 	}
 	f := it.fadeMat
-	f.Albedo = it.img
+	f.Albedo, f.UVTransform = it.img, it.uvXform
 	f.Color = RGBA{R: c.R, G: c.G, B: c.B, A: 1}
 	f.Metallic, f.Roughness = it.metallic, it.roughness
 	// Material treats Alpha 0 as "unset, opaque"; a fully faded model must
@@ -724,6 +745,9 @@ type ModelPrimitive struct {
 	Emissive    *Image3D
 	NormalScale float32
 	Emission    float32
+	// UVTransform is the material's KHR_texture_transform as
+	// render.Material.UVTransform takes it (all zero: none).
+	UVTransform [6]float32
 	// Node is the glTF node that owns the primitive and Material its glTF
 	// material index (-1 if none) — the keys a scene inspector maps picks,
 	// visibility and highlighting through.
@@ -755,7 +779,7 @@ func (m *Model) Primitives() []ModelPrimitive {
 			Mesh: it.mesh, Local: it.world, Color: it.color,
 			Metallic: it.metallic, Roughness: it.roughness, Albedo: it.img,
 			Normal: it.normal, ARM: it.arm, Emissive: it.emissive,
-			NormalScale: it.nscale, Emission: it.emission,
+			NormalScale: it.nscale, Emission: it.emission, UVTransform: it.uvXform,
 			Node: it.node, Material: it.material, DoubleSided: it.double, Blend: it.blend, AlphaCutoff: it.cutoff,
 			Skinned: it.skin >= 0 && it.skin < len(m.skins),
 		})

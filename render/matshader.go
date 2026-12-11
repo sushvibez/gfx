@@ -57,6 +57,8 @@ struct MDraw {
     p4 : vec4f,   // splat: metallic, roughness, normal scale, jitter noise frequency (per metre)
     p5 : vec4f,   // macro: strength, noise frequency (per metre); z alpha cutoff (0: none); w canopy
     p6 : vec4f,   // x the sun's specular gain (Material.SunSpecular, 1 when unset), y GlowSky, z CanopyTransmit (0.2 when unset), w a skinned draw's first matrix in the frame's joint palettes
+    p7 : vec4f,   // the UV transform (Material.UVTransform, read under F_UV_TRANSFORM): xy its first column, zw its second
+    p8 : vec4f,   // xy the UV transform's third column (the offset)
 }
 struct Light {
     pos_range : vec4f,  // xyz position, w range
@@ -105,6 +107,9 @@ const F_MACRO = 2048u;
 // F_SEA is 4096u (seaWGSL). F_SAMPLE_ALL is the tests' switch: it reads the
 // ARM maps whether or not the material binds one, as the shader once did.
 const F_SAMPLE_ALL = 8192u;
+// F_UV_TRANSFORM: the material moves the mesh's UVs by the 3x2 matrix in
+// p7 and p8 before its maps are read (glTF's KHR_texture_transform).
+const F_UV_TRANSFORM = 16384u;
 ` + seaWGSL + `
 struct VSOut {
     @builtin(position) pos : vec4f,
@@ -130,6 +135,12 @@ struct FSIn {
 // A vertex's colour (Vertex3D.Color) as the linear tint it stands for: the
 // bytes hold the square root, so the darks keep their steps, and all four
 // zero is a vertex that was given none, which is white.
+// The mesh's UV as the material's maps read it: moved by the material's UV
+// transform when it has one, and bit for bit the mesh's when it has none.
+fn material_uv(uv : vec2f, d : MDraw, on : bool) -> vec2f {
+    return select(uv, d.p7.xy * uv.x + d.p7.zw * uv.y + d.p8.xy, on);
+}
+
 fn vertex_tint(c : vec4f) -> vec3f {
     if (c.a == 0.0) { return vec3f(1.0); }
     return c.rgb * c.rgb;
@@ -202,7 +213,7 @@ fn fs_shadow_mask(in : ShadowMaskOut) {
     let d = draws[in.draw_id];
     let flags = u32(d.p1.x);
     let uvs = d.p0.w;
-    let uv = in.uv * uvs;
+    let uv = material_uv(in.uv, d, (flags & F_UV_TRANSFORM) != 0u) * uvs;
     let wp = in.world * uvs;
     let anti = (flags & F_ANTITILE) != 0u;
     // The map's finest level, not the one the shadow texel's footprint
@@ -808,7 +819,11 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     // Derivatives must be taken in uniform control flow, so everything the
     // sampling paths need is computed up front and passed down explicitly
     // (all texture reads below are Grad/Level).
-    let uv = in.uv * uvs;
+    let uv_moved = (flags & F_UV_TRANSFORM) != 0u;
+    let uv = material_uv(in.uv, d, uv_moved) * uvs;
+    // The mesh's tangents follow its own UVs: under a UV transform the
+    // normal maps take the derivative frame of the UVs they are read with.
+    let tangent = select(in.tangent, vec4f(0.0), uv_moved);
     let duvx = dpdx(uv);
     let duvy = dpdy(uv);
     let wp = in.world * uvs;
@@ -853,7 +868,7 @@ fn fs(in : FSIn) -> @location(0) vec4f {
             emis = tex_sample(emis_tex, uv, duvx, duvy, anti, rot_scale);
         }
         if ((flags & F_NORMAL) != 0u) {
-            shaded_n = uv_normal(normal_tex, uv, duvx, duvy, anti, rot_scale, d.p0.z, n, in.tangent, dwx, dwy);
+            shaded_n = uv_normal(normal_tex, uv, duvx, duvy, anti, rot_scale, d.p0.z, n, tangent, dwx, dwy);
         }
     }
 
@@ -883,7 +898,7 @@ fn fs(in : FSIn) -> @location(0) vec4f {
                 s_arm = tex_sample(splat_arm_tex, uv, duvx, duvy, anti, rot_scale);
             }
             if ((flags & F_SPLAT_NORMAL) != 0u) {
-                s_n = uv_normal(splat_normal_tex, uv, duvx, duvy, anti, rot_scale, d.p4.z, n, in.tangent, dwx, dwy);
+                s_n = uv_normal(splat_normal_tex, uv, duvx, duvy, anti, rot_scale, d.p4.z, n, tangent, dwx, dwy);
             }
         }
         splat_t = splat_weight(n.y, in.world, d.p2.y, d.p2.z, d.p2.w, d.p4.w);
