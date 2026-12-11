@@ -944,9 +944,56 @@ func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
 		return
 	}
 	noteBufferUpload(len(data))
-	u8 := js.Global().Get("Uint8Array").New(len(data))
-	js.CopyBytesToJS(u8, data)
-	q.v.Call("writeBuffer", b.v, offset, u8)
+	// data offset and size count elements of the typed array: bytes here.
+	q.v.Call("writeBuffer", b.v, offset, uploadBytes(data), 0, len(data))
+}
+
+// The bytes of a write go to the browser through a Uint8Array on the
+// JavaScript side (not a view of the wasm memory, whose ArrayBuffer is
+// detached whenever Go's heap grows). One array is kept and reused, grown
+// to the largest write so far, so a write costs one copy into it and no
+// allocation; writeBuffer and writeTexture copy what they are given before
+// they return, so the next write may overwrite it. A write of more than
+// uploadKeep bytes gets an array of its own, as every write used to, so
+// that one large upload does not stay allocated for the life of the page.
+const (
+	uploadKeep = 8 << 20
+	uploadMin  = 64 << 10
+)
+
+var (
+	uint8Array    js.Value // the Uint8Array constructor
+	uploadScratch js.Value // the kept array, undefined until the first write
+	uploadCap     int      // its length
+)
+
+// newUint8Array returns a new Uint8Array of n bytes.
+func newUint8Array(n int) js.Value {
+	if uint8Array.IsUndefined() {
+		uint8Array = js.Global().Get("Uint8Array")
+	}
+	return uint8Array.New(n)
+}
+
+// uploadBytes copies data into a Uint8Array and returns it. The array may
+// be longer than data, which starts at element 0, and is only good until
+// the next call.
+func uploadBytes(data []byte) js.Value {
+	n := len(data)
+	if n > uploadKeep {
+		u8 := newUint8Array(n)
+		js.CopyBytesToJS(u8, data)
+		return u8
+	}
+	if n > uploadCap {
+		c := max(uploadCap, uploadMin)
+		for c < n {
+			c *= 2
+		}
+		uploadScratch, uploadCap = newUint8Array(c), c
+	}
+	js.CopyBytesToJS(uploadScratch, data)
+	return uploadScratch
 }
 
 // TextureUsage is a GPUTextureUsage flag set (same values as native).
@@ -984,11 +1031,9 @@ func (q *Queue) WriteTextureRows(t *Texture, width, y, height int, data []byte) 
 		return
 	}
 	noteTextureUpload(len(data))
-	u8 := js.Global().Get("Uint8Array").New(len(data))
-	js.CopyBytesToJS(u8, data)
 	q.v.Call("writeTexture",
 		map[string]any{"texture": t.v, "origin": []any{0, y, 0}},
-		u8,
+		uploadBytes(data),
 		map[string]any{"bytesPerRow": width * max(1, t.bpt), "rowsPerImage": height},
 		[]any{width, height})
 }
