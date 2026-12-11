@@ -98,6 +98,7 @@ type Renderer3D struct {
 	matSkinShPalLayout *gpu.BindGroupLayout
 	matSkinShadowBind  *gpu.BindGroup
 	matPalLayout       [matVariants]*gpu.BindGroupLayout // skinned variants only
+	pal                framePalettes                     // the frame's joint palettes, one buffer
 
 	items   []drawItem
 	pickTag int // stamp applied to queued draws (SetPickTag); -1 = untagged
@@ -256,7 +257,8 @@ type matItem struct {
 	mask    bool // casts its shadow through its base colour's holes (fs_shadow_mask)
 
 	// GPU skinning: the primitive's joint/weight vertex buffer (slot 1)
-	// and the joint palette bound at group 2. nil = static geometry.
+	// and its joint palette (in the frame's buffer, bound at group 2).
+	// nil = static geometry.
 	sattrs *gpu.Buffer
 	spal   *skinPalette
 }
@@ -384,7 +386,8 @@ type drawItem struct {
 	hidden bool      // outside the view's frustum: left out of the main pass (cull.go)
 
 	// GPU skinning: the primitive's joint/weight vertex buffer (slot 1)
-	// and the joint palette bound at group 2. nil = static geometry.
+	// and its joint palette (in the frame's buffer, bound at group 2).
+	// nil = static geometry.
 	sattrs *gpu.Buffer
 	spal   *skinPalette
 }
@@ -547,7 +550,7 @@ fn fs(in : VSOut) -> @location(0) vec4f {
     c = c / (c + vec3f(1.0));
     c = pow(c, vec3f(1.0 / 2.2));
     return vec4f(c, d.color.a * texel.a);
-}` + skinCommonWGSL + `
+}` + skinCommonWGSL + "@group(2) " + skinBasesWGSL + `
 // Skinned twin of vs: the palette deforms position and normal in mesh
 // space, then the ordinary per-draw model matrix places the result. The
 // fragment stage is shared, so a skinned actor shades identically to a
@@ -556,7 +559,7 @@ fn fs(in : VSOut) -> @location(0) vec4f {
 fn vs_skin(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : vec2f,
            @location(4) joints : vec4<u32>, @location(5) weights : vec4f,
            @builtin(instance_index) iid : u32) -> VSOut {
-    let s = skin_matrix(joints, weights);
+    let s = skin_matrix(` + legacySkinBase + `, joints, weights);
     let sp = (s * vec4f(pos, 1.0)).xyz;
     let sn = skin_dir((s * vec4f(normal, 0.0)).xyz);
     let world = world_pos(sp, iid);
@@ -1310,6 +1313,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	r.frustum, r.cullStats = frustumPlanes(viewProj), CullStats{}
 	r.pickTag = -1
 	r.movers.n = 0
+	r.beginPalettes()
 }
 
 // Jitter offsets the camera's projection for this frame by (dx, dy) in
@@ -1363,6 +1367,10 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 	}
 	res := m.resolve()
 	base := len(r.mdata) / matDrawFloats
+	var palBase float32 // a skinned draw's first matrix in the frame's palettes
+	if spal != nil {
+		palBase = float32(spal.base)
+	}
 	for _, model := range models {
 		r.mdata = append(r.mdata, model[:]...)
 		r.mdata = append(r.mdata, res.color.R, res.color.G, res.color.B, res.color.A)
@@ -1372,7 +1380,7 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		r.mdata = append(r.mdata, res.splatColor.R, res.splatColor.G, res.splatColor.B, res.splatColor.A)
 		r.mdata = append(r.mdata, res.splatP4[:]...)
 		r.mdata = append(r.mdata, res.macro[0], res.macro[1], res.cutoff, res.canopy)
-		r.mdata = append(r.mdata, res.sunSpec, res.glowSky, res.transmit, 0)
+		r.mdata = append(r.mdata, res.sunSpec, res.glowSky, res.transmit, palBase)
 	}
 	blend := res.alpha < 1
 	if spal != nil && !r.ensureMatSkin(matVariant(blend, m.DoubleSided, true)) {
@@ -1475,6 +1483,9 @@ func (r *Renderer3D) pushSkin(mesh *Mesh, model core.Mat4, color RGBA, metallic,
 	if img == nil {
 		img = r.white
 	}
+	if spal != nil {
+		r.pal.skinBase(len(r.items), spal)
+	}
 	r.items = append(r.items, drawItem{mesh: mesh, img: img, model: model, tag: r.pickTag,
 		sattrs: sattrs, spal: spal, hidden: spal == nil && r.culled(mesh, []core.Mat4{model})})
 	r.data = append(r.data, model[:]...)
@@ -1505,6 +1516,7 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 		r.queue.WriteBuffer(r.mdraws, 0, data)
 		r.orderDraws()
 	}
+	r.uploadPalettes()
 
 	// A depth pass is recorded only when its map would come out different
 	// from what it holds (shadowcache.go): beginning one clears the map.
@@ -1689,8 +1701,7 @@ func (b *boundBuffers) skinAttrs(pass *gpu.RenderPass, attrs *gpu.Buffer) {
 // vertex slot 1 and the palette from its own bind group; the pipeline is
 // switched only when the kind changes, so a run of actors costs one switch.
 func (r *Renderer3D) drawItems(pass *gpu.RenderPass, main bool) {
-	var lastBind *gpu.BindGroup
-	var lastPal *skinPalette
+	var lastBind, lastPal *gpu.BindGroup
 	bufs := boundBuffers{all: r.noStateFilter, plainIndex: r.noShadowIndex}
 	kind := -1
 	for i, it := range r.items {
@@ -1742,17 +1753,18 @@ func (r *Renderer3D) drawItems(pass *gpu.RenderPass, main bool) {
 			}
 		}
 		if k == 1 {
-			// One palette serves every primitive of a skin, so a model's
-			// run of items rebinds it once.
-			if it.spal != lastPal {
-				lastPal = it.spal
-				// Main pass: palette at group 2 (group 1 is the texture
-				// set). The shadow module numbers the palette group 1.
-				if main {
-					pass.SetBindGroup(2, it.spal.group(r, palLegacy, r.skinPalLayout))
-				} else {
-					pass.SetBindGroup(1, it.spal.group(r, palLegacyShadow, r.skinShPalLayout))
+			// One buffer holds every palette of the frame, so a run of
+			// skinned items binds it once. Main pass: palette at group 2
+			// (group 1 is the texture set). The shadow module numbers the
+			// palette group 1.
+			if main {
+				if g := r.paletteGroup(it.spal, palLegacy, r.skinPalLayout); g != lastPal {
+					pass.SetBindGroup(2, g)
+					lastPal = g
 				}
+			} else if g := r.paletteGroup(it.spal, palLegacyShadow, r.skinShPalLayout); g != lastPal {
+				pass.SetBindGroup(1, g)
+				lastPal = g
 			}
 			bufs.skinAttrs(pass, it.sattrs)
 		}
@@ -1906,7 +1918,7 @@ func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 			var group *gpu.BindGroup
 			switch k {
 			case 1:
-				group = it.spal.group(r, palMatShadow, r.matSkinShPalLayout)
+				group = r.paletteGroup(it.spal, palMatShadow, r.matSkinShPalLayout)
 				bufs.skinAttrs(pass, it.sattrs)
 			case 2:
 				group = r.maskBind(it.mat)
@@ -1942,8 +1954,8 @@ func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 			lastBind = b
 		}
 		if it.spal != nil {
-			// One palette serves every primitive of a skin.
-			if b := it.spal.group(r, palMat+variant, r.matPalLayout[variant]); b != lastPal || r.noStateFilter {
+			// One buffer holds every palette of the frame.
+			if b := r.paletteGroup(it.spal, palMat+variant, r.matPalLayout[variant]); b != lastPal || r.noStateFilter {
 				pass.SetBindGroup(2, b)
 				lastPal = b
 			}

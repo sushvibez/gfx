@@ -402,20 +402,23 @@ func (m *Model) useGPUSkin(r *Renderer3D) bool {
 // the last upload — a frozen actor costs nothing per frame.
 func (m *Model) applyPose(r *Renderer3D, fade float32) {
 	if m.gpuSkin {
-		// GPU skinning: nothing but the joint palettes travels, and only
-		// when the pose actually moved (AnimationPlayer.Advance ->
+		// GPU skinning: nothing but the joint palettes travels, rebuilt
+		// only when the pose actually moved (AnimationPlayer.Advance ->
 		// updateWorlds sets poseDirty). 51 joints x 64 B = 3 KB per actor,
-		// against ~1 MB of vertices the CPU path re-uploads.
-		if !m.poseDirty {
-			return
-		}
+		// against ~1 MB of vertices the CPU path re-uploads. Each takes its
+		// place in the renderer's one palette buffer of the frame.
+		moved := m.poseDirty
 		m.poseDirty = false
 		for si, p := range m.palettes {
 			if p == nil {
 				continue
 			}
-			p.scratch = jointPalette(&m.skins[si], m.worlds, p.scratch)
-			p.upload(r, p.scratch)
+			if moved {
+				p.mats = jointPalette(&m.skins[si], m.worlds, p.mats)
+				p.rev++
+				p.stamp = 0 // a new pose takes a new place
+			}
+			r.stagePalette(p)
 		}
 		return
 	}
@@ -945,6 +948,7 @@ func (m *Model) Instance(r *Renderer3D) *Model {
 			if r != nil && len(it.base) > 0 {
 				own := r.newMesh(it.base, it.mesh.idx, it.joints, it.weights)
 				it.mesh = own
+				it.scratch = make([]Vertex3D, len(it.base)) // the skinner's output (without one the instance stood in its bind pose)
 				c.ownMeshes = append(c.ownMeshes, own)
 			}
 		}
