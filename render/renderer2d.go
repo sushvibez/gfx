@@ -211,7 +211,15 @@ type clipBinds struct {
 	quad, shadow, sprite, colorize, premul, stencil, premulAdd, subpixel *gpu.BindGroup
 	msdf, glyph                                                          *gpu.BindGroup
 	view                                                                 *gpu.TextureView // the mask these were built for
+	// data is what buf holds (held: it has been written): a slot whose
+	// shape is the one it had the frame before is not written again.
+	data [clipUniformFloats]float32
+	held bool
 }
+
+// clipWriteEvery writes every clip slot a frame uses, as before the slots
+// remembered what they hold (tests compare the two).
+var clipWriteEvery bool
 
 // clipRect is the clip region a batch draws under: a framebuffer-pixel box
 // (applied as the scissor) plus a corner radius the shaders round it by, so
@@ -1768,8 +1776,7 @@ func (r *Renderer2D) prepareClips() {
 	}
 	clear(r.clipIndex)
 	r.ensureClipSlot(0, r.white.view)
-	var identity [clipUniformFloats]float32
-	r.queue.WriteBuffer(r.clipPool[0].buf, 0, floatBytes(identity[:]))
+	r.writeClipSlot(0, [clipUniformFloats]float32{})
 	// A blend group's batches were moved out of the frame's list, so they
 	// have to be resolved too: they are drawn (into the group's target)
 	// with the same clip shapes.
@@ -1801,15 +1808,26 @@ func (r *Renderer2D) prepareClipsIn(batches []batch) {
 			// rect (x, y, w, h), params (radius, has-mask, _, _), then the
 			// mask's extent — the rectangle the mask texture covers, which
 			// is how the shader maps a device position into it.
-			data := [clipUniformFloats]float32{
+			r.writeClipSlot(slot, [clipUniformFloats]float32{
 				float32(c.x), float32(c.y), float32(c.w), float32(c.h),
 				c.r, hasMask, 0, 0,
 				float32(c.mx), float32(c.my), float32(c.mw), float32(c.mh),
-			}
-			r.queue.WriteBuffer(r.clipPool[slot].buf, 0, floatBytes(data[:]))
+			})
 		}
 		batches[i].clipSlot = slot
 	}
+}
+
+// writeClipSlot puts a clip shape in a slot's uniform buffer, unless the
+// buffer holds it already: a frame that clips as the last one did (the
+// usual frame of a UI) writes none.
+func (r *Renderer2D) writeClipSlot(slot int, data [clipUniformFloats]float32) {
+	cb := &r.clipPool[slot]
+	if cb.held && cb.data == data && !clipWriteEvery {
+		return
+	}
+	cb.data, cb.held = data, true
+	r.queue.WriteBuffer(cb.buf, 0, floatBytes(cb.data[:]))
 }
 
 // ensureClipSlot grows the pool to cover slot i and makes sure its bind
