@@ -1434,6 +1434,9 @@ const matDrawFloats = 16 + 10*4
 // matDrawFlags is where a record's material flags are (MDraw.p1.x).
 const matDrawFlags = 16 + 2*4
 
+// matDrawPalette is where a skinned draw's palette base is (MDraw.p6.w).
+const matDrawPalette = 16 + 7*4 + 3
+
 // Draw queues one mesh with a model transform and base color
 // (non-metallic, mid roughness).
 func (r *Renderer3D) Draw(mesh *Mesh, model core.Mat4, color RGBA) {

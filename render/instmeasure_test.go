@@ -543,8 +543,8 @@ func TestInstanceMeasureGPU(t *testing.T) {
 func TestInstanceRecordShare(t *testing.T) {
 	const record = matDrawFloats * 4
 	const model = int(unsafe.Sizeof(core.Mat4{}))
-	if record != 192 || model != 64 {
-		t.Fatalf("a record is %d bytes with a %d-byte model matrix; the design in instmeasure_test.go is sized for 192 and 64", record, model)
+	if record != 224 || model != 64 {
+		t.Fatalf("a record is %d bytes with a %d-byte model matrix; the design in instmeasure_test.go is sized for 224 and 64", record, model)
 	}
 	// Two instances of one draw differ in the model matrix and nowhere
 	// else: queue them without a device and compare the records.
@@ -574,7 +574,7 @@ func TestInstanceRecordShare(t *testing.T) {
 	}
 	t.Logf("record %d B: model %d B (48 B without its bottom row), material constants %d B repeated per instance (%.1f %%)",
 		record, model, same*4, 100*float32(same*4)/float32(record))
-	if same*4 != 128 {
-		t.Errorf("%d bytes of material constants, want 128", same*4)
+	if same*4 != 160 {
+		t.Errorf("%d bytes of material constants, want 160", same*4)
 	}
 }

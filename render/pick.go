@@ -142,7 +142,7 @@ func (r *Renderer3D) pickWhere(origin, dir core.Vec3, keep func(tag int) bool, b
 				break
 			}
 			if it.spal != nil && k == 0 {
-				pal = r.pickPalette(it.spal, int(r.mdata[off+matDrawFloats-1]))
+				pal = r.pickPalette(it.spal, int(r.mdata[off+matDrawPalette]))
 			}
 			if q.draw(it.mesh, (*core.Mat4)(r.mdata[off:off+16]), pal) {
 				q.best.Index, q.best.Tag, q.best.Instance = len(r.items)+i, it.tag, k
