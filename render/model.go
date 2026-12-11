@@ -267,7 +267,9 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 					it.base = p.verts
 					it.joints = p.joints
 					it.weights = p.weights
-					it.scratch = make([]Vertex3D, len(p.verts))
+					// it.scratch, the CPU skinner's output, is made by
+					// applyPose when that path first runs: the GPU path
+					// never reads it.
 				}
 				m.items = append(m.items, it)
 			}
@@ -436,6 +438,11 @@ func (m *Model) applyPose(r *Renderer3D, fade float32) {
 		skinned := it.skin >= 0 && it.skin < len(m.skins)
 		src := it.mesh.verts
 		if skinned {
+			if len(it.scratch) != len(it.base) {
+				// Made here and not at build time: a model the GPU
+				// skins never needs it (52 B a vertex).
+				it.scratch = make([]Vertex3D, len(it.base))
+			}
 			m.palette = jointPalette(&m.skins[it.skin], m.worlds, m.palette)
 			m.packed = skinVertices(it.scratch, it.base, it.joints, it.weights, m.palette, m.packed)
 			src = it.scratch
@@ -947,8 +954,7 @@ func (m *Model) Instance(r *Renderer3D) *Model {
 			// instance its own copy of every skinned primitive's mesh.
 			if r != nil && len(it.base) > 0 {
 				own := r.newMesh(it.base, it.mesh.idx, it.joints, it.weights)
-				it.mesh = own
-				it.scratch = make([]Vertex3D, len(it.base)) // the skinner's output (without one the instance stood in its bind pose)
+				it.mesh = own // its skinner's output is its own too (applyPose makes it)
 				c.ownMeshes = append(c.ownMeshes, own)
 			}
 		}
