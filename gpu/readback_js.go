@@ -23,7 +23,10 @@ func readStaging(staging *Buffer, size int) ([]byte, error) {
 	if _, err := awaitPromise(staging.v.Call("mapAsync", mapModeReadJS, 0, size)); err != nil {
 		return nil, fmt.Errorf("gpu: buffer map failed: %w", err)
 	}
-	mapped := js.Global().Get("Uint8Array").New(staging.v.Call("getMappedRange", 0, size))
+	if uint8Array.IsUndefined() {
+		uint8Array = js.Global().Get("Uint8Array")
+	}
+	mapped := uint8Array.New(staging.v.Call("getMappedRange", 0, size))
 	out := make([]byte, size)
 	js.CopyBytesToGo(out, mapped)
 	staging.v.Call("unmap")
@@ -142,7 +145,7 @@ func (s *Surface) captureFrame() {
 			r.reject.Invoke(js.Global().Get("Error").New(err.Error()))
 			continue
 		}
-		u8 := js.Global().Get("Uint8Array").New(len(px))
+		u8 := newUint8Array(len(px)) // the page keeps it: not the scratch
 		js.CopyBytesToJS(u8, px)
 		data := js.Global().Get("Uint8ClampedArray").New(u8.Get("buffer"))
 		r.resolve.Invoke(map[string]any{"width": w, "height": h, "data": data})
