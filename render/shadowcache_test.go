@@ -511,7 +511,9 @@ func TestShadowCacheIdentity(t *testing.T) {
 					s.shoot()
 				}
 			}},
-		{name: "a plain draw, an instance and a mesh changing", frames: 7, moved: true, want: []string{all, "S", "", all, "", "S0K", ""},
+		// The instanced pair stands under spot 1, wholly outside spot 0's
+		// cone: when one of the pair moves, spot 0's map is left as it is.
+		{name: "a plain draw, an instance and a mesh changing", frames: 7, moved: true, want: []string{all, "S", "", "S1K", "", "S0K", ""},
 			setup: func(t *testing.T, s *cacheScene) func(f int) {
 				return func(f int) {
 					s.begin()

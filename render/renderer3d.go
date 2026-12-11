@@ -212,6 +212,10 @@ type Renderer3D struct {
 	// pass every frame, as before.
 	sc            shadowCache
 	noShadowCache bool
+	// noInstCull keeps every instanced draw in every depth pass, as before
+	// they were culled by their union box (matItem.blo): the tests' switch
+	// that shows the cull leaves the pictures as they were.
+	noInstCull bool
 
 	// defaultMat is what a draw with a nil material uses; the renderer
 	// owns its bind groups and releases them in Release.
@@ -255,6 +259,11 @@ type matItem struct {
 	tag     int
 	hidden  bool // outside the view's frustum: left out of the main pass (cull.go)
 	mask    bool // casts its shadow through its base colour's holes (fs_shadow_mask)
+	// An instanced draw's world box: around every instance's bounds, a
+	// little larger. boxed says there is one (more than one instance of a
+	// mesh that has bounds); the depth passes cull the draw by it.
+	blo, bhi core.Vec3
+	boxed    bool
 
 	// GPU skinning: the primitive's joint/weight vertex buffer (slot 1)
 	// and its joint palette (in the frame's buffer, bound at group 2).
@@ -1371,7 +1380,16 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 	if spal != nil {
 		palBase = float32(spal.base)
 	}
-	for _, model := range models {
+	// The instances' world box, found in the walk that writes their records
+	// (the main pass's cull stops at the first instance in view, and is not
+	// made with Cull off).
+	var ub unionBox
+	boxed := len(models) > 1 && spal == nil && !r.noInstCull && ub.start(mesh)
+	for i := range models {
+		model := &models[i]
+		if boxed {
+			ub.add(model)
+		}
 		r.mdata = append(r.mdata, model[:]...)
 		r.mdata = append(r.mdata, res.color.R, res.color.G, res.color.B, res.color.A)
 		r.mdata = append(r.mdata, res.metallic, res.roughness, res.normalScale, res.uvScale)
@@ -1400,6 +1418,9 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		sattrs:  sattrs,
 		spal:    spal,
 		mask:    !blend && spal == nil && res.cutoff > 0 && int(res.flags)&(matSea|matWater) == 0 && (res.color.A < 1 || m.Albedo != nil && m.Albedo.holes),
+	}
+	if boxed {
+		it.blo, it.bhi, it.boxed = ub.box()
 	}
 	if spal == nil {
 		it.hidden = r.culled(mesh, models)
@@ -1788,7 +1809,8 @@ const (
 // into a spot light's or the sky's depth pass; frame is that light's group 0 and mask
 // the index of its masked twin (matMaskBinds), which is also the pass's
 // number: a draw that shadowSignatures found wholly outside the light's
-// volume (a single instance, by outsideLight) is skipped.
+// volume (by outsideLight: a single instance's bounds, an instanced draw's
+// union box) is skipped.
 func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, mask int) {
 	masked := false
 	var lastMask *gpu.BindGroup // the masked pipeline's group 1
@@ -1889,7 +1911,8 @@ func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 			// What lies wholly outside the light's volume casts nothing
 			// into the map: a city queues thousands of meshes and the
 			// shadow area holds a street of them (shadowSignatures marks
-			// them, single instances, by outsideLight).
+			// them by outsideLight: a single instance by its bounds, an
+			// instanced draw by the box around all its instances).
 			if r.sc.out[i]&(1<<maskSun) != 0 {
 				continue
 			}
