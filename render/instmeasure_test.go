@@ -15,14 +15,13 @@ import (
 	"github.com/sushvibez/gfx/gpu"
 )
 
-// What instancing costs a frame today (issue 148: split the per-instance
+// What instancing costs a frame (issue 148; stage B split the per-instance
 // draw record from the material constants). Nothing here changes the
 // renderer; the tests print the figures a redesign has to beat.
 //
 //	GFX_INSTANCE_MEASURE=1 go test ./render -run TestInstanceMeasure -v
 //
-// TestInstanceRecordShare runs always: it holds the record's shape, which
-// the design in the issue is sized from.
+// TestInstanceRecordShare runs always: it holds the records' shapes.
 
 // instPath is one way of putting n placements of one mesh on screen.
 type instPath int
@@ -306,7 +305,7 @@ func instMeasure(t *testing.T, c instCase, frames int) instResult {
 	d1, _, _, _, _, _, _ := gpu.CallStats()
 	res.upCalls, res.upBytes = bc1-bc0, bb1-bb0
 	res.items = len(s.r.items) + len(s.r.mitems)
-	res.recordBytes = 4 * (len(s.r.data) + len(s.r.mdata))
+	res.recordBytes = 4*len(s.r.data) + len(s.r.minst)*matInstBytes + len(s.r.mmats)*matRecBytes
 	res.calls, res.insts = s.passCounts()
 	sum := 0
 	for _, n := range res.calls {
@@ -402,7 +401,7 @@ func TestInstanceMeasure(t *testing.T) {
 					passList(res.callsAll, c.lights), passList(res.instsAll, c.lights),
 					usec(res.cpu[0]), usec(res.cpu[1]), usec(res.cpu[2]), usec(res.total),
 					usec(res.renderAll), usec(res.totalAll), res.allocs)
-				if want := res.recordBytes; c.path != pathLegacy && want != n*matDrawFloats*4 {
+				if want := res.recordBytes; c.path != pathLegacy && want != n*matInstBytes+c.mats*matRecBytes {
 					t.Errorf("%v: %d record bytes for %d placements", c, want, n)
 				}
 			}
@@ -413,10 +412,10 @@ func TestInstanceMeasure(t *testing.T) {
 	t.Log(out.String())
 }
 
-// TestInstanceMeasureParts times the parts of a 10,000-instance frame one
-// at a time, and beside them what the same parts would cost with the
-// record the issue proposes (three rows of the model matrix and a word of
-// indices, 64 bytes) and with a retained set (a version number).
+// TestInstanceMeasureParts times the parts of an instanced frame one at a
+// time: the queueing (64 bytes an instance and the material once), the
+// write of the instance records, the depth passes' signatures and the cull
+// walk; and beside them what a retained set would cost (a version number).
 func TestInstanceMeasureParts(t *testing.T) {
 	instMeasureOn(t)
 	for _, n := range []int{1000, 10000} {
@@ -437,13 +436,12 @@ func TestInstanceMeasureParts(t *testing.T) {
 			return median(d)
 		}
 		const reps = 200
-		// Today: 48 floats a placement, appended, written, hashed.
 		pack := med(reps, func() {
-			r.mitems, r.mdata = r.mitems[:0], r.mdata[:0]
+			r.mitems, r.minst, r.mmats = r.mitems[:0], r.minst[:0], r.mmats[:0]
 			r.DrawInstanced(s.mesh, models, s.mats[0])
 		})
-		data := floatBytes(r.mdata)
-		write := med(reps, func() { r.queue.WriteBuffer(r.mdraws, 0, data) })
+		data := unsafe.Slice((*byte)(unsafe.Pointer(&r.minst[0])), len(r.minst)*matInstBytes)
+		write := med(reps, func() { r.queue.WriteBuffer(r.minstBuf, 0, data) })
 		r.orderDraws()
 		sig := med(reps, func() { r.shadowSignatures() })
 		// The cull test when nothing is in view walks every placement.
@@ -453,25 +451,6 @@ func TestInstanceMeasureParts(t *testing.T) {
 		cull := med(reps, func() { r.culled(s.mesh, models) })
 		r.Cull = false
 		s.sync()
-
-		// Proposed: 16 floats a placement (rows of the model matrix, then
-		// material index, palette base and two spare words).
-		small := make([]float32, 0, 16*n)
-		packSmall := med(reps, func() {
-			small = small[:0]
-			for i := range models {
-				m := &models[i]
-				small = append(small,
-					m[0], m[4], m[8], m[12],
-					m[1], m[5], m[9], m[13],
-					m[2], m[6], m[10], m[14],
-					0, 0, 0, 0)
-			}
-		})
-		buf := s.dev.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, len(small)*4)
-		writeSmall := med(reps, func() { r.queue.WriteBuffer(buf, 0, floatBytes(small)) })
-		s.sync()
-		buf.Release()
 		// A retained set's part of a signature: its identity and version.
 		h := uint64(0)
 		sigSet := med(reps, func() {
@@ -482,11 +461,9 @@ func TestInstanceMeasureParts(t *testing.T) {
 		_ = h
 
 		t.Logf("\nn=%d, one material, material DrawInstanced: parts of a frame (median µs)\n"+
-			"  today    : queue (pack %d B/inst) %s, WriteBuffer %d B %s, shadowSignatures %s, cull walk (none in view) %s\n"+
-			"  64 B/inst: pack %s, WriteBuffer %d B %s (signature and cull as today)\n"+
+			"  today    : queue (pack %d B/inst + %d B/material) %s, WriteBuffer %d B %s, shadowSignatures %s, cull walk (none in view) %s\n"+
 			"  retained : pack 0, write 0, signature %d ns (a version number), cull by cell",
-			n, matDrawFloats*4, usec(pack), len(data), usec(write), usec(sig), usec(cull),
-			usec(packSmall), len(small)*4, usec(writeSmall),
+			n, matInstBytes, matRecBytes, usec(pack), len(data), usec(write), usec(sig), usec(cull),
 			sigSet.Nanoseconds())
 	}
 }
@@ -536,45 +513,57 @@ func TestInstanceMeasureGPU(t *testing.T) {
 	t.Log(out.String())
 }
 
-// TestInstanceRecordShare holds what a material draw record is made of:
-// the model matrix, and constants that are the material's alone but for
-// one word, the skin palette base (MDraw.p6.w). An instanced draw writes
-// the constants once per instance.
+// The sizes of the two records a material draw writes: one a instance, one
+// a material.
+const (
+	matInstBytes = int(unsafe.Sizeof(matInst{}))
+	matRecBytes  = int(unsafe.Sizeof(matRec{}))
+)
+
+// TestInstanceRecordShare holds what a material draw writes (issue 148,
+// stage B): 64 bytes an instance, the three rows of its affine model matrix
+// and a word of indices, and the material's 160 bytes of constants once
+// for the draw, where every instance once carried them (224 bytes each).
 func TestInstanceRecordShare(t *testing.T) {
-	const record = matDrawFloats * 4
-	const model = int(unsafe.Sizeof(core.Mat4{}))
-	if record != 224 || model != 64 {
-		t.Fatalf("a record is %d bytes with a %d-byte model matrix; the design in instmeasure_test.go is sized for 224 and 64", record, model)
+	if matInstBytes != 64 || matRecBytes != 160 {
+		t.Fatalf("an instance record is %d bytes and a material record %d; the shaders' MInst and MMat are 64 and 160", matInstBytes, matRecBytes)
 	}
-	// Two instances of one draw differ in the model matrix and nowhere
-	// else: queue them without a device and compare the records.
+	if off := unsafe.Offsetof(matInst{}.mat); off != 48 {
+		t.Fatalf("the material index is at byte %d of the instance record, MInst.mat at 48", off)
+	}
+	// Two instances of one draw: two instance records that differ in the
+	// rows alone, and one material record. Queued without a device.
 	r := &Renderer3D{pickTag: -1}
 	mat := &Material{Color: RGBA{R: 0.2, G: 0.4, B: 0.6, A: 1}, Roughness: 0.5, Metallic: 0.3, AlphaCutoff: 0.5, Emission: 2}
-	r.drawInstanced(&Mesh{}, []core.Mat4{core.Mat4Translate(core.V3(1, 2, 3)), core.Mat4Translate(core.V3(4, 5, 6))}, mat, nil, nil)
-	if len(r.mdata) != 2*matDrawFloats {
-		t.Fatalf("%d floats for two instances", len(r.mdata))
+	models := []core.Mat4{core.Mat4Translate(core.V3(1, 2, 3)), core.Mat4Translate(core.V3(4, 5, 6)).Mul(core.Mat4Scale(core.V3(2, 3, 4)))}
+	r.drawInstanced(&Mesh{}, models, mat, nil, nil)
+	if len(r.minst) != 2 || len(r.mmats) != 1 {
+		t.Fatalf("%d instance records and %d material records for two instances of one material", len(r.minst), len(r.mmats))
 	}
-	a, b := r.mdata[:matDrawFloats], r.mdata[matDrawFloats:]
-	same := 0
-	for i := 16; i < matDrawFloats; i++ {
-		if a[i] != b[i] {
-			t.Errorf("float %d of the record differs between two instances of one draw", i)
-		}
-		same++
-	}
-	if slices.Equal(a[:16], b[:16]) {
+	a, b := r.minst[0], r.minst[1]
+	if a.rows == b.rows {
 		t.Error("the two instances have one model matrix")
 	}
-	// The bottom row of an affine model matrix is (0, 0, 0, 1): 16 more
-	// bytes that say nothing.
-	for _, m := range [][]float32{a, b} {
-		if m[3] != 0 || m[7] != 0 || m[11] != 0 || m[15] != 1 {
-			t.Errorf("bottom row %v", []float32{m[3], m[7], m[11], m[15]})
+	if a.mat != 0 || b.mat != 0 || a.palette != 0 || b.palette != 0 || a.tint|a.user|b.tint|b.user != 0 {
+		t.Errorf("indices %+v and %+v, want all zero", a, b)
+	}
+	// The rows give the matrix back.
+	for i, inst := range r.minst {
+		if got := inst.model(); got != models[i] {
+			t.Errorf("instance %d: rows make %v, queued %v", i, got, models[i])
 		}
 	}
-	t.Logf("record %d B: model %d B (48 B without its bottom row), material constants %d B repeated per instance (%.1f %%)",
-		record, model, same*4, 100*float32(same*4)/float32(record))
-	if same*4 != 160 {
-		t.Errorf("%d bytes of material constants, want 160", same*4)
+	// The same material again, unchanged: no new record. Changed: one.
+	r.drawInstanced(&Mesh{}, models[:1], mat, nil, nil)
+	if len(r.mmats) != 1 || r.minst[2].mat != 0 {
+		t.Errorf("an unchanged material drawn twice: %d records, index %d", len(r.mmats), r.minst[2].mat)
 	}
+	mat.Color.R = 0.9
+	r.drawInstanced(&Mesh{}, models[:1], mat, nil, nil)
+	if len(r.mmats) != 2 || r.minst[3].mat != 1 || r.mmats[0][0] != 0.2 || r.mmats[1][0] != 0.9 {
+		t.Errorf("a material changed between two draws: %d records, index %d", len(r.mmats), r.minst[3].mat)
+	}
+	was := 4 * 224
+	now := len(r.minst)*matInstBytes + len(r.mmats)*matRecBytes
+	t.Logf("4 instances of 2 materials: %d B (%d B an instance, %d B a material); with the constants in every instance, %d B", now, matInstBytes, matRecBytes, was)
 }

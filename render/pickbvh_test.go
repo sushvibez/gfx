@@ -205,13 +205,16 @@ func TestPickAfterRewrite(t *testing.T) {
 	}
 }
 
-// matRecords is the per-instance records DrawInstanced writes, as far as a
+// matRecords is the instance records DrawInstanced writes, as far as a
 // pick reads them: the model matrices.
-func matRecords(models ...core.Mat4) []float32 {
-	out := make([]float32, 0, len(models)*matDrawFloats)
+func matRecords(models ...core.Mat4) []matInst {
+	out := make([]matInst, 0, len(models))
 	for _, m := range models {
-		out = append(out, m[:]...)
-		out = append(out, make([]float32, matDrawFloats-16)...)
+		out = append(out, matInst{rows: [12]float32{
+			m[0], m[4], m[8], m[12],
+			m[1], m[5], m[9], m[13],
+			m[2], m[6], m[10], m[14],
+		}})
 	}
 	return out
 }
@@ -227,7 +230,7 @@ func TestPickInstance(t *testing.T) {
 	}
 	// A single material draw first, so the instanced one's records do not
 	// start the buffer.
-	r.mdata = append(matRecords(core.Mat4Translate(core.V3(0, -9, 5))), matRecords(models...)...)
+	r.minst = append(matRecords(core.Mat4Translate(core.V3(0, -9, 5))), matRecords(models...)...)
 	r.mitems = append(r.mitems,
 		matItem{mesh: cube, base: 0, count: 1, tag: 2},
 		matItem{mesh: cube, base: 1, count: 5, tag: 3, model: models[0]})
@@ -275,7 +278,7 @@ func TestPickAllocs(t *testing.T) {
 	skinned, pals := pickSkinnedSphere(40)
 	r.items = append(r.items, drawItem{mesh: skinned, model: core.Mat4Translate(core.V3(4, 0, 5)), tag: 2, spal: pals[0]})
 	cube := unitCubeMesh()
-	r.mdata = matRecords(core.Mat4Translate(core.V3(-4, 0, 5)), core.Mat4Translate(core.V3(-8, 0, 5)))
+	r.minst = matRecords(core.Mat4Translate(core.V3(-4, 0, 5)), core.Mat4Translate(core.V3(-8, 0, 5)))
 	r.mitems = append(r.mitems, matItem{mesh: cube, base: 0, count: 2, tag: 3})
 	d := core.V3(0, 0, 1)
 	for i, x := range []float32{0, 4, -8} {
@@ -352,7 +355,7 @@ func BenchmarkPickInstances(b *testing.B) {
 		}
 	}
 	r := &Renderer3D{}
-	r.mdata = matRecords(models...)
+	r.minst = matRecords(models...)
 	r.mitems = append(r.mitems, matItem{mesh: cube, base: 0, count: len(models), tag: 1})
 	benchPick(b, r, false)
 }

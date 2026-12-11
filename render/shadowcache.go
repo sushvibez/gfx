@@ -16,9 +16,10 @@ import (
 // is made from, which is the light's view-projection as the pass reads it
 // (after texel snapping), the map's size, and for every draw that passes
 // the pass's culling its mesh (which one, and how often its vertices have
-// been rewritten), its place and length in the draw buffer, the model
-// matrices and the sea flag its vertex stage reads there, and for a masked
-// caster its whole draw record and its base colour map. When that equals
+// been rewritten), its place and length in the instance buffer, the model
+// matrices its vertex stage reads there, and for a masked caster its
+// material's record and its base colour map (a sea is in no pass, and so
+// in no signature). When that equals
 // the signature of what the map holds, the pass is left out: it is not
 // begun, so nothing clears the map, and the main pass reads the image the
 // last drawn pass left.
@@ -124,24 +125,30 @@ func (r *Renderer3D) shadowSignatures() {
 		if it.spal != nil {
 			continue // its pass is drawn whatever it hashes to
 		}
+		if it.noCast {
+			// A sea casts nothing: out of every pass and every signature
+			// (the depth-only vertex stage reads no material, so it could
+			// not clip one away as it once did).
+			sc.out[i] = 1<<shadowPasses - 1
+			continue
+		}
 		h := sigMesh(0x9e3779b97f4a7c15, it.mesh)
 		h = sigMix(h, uint64(it.base)<<32|uint64(uint32(it.count)))
-		rec := r.mdata[it.base*matDrawFloats : (it.base+it.count)*matDrawFloats]
+		insts := r.minst[it.base : it.base+it.count]
 		if it.mask {
-			// The mask's fragment stage reads the record's colour, cutoff
-			// and projection, and the base colour map.
+			// The mask's fragment stage reads the material's colour, cutoff
+			// and projection (its record: one for the whole draw), and the
+			// base colour map.
 			albedo := it.mat.Albedo
 			if albedo == nil {
 				albedo = r.white
 			}
 			h = sigMix(h, albedo.sigID()|1<<63)
-			h = sigFloats(h, rec)
-		} else {
-			// Depth only: the model, and the flags that clip a sea away.
-			for o := 0; o < len(rec); o += matDrawFloats {
-				h = sigFloats(h, rec[o:o+16])
-				h = sigMix(h, uint64(math.Float32bits(rec[o+matDrawFlags])))
-			}
+			h = sigFloats(h, r.mmats[insts[0].mat][:])
+		}
+		// Depth: each instance's model matrix.
+		for k := range insts {
+			h = sigFloats(h, insts[k].rows[:])
 		}
 		sc.item[i] = h
 	}
@@ -166,6 +173,9 @@ func (r *Renderer3D) shadowSignatures() {
 		it := &r.mitems[i]
 		if it.spal != nil {
 			volatile = true
+			continue
+		}
+		if it.noCast {
 			continue
 		}
 		if r.outsidePass(it, &r.lastLightVP) {
@@ -226,7 +236,7 @@ func (r *Renderer3D) sigMatPass(order []int, pass, size int, vp *core.Mat4) uint
 	h := r.sigPass(pass, size, vp)
 	for _, i := range order {
 		it := &r.mitems[i]
-		if it.spal != nil {
+		if it.spal != nil || it.noCast {
 			continue
 		}
 		if r.outsidePass(it, vp) {

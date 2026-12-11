@@ -244,7 +244,7 @@ func TestShadowSignatureCost(t *testing.T) {
 			it := &s.r.mitems[k]
 			h := sigMesh(1, it.mesh)
 			h = sigMix(h, uint64(it.base))
-			h = sigFloats(h, s.r.mdata[it.base*matDrawFloats:it.base*matDrawFloats+16])
+			h = sigFloats(h, s.r.minst[it.base].rows[:])
 			h = sigMix(h, 0)
 			for p := 0; p < 4; p++ {
 				sink = sigMix(sink, h)

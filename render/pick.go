@@ -129,7 +129,7 @@ func (r *Renderer3D) pickWhere(origin, dir core.Vec3, keep func(tag int) bool, b
 	}
 	// Material draws (DrawMaterial/DrawInstanced) continue the submission
 	// indices after the base draw list. Their instances' transforms are the
-	// leading matrices of the frame's per-instance records.
+	// rows in the frame's instance records (matInst).
 	for i := range r.mitems {
 		it := &r.mitems[i]
 		if it.mesh == nil || it.mesh.lines || keep != nil && !keep(it.tag) {
@@ -137,14 +137,15 @@ func (r *Renderer3D) pickWhere(origin, dir core.Vec3, keep func(tag int) bool, b
 		}
 		var pal []core.Mat4
 		for k := 0; k < it.count; k++ {
-			off := (it.base + k) * matDrawFloats
-			if off+matDrawFloats > len(r.mdata) {
+			if it.base+k >= len(r.minst) {
 				break
 			}
+			inst := &r.minst[it.base+k]
 			if it.spal != nil && k == 0 {
-				pal = r.pickPalette(it.spal, int(r.mdata[off+matDrawPalette]))
+				pal = r.pickPalette(it.spal, int(inst.palette))
 			}
-			if q.draw(it.mesh, (*core.Mat4)(r.mdata[off:off+16]), pal) {
+			model := inst.model()
+			if q.draw(it.mesh, &model, pal) {
 				q.best.Index, q.best.Tag, q.best.Instance = len(r.items)+i, it.tag, k
 			}
 		}

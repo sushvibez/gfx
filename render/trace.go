@@ -257,8 +257,8 @@ func (r *Renderer3D) SetTraceScene(insts []TraceInstance) {
 	r.queue.WriteBuffer(r.traceTris, 0, tb)
 	r.traceShapes = len(insts)
 	r.traceMeshes = len(tris) > 1 || tris[0] != (traceTri{})
-	if r.mdraws != nil {
-		r.growMDraws(r.mdraws.Size()) // the material bind groups hold the buffers
+	if r.minstBuf != nil {
+		r.rebuildMDraws() // the material bind groups hold the buffers
 	}
 }
 
