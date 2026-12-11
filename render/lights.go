@@ -7,7 +7,8 @@ package render
 // map, height fog and a sky gradient the fog fades into.
 //
 // Up to maxLights point + spot lights are uploaded per frame into one
-// storage block and evaluated by every material draw. They cast no shadows.
+// storage block and evaluated by every material draw. Point lights cast no
+// shadows; a spot light with Shadow set does (MaxSpotShadows a frame).
 
 import (
 	"github.com/chewxy/math32"
