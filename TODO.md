@@ -261,9 +261,15 @@ lines of work; fix them as they are touched.
   lights with a 16-light budget and up to four opted-in spot shadow maps.
   Extend picking to all instances and posed skinned geometry.
 - **glTF / FBX**: `AlphaMode == "MASK"` and `AlphaCutoff` are parsed but
-  the shaders use a fixed 0.5 cutout; only
-  `KHR_materials_pbrSpecularGlossiness` is handled (no
-  `KHR_texture_transform`, emissive strength, Draco); morph targets,
+  the shaders use a fixed 0.5 cutout; of the extensions
+  `KHR_materials_pbrSpecularGlossiness` (diffuse only),
+  `KHR_materials_emissive_strength` and `KHR_texture_transform` are
+  handled (no Draco). A material has one UV transform and one UV set:
+  slots with different transforms take the base colour's and a
+  `texCoord` other than 0 reads set 0, each with a warning; a
+  CPU-skinned item (the base path) ignores the transform. The emissive
+  factor is a scalar (its largest channel) and needs an emissive
+  texture. Morph targets,
   cameras and lights are not loaded. ASCII FBX is unsupported; FBX
   materials are diffuse + shininess only.
 - **`scene`**: `Tree.Update` recomputes every node in one depth-ordered

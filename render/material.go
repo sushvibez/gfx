@@ -49,6 +49,19 @@ type Material struct {
 	NormalScale float32 // normal-map strength (zero = 1)
 	UVScale     float32 // texture repeats per UV/world unit (zero = 1)
 
+	// UVTransform moves the mesh's UVs before every map of the material is
+	// read (and before UVScale): the 3x2 matrix, by columns,
+	//
+	//	u' = m[0]*u + m[2]*v + m[4]
+	//	v' = m[1]*u + m[3]*v + m[5]
+	//
+	// which is what glTF's KHR_texture_transform is (gltf.TextureTransform's
+	// Matrix). All zero means none. One transform serves all the maps; a
+	// normal map under it takes its tangent frame from the transformed UVs'
+	// derivatives, not the mesh's tangents. Triplanar and Sea materials
+	// read no UVs and ignore it.
+	UVTransform [6]float32
+
 	// Triplanar projects the maps from world space on the three axis
 	// planes, blended by |n|^4 — no UVs needed and no stretching.
 	Triplanar bool
@@ -266,7 +279,16 @@ const (
 	matMacro
 	matSea
 	matSampleAll // tests only: read the ARM maps even when none is bound
+	matUVTransform
 )
+
+// uvIdentity is the UV transform that moves nothing.
+var uvIdentity = [6]float32{1, 0, 0, 1, 0, 0}
+
+// matForceUVTransform makes every material resolve with matUVTransform (the
+// identity when it has none), so a test can render the same scene through
+// the transformed and the plain UV paths.
+var matForceUVTransform bool
 
 // matForceSamples makes every material resolve with matSampleAll, so a
 // test can render the same scene with and without the gated texture reads.
@@ -295,6 +317,9 @@ type resolved struct {
 	sunSpec  float32
 	glowSky  float32
 	transmit float32
+	// uvXform is Material.UVTransform (the identity unless matUVTransform
+	// is among the flags).
+	uvXform [6]float32
 }
 
 func (m *Material) resolve() resolved {
@@ -404,6 +429,15 @@ func (m *Material) resolve() resolved {
 	}
 	if matForceSamples {
 		flags |= matSampleAll
+	}
+	r.uvXform = uvIdentity
+	if m.Sea == nil && !m.Triplanar {
+		if m.UVTransform != ([6]float32{}) && m.UVTransform != uvIdentity {
+			flags |= matUVTransform
+			r.uvXform = m.UVTransform
+		} else if matForceUVTransform {
+			flags |= matUVTransform
+		}
 	}
 	r.flags = float32(flags)
 	return r
