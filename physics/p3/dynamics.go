@@ -8,6 +8,8 @@ package p3
 // iterate in slice order, no map iteration anywhere in the step.
 
 import (
+	"slices"
+
 	"github.com/chewxy/math32"
 
 	"github.com/sushvibez/gfx/core"
@@ -59,6 +61,7 @@ func (w *World) AddDynamicBody(shape Shape, pos core.Vec3, rot core.Quat, mass f
 	}
 	d.invIL = invInertia(shape, mass)
 	b.dyn = d
+	w.awake = append(w.awake, id.index)
 	return id
 }
 
@@ -89,7 +92,7 @@ func (w *World) Velocity(id BodyID) (core.Vec3, bool) {
 func (w *World) SetVelocity(id BodyID, v core.Vec3) {
 	if b := w.get(id); b != nil && b.dyn != nil {
 		b.dyn.vel = v
-		w.wake(b)
+		w.wake(id.index)
 	}
 }
 
@@ -97,7 +100,7 @@ func (w *World) SetVelocity(id BodyID, v core.Vec3) {
 func (w *World) ApplyImpulse(id BodyID, imp core.Vec3) {
 	if b := w.get(id); b != nil && b.dyn != nil {
 		b.dyn.vel = b.dyn.vel.Add(imp.Scale(b.dyn.invMass))
-		w.wake(b)
+		w.wake(id.index)
 	}
 }
 
@@ -107,11 +110,25 @@ func (w *World) Asleep(id BodyID) bool {
 	return b != nil && b.dyn != nil && b.dyn.asleep
 }
 
-func (w *World) wake(b *body) {
-	if b.dyn != nil {
-		b.dyn.asleep = false
-		b.dyn.sleepTime = 0
+func (w *World) wake(bi int32) {
+	if d := w.bodies[bi].dyn; d != nil {
+		if d.asleep {
+			w.awake = append(w.awake, bi)
+		}
+		d.asleep = false
+		d.sleepTime = 0
 	}
+}
+
+// sortAwake leaves in w.awake the bodies that are awake now, each once, in
+// index order: the order every loop of a step goes in.
+func (w *World) sortAwake() {
+	w.awake = slices.DeleteFunc(w.awake, func(i int32) bool {
+		b := &w.bodies[i]
+		return !b.live || b.dyn == nil || b.dyn.asleep
+	})
+	slices.Sort(w.awake)
+	w.awake = slices.Compact(w.awake)
 }
 
 // Step tuning.
@@ -145,11 +162,9 @@ func (w *World) Step(dt float32) {
 	g := w.gravityOrDefault()
 
 	// Integrate velocities (awake dynamics only).
-	for i := range w.bodies {
+	w.sortAwake()
+	for _, i := range w.awake {
 		b := &w.bodies[i]
-		if !b.live || b.dyn == nil || b.dyn.asleep {
-			continue
-		}
 		b.dyn.vel = b.dyn.vel.Add(g.Scale(dt))
 		// Damping (implicit form keeps any dt stable).
 		b.dyn.vel = b.dyn.vel.Scale(1 / (1 + linearDamp*dt))
@@ -162,6 +177,7 @@ func (w *World) Step(dt float32) {
 	// the ground and the eject cycle pumps energy into the pile.
 	w.refresh()
 	w.wakeByOverlap()
+	w.sortAwake()
 	manifolds := w.collectManifolds()
 
 	// Sequential impulses (warm-started from the previous step), then the
@@ -181,11 +197,8 @@ func (w *World) Step(dt float32) {
 	w.storeContacts(manifolds)
 
 	// Integrate positions and update poses.
-	for i := range w.bodies {
+	for _, i := range w.awake {
 		b := &w.bodies[i]
-		if !b.live || b.dyn == nil || b.dyn.asleep {
-			continue
-		}
 		d := b.dyn
 		if l := d.angVel.Length(); l > maxAngVel {
 			d.angVel = d.angVel.Scale(maxAngVel / l)
@@ -193,7 +206,7 @@ func (w *World) Step(dt float32) {
 		pos := b.pos.Add(w.sweepFast(b, d.vel.Add(d.pvel).Scale(dt)))
 		rot := integrateRot(b.rot, d.angVel, dt)
 		d.pvel = core.Vec3{}
-		w.setPose(int32(i), pos, rot)
+		w.setPose(i, pos, rot)
 
 		// Sleep readiness: sustained near-rest velocity.
 		if d.vel.Length() < sleepVel && d.angVel.Length() < sleepAngVel {
@@ -211,59 +224,55 @@ func (w *World) Step(dt float32) {
 // never sleep alone inside an active group: a lone sleeper is an
 // infinite-mass anvil mid-pile and the solver pumps energy fighting it.
 func (w *World) sleepIslands(manifolds []manifold) {
-	n := len(w.bodies)
-	if cap(w.islandParent) < n {
-		w.islandParent = make([]int32, n)
+	if n := len(w.bodies); len(w.islandParent) < n {
+		w.islandParent = make([]int32, 2*n)
+		w.islandBusy = make([]bool, 2*n)
 	}
-	parent := w.islandParent[:n]
-	for i := range parent {
-		parent[i] = int32(i)
+	// Every body starts as an island of its own; only those used below are
+	// set up.
+	parent, busy := w.islandParent, w.islandBusy
+	for _, i := range w.awake {
+		parent[i], busy[i] = i, false
 	}
-	var find func(i int32) int32
-	find = func(i int32) int32 {
-		for parent[i] != i {
-			parent[i] = parent[parent[i]] // path halving
-			i = parent[i]
+	for i := range manifolds {
+		if m := &manifolds[i]; m.b.dyn != nil {
+			a, b := int32(m.key>>32), int32(m.key&0xffffffff)
+			parent[a], busy[a] = a, false
+			parent[b], busy[b] = b, false
 		}
-		return i
 	}
 	for i := range manifolds {
 		m := &manifolds[i]
-		if m.a.dyn == nil || m.b.dyn == nil {
+		if m.b.dyn == nil {
 			continue
 		}
-		ra, rb := find(int32(m.key>>32)), find(int32(m.key&0xffffffff))
+		ra, rb := w.island(int32(m.key>>32)), w.island(int32(m.key&0xffffffff))
 		if ra != rb {
 			parent[rb] = ra
 		}
 	}
 	// An island sleeps only when every member has been quiet long enough.
-	if cap(w.islandBusy) < n {
-		w.islandBusy = make([]bool, n)
-	}
-	busy := w.islandBusy[:n]
-	for i := range busy {
-		busy[i] = false
-	}
-	for i := range w.bodies {
-		b := &w.bodies[i]
-		if !b.live || b.dyn == nil || b.dyn.asleep {
-			continue
-		}
-		if b.dyn.sleepTime <= sleepDelay {
-			busy[find(int32(i))] = true
+	for _, i := range w.awake {
+		if w.bodies[i].dyn.sleepTime <= sleepDelay {
+			busy[w.island(i)] = true
 		}
 	}
-	for i := range w.bodies {
-		b := &w.bodies[i]
-		if !b.live || b.dyn == nil || b.dyn.asleep {
-			continue
-		}
-		if !busy[find(int32(i))] {
-			b.dyn.asleep = true
-			b.dyn.vel, b.dyn.angVel = core.Vec3{}, core.Vec3{}
+	for _, i := range w.awake {
+		if d := w.bodies[i].dyn; !busy[w.island(i)] {
+			d.asleep = true
+			d.vel, d.angVel = core.Vec3{}, core.Vec3{}
 		}
 	}
+}
+
+// island is the body standing for the island i is in.
+func (w *World) island(i int32) int32 {
+	parent := w.islandParent
+	for parent[i] != i {
+		parent[i] = parent[parent[i]] // path halving
+		i = parent[i]
+	}
+	return i
 }
 
 // integrateRot advances a rotation by an angular velocity over dt.

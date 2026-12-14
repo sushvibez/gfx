@@ -61,6 +61,12 @@ type World struct {
 	contactCache []cachedManifold
 	contactIdx   map[uint64]int32
 
+	// awake lists the dynamic bodies that are not asleep. It may name a body
+	// twice or one that is gone, until sortAwake puts it in order.
+	awake     []int32
+	pairs     []uint64   // collectManifolds' scratch
+	manifolds []manifold // and its result, both reused
+
 	// Scratch for island-based sleeping (dynamics.go), reused per step.
 	islandParent []int32
 	islandBusy   []bool

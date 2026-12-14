@@ -7,6 +7,8 @@ package p3
 // stacks solid. Normals point from body A toward body B.
 
 import (
+	"slices"
+
 	"github.com/chewxy/math32"
 
 	"github.com/sushvibez/gfx/core"
@@ -36,67 +38,60 @@ type manifold struct {
 	friction float32
 	rest     float32
 	tangent  [2]core.Vec3
-	pts      []contact
-	ptsArr   [4]contact // backing storage (no allocs)
+	n        int // contacts in pts
+	pts      [4]contact
 }
 
 // wakeByOverlap wakes every sleeping dynamic body whose (skin-inflated)
 // AABB touches a MOVING awake body. Quiet-but-awake bodies must not wake
 // sleepers, or the last two members of a settling pile re-wake each other
-// alternately and the pile never sleeps.
+// alternately and the pile never sleeps. A woken body starts from rest, so
+// it wakes no others in the same step.
 func (w *World) wakeByOverlap() {
 	const skin = 0.01
-	for changed := true; changed; {
-		changed = false
-		for i := range w.bodies {
-			a := &w.bodies[i]
-			if !a.live || a.dyn == nil || a.dyn.asleep {
-				continue
-			}
-			if a.dyn.vel.Length() < sleepVel && a.dyn.angVel.Length() < sleepAngVel {
-				continue
-			}
-			for _, bi := range w.overlapping(int32(i), skin) {
-				if b := &w.bodies[bi]; b.dyn != nil && b.dyn.asleep {
-					w.wake(b)
-					changed = true
-				}
+	for _, ai := range w.awake {
+		a := &w.bodies[ai]
+		if a.dyn.vel.Length() < sleepVel && a.dyn.angVel.Length() < sleepAngVel {
+			continue
+		}
+		for _, bi := range w.overlapping(ai, skin) {
+			if b := &w.bodies[bi]; b.dyn != nil && b.dyn.asleep {
+				w.wake(bi)
 			}
 		}
 	}
 }
 
-// collectManifolds walks broadphase pairs (dynamic vs solid) and generates
-// contacts. Deterministic: outer loop in body order, inner candidates in
-// body order too, filtered to index-greater dynamics or any static.
+// collectManifolds walks broadphase pairs (awake dynamic vs solid) and
+// generates contacts. A pair belongs to its dynamic body, the lower index of
+// two; pairs are handled in the order of owner, then other, so the result is
+// deterministic. It is valid until the next call.
 func (w *World) collectManifolds() []manifold {
-	var out []manifold
-	for i := range w.bodies {
-		a := &w.bodies[i]
-		if !a.live || a.dyn == nil {
-			continue
-		}
+	w.pairs = w.pairs[:0]
+	for _, ai := range w.awake {
 		// Inflate slightly so resting contacts persist.
 		const skin = 0.01
-		for _, bi := range w.overlapping(int32(i), skin) {
-			b := &w.bodies[bi]
-			// Each dynamic pair once (lower index owns it); statics always
-			// belong to the dynamic body's pass.
-			if b.dyn != nil && int(bi) < i {
-				continue
+		for _, bi := range w.overlapping(ai, skin) {
+			owner, other := ai, bi
+			if b := &w.bodies[bi]; b.dyn != nil && bi < ai {
+				if !b.dyn.asleep {
+					continue // found from b's side
+				}
+				owner, other = bi, ai
 			}
-			if a.dyn.asleep && (b.dyn == nil || b.dyn.asleep) {
-				continue
-			}
-			m := manifold{a: a, b: b, key: uint64(i)<<32 | uint64(bi)}
-			if collide(&m) {
-				out = append(out, m)
-				// Re-anchor pts into the stored copy's own array.
-				mm := &out[len(out)-1]
-				mm.pts = mm.ptsArr[:len(m.pts)]
-			}
+			w.pairs = append(w.pairs, uint64(owner)<<32|uint64(other))
 		}
 	}
+	slices.Sort(w.pairs) // a sleeping owner's come up out of turn
+
+	out := w.manifolds[:0]
+	for _, key := range w.pairs {
+		out = append(out, manifold{a: &w.bodies[key>>32], b: &w.bodies[key&0xffffffff], key: key})
+		if !collide(&out[len(out)-1]) {
+			out = out[:len(out)-1]
+		}
+	}
+	w.manifolds = out
 	return out
 }
 
@@ -120,15 +115,15 @@ func collide(m *manifold) bool {
 }
 
 func (m *manifold) add(p core.Vec3, pen float32) {
-	if len(m.pts) < len(m.ptsArr) {
-		m.ptsArr[len(m.pts)] = contact{point: p, pen: pen}
-		m.pts = m.ptsArr[:len(m.pts)+1]
+	if m.n < len(m.pts) {
+		m.pts[m.n] = contact{point: p, pen: pen}
+		m.n++
 	}
 }
 
 // finish sets shared material/tangents once contacts exist.
 func (m *manifold) finish() bool {
-	if len(m.pts) == 0 {
+	if m.n == 0 {
 		return false
 	}
 	fa, ra := DefaultMaterial.Friction, DefaultMaterial.Restitution
@@ -193,7 +188,8 @@ func boxVsOther(m *manifold) bool {
 		pen float32
 		n   core.Vec3
 	}
-	var cands []cand
+	var buf [8]cand
+	cands := buf[:0]
 	for i := 0; i < 8; i++ {
 		corner := core.V3(pick(i&1 == 0, -h.X, h.X), pick(i&2 == 0, -h.Y, h.Y), pick(i&4 == 0, -h.Z, h.Z))
 		wp := a.toWorld(corner)
@@ -337,7 +333,8 @@ func boxBox(m *manifold) bool {
 		refHalf, incHalf = hB, hA
 		refN = n.Scale(-1) // reference normal points away from ref
 	}
-	pts := clipFace(ref, refAxes, refHalf, refN, inc, incAxes, incHalf)
+	var buf [2][12]core.Vec3
+	pts := clipFace(&buf, ref, refAxes, refHalf, refN, inc, incAxes, incHalf)
 	faceCenter := ref.pos.Add(refN.Scale(projectRadius(refAxes, refHalf, refN)))
 	// Keep points within a small skin of the face (not just penetrating) —
 	// a resting box sits at pen≈0 and rejecting those collapses its 4-point
@@ -349,7 +346,7 @@ func boxBox(m *manifold) bool {
 			m.add(p, math32.Max(pen, 0))
 		}
 	}
-	if len(m.pts) == 0 {
+	if m.n == 0 {
 		m.add(ref.pos.Add(refN.Scale(projectRadius(refAxes, refHalf, refN))), bestPen)
 	}
 	return m.finish()
@@ -417,8 +414,10 @@ func closestSegmentSegment(p1, q1, p2, q2 core.Vec3) (core.Vec3, core.Vec3) {
 }
 
 // clipFace clips the incident box face (most anti-parallel to refN)
-// against the reference face's four side planes (Sutherland–Hodgman).
-func clipFace(ref *body, refAxes [3]core.Vec3, refHalf [3]float32, refN core.Vec3,
+// against the reference face's four side planes (Sutherland–Hodgman). The
+// result lies in buf, which has room for the eight corners four cuts of a
+// quad can make and some over.
+func clipFace(buf *[2][12]core.Vec3, ref *body, refAxes [3]core.Vec3, refHalf [3]float32, refN core.Vec3,
 	inc *body, incAxes [3]core.Vec3, incHalf [3]float32) []core.Vec3 {
 	// Incident face: the inc axis most anti-parallel to refN.
 	incIdx, incSign := 0, float32(1)
@@ -435,7 +434,7 @@ func clipFace(ref *body, refAxes [3]core.Vec3, refHalf [3]float32, refN core.Vec
 	// Incident face quad.
 	u, v := (incIdx+1)%3, (incIdx+2)%3
 	fc := inc.pos.Add(incAxes[incIdx].Scale(incSign * incHalf[incIdx]))
-	quad := make([]core.Vec3, 0, 8)
+	quad, spare := buf[0][:0], buf[1][:0]
 	for _, s := range [4][2]float32{{1, 1}, {1, -1}, {-1, -1}, {-1, 1}} {
 		quad = append(quad, fc.Add(incAxes[u].Scale(s[0]*incHalf[u])).Add(incAxes[v].Scale(s[1]*incHalf[v])))
 	}
@@ -447,7 +446,7 @@ func clipFace(ref *body, refAxes [3]core.Vec3, refHalf [3]float32, refN core.Vec
 		for _, sgn := range [2]float32{1, -1} {
 			pn := refAxes[k].Scale(sgn)
 			pd := pn.Dot(ref.pos) + refHalf[k]
-			quad = clipPlane(quad, pn, pd)
+			quad, spare = clipPlane(spare, quad, pn, pd), quad
 			if len(quad) == 0 {
 				return nil
 			}
@@ -475,9 +474,9 @@ func widestFour(poly []core.Vec3) []core.Vec3 {
 	return poly
 }
 
-// clipPlane keeps the polygon parts with pn·x <= pd.
-func clipPlane(poly []core.Vec3, pn core.Vec3, pd float32) []core.Vec3 {
-	out := make([]core.Vec3, 0, len(poly)+2)
+// clipPlane keeps the polygon parts with pn·x <= pd, writing them over out.
+func clipPlane(out, poly []core.Vec3, pn core.Vec3, pd float32) []core.Vec3 {
+	out = out[:0]
 	for i := 0; i < len(poly); i++ {
 		cur := poly[i]
 		nxt := poly[(i+1)%len(poly)]

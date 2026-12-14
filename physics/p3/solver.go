@@ -84,7 +84,7 @@ const warmTol2 = 0.02 * 0.02
 func (w *World) prepare(ms []manifold, dt float32) {
 	for i := range ms {
 		m := &ms[i]
-		for j := range m.pts {
+		for j := range m.n {
 			c := &m.pts[j]
 			c.rA = c.point.Sub(m.a.pos)
 			c.rB = c.point.Sub(m.b.pos)
@@ -111,7 +111,7 @@ func (w *World) prepare(ms []manifold, dt float32) {
 		if prev == nil {
 			continue
 		}
-		for j := range m.pts {
+		for j := range m.n {
 			c := &m.pts[j]
 			for k := int32(0); k < prev.n; k++ {
 				p := &prev.pts[k]
@@ -136,13 +136,12 @@ func (w *World) storeContacts(ms []manifold) {
 	if w.contactIdx == nil {
 		w.contactIdx = make(map[uint64]int32)
 	}
-	for k := range w.contactIdx {
-		delete(w.contactIdx, k)
-	}
+	clear(w.contactIdx)
 	for i := range ms {
 		m := &ms[i]
-		cm := cachedManifold{key: m.key, n: int32(len(m.pts))}
-		for j, c := range m.pts {
+		cm := cachedManifold{key: m.key, n: int32(m.n)}
+		for j := range m.n {
+			c := &m.pts[j]
 			cm.pts[j] = cachedContact{pos: c.point, jn: c.jn, jt0: c.jt[0], jt1: c.jt[1]}
 		}
 		w.contactIdx[m.key] = int32(len(w.contactCache))
@@ -152,7 +151,7 @@ func (w *World) storeContacts(ms []manifold) {
 
 // solveManifold runs one impulse iteration over a manifold.
 func solveManifold(m *manifold) {
-	for j := range m.pts {
+	for j := range m.n {
 		c := &m.pts[j]
 
 		// Normal impulse (accumulate, clamp ≥ 0).
@@ -200,7 +199,7 @@ func applyPseudoPair(a, b *body, imp core.Vec3) {
 // with pseudo velocities that move bodies at integration but carry no
 // kinetic energy into the next step.
 func solvePosition(m *manifold) {
-	for j := range m.pts {
+	for j := range m.n {
 		c := &m.pts[j]
 		if c.bias == 0 {
 			continue

@@ -60,9 +60,9 @@ func (w *World) AddBallJoint(a, b BodyID, anchor core.Vec3) (JointID, bool) {
 		w.joints = append(w.joints, j)
 		idx = int32(len(w.joints) - 1)
 	}
-	w.wake(ba)
+	w.wake(a.index)
 	if bb != nil {
-		w.wake(bb)
+		w.wake(b.index)
 	}
 	return JointID{index: idx, gen: j.gen}, true
 }
@@ -102,14 +102,17 @@ func (w *World) JointError(id JointID) (float32, bool) {
 	return b.pos.Add(rB).Sub(a.pos.Add(rA)).Length(), true
 }
 
-// jointBodies are the joint's two bodies (the world as a static body at
-// the anchor) and the anchors' offsets from their centres.
+// ground stands for the world as a joint's second body: static, at the
+// origin, so that an anchor's offset from it is the anchor.
+var ground = body{rot: core.QuatIdentity(), inv: core.QuatIdentity()}
+
+// jointBodies are the joint's two bodies and the anchors' offsets from their
+// centres.
 func (w *World) jointBodies(j *joint) (a, b *body, rA, rB core.Vec3) {
 	a = w.get(j.a)
 	rA = a.rot.Rotate(j.la)
 	if j.b == NilBody {
-		b = &body{pos: j.lb, rot: core.QuatIdentity(), inv: core.QuatIdentity()}
-		return a, b, rA, core.Vec3{}
+		return a, &ground, rA, j.lb
 	}
 	b = w.get(j.b)
 	return a, b, rA, b.rot.Rotate(j.lb)
@@ -134,6 +137,9 @@ func (w *World) solveJoints(dt float32) {
 			continue
 		}
 		a, b, rA, rB := w.jointBodies(j)
+		if invMass(a)+invMass(b) == 0 {
+			continue // neither side is awake
+		}
 		c := b.pos.Add(rB).Sub(a.pos.Add(rA))
 		for _, e := range axes {
 			m := effMass(a, b, rA, rB, e)
