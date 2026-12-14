@@ -279,7 +279,7 @@ func traceReplay(path, tracePath, build, shot string) error {
 	if err != nil {
 		return err
 	}
-	rec := frametrace.New(frametrace.Options{Build: build, Profile: "offscreen-1024x640", Fixture: rp.Fixture + " " + path})
+	rec := frametrace.New(frametrace.Options{Build: build, Profile: "offscreen-1024x640", Fixture: rp.Fixture + " " + path, GPUTiming: o.gpuTiming()})
 	// Every pipeline built during the replay is a trace event; one built
 	// on the render path names the material variant to warm (G3-06).
 	o.r3.OnPipeline = func(e render.PipelineEvent) { rec.Event(e.String()) }
@@ -291,7 +291,7 @@ func traceReplay(path, tracePath, build, shot string) error {
 		s.step(pl.Input(s.tick), dt)
 		end()
 		end = rec.Phase("render")
-		err := o.render(s)
+		err := o.renderTimed(s, rec) // GPU pass times arrive some frames later
 		end()
 		if err != nil {
 			return err
@@ -299,6 +299,7 @@ func traceReplay(path, tracePath, build, shot string) error {
 		rec.Submitted()
 		rec.EndFrame()
 	}
+	o.timer.Flush(gpuFlushTimeout, rec.GPUPass) // the last frames' GPU times
 	f, err := os.Create(tracePath)
 	if err != nil {
 		return err
@@ -317,6 +318,10 @@ func traceReplay(path, tracePath, build, shot string) error {
 	c, p := frametrace.Summarize(cpu), frametrace.Summarize(frametrace.SubmitIntervals(rec.Frames()))
 	fmt.Printf("trace %s: %d frames; cpu p50 %.2f p95 %.2f p99 %.2f max %.2f ms; submit p50 %.2f p99 %.2f ms (offscreen: no present); gpu timing %s\n",
 		tracePath, len(rec.Frames()), ms(c.P50), ms(c.P95), ms(c.P99), ms(c.Max), ms(p.P50), ms(p.P99), rec.Header().GPUTiming)
+	for _, label := range frametrace.GPUPassLabels(rec.Frames()) {
+		g := frametrace.Summarize(frametrace.GPUPassTimes(rec.Frames(), label))
+		fmt.Printf("  gpu %-12s p50 %.3f p95 %.3f max %.3f ms (%d frames)\n", label, ms(g.P50), ms(g.P95), ms(g.Max), g.N)
+	}
 	if shot != "" {
 		return o.png(shot)
 	}

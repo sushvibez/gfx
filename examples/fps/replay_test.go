@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sushvibez/gfx/app/replay"
+	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/render/frametrace"
 )
 
@@ -61,8 +62,9 @@ func TestFPSReplayWrongFixture(t *testing.T) {
 }
 
 // Roadmap G-04: a fixed run writes a machine-readable trace with one frame
-// per tick, its work counted, and GPU timing stated as unsupported. Needs
-// wgpu-native; skips without it.
+// per tick, its work counted, and each frame's GPU pass times where the
+// device has timestamp queries (stated as unsupported where it has none).
+// Needs wgpu-native; skips without it.
 func TestFPSTraceReplay(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "trace.jsonl")
 	if err := traceReplay("replay/plate.json", path, "test", ""); err != nil {
@@ -80,9 +82,42 @@ func TestFPSTraceReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h.Frames != 290 || h.GPUTiming != frametrace.GPUTimingUnsupported || h.Build != "test" || h.Units != "ns" {
+	if h.Frames != 290 || h.Build != "test" || h.Units != "ns" ||
+		(h.GPUTiming != frametrace.GPUTimingUnsupported && h.GPUTiming != frametrace.GPUTimingTimestamps) {
 		t.Fatalf("header %+v", h)
 	}
+	// GPU pass times arrive late and land on the frame they were measured
+	// in: with timestamps nearly every frame has the scene's and the
+	// HUD's (a frame can lose its times when the GPU falls a ring of
+	// frames behind; the run does not wait for it), without them none has.
+	timed := 0
+	for i, fr := range frames {
+		if h.GPUTiming == frametrace.GPUTimingUnsupported {
+			if fr.GPUPasses != nil {
+				t.Fatalf("frame %d has GPU passes in a trace that says unsupported: %+v", i, fr.GPUPasses)
+			}
+			continue
+		}
+		if fr.GPUPasses == nil {
+			continue
+		}
+		timed++
+		var main, hud bool
+		for _, p := range fr.GPUPasses {
+			main = main || p.Name == render.PassMain
+			hud = hud || p.Name == passHUD
+			if p.Ns < 0 || p.Ns > int64(10*time.Second) {
+				t.Fatalf("frame %d: GPU pass %+v", i, p)
+			}
+		}
+		if !main || !hud {
+			t.Fatalf("frame %d: GPU passes %+v, want the scene and the HUD", i, fr.GPUPasses)
+		}
+	}
+	if h.GPUTiming == frametrace.GPUTimingTimestamps && timed < len(frames)/2 {
+		t.Fatalf("%d of %d frames have GPU pass times", timed, len(frames))
+	}
+	t.Logf("gpu timing %s: %d of %d frames timed", h.GPUTiming, timed, len(frames))
 	// A frame's CPU time may read zero: the recorder's clock is Go's
 	// monotonic one, which on Windows steps about every half millisecond,
 	// and a frame here takes less. No frame runs backwards, and the run

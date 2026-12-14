@@ -36,8 +36,9 @@ import (
 // on every run of the same build: countsDigest is their fingerprint, per
 // frame. Times are this machine's on this run.
 
-// reportVersion is the report format.
-const reportVersion = 1
+// reportVersion is the report format. 2: GPU pass times (gpuPassesNs,
+// gpuFrameNs, gpuPassOrder, gpuFramesTimed, gpuFramesDropped in each pass).
+const reportVersion = 2
 
 // phaseUpdate and phaseGPUWait are the report's phases around a rendered
 // frame's own (framePhased).
@@ -57,9 +58,10 @@ type report struct {
 	Machine reportMachine `json:"machine"`
 	Run     reportRun     `json:"run"`
 
-	// GPUTiming is "unsupported": the gpu package has no timestamp
-	// queries, so there are no per-pass GPU times. The gpuWait phase is
-	// the nearest measured thing.
+	// GPUTiming is "timestamp-query" when each pass's GPU time was
+	// measured (gpuPassesNs in each pass of the report), "unsupported"
+	// when the device has no timestamp queries or -gpu-time=false: the
+	// gpuWait phase is then the nearest measured thing.
 	GPUTiming     string `json:"gpuTiming"`
 	GPUTimingNote string `json:"gpuTimingNote"`
 	// PresentIntervalNs is null: an offscreen run has no swapchain and
@@ -138,6 +140,20 @@ type reportPass struct {
 	SubmitIntervalNs reportDist `json:"submitIntervalNs"`
 	// Hitches are the slowest frames by frameNs, worst first.
 	Hitches []reportHitch `json:"hitches"`
+
+	// GPUPassesNs is the GPU's own time in each pass, by pass label, over
+	// the frames whose times came back (p50 is the median, max the
+	// worst); GPUFrameNs is their sum per frame. A pass that did not run
+	// in a frame (a shadow map still valid) is not counted for it, so n
+	// differs by label. Both are null when gpuTiming is "unsupported".
+	// GPUPassOrder is the labels in the order the passes run.
+	GPUPassesNs  map[string]reportDist `json:"gpuPassesNs"`
+	GPUFrameNs   *reportDist           `json:"gpuFrameNs"`
+	GPUPassOrder []string              `json:"gpuPassOrder"`
+	// GPUFramesTimed is how many frames have GPU times (the rest never
+	// came back: gpuFramesDropped found the timer's ring full).
+	GPUFramesTimed   int    `json:"gpuFramesTimed"`
+	GPUFramesDropped uint64 `json:"gpuFramesDropped"`
 
 	GC      reportGC      `json:"gc"`
 	Draws   reportCount   `json:"draws"`
@@ -352,9 +368,8 @@ func buildReport(replayPath, build string, maxFrames, w, h int) (*report, error)
 			Clock:    reportClockName,
 			Assets:   levelAssets(),
 		},
-		GPUTiming: frametrace.GPUTimingUnsupported,
-		GPUTimingNote: "the gpu package has no timestamp queries, so there are no per-pass GPU times; " +
-			"gpuWait (Device.WaitIdle after the submit) is how long the CPU then waited for the GPU to finish the frame, not the GPU's own time",
+		GPUTiming:           o.gpuTiming(),
+		GPUTimingNote:       gpuTimingNote(o),
 		PresentIntervalNote: "an offscreen run presents nothing; submitIntervalNs is its frame-to-frame cadence, with no vsync and no compositor",
 		Determinism: "per frame: draws, submits, upload calls and bytes are the same on every run of the same build, route and assets " +
 			"(countsDigest; cold and warm differ from each other). Times are not.",
@@ -365,7 +380,8 @@ func buildReport(replayPath, build string, maxFrames, w, h int) (*report, error)
 
 // reportPassOver runs n frames of the replay on s, drawn through o.
 func reportPassOver(rp *replay.Replay, s *fpsSim, o *offscreen, n int, setup time.Duration) (*reportPass, error) {
-	rec := frametrace.New(frametrace.Options{Fixture: rp.Fixture, Clock: reportClock()})
+	rec := frametrace.New(frametrace.Options{Fixture: rp.Fixture, Clock: reportClock(), GPUTiming: o.gpuTiming()})
+	dropped0 := o.timer.Stats().DroppedFrames
 	o.r3.OnPipeline = func(e render.PipelineEvent) { rec.Event(e.String()) }
 	defer func() { o.r3.OnPipeline = nil }()
 	dt := float32(core.NewFixedStepHz(rp.TickHz, 0).StepSeconds())
@@ -381,7 +397,7 @@ func reportPassOver(rp *replay.Replay, s *fpsSim, o *offscreen, n int, setup tim
 		end := rec.Phase(phaseUpdate)
 		s.step(pl.Input(s.tick), dt)
 		end()
-		if err := framePhased(o.device, o.queue, o.r3, o.r2, o.u, s.l, s.pose(), o.view, o.depthView, o.w, o.h, rec.Phase); err != nil {
+		if err := framePhased(o.device, o.queue, o.r3, o.r2, o.u, s.l, s.pose(), o.view, o.depthView, o.w, o.h, rec.Phase, o.timer, i); err != nil {
 			return nil, err
 		}
 		rec.Submitted()
@@ -389,6 +405,11 @@ func reportPassOver(rp *replay.Replay, s *fpsSim, o *offscreen, n int, setup tim
 		o.device.WaitIdle()
 		end()
 		rec.EndFrame()
+		// GPU pass times that have come back, for this frame or an earlier
+		// one: outside the frame's own time, and no draw, upload or submit.
+		if o.timer != nil {
+			o.timer.Collect(rec.GPUPass)
+		}
 		g1 := readGPUTotals()
 		fr := rec.Frames()[i]
 		counts = append(counts, frameCounts{Draws: fr.Draws, Submits: fr.Submits,
@@ -398,6 +419,7 @@ func reportPassOver(rp *replay.Replay, s *fpsSim, o *offscreen, n int, setup tim
 	}
 	wall := time.Since(start)
 	runtime.ReadMemStats(&m1)
+	o.timer.Flush(gpuFlushTimeout, rec.GPUPass) // the last frames' GPU times
 
 	frames := rec.Frames()
 	p := &reportPass{Frames: n, SetupNs: int64(setup), WallNs: int64(wall), Phases: map[string]reportDist{}, counts: counts, EndState: s.checkpoint().String()}
@@ -421,6 +443,17 @@ func reportPassOver(rp *replay.Replay, s *fpsSim, o *offscreen, n int, setup tim
 		p.Phases[name] = dist(byPhase[name])
 	}
 	p.SubmitIntervalNs = dist(frametrace.SubmitIntervals(frames))
+	if o.timer != nil {
+		p.GPUPassesNs = map[string]reportDist{}
+		p.GPUPassOrder = frametrace.GPUPassLabels(frames)
+		for _, label := range p.GPUPassOrder {
+			p.GPUPassesNs[label] = dist(frametrace.GPUPassTimes(frames, label))
+		}
+		total := frametrace.GPUFrameTimes(frames)
+		d := dist(total)
+		p.GPUFrameNs, p.GPUFramesTimed = &d, len(total)
+		p.GPUFramesDropped = o.timer.Stats().DroppedFrames - dropped0
+	}
 
 	// The worst hitches: the slowest frames, worst first (ties: earliest).
 	order := make([]int, n)
@@ -478,6 +511,24 @@ func reportPassOver(rp *replay.Replay, s *fpsSim, o *offscreen, n int, setup tim
 		p.Memory = reportMemory{Source: "go-runtime-sys", ResidentBytes: m1.Sys}
 	}
 	return p, nil
+}
+
+// gpuTimingNote says what the report's GPU times are, or why it has none.
+func gpuTimingNote(o *offscreen) string {
+	if o.timer == nil {
+		why := "this device has no timestamp-query feature"
+		if !gpuTime {
+			why = "-gpu-time=false"
+		} else if o.device.HasTimestamps() {
+			why = "the pass timer could not be made"
+		}
+		return why + ", so there are no per-pass GPU times; " +
+			"gpuWait (Device.WaitIdle after the submit) is how long the CPU then waited for the GPU to finish the frame, not the GPU's own time"
+	}
+	return fmt.Sprintf("gpuPassesNs: each pass's own time on the GPU from its first command to its last (timestamp queries, %.4g ns a tick), "+
+		"by pass label; gpuFrameNs is their sum, which leaves out the time between passes and the timestamps' own resolve and copy. "+
+		"There is no present in an offscreen run and none in these times. "+
+		"gpuWait is still the CPU's wait for the GPU, which includes queueing and the driver.", o.device.TimestampPeriod())
 }
 
 // machineInfo names the machine and the build.
