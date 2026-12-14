@@ -351,6 +351,13 @@ prototype on the `core` dependency graph first.
 
 Kept as one line each so the next person does not reopen them.
 
+- **`render/camera`** (2026-12-14). The public camera package: a
+  `Camera` value with `View`/`Proj`/`Ray`/`Project`, the Orbit,
+  FirstPerson, Follow and FreeFly models (`Update(dt, input)`, no clock,
+  no allocations), `Shake`, `Lerp`/`Blend`, and `appinput` for app mouse
+  events. `examples/internal/orbit` is a wrapper over `camera.Orbit` and
+  gives the same matrices bit for bit. No example uses the other models
+  yet.
 - **`ui/shell` options** (2026-11-06). One mapping (`Options.window`,
   `withDefaults`, `clearColor`, `resizeBand`) serves every runner, so
   `Run` now honours `Unmovable`/`Positioned`/`Fullscreen` and `MaxFPS`
