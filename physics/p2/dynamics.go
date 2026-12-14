@@ -139,7 +139,9 @@ func (w *World) Step(dt float32) {
 			b.vel = b.vel.Add(w.Gravity.Scale(dt))
 		}
 	}
-	cs := w.contacts()
+	w.findMovers(dt)
+	w.findPairs()
+	cs := w.touching()
 	for i := range cs {
 		c := &cs[i]
 		if vn := c.b.vel.Sub(c.a.vel).Dot(c.n); -vn > RestitutionThreshold {
@@ -180,7 +182,8 @@ func (w *World) Step(dt float32) {
 	// Positional correction: push what still overlaps apart and pull
 	// joints back to length.
 	for pass := 0; pass < 8; pass++ {
-		for _, c := range w.contacts() {
+		w.followPairs()
+		for _, c := range w.touching() {
 			if c.depth <= contactSlop {
 				continue
 			}
@@ -190,34 +193,7 @@ func (w *World) Step(dt float32) {
 		}
 		w.correctJointPositions()
 	}
-}
-
-// contacts lists the touching pairs with at least one dynamic body.
-func (w *World) contacts() []contact {
-	var out []contact
-	for i := range w.bodies {
-		a := &w.bodies[i]
-		if !a.live || a.area || a.oneWay {
-			continue
-		}
-		for j := i + 1; j < len(w.bodies); j++ {
-			b := &w.bodies[j]
-			if !b.live || b.area || b.oneWay || (!a.dynamic && !b.dynamic) {
-				continue
-			}
-			if a.collideMask()&b.layer == 0 || b.collideMask()&a.layer == 0 {
-				continue
-			}
-			n, depth, ok := collide(a, b)
-			if !ok {
-				continue
-			}
-			out = append(out, contact{a: a, b: b, n: n, depth: depth, invMassSum: a.invMass + b.invMass,
-				friction:    math32.Sqrt(a.mat.Friction * b.mat.Friction),
-				restitution: math32.Max(a.mat.Restitution, b.mat.Restitution)})
-		}
-	}
-	return out
+	clear(w.step.contacts[:cap(w.step.contacts)]) // keep no pointers to bodies: Add may move them
 }
 
 // collide is the contact between two shapes: the normal from a to b and

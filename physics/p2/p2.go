@@ -95,6 +95,7 @@ type World struct {
 	overlapping map[areaPair]bool // the area-body pairs as of the last Areas call
 	joints      []joint           // joints.go
 	jointFree   []int32
+	step        stepScratch // pairs.go
 	// Gravity accelerates dynamic bodies (Step); zero by default.
 	Gravity core.Vec2
 	// Work counts what queries cost since it was last zeroed, so a level
