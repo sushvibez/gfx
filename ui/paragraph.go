@@ -197,17 +197,7 @@ func (p *Paragraph) wrappedAt(ctx *Context, f *render.Font, w float32) []string 
 		if p.noEll {
 			return lines // clean cut (TextOverflow::Truncate(""))
 		}
-		// Ellipsize the last kept line to its width.
-		last := lines[p.maxLn-1]
-		ew, _ := ctx.R.MeasureText(f, "…")
-		runes := []rune(last)
-		for n := len(runes); n >= 0; n-- {
-			lw, _ := ctx.R.MeasureText(f, string(runes[:n]))
-			if lw+ew <= w {
-				lines[p.maxLn-1] = string(runes[:n]) + "…"
-				break
-			}
-		}
+		lines[p.maxLn-1] = ctx.truncateLine(f, lines[p.maxLn-1], w)
 	}
 	return lines
 }
