@@ -58,7 +58,7 @@ func TestImageLoading(t *testing.T) {
 	}
 	defer font.Release()
 	for name, test := range map[string]func(*testing.T, *gpu.Device, *render.Renderer2D, *render.Font){
-		"async": testAsyncImages, "scrolled past": testImagesScrolledPast, "sweep": testSweepImages,
+		"async": testAsyncImages, "scrolled past": testImagesScrolledPast, "sweep": testSweepImages, "other window": testImagesCollectedElsewhere,
 	} {
 		t.Run(name, func(t *testing.T) { test(t, device, r, font) })
 	}
@@ -128,15 +128,16 @@ func testAsyncImages(t *testing.T, device *gpu.Device, r *render.Renderer2D, fon
 		}
 	}
 
-	first, want := async.frame(), sync.frame()
+	first := async.frame()
+	if !core.ExternalAnimating() {
+		t.Error("no frames are asked for while images are decoded")
+	}
+	want := sync.frame() // which may collect the other's images
 	if pages[0].photo.img != nil || bytes.Equal(first, want) {
 		t.Error("the first frame decoded the photo")
 	}
 	if pages[0].icon.img == nil {
 		t.Error("the icon was not decoded at once")
-	}
-	if !core.ExternalAnimating() {
-		t.Error("no frames are asked for while images are decoded")
 	}
 	same("settled", settle(t, async), want)
 	if async.lastFull {
@@ -241,5 +242,36 @@ func testSweepImages(t *testing.T, device *gpu.Device, r *render.Renderer2D, fon
 	from, to = 0, len(cells)
 	if !bytes.Equal(h.frame(), before) {
 		t.Error("the images did not come back as they were")
+	}
+}
+
+// testImagesCollectedElsewhere: the frame that collects a decode can be
+// another window's, after which nothing is being decoded; the window that
+// shows the image has to draw all the same.
+func testImagesCollectedElsewhere(t *testing.T, device *gpu.Device, r *render.Renderer2D, font *render.Font) {
+	var photo ImageCell
+	photo.Data = gradientPNG(t, 600, 600, 1)
+	mine := newDamageHost(t, device, r, font, 1, true, func() Element { return LazyImage(&photo, 90, 90) })
+	mine.u.AsyncImages(true)
+	other := newDamageHost(t, device, r, font, 1, true, func() Element { return Div().W(10).H(10) })
+	mine.frame()
+	other.frame()
+	awaitLoads(t)
+	rev := core.Revision()
+	other.frame()
+	if core.ExternalAnimating() || core.Revision() == rev {
+		t.Errorf("collected by the other window: still decoding %v, revision moved %v", core.ExternalAnimating(), core.Revision() != rev)
+	}
+	mine.frame()
+	if photo.img == nil {
+		t.Error("the image is not shown")
+	}
+	// Its own window collecting it is no change of state.
+	photo.SetData(gradientPNG(t, 600, 600, 2))
+	mine.frame()
+	awaitLoads(t)
+	rev = core.Revision()
+	if mine.frame(); photo.load != nil || core.Revision() != rev {
+		t.Error("collecting its own image moved the revision")
 	}
 }

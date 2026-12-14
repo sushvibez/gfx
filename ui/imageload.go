@@ -186,9 +186,9 @@ func (l *imageLoad) run() {
 	}
 }
 
-// collectImages hands finished decodes to their cells. Nothing here touches
-// the GPU: the cell's next paint uploads.
-func collectImages() {
+// collectImages hands finished decodes to their cells, those of other windows
+// too. Nothing here touches the GPU: the cell's next paint uploads.
+func (u *UI) collectImages() {
 	l := &imageLoads
 	if len(l.running) == 0 {
 		return
@@ -200,6 +200,9 @@ func collectImages() {
 		if c := ld.cell; c.load == ld {
 			c.load, c.ready = nil, ld
 			c.rev++
+			if c.home != &u.ctx {
+				core.BumpRevision() // so that its own window draws a frame
+			}
 		}
 		return true
 	})
