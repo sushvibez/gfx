@@ -27,6 +27,7 @@ func (c *Context) addZone(z pointerZone) { c.zones = append(c.zones, z) }
 // renders, and repaints everything.
 func (u *UI) inputChanged() {
 	u.input = true
+	u.Touched()
 	u.ForceFullRedraw()
 }
 
@@ -40,9 +41,17 @@ func (u *UI) TakeInput() bool {
 	// A hover handler runs during layout, after the view was built: one that
 	// writes plain Go state, which nothing watches, needs a second build to
 	// show it.
+	if u.again {
+		u.Touched()
+	}
 	u.input, u.again = u.again, false
 	return in
 }
+
+// Touched records that plain state a view is built from may have changed, so
+// that the next frame builds it again (see KeepView). Input given to the UI
+// does it; a host does it for input an app took for itself.
+func (u *UI) Touched() { inputs++ }
 
 // pointerMoved is told of the pointer going from x0, y0 to where it is now
 // with no button held.
@@ -64,6 +73,7 @@ func (u *UI) pointerMoved(x0, y0 float32) {
 			return
 		case was != is:
 			u.input = true
+			u.Touched()
 			u.again = u.again || z.tells
 		}
 	}

@@ -77,7 +77,11 @@ func (st *ToolTipState) Due(wanted bool, o ToolTipOpts) (show, waiting bool) {
 // on it for o.Delay, and returns box.
 func (st *ToolTipState) Attach(box *DivEl, text string, o ToolTipOpts) *DivEl {
 	st.Track(box)
-	if show, _ := st.Due(st.Hovered() && text != "", o); show {
+	show, waiting := st.Due(st.Hovered() && text != "", o)
+	if waiting {
+		core.MarkUntrackedRead() // the clock: not to be kept (Memo)
+	}
+	if show {
 		AttachTip(box, ToolTip(text))
 	}
 	return box

@@ -131,7 +131,14 @@ func Revision() uint64 { return revision }
 // BumpRevision marks reactive state as changed for observers of Revision —
 // for mutations that live outside Property values (e.g. a script-side model
 // row edit) but must still invalidate revision-keyed caches.
-func BumpRevision() { revision++ }
+func BumpRevision() { revision++; bumps++ }
+
+// bumps counts the BumpRevision calls.
+var bumps uint64
+
+// Bumps returns a counter of BumpRevision calls: a cache checked against a
+// read-set, which knows only property writes, compares it as well.
+func Bumps() uint64 { return bumps }
 
 // current is the binding being evaluated right now. Package-level state is
 // correct here because all properties live on the event-loop goroutine.

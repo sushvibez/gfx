@@ -132,6 +132,9 @@ func (c *ChildWindow) frame(h *childHost, a *App, force bool) bool {
 	}
 	// As for the primary window: OnInput was given the input raw.
 	input := c.UI.TakeInput() || c.OnInput != nil && len(mouse)+len(keys) > 0
+	if c.OnInput != nil && input {
+		c.UI.Touched()
+	}
 	c.Win.SetCursor(c.UI.Cursor())
 	if c.animT.IsZero() || c.Win.Focused() {
 		c.animT = time.Now()

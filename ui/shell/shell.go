@@ -77,6 +77,10 @@ type Options struct {
 	// skipping instead of rendering continuously. Leave false for hooks
 	// that animate or poll per-frame state (cameras, benchmarks).
 	EventDriven bool
+	// KeepView keeps the view's tree between frames while no property the
+	// view read has changed (ui.UI.KeepView), for a view whose state is in
+	// properties: a property it does not read then costs it no build.
+	KeepView bool
 	// MSDFText makes distance-field text the window's default path
 	// (ui.UI.SetMSDFText — crisp when rotated or at a size that slides,
 	// one sheet for every size). GFX_MSDF=1|0 overrides it without a
@@ -408,6 +412,7 @@ func Run(o Options, hooks Hooks) error {
 	damageOK := msaa > 0 && !o.Transparent && hooks.Encode3D == nil &&
 		runtime.GOOS != "js" && os.Getenv("GFX_NO_DAMAGE") == ""
 	u.EnableDamage(damageOK)
+	u.KeepView(o.KeepView)
 	var dmgArea float64
 	dmgFrames := 0
 	skippedFrames := 0
@@ -526,6 +531,9 @@ func Run(o Options, hooks Hooks) error {
 		input := 0
 		if u.TakeInput() || hooks.FrameStart != nil && len(mouse)+len(keys) > 0 {
 			input = 1
+		}
+		if hooks.FrameStart != nil && (input > 0 || !o.EventDriven) {
+			u.Touched()
 		}
 		if c, ok := drag.EdgeCursor(); ok && o.Undecorated {
 			win.SetCursor(c) // over (or dragging) a resize border

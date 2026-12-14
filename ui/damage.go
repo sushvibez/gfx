@@ -15,10 +15,10 @@ import (
 // After layout, diff walks the tree once. Every element is keyed by its
 // PATH from the root (child index by child index), which is stable across
 // the per-frame rebuilds a retained-view UI does, and compared against last
-// frame's entry at that path: the same element pointer at the same rect is
-// unchanged, and so is a fresh pointer whose PAINT SIGNATURE — a hash of
-// everything its paint reads from itself — matches. That second test is
-// what makes the pass work at all: a gml page rebuilds the ancestor chain
+// frame's entry at that path: an element at the same rect is unchanged when
+// its PAINT SIGNATURE — a hash of everything its paint reads from itself —
+// matches, or, for a type without one, when it is the same pointer. The
+// signature is what makes the pass work at all: a gml page rebuilds the ancestor chain
 // of anything that animates and a Go view rebuilds everything, so pointer
 // identity alone would find the whole window changed every frame.
 //
@@ -261,7 +261,14 @@ func (u *UI) walkDamage(e Element, k uint64) (sub Rect, clean bool) {
 		sig, hasSig = ps.paintSig(), true
 	}
 	prev, had := st.prev[k]
-	same := had && prev.rect == r && (prev.el == e || (hasSig && prev.sig == sig))
+	// A kept element can look different too (a slider's property was set):
+	// its signature decides, if it has one.
+	same := had && prev.rect == r
+	if hasSig {
+		same = same && prev.sig == sig
+	} else {
+		same = same && prev.el == e
+	}
 	if d, ok := e.(interface{ dirty(*Context) bool }); ok && d.dirty(&u.ctx) {
 		same = false
 	}
