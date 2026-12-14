@@ -47,6 +47,10 @@ type Context struct {
 	// child whose whole subtree lies outside it (see Context.offView).
 	view   Rect
 	viewOn bool
+	// Working memory of the layouts under way (DivEl.layout).
+	boxes    scratch[childBox]
+	anchored scratch[anchorItem]
+	rects    scratch[namedRect]
 	// Per-frame counts for GFX_FPS: how often measure and layout ran.
 	MeasureCalls, LayoutCalls int
 	// frame numbers the per-element measure memo (see DivEl.measure): a

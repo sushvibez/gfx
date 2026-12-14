@@ -44,24 +44,6 @@ type Anchors struct {
 	HasX, HasY bool
 }
 
-// targets lists the target ids this spec references (excluding "parent").
-func (a *Anchors) targets() []string {
-	var out []string
-	add := func(id string) {
-		if id != "" && id != "parent" {
-			out = append(out, id)
-		}
-	}
-	add(a.Fill)
-	add(a.CenterIn)
-	for _, l := range []*AnchorLink{a.Left, a.Right, a.Top, a.Bottom, a.HCenter, a.VCenter} {
-		if l != nil {
-			add(l.Target)
-		}
-	}
-	return out
-}
-
 // AnchorEl wraps a child with an id and an anchor spec; an anchor container
 // resolves its rect and lays the child into it.
 type AnchorEl struct {
@@ -135,22 +117,60 @@ func edgeVal(r Rect, e Edge) float32 {
 	return r.X
 }
 
-// ready reports whether every referenced sibling target is resolved.
-func (a *Anchors) ready(resolved map[string]Rect) bool {
-	for _, id := range a.targets() {
-		if _, ok := resolved[id]; !ok {
-			return false
+// anchorRects are the rects an anchor container's items can be anchored to:
+// the container's inner rect as "parent", and each named item's once it is
+// placed.
+type anchorRects struct {
+	list []namedRect
+	byID map[string]Rect // instead of list, for a container of many items
+}
+
+type namedRect struct {
+	id string
+	r  Rect
+}
+
+func (a *anchorRects) set(id string, r Rect) {
+	if a.byID != nil {
+		a.byID[id] = r
+		return
+	}
+	a.list = append(a.list, namedRect{id, r})
+}
+
+func (a *anchorRects) get(id string) (Rect, bool) {
+	if a.byID != nil {
+		r, ok := a.byID[id]
+		return r, ok
+	}
+	for i := len(a.list) - 1; i >= 0; i-- { // the last of two with one name
+		if a.list[i].id == id {
+			return a.list[i].r, true
 		}
 	}
-	return true
+	return Rect{}, false
+}
+
+// ready reports whether every referenced target is resolved.
+func (a *Anchors) ready(resolved *anchorRects) bool {
+	has := func(id string) bool {
+		if id == "" || id == "parent" {
+			return true
+		}
+		_, ok := resolved.get(id)
+		return ok
+	}
+	link := func(l *AnchorLink) bool { return l == nil || has(l.Target) }
+	return has(a.Fill) && has(a.CenterIn) && link(a.Left) && link(a.Right) &&
+		link(a.Top) && link(a.Bottom) && link(a.HCenter) && link(a.VCenter)
 }
 
 // resolve computes the item's rect from its anchors. Missing targets fall
 // back to the parent rect, so a cycle or forward reference degrades to a
 // parent-relative placement instead of failing.
-func (a *Anchors) resolve(natW, natH float32, resolved map[string]Rect, parent Rect) Rect {
+func (a *Anchors) resolve(natW, natH float32, resolved *anchorRects, parent Rect) Rect {
 	target := func(id string) Rect {
-		if r, ok := resolved[id]; ok {
+		if r, ok := resolved.get(id); ok {
 			return r
 		}
 		return parent

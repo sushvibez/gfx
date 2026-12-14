@@ -936,7 +936,8 @@ func (d *DivEl) measureNat(ctx *Context) (float32, float32) {
 	}
 	var rowBoxes []childBox
 	if d.row {
-		rowBoxes = make([]childBox, 0, len(d.children))
+		rowBoxes = ctx.boxes.take(len(d.children))
+		defer ctx.boxes.give(rowBoxes)
 	}
 	for _, c := range d.children {
 		if isOutOfFlow(c) {
@@ -1096,26 +1097,29 @@ type childBox struct {
 	natW, natH float32 // measured size, before growing or stretching
 	grow       float32
 	shrink     float32
-	stretched  bool // filled the cross axis, so it must not also be aligned
+	capped     float32 // the ceiling it is held at (0: not held)
+	cell       float32 // its share of the main axis (SpreadCells)
+	stretched  bool    // filled the cross axis, so it must not also be aligned
 }
 
 // wrapLayout places a wrapping row: children keep their measured width and
 // spill onto the next line when the current one is full. Lines stack by the
 // tallest child in each, and `items` aligns a child within its own line.
 func (d *DivEl) wrapLayout(ctx *Context, inner Rect, boxes []childBox) {
-	line := make([]int, 0, len(boxes))
 	y := inner.Y
-	flush := func() {
+	start := 0 // the first box of the line
+	flush := func(end int) {
+		line := boxes[start:end]
 		if len(line) == 0 {
 			return
 		}
 		var lineH float32
-		for _, i := range line {
-			lineH = max(lineH, boxes[i].h)
+		for i := range line {
+			lineH = max(lineH, line[i].h)
 		}
 		x := inner.X
-		for _, i := range line {
-			b := &boxes[i]
+		for i := range line {
+			b := &line[i]
 			off := float32(0)
 			switch d.items {
 			case AlignCenter:
@@ -1127,22 +1131,21 @@ func (d *DivEl) wrapLayout(ctx *Context, inner Rect, boxes []childBox) {
 			x += b.w + d.gap
 		}
 		y += lineH + d.gap
-		line = line[:0]
+		start = end
 	}
 	var used float32
 	for i := range boxes {
 		w := boxes[i].w
-		if len(line) > 0 && used+d.gap+w > inner.W {
-			flush()
+		if i > start && used+d.gap+w > inner.W {
+			flush(i)
 			used = 0
 		}
-		if len(line) > 0 {
+		if i > start {
 			used += d.gap
 		}
 		used += w
-		line = append(line, i)
 	}
-	flush()
+	flush(len(boxes))
 }
 
 // wrappedHeight is how tall this row is once it breaks into lines of at
@@ -1234,8 +1237,9 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 	}
 
 	// Pass 1: measure children, find grow capacity.
-	boxes := make([]childBox, 0, len(d.children))
-	var outOfFlow []Element // laid out after the flow pass; no size, no gap
+	boxes := ctx.boxes.take(len(d.children))
+	defer ctx.boxes.give(boxes)
+	outOfFlow := 0 // laid out after the flow pass; no size, no gap
 	var fixedMain, growSum float32
 	// Offer the line width to children while they measure: auto-width
 	// wrapped text needs it to know how many lines it takes (CSS
@@ -1246,7 +1250,7 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 	defer func() { ctx.availW = prevAvail }()
 	for _, c := range d.children {
 		if isOutOfFlow(c) {
-			outOfFlow = append(outOfFlow, c)
+			outOfFlow++
 			continue
 		}
 		cw, ch := c.measure(ctx)
@@ -1267,9 +1271,7 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 	// one line's width between them.
 	if d.wrap && d.row {
 		d.wrapLayout(ctx, inner, boxes)
-		for _, c := range outOfFlow {
-			c.layout(ctx, Rect{})
-		}
+		d.layoutOutOfFlow(ctx, outOfFlow)
 		return
 	}
 	// A NEGATIVE grow factor means "weight me by my own content": QML's
@@ -1356,13 +1358,12 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 	// by the others — repeated, as one held child can push another past
 	// its own. Without ceilings this leaves leftover and growSum as they
 	// are.
-	capped := make([]float32, len(boxes)) // 0: not held
 	shareLeft, shareGrow := leftover, growSum
 	for changed := growSum > 0; changed; {
 		changed = false
 		for i := range boxes {
 			b := &boxes[i]
-			if b.grow <= 0 || capped[i] > 0 || shareGrow <= 0 {
+			if b.grow <= 0 || b.capped > 0 || shareGrow <= 0 {
 				continue
 			}
 			mx, ok := b.el.(interface{ maxWH() (float32, float32) })
@@ -1370,7 +1371,7 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 				continue
 			}
 			if m := d.main(mx.maxWH()); m > 0 && shareLeft*b.grow/shareGrow > m {
-				capped[i] = m
+				b.capped = m
 				shareLeft -= m
 				shareGrow -= b.grow
 				changed = true
@@ -1385,8 +1386,8 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 		b := &boxes[i]
 		if b.grow > 0 {
 			var share float32
-			if capped[i] > 0 {
-				share = capped[i]
+			if b.capped > 0 {
+				share = b.capped
 			} else if shareGrow > 0 {
 				share = max(shareLeft, 0) * b.grow / shareGrow
 			}
@@ -1494,23 +1495,22 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 	// QtQuick.Layouts share the leftover along the main axis when nothing
 	// expands: every child gets a cell in proportion to its own size and
 	// sits centred in it (see SpreadCells).
-	cells := make([]float32, len(boxes))
 	if d.spread && (growSum == 0 || slack > 0) {
 		total := usedMain - gaps
 		space := innerMain - gaps
 		for i := range boxes {
-			cells[i] = d.main(boxes[i].w, boxes[i].h)
+			boxes[i].cell = d.main(boxes[i].w, boxes[i].h)
 		}
 		if surplus := space - total; surplus > 0 {
 			switch {
 			case total > 0:
-				for i := range cells {
-					cells[i] += surplus * cells[i] / total
+				for i := range boxes {
+					boxes[i].cell += surplus * boxes[i].cell / total
 				}
-			case len(cells) > 0:
-				even := space / float32(len(cells))
-				for i := range cells {
-					cells[i] = even
+			case len(boxes) > 0:
+				even := space / float32(len(boxes))
+				for i := range boxes {
+					boxes[i].cell = even
 				}
 			}
 			start = 0
@@ -1537,10 +1537,7 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 			crossOff = innerCross - crossSize
 		}
 		mainSize := d.main(b.w, b.h)
-		cell := mainSize
-		if cells[i] > cell {
-			cell = cells[i]
-		}
+		cell := max(mainSize, b.cell)
 		// Where the item sits in a cell wider than itself: Qt centres it
 		// VERTICALLY and leaves it against the leading edge horizontally
 		// (its default Layout.alignment), so a row of unfilled controls
@@ -1560,8 +1557,16 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 	}
 	// Out-of-flow children (overlays/modals) lay out after every in-flow
 	// sibling so element anchors resolve against final rects.
-	for _, c := range outOfFlow {
-		c.layout(ctx, Rect{})
+	d.layoutOutOfFlow(ctx, outOfFlow)
+}
+
+// layoutOutOfFlow lays out the n children that take no place in the box.
+func (d *DivEl) layoutOutOfFlow(ctx *Context, n int) {
+	for i := 0; n > 0 && i < len(d.children); i++ {
+		if c := d.children[i]; isOutOfFlow(c) {
+			c.layout(ctx, Rect{})
+			n--
+		}
 	}
 }
 
@@ -1570,12 +1575,8 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 // unresolved items (cycles / forward refs to unresolved targets) fall back to
 // parent-relative placement. Non-AnchorEl children sit at the parent origin.
 func (d *DivEl) anchorLayout(ctx *Context, inner Rect) {
-	resolved := map[string]Rect{"parent": inner}
-	type item struct {
-		ae         *AnchorEl
-		natW, natH float32
-	}
-	var items []item
+	items := ctx.anchored.take(len(d.children))
+	defer ctx.anchored.give(items)
 	for _, c := range d.children {
 		ae, ok := c.(*AnchorEl)
 		if !ok {
@@ -1584,23 +1585,32 @@ func (d *DivEl) anchorLayout(ctx *Context, inner Rect) {
 			continue
 		}
 		w, h := ae.measure(ctx)
-		items = append(items, item{ae: ae, natW: w, natH: h})
+		items = append(items, anchorItem{ae: ae, natW: w, natH: h})
 	}
-	done := make([]bool, len(items))
+	var resolved anchorRects
+	if len(items) > 32 {
+		resolved.byID = make(map[string]Rect, len(items)+1)
+	} else {
+		rects := ctx.rects.take(len(items) + 1)
+		defer ctx.rects.give(rects)
+		resolved.list = rects
+	}
+	resolved.set("parent", inner)
+	place := func(it *anchorItem) {
+		r := resolveAnchoredRect(ctx, it.ae, it.natW, it.natH, &resolved, inner)
+		it.ae.layout(ctx, r)
+		if it.ae.id != "" {
+			resolved.set(it.ae.id, r)
+		}
+		it.done = true
+	}
 	for pass := 0; pass <= len(items); pass++ {
 		progress := false
 		for i := range items {
-			if done[i] || !items[i].ae.a.ready(resolved) {
-				continue
+			if it := &items[i]; !it.done && it.ae.a.ready(&resolved) {
+				place(it)
+				progress = true
 			}
-			it := items[i]
-			r := resolveAnchoredRect(ctx, it.ae, it.natW, it.natH, resolved, inner)
-			it.ae.layout(ctx, r)
-			if it.ae.id != "" {
-				resolved[it.ae.id] = r
-			}
-			done[i] = true
-			progress = true
 		}
 		if !progress {
 			break
@@ -1608,16 +1618,17 @@ func (d *DivEl) anchorLayout(ctx *Context, inner Rect) {
 	}
 	// Anything still unresolved: place against parent (missing refs fall back).
 	for i := range items {
-		if done[i] {
-			continue
-		}
-		it := items[i]
-		r := resolveAnchoredRect(ctx, it.ae, it.natW, it.natH, resolved, inner)
-		it.ae.layout(ctx, r)
-		if it.ae.id != "" {
-			resolved[it.ae.id] = r
+		if it := &items[i]; !it.done {
+			place(it)
 		}
 	}
+}
+
+// anchorItem is one anchored child during a layout pass.
+type anchorItem struct {
+	ae         *AnchorEl
+	natW, natH float32
+	done       bool
 }
 
 // resolveAnchoredRect resolves one anchored item's box, giving a
@@ -1627,7 +1638,7 @@ func (d *DivEl) anchorLayout(ctx *Context, inner Rect) {
 // wrapped into, and every chat bubble sized off `label.height` came out a
 // line short.
 func resolveAnchoredRect(ctx *Context, ae *AnchorEl, natW, natH float32,
-	resolved map[string]Rect, inner Rect) Rect {
+	resolved *anchorRects, inner Rect) Rect {
 	r := ae.a.resolve(natW, natH, resolved, inner)
 	hfw, ok := ae.child.(heightForWidther)
 	if !ok || r.W <= 0 {
