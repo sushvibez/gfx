@@ -72,7 +72,7 @@ type focusMark struct {
 	idx     int  // into the frame's focusables (DivEl paints its own by it)
 	visible bool // FocusVisibleBorder shows
 	ring    bool // the UI's ring, not the element's own style
-	at      Rect // the element's bounds
+	at      Rect // what the ring goes round
 	radius  float32
 	area    Rect // everything focus paints there
 }
@@ -101,9 +101,18 @@ func (u *UI) paintFocusRing() {
 	if el == nil || !paintsFocusRing(el) {
 		return
 	}
-	b, r := el.bounds(), focusRingRadius(el)
+	b, r := focusRingBox(el), focusRingRadius(el)
 	u.ctx.R.Quad(b.X-focusRingOut, b.Y-focusRingOut, b.W+2*focusRingOut, b.H+2*focusRingOut, RGBA{}, r+focusRingOut, 2, RGBA{R: 1, G: 1, B: 1, A: 0.9})
 	u.ctx.R.Quad(b.X-2, b.Y-2, b.W+4, b.H+4, RGBA{}, r+2, 2, RGB(0x4c8dff))
+}
+
+// focusRingBox is what the ring goes round: the element, or the part of it
+// the keys move (a slider's knob).
+func focusRingBox(el Element) Rect {
+	if s, ok := el.(interface{ ringBox() Rect }); ok {
+		return s.ringBox()
+	}
+	return el.bounds()
 }
 
 // focusRingRadius is the corner radius the ring follows: the element's own,
@@ -111,7 +120,7 @@ func (u *UI) paintFocusRing() {
 // in the corners. An element with nothing visible in its corners (a check
 // box's row) gets a rounded ring.
 func focusRingRadius(el Element) float32 {
-	b := el.bounds()
+	b := focusRingBox(el)
 	most := max(min(b.W, b.H)/2, 0)
 	if s, ok := el.(interface{ ringRadius() float32 }); ok {
 		return min(s.ringRadius(), most)
@@ -131,7 +140,7 @@ func (u *UI) focusMark() focusMark {
 	if el == nil {
 		return focusMark{}
 	}
-	m := focusMark{idx: u.focusIdx, visible: u.focusVisible, ring: paintsFocusRing(el), at: el.bounds(), radius: focusRingRadius(el)}
+	m := focusMark{idx: u.focusIdx, visible: u.focusVisible, ring: paintsFocusRing(el), at: focusRingBox(el), radius: focusRingRadius(el)}
 	m.area = paintBoundsOf(el)
 	if m.ring {
 		// The same pixel of antialiasing paintBoundsOf allows.

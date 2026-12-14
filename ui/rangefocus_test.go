@@ -113,3 +113,29 @@ func TestDialKeyboard(t *testing.T) {
 		}
 	}
 }
+
+// TestSliderRingOnKnob: focus shows on the knob and follows it, in either
+// direction and at a stated knob size; a bare slider gets it round itself.
+func TestSliderRingOnKnob(t *testing.T) {
+	var v core.Property[float32]
+	v.Set(0.25)
+	at := func(s *SliderEl, r Rect) *SliderEl { s.rect = r; return s }
+	for _, c := range []struct {
+		name string
+		s    *SliderEl
+		want Rect
+		r    float32
+	}{
+		{"horizontal", at(Slider(&v, 218), Rect{0, 0, 218, 22}), Rect{50, 2, 18, 18}, 9},
+		{"vertical", at(Slider(&v, 22).Vertical(), Rect{0, 0, 22, 218}), Rect{2, 150, 18, 18}, 9},
+		{"big knob", at(Slider(&v, 220).Thickness(4, 20), Rect{0, 0, 220, 22}), Rect{50, 1, 20, 20}, 10},
+		{"bare", at(Slider(&v, 218).Bare(), Rect{0, 0, 218, 22}), Rect{0, 0, 218, 22}, 6},
+	} {
+		if got := focusRingBox(c.s); got != c.want {
+			t.Errorf("%s: ring round %v, want %v", c.name, got, c.want)
+		}
+		if got := focusRingRadius(c.s); got != c.r {
+			t.Errorf("%s: radius %v, want %v", c.name, got, c.r)
+		}
+	}
+}

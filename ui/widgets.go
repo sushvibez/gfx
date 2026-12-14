@@ -174,6 +174,37 @@ func (e *SliderEl) layout(ctx *Context, r Rect) {
 func (e *SliderEl) isFocusable() bool   { return !e.disabled }
 func (e *SliderEl) focusDisabled() bool { return e.disabled }
 
+// knobRadius is the radius the knob is drawn with.
+func (e *SliderEl) knobRadius() float32 {
+	if e.knobPx > 0 {
+		return e.knobPx / 2
+	}
+	return sliderKnob
+}
+
+// ringBox: focus shows on the knob, as on a range slider's. A bare slider's
+// knob is drawn by someone else, to a size not known here, so there it
+// shows round the slider.
+func (e *SliderEl) ringBox() Rect {
+	if e.bare || e.value == nil {
+		return e.rect
+	}
+	kr := e.knobRadius()
+	v := min(max((e.value.Get()-e.from)/(e.to-e.from), 0), 1)
+	x, y := e.rect.X+kr+(e.rect.W-2*kr)*v, e.rect.Y+e.rect.H/2
+	if e.vertical {
+		x, y = e.rect.X+e.rect.W/2, e.rect.Y+kr+(e.rect.H-2*kr)*(1-v)
+	}
+	return Rect{x - kr, y - kr, 2 * kr, 2 * kr}
+}
+
+func (e *SliderEl) ringRadius() float32 {
+	if e.bare {
+		return 6
+	}
+	return e.knobRadius()
+}
+
 // takesHorizontalArrows: a slider steps on Left and Right (Navigate).
 func (e *SliderEl) takesHorizontalArrows() bool { return !e.disabled }
 
@@ -283,10 +314,7 @@ func (e *SliderEl) paint(ctx *Context) {
 	if e.disabled {
 		fill, knob = track, tm.KnobDisabled
 	}
-	kr := float32(sliderKnob)
-	if e.knobPx > 0 {
-		kr = e.knobPx / 2
-	}
+	kr := e.knobRadius()
 	th := float32(4)
 	if e.trackPx > 0 {
 		th = e.trackPx
