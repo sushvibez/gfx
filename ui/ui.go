@@ -102,6 +102,7 @@ type UI struct {
 
 	// selInput is the text field being selected with a mouse drag.
 	selInput *InputEl
+	sel      selectDrag // what that drag selects by (wordselect.go)
 	// dragBar is the scrollbar thumb being dragged.
 	dragBar scrollTarget
 }
@@ -635,7 +636,7 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 				u.dragRegion.drag(dx, dy, DragMove)
 			}
 			if u.selInput != nil {
-				u.selInput.state.caret = u.selInput.caretAt(&u.ctx, m.X, m.Y) // extend selection
+				u.sel.drag(u.selInput.state, u.selInput.caretAt(&u.ctx, m.X, m.Y)) // extend selection
 			}
 			if u.dragBar != nil {
 				u.dragBar.scrollToY(m.Y)
@@ -724,9 +725,8 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 				if in, ok := el.(*InputEl); ok {
 					u.ctx.setFocus(in.state)
 					// Place the caret at the click and begin a selection
-					// drag (anchor == caret collapses any prior selection).
-					pos := in.caretAt(&u.ctx, m.X, m.Y)
-					in.state.caret, in.state.anchor = pos, pos
+					// drag; a second press selects the word, a third the line.
+					u.sel.press(in.state, in.caretAt(&u.ctx, m.X, m.Y), m.X, m.Y)
 					u.selInput = in
 				} else {
 					u.ctx.setFocus(nil)
