@@ -64,26 +64,40 @@ func (w *World) IsArea(id BodyID) bool {
 // Areas appends the events since the last call to events and returns it.
 func (w *World) Areas(events []AreaEvent) []AreaEvent {
 	base := len(events) // what the caller passed in stays as it is
-	now := map[areaPair]bool{}
+	now := w.wasOverlap
+	if now == nil {
+		now = map[areaPair]bool{}
+	}
 	for ai := range w.bodies {
 		a := &w.bodies[ai]
 		if !a.live || !a.area || a.mask == 0 {
 			continue
 		}
 		aid := BodyID{index: int32(ai), gen: a.gen}
-		for bi := range w.bodies {
+		test := func(bi int32) {
 			b := &w.bodies[bi]
 			if !b.live || b.area || b.layer&a.mask == 0 {
-				continue
+				return
 			}
 			if w.Work.AreaTests++; !shapesOverlap(a, b) {
-				continue
+				return
 			}
-			p := areaPair{aid, BodyID{index: int32(bi), gen: b.gen}}
+			p := areaPair{aid, BodyID{index: bi, gen: b.gen}}
 			now[p] = true
 			if !w.overlapping[p] {
 				events = append(events, AreaEvent{Area: p.area, Body: p.body, Enter: true})
 			}
+		}
+		// An area outside the grid has no bounds to look within.
+		if base := len(w.found); a.in != everywhere && w.near(a.pos, a.pos, a.bounds()) {
+			for _, bi := range w.found[base:] {
+				test(bi)
+			}
+			w.found = w.found[:base]
+			continue
+		}
+		for bi := range w.bodies {
+			test(int32(bi))
 		}
 	}
 	for p := range w.overlapping {
@@ -91,7 +105,8 @@ func (w *World) Areas(events []AreaEvent) []AreaEvent {
 			events = append(events, AreaEvent{Area: p.area, Body: p.body, Gone: w.get(p.area) == nil || w.get(p.body) == nil})
 		}
 	}
-	w.overlapping = now
+	clear(w.overlapping)
+	w.overlapping, w.wasOverlap = now, w.overlapping
 	slices.SortFunc(events[base:], func(x, y AreaEvent) int {
 		if x.Enter != y.Enter {
 			if !x.Enter {

@@ -186,7 +186,7 @@ func (c *Character) touch(n core.Vec2) {
 func (c *Character) sweep(motion core.Vec2) (t float32, n core.Vec2, hitID BodyID, hit bool) {
 	t = 2
 	feet := c.Pos.Y - c.Half.Y
-	c.World.each(c.mask(), func(id BodyID, b *body) {
+	c.World.each(c.mask(), c.Pos, c.Pos.Add(motion), c.Half, func(id BodyID, b *body) {
 		if id == c.ignore {
 			return
 		}
@@ -314,66 +314,79 @@ func rayRoundedBox(o, d, c, h core.Vec2, r float32) (float32, core.Vec2, bool) {
 func (c *Character) depenetrate() {
 	for iter := 0; iter < 4; iter++ {
 		moved := false
-		c.World.each(c.mask(), func(_ BodyID, b *body) {
-			if b.oneWay {
-				return // never pushes out: a jump through it ends inside it
-			}
-			var push core.Vec2
-			switch b.shape.Kind {
-			case KindSlope:
-				d, n := polyDepth(growBox(b.poly(), c.Half), c.Pos)
-				if d <= 0 {
-					return
-				}
-				push = n.Scale(d + Skin)
-			case KindBox:
-				g := b.shape.Half.Add(c.Half)
-				d := c.Pos.Sub(b.pos)
-				px, py := g.X-math32.Abs(d.X), g.Y-math32.Abs(d.Y)
-				if px <= 0 || py <= 0 {
-					return
-				}
-				if px < py {
-					push = core.V2(math32.Copysign(px+Skin, d.X), 0)
-				} else {
-					push = core.V2(0, math32.Copysign(py+Skin, d.Y))
-				}
-			case KindCircle:
-				q := core.V2(clamp(b.pos.X, c.Pos.X-c.Half.X, c.Pos.X+c.Half.X), clamp(b.pos.Y, c.Pos.Y-c.Half.Y, c.Pos.Y+c.Half.Y))
-				d := q.Sub(b.pos)
-				l := d.Length()
-				if l >= b.shape.R {
-					return
-				}
-				if l == 0 {
-					// The circle's centre is inside the box: move the box
-					// clear of the whole circle the shortest way, past the
-					// circle's extent plus the box's half-size on that axis
-					// (ties: up, down, right, left).
-					off := c.Pos.Sub(b.pos)
-					r := b.shape.R + Skin
-					best := core.V2(0, r+c.Half.Y-off.Y)
-					for _, cand := range []core.Vec2{
-						core.V2(0, -(r + c.Half.Y + off.Y)),
-						core.V2(r+c.Half.X-off.X, 0),
-						core.V2(-(r + c.Half.X + off.X), 0),
-					} {
-						if cand.Length() < best.Length() {
-							best = cand
-						}
-					}
-					push = best
-				} else {
-					push = d.Scale((b.shape.R - l + Skin) / l)
-				}
-			}
-			c.Pos = c.Pos.Add(push)
+		for last := int32(-1); c.pushOut(&last); {
 			moved = true
-		})
+		}
 		if !moved {
 			return
 		}
 	}
+}
+
+// pushOut pushes the box out of the first solid after body last that it
+// overlaps, and says whether there was one. The push may bring it up to
+// others, so the next is looked for from where it ends.
+func (c *Character) pushOut(last *int32) (pushed bool) {
+	c.World.each(c.mask(), c.Pos, c.Pos, c.Half, func(id BodyID, b *body) {
+		if pushed || id.index <= *last {
+			return
+		}
+		if b.oneWay {
+			return // never pushes out: a jump through it ends inside it
+		}
+		var push core.Vec2
+		switch b.shape.Kind {
+		case KindSlope:
+			d, n := polyDepth(growBox(b.poly(), c.Half), c.Pos)
+			if d <= 0 {
+				return
+			}
+			push = n.Scale(d + Skin)
+		case KindBox:
+			g := b.shape.Half.Add(c.Half)
+			d := c.Pos.Sub(b.pos)
+			px, py := g.X-math32.Abs(d.X), g.Y-math32.Abs(d.Y)
+			if px <= 0 || py <= 0 {
+				return
+			}
+			if px < py {
+				push = core.V2(math32.Copysign(px+Skin, d.X), 0)
+			} else {
+				push = core.V2(0, math32.Copysign(py+Skin, d.Y))
+			}
+		case KindCircle:
+			q := core.V2(clamp(b.pos.X, c.Pos.X-c.Half.X, c.Pos.X+c.Half.X), clamp(b.pos.Y, c.Pos.Y-c.Half.Y, c.Pos.Y+c.Half.Y))
+			d := q.Sub(b.pos)
+			l := d.Length()
+			if l >= b.shape.R {
+				return
+			}
+			if l == 0 {
+				// The circle's centre is inside the box: move the box
+				// clear of the whole circle the shortest way, past the
+				// circle's extent plus the box's half-size on that axis
+				// (ties: up, down, right, left).
+				off := c.Pos.Sub(b.pos)
+				r := b.shape.R + Skin
+				best := core.V2(0, r+c.Half.Y-off.Y)
+				for _, cand := range []core.Vec2{
+					core.V2(0, -(r + c.Half.Y + off.Y)),
+					core.V2(r+c.Half.X-off.X, 0),
+					core.V2(-(r + c.Half.X + off.X), 0),
+				} {
+					if cand.Length() < best.Length() {
+						best = cand
+					}
+				}
+				push = best
+			} else {
+				push = d.Scale((b.shape.R - l + Skin) / l)
+			}
+		}
+		c.Pos = c.Pos.Add(push)
+		*last, pushed = id.index, true
+	})
+	return pushed
 }
 
 // Move is one tick of platformer input.

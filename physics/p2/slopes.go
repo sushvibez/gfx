@@ -1,7 +1,8 @@
 package p2
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 
 	"github.com/chewxy/math32"
 
@@ -44,19 +45,41 @@ func (s Shape) SlopeNormal() core.Vec2 {
 	return n.Scale(1 / n.Length())
 }
 
-// poly is a body's outline, counter-clockwise, in world space (boxes and
-// slopes).
-func (b *body) poly() []core.Vec2 {
+// outline is a convex polygon, counter-clockwise. It has room for what hull
+// makes of a slope grown by a box: 12 points, gone over twice if a position
+// that is not a number keeps it from dropping any.
+type outline struct {
+	pts [24]core.Vec2
+	n   int
+}
+
+func (o *outline) add(p core.Vec2) { o.pts[o.n], o.n = p, o.n+1 }
+
+func outlineOf(pts ...core.Vec2) (o outline) {
+	o.n = copy(o.pts[:], pts)
+	return o
+}
+
+// edge is corner i and the one after it.
+func (o *outline) edge(i int) (a, b core.Vec2) {
+	if i+1 == o.n {
+		return o.pts[i], o.pts[0]
+	}
+	return o.pts[i], o.pts[i+1]
+}
+
+// poly is a body's outline in world space (boxes and slopes).
+func (b *body) poly() outline {
 	h, p := b.shape.Half, b.pos
 	bl, br := p.Add(core.V2(-h.X, -h.Y)), p.Add(core.V2(h.X, -h.Y))
 	tl, tr := p.Add(core.V2(-h.X, h.Y)), p.Add(core.V2(h.X, h.Y))
 	if b.shape.Kind == KindSlope {
 		if b.shape.Dir < 0 {
-			return []core.Vec2{bl, br, tl}
+			return outlineOf(bl, br, tl)
 		}
-		return []core.Vec2{bl, br, tr}
+		return outlineOf(bl, br, tr)
 	}
-	return []core.Vec2{bl, br, tr, tl}
+	return outlineOf(bl, br, tr, tl)
 }
 
 // edgeNormal is the outward unit normal of the edge from a to b of a
@@ -69,10 +92,11 @@ func edgeNormal(a, b core.Vec2) core.Vec2 {
 
 // polyDepth is how deep p lies inside the polygon (the distance to the
 // nearest edge, negative outside) and that edge's outward normal.
-func polyDepth(poly []core.Vec2, p core.Vec2) (float32, core.Vec2) {
+func polyDepth(poly outline, p core.Vec2) (float32, core.Vec2) {
 	depth, nn := float32(math32.MaxFloat32), core.Vec2{}
-	for i, a := range poly {
-		n := edgeNormal(a, poly[(i+1)%len(poly)])
+	for i := range poly.n {
+		a, b := poly.edge(i)
+		n := edgeNormal(a, b)
 		if d := a.Sub(p).Dot(n); d < depth {
 			depth, nn = d, n
 		}
@@ -82,13 +106,13 @@ func polyDepth(poly []core.Vec2, p core.Vec2) (float32, core.Vec2) {
 
 // polyClosest is the point of the polygon nearest p, and whether p is
 // inside (edges included).
-func polyClosest(poly []core.Vec2, p core.Vec2) (core.Vec2, bool) {
+func polyClosest(poly outline, p core.Vec2) (core.Vec2, bool) {
 	if d, _ := polyDepth(poly, p); d >= 0 {
 		return p, true
 	}
 	best, bd := p, float32(math32.MaxFloat32)
-	for i, a := range poly {
-		b := poly[(i+1)%len(poly)]
+	for i := range poly.n {
+		a, b := poly.edge(i)
 		e := b.Sub(a)
 		t := clamp(p.Sub(a).Dot(e)/e.Dot(e), 0, 1)
 		q := a.Add(e.Scale(t))
@@ -102,27 +126,25 @@ func polyClosest(poly []core.Vec2, p core.Vec2) (core.Vec2, bool) {
 // growBox is the polygon grown by a box of half extents h (their
 // Minkowski sum): where a box's centre can be while it touches the
 // polygon.
-func growBox(poly []core.Vec2, h core.Vec2) []core.Vec2 {
-	pts := make([]core.Vec2, 0, 4*len(poly))
-	for _, v := range poly {
+func growBox(poly outline, h core.Vec2) outline {
+	var pts outline
+	for _, v := range poly.pts[:poly.n] {
 		for _, k := range [4]core.Vec2{{X: -h.X, Y: -h.Y}, {X: h.X, Y: -h.Y}, {X: h.X, Y: h.Y}, {X: -h.X, Y: h.Y}} {
-			pts = append(pts, v.Add(k))
+			pts.add(v.Add(k))
 		}
 	}
-	return hull(pts)
+	return hull(pts.pts[:pts.n])
 }
 
 // hull is the convex hull, counter-clockwise, collinear points dropped
 // (Andrew's monotone chain).
-func hull(pts []core.Vec2) []core.Vec2 {
-	sort.Slice(pts, func(i, j int) bool {
-		if pts[i].X != pts[j].X {
-			return pts[i].X < pts[j].X
-		}
-		return pts[i].Y < pts[j].Y
+func hull(pts []core.Vec2) outline {
+	slices.SortFunc(pts, func(a, b core.Vec2) int {
+		return cmp.Or(cmp.Compare(a.X, b.X), cmp.Compare(a.Y, b.Y))
 	})
 	cross := func(o, a, b core.Vec2) float32 { return a.Sub(o).X*b.Sub(o).Y - a.Sub(o).Y*b.Sub(o).X }
-	out := make([]core.Vec2, 0, len(pts)+1)
+	var o outline
+	out := o.pts[:0]
 	for _, p := range pts { // lower
 		for len(out) >= 2 && cross(out[len(out)-2], out[len(out)-1], p) <= 0 {
 			out = out[:len(out)-1]
@@ -137,19 +159,21 @@ func hull(pts []core.Vec2) []core.Vec2 {
 		}
 		out = append(out, p)
 	}
-	return out[:len(out)-1]
+	o.n = len(out) - 1
+	return o
 }
 
 // rayPoly intersects o + t*d, t in [0, maxT], with a convex polygon from
 // outside: the entry t and the entry edge's normal. closed: a ray along
 // an edge or grazing a vertex hits (queries); otherwise touching is not
 // entering, as rayBox does for sweeps.
-func rayPoly(o, d core.Vec2, poly []core.Vec2, maxT float32, closed bool) (float32, core.Vec2, bool) {
+func rayPoly(o, d core.Vec2, poly outline, maxT float32, closed bool) (float32, core.Vec2, bool) {
 	tmin, tmax := float32(0), maxT
 	var n core.Vec2
 	entered := false
-	for i, a := range poly {
-		en := edgeNormal(a, poly[(i+1)%len(poly)])
+	for i := range poly.n {
+		a, b := poly.edge(i)
+		en := edgeNormal(a, b)
 		num := a.Sub(o).Dot(en) // >= 0: o on the inner side
 		den := d.Dot(en)
 		if den == 0 {
@@ -175,12 +199,13 @@ func rayPoly(o, d core.Vec2, poly []core.Vec2, maxT float32, closed bool) (float
 
 // polysOverlap is the closed overlap of two convex polygons (separating
 // axes).
-func polysOverlap(a, b []core.Vec2) bool {
-	sep := func(p, q []core.Vec2) bool {
-		for i, v := range p {
-			n := edgeNormal(v, p[(i+1)%len(p)])
+func polysOverlap(a, b outline) bool {
+	sep := func(p, q outline) bool {
+		for i := range p.n {
+			v, next := p.edge(i)
+			n := edgeNormal(v, next)
 			lo := float32(math32.MaxFloat32)
-			for _, w := range q {
+			for _, w := range q.pts[:q.n] {
 				lo = math32.Min(lo, w.Sub(v).Dot(n))
 			}
 			if lo > 0 {
