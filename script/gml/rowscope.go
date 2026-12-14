@@ -3,6 +3,7 @@ package gml
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,11 +39,7 @@ func enterRowKeyed(viewKey string, delegate *node, env *Env, doc *docState, row 
 	vals, tracked := doc.rowToken(viewKey, row, i)
 	restoreRow := bindRow(env, row, i, vals)
 	prevPrefix := doc.rowPrefix
-	if uid != 0 {
-		doc.rowPrefix = viewKey + "#u" + strconv.FormatUint(uid, 10) + "/"
-	} else {
-		doc.rowPrefix = viewKey + "#" + strconv.Itoa(i) + "/"
-	}
+	doc.rowPrefix = doc.rowName(viewKey, i, uid)
 	if doc.rowDepth == 0 {
 		doc.topView, doc.topRow = viewKey, doc.rowPrefix
 		if !doc.reg.inBuild {
@@ -57,7 +54,7 @@ func enterRowKeyed(viewKey string, delegate *node, env *Env, doc *docState, row 
 	// Push the row onto the handler-scope stack so handlers built inside the
 	// delegate (onClicked reading modelData) re-bind this row when they fire,
 	// possibly frames later (handlerRunner snapshots the stack).
-	rb := rowBind{row: row, idx: i}
+	rb := rowBind{row: row, idx: i, ids: &rowIDs{}}
 	if vals != nil {
 		rb.tok = vals.tok
 	}
@@ -99,58 +96,64 @@ func (doc *docState) retireRows(viewKey string, keys []uint64) {
 	if keys == nil && doc.viewRows[viewKey] == nil {
 		return
 	}
-	now := make(map[uint64]bool, len(keys))
-	for _, k := range keys {
-		now[k] = true
+	old := doc.viewRows[viewKey]
+	if old != nil && slices.Equal(old.keys, keys) {
+		return
 	}
-	var gone []string
-	for k := range doc.viewRows[viewKey] {
-		if !now[k] {
-			gone = append(gone, viewKey+"#u"+strconv.FormatUint(k, 10)+"/")
+	now := &viewRowSet{keys: keys, has: make(map[uint64]bool, len(keys))}
+	for _, k := range keys {
+		now.has[k] = true
+	}
+	if doc.viewRows == nil {
+		doc.viewRows = map[string]*viewRowSet{}
+	}
+	doc.viewRows[viewKey] = now
+	if old == nil {
+		return
+	}
+	gone := map[uint64]bool{}
+	for _, k := range old.keys {
+		if !now.has[k] {
+			gone[k] = true
 			doc.goneRows = append(doc.goneRows, goneRow{viewKey, k})
 		}
 	}
-	if doc.viewRows == nil {
-		doc.viewRows = map[string]map[uint64]bool{}
-	}
-	doc.viewRows[viewKey] = now
 	if len(gone) == 0 {
 		return
 	}
-	under := func(key string) bool {
-		for _, p := range gone {
-			if strings.HasPrefix(key, p) {
-				return true
-			}
-		}
-		return false
-	}
-	for k := range doc.seeds {
-		if under(k) {
-			delete(doc.seeds, k)
-		}
-	}
-	for k := range doc.synthRefs {
-		if under(k) {
-			delete(doc.synthRefs, k)
-		}
-	}
-	for k := range doc.assigned {
-		if under(k) {
-			delete(doc.assigned, k)
-		}
-	}
-	for k := range doc.rebound {
-		if under(k) {
-			delete(doc.rebound, k)
-		}
-	}
-	for k := range doc.rowDecls {
-		if under(k) {
-			delete(doc.rowDecls, k)
-		}
-	}
+	rows := viewKey + "#u"
+	dropRowsOf(doc.seeds, rows, gone)
+	dropRowsOf(doc.synthRefs, rows, gone)
+	dropRowsOf(doc.assigned, rows, gone)
+	dropRowsOf(doc.rebound, rows, gone)
+	dropRowsOf(doc.rowDecls, rows, gone)
 	doc.retiredRows += len(gone)
+}
+
+// viewRowSet is a keyed view's rows: their identities in order, and as a
+// set.
+type viewRowSet struct {
+	keys []uint64
+	has  map[uint64]bool
+}
+
+// dropRowsOf deletes what m keeps for the gone rows of one view, whose
+// rows' keys begin with rows and the identity ("view#u12/…"). It looks at
+// each key once, however many rows are gone.
+func dropRowsOf[V any](m map[string]V, rows string, gone map[uint64]bool) {
+	for k := range m {
+		rest, ok := strings.CutPrefix(k, rows)
+		if !ok {
+			continue
+		}
+		id, _, ok := strings.Cut(rest, "/")
+		if !ok {
+			continue
+		}
+		if uid, err := strconv.ParseUint(id, 10, 64); err == nil && gone[uid] {
+			delete(m, k)
+		}
+	}
 }
 
 // declareRowScope walks the delegate subtree (not descending into nested
@@ -179,29 +182,33 @@ func declareRowScope(delegate *node, env *Env, doc *docState, row map[string]any
 	// row was built and its bindings undone), and it has to see the row's
 	// own ids and properties — `contactListView.currentIndex =
 	// contactDelegate.index` reads the delegate's id from inside itself.
+	bound := map[string]any{}
+	record := doc.declRecord // the cached replay's copy (rowdecl.go)
 	var mine map[string]any
 	if n := len(doc.rowScope); n > 0 {
-		if doc.rowScope[n-1].ids == nil {
-			doc.rowScope[n-1].ids = map[string]any{}
+		ids := doc.rowScope[n-1].ids
+		if rowIdx >= 0 {
+			ids.decl = bound // the row's own declaration
+		} else {
+			// An instance inside the row.
+			if ids.more == nil {
+				ids.more = map[string]any{}
+			}
+			mine = ids.more
 		}
-		mine = doc.rowScope[n-1].ids
 	}
-	var bound map[string]any
-	if !noPatch {
-		bound = map[string]any{}
+	if record != nil {
+		record.vars = bound
 	}
 	popBinds := doc.pushBinds(bound, true)
-	record := doc.declRecord // the cached replay's copy (rowdecl.go)
 	bind := func(name string, v any) {
 		prev, ok := env.vars[name]
 		undo = append(undo, saved{name, prev, ok})
 		env.vars[name] = v
 		if record != nil {
-			*record = append(*record, rowKV{name, v})
+			record.binds = append(record.binds, rowKV{name, v})
 		}
-		if bound != nil {
-			bound[name] = v
-		}
+		bound[name] = v
 		if mine != nil {
 			mine[name] = v
 		}

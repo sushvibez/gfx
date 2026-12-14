@@ -76,7 +76,7 @@ func benchCorpusFrame(b *testing.B, page string) {
 }
 
 // TestCorpusFrameAllocs holds a settled frame's allocations under a budget,
-// about 30 % over what each page took when the budget was set (2026-11-08).
+// about 30 % over what each page took when the budget was set (2026-12-14).
 // The keyboard-focus work once tripled them unnoticed — a fresh closure per
 // element per frame — and only a benchmark comparison against v0.1.0 found
 // it; this catches the next one in the ordinary test run.
@@ -87,7 +87,7 @@ func TestCorpusFrameAllocs(t *testing.T) {
 	for _, c := range []struct {
 		page   string
 		budget float64
-	}{{"buttons", 400}, {"navdisplay", 500}, {"chatui", 1300}, {"indicators", 1900}} {
+	}{{"buttons", 400}, {"navdisplay", 300}, {"chatui", 750}, {"indicators", 1250}} {
 		d := corpusPage(t, c.page)
 		view := d.View()
 		u := ui.New(nil, nil, func() ui.Element { return view() })

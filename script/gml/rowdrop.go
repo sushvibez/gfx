@@ -69,7 +69,7 @@ func (doc *docState) dropRows() {
 	}
 	removed, idle := map[string]bool{}, map[string]bool{}
 	for _, r := range doc.goneRows {
-		if !doc.viewRows[r.view][r.uid] { // a model swapped out and back in
+		if v := doc.viewRows[r.view]; v == nil || !v.has[r.uid] { // a model swapped out and back in
 			removed[r.prefix()] = true
 		}
 	}
@@ -180,6 +180,7 @@ func (doc *docState) dropRowState(removed, idle map[string]bool) {
 	doc.dropKeys(keys)
 
 	dropUnder(doc.rowDecls, gone)
+	dropUnder(doc.sections, gone)
 	dropUnder(doc.pointerSeen, gone)
 	dropUnder(doc.hereIDs, gone)
 	dropUnder(doc.scopeSnaps, gone)
@@ -265,6 +266,7 @@ func (doc *docState) dropKeys(rows map[string]bool) {
 		return
 	}
 	doc.keyGen++ // the ids nodes have cached (keyID)
+	doc.rowNames = nil
 	// What was built outside the rows and read a token of theirs must not
 	// be served against it any more.
 	for k := range drop {
