@@ -285,6 +285,7 @@ func (f scrollFlick) fling(vx, vy float32) {
 
 func (e *ScrollEl) layout(ctx *Context, r Rect) {
 	e.rect = r
+	ctx.addZone(pointerZone{rect: r})
 	e.hovered = ctx.MouseX >= r.X && ctx.MouseX < r.X+r.W &&
 		ctx.MouseY >= r.Y && ctx.MouseY < r.Y+r.H
 	if e.flick {

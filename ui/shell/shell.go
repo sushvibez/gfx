@@ -521,6 +521,12 @@ func Run(o Options, hooks Hooks) error {
 		for _, k := range keys {
 			u.Key(k)
 		}
+		// Input nothing on the page looks at needs no frame. FrameStart was
+		// given it raw, and what it did with it is not known here.
+		input := 0
+		if u.TakeInput() || hooks.FrameStart != nil && len(mouse)+len(keys) > 0 {
+			input = 1
+		}
 		if c, ok := drag.EdgeCursor(); ok && o.Undecorated {
 			win.SetCursor(c) // over (or dragging) a resize border
 		} else {
@@ -616,7 +622,7 @@ func Run(o Options, hooks Hooks) error {
 		if IdleFrame(FrameInputs{
 			Rendered: rendered, MaxFrames: o.MaxFrames != 0, Splash: splashA > 0 || splashEnded,
 			Hooked: ((hooks.FrameStart != nil && !o.EventDriven) || hooks.Encode3D != nil) && (hooks.Active == nil || hooks.Active(a)),
-			Events: len(mouse) + len(keys), Dragging: drag.Active(), Resized: resized, Exposed: exposed,
+			Events: input, Dragging: drag.Active(), Resized: resized, Exposed: exposed,
 			TimeDriven: u.WantsFrame() && win.Focused(), LastRevision: lastRev,
 		}) {
 			if runtime.GOOS != "js" {
@@ -634,7 +640,7 @@ func Run(o Options, hooks Hooks) error {
 		// only bounds the ANIMATION rate, and the wait is an event wait,
 		// so the loop stays asleep instead of spinning.
 		if rendered > 0 && o.MaxFrames == 0 && frameCap > 0 &&
-			len(mouse) == 0 && len(keys) == 0 && !drag.Active() && !resized {
+			input == 0 && !drag.Active() && !resized {
 			if wait := frameCap - now.Sub(lastFrame); wait > 0 {
 				if runtime.GOOS != "js" {
 					t0 := time.Now()

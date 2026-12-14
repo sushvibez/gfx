@@ -118,6 +118,7 @@ func (o *OverlayEl) outOfFlow() bool { return true }
 func (o *OverlayEl) layout(ctx *Context, _ Rect) {
 	x, y := o.x, o.y
 	cw, ch := o.child.measure(ctx)
+	ctx.follows = ctx.follows || o.cursor
 	if o.cursor && ctx.MouseX != noPointer && ctx.MouseY != noPointer {
 		x, y = ctx.MouseX+tipPointerDX, ctx.MouseY-tipPointerAbove-ch
 		if o.snap >= 0 && y < o.snap {

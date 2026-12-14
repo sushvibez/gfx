@@ -130,8 +130,11 @@ func (u *UI) dispatchAction(ev app.KeyEvent) bool {
 			continue
 		}
 		for _, a := range d.ro().actions {
-			if u.keymap.Bound(a.name, ev) && a.fn() {
-				return true
+			if u.keymap.Bound(a.name, ev) {
+				u.offered = true
+				if a.fn() {
+					return true
+				}
 			}
 		}
 	}

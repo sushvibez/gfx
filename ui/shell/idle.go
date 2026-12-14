@@ -15,7 +15,7 @@ type FrameInputs struct {
 	MaxFrames    bool // a bounded run (screenshots, tests) renders every frame
 	Splash       bool // a splash is fading over the window
 	Hooked       bool // the app drives frames itself (FrameStart without EventDriven, or Encode3D)
-	Events       int  // keyboard and mouse events this frame
+	Events       int  // input this frame that can have changed something (ui.UI.TakeInput)
 	Dragging     bool // the window is being moved or resized by its own chrome
 	Resized      bool
 	Exposed      bool // the platform asked for a repaint
@@ -50,6 +50,14 @@ func NewDriver(view func() ui.Element, w, h float32) *Driver {
 	return &Driver{UI: ui.New(nil, nil, view), Width: w, Height: h}
 }
 
+// events is 1 when the input given to the UI needs a frame.
+func (d *Driver) events() int {
+	if d.UI.TakeInput() {
+		return 1
+	}
+	return 0
+}
+
 // Frame runs one frame with the given input (either may be nil) and
 // reports whether it rendered.
 func (d *Driver) Frame(keys []app.KeyEvent, mouse []app.MouseEvent, resized bool) bool {
@@ -59,7 +67,7 @@ func (d *Driver) Frame(keys []app.KeyEvent, mouse []app.MouseEvent, resized bool
 	// Always, as the live loop does: an empty pointer frame is how a
 	// stationary press's timers (press-and-hold) mature.
 	d.UI.Mouse(mouse)
-	if IdleFrame(FrameInputs{Rendered: d.Presented, Events: len(keys) + len(mouse), Resized: resized,
+	if IdleFrame(FrameInputs{Rendered: d.Presented, Events: d.events(), Resized: resized,
 		TimeDriven: d.UI.WantsFrame(), LastRevision: d.lastRev}) {
 		return false
 	}

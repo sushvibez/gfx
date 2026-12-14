@@ -1184,6 +1184,9 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 	// tree out — headless renders, tooling, tests — not only to a frame
 	// that reaches the renderer. (The hover/press VISUALS still resolve at
 	// paint time, from the same rect.)
+	if d.hasHover || d.hoverFn != nil || d.ro().hoverMoveFn != nil {
+		ctx.addZone(pointerZone{rect: r, tells: d.hoverFn != nil, every: d.ro().hoverMoveFn != nil})
+	}
 	if d.ro().hoverMoveFn != nil && r.contains(ctx.MouseX, ctx.MouseY) {
 		d.ro().hoverMoveFn(ctx.MouseX-r.X, ctx.MouseY-r.Y)
 	}
@@ -1671,7 +1674,7 @@ func (d *DivEl) paint(ctx *Context) {
 	bg, has := d.bg, d.hasBg
 	hovered := d.rect.contains(ctx.MouseX, ctx.MouseY)
 	pressed := hovered && ctx.MousePressed && d.rect.contains(ctx.pressX, ctx.pressY)
-	if d.hasHover && hovered && !ctx.MousePressed {
+	if d.hot(ctx) {
 		bg, has = d.hoverBg, true
 	}
 	if d.ro().hasPress && pressed {
@@ -1916,6 +1919,11 @@ func (d *DivEl) hit(x, y float32) Element {
 		return d
 	}
 	return nil
+}
+
+// hot reports whether the element paints its hover colour.
+func (d *DivEl) hot(ctx *Context) bool {
+	return d.hasHover && !ctx.MousePressed && d.rect.contains(ctx.MouseX, ctx.MouseY)
 }
 
 func (d *DivEl) isFocusable() bool { return d.focusable }

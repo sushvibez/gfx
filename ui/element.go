@@ -104,6 +104,10 @@ type Context struct {
 	// overlays collects deferred, z-on-top draws (tooltips, dropdowns,
 	// menus) painted and hit-tested above the main tree.
 	overlays []Element
+	// zones are where this frame's elements look at the pointer, and
+	// follows is set when one is placed by it (pointerzone.go).
+	zones   []pointerZone
+	follows bool
 	// overlayFocus is, for each of them, the focusables inside it.
 	overlayFocus []focusRange
 

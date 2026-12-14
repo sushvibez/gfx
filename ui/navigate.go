@@ -43,7 +43,7 @@ const (
 // Navigate applies one navigation input and reports whether it did
 // something.
 func (u *UI) Navigate(n Nav) bool {
-	u.ForceFullRedraw()
+	u.inputChanged()
 	switch n {
 	case NavConfirm:
 		el := u.focusedEl()

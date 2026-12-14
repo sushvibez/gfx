@@ -30,8 +30,8 @@ import (
 // to the damage rect, so the GPU fills only what moved.
 //
 // Anything the walk cannot reason about forces a FULL frame: input events
-// (hover and press are read off the mouse at paint time), overlays, a
-// drag, an expose, a resize, the first frame.
+// other than the pointer passing over (pointerzone.go), overlays, a drag, an
+// expose, a resize, the first frame.
 
 // dmgInfo is what culling needs to know about an element this frame.
 type dmgInfo struct {
@@ -45,6 +45,7 @@ type dmgRec struct {
 	sub  Rect    // those of its whole subtree
 	sig  uint64  // its paint signature (0 when the type has none)
 	el   Element // the element itself, for pointer identity
+	hot  bool    // it showed its hover colour
 }
 
 // damageState is the UI's frame-to-frame damage tracking.
@@ -264,6 +265,11 @@ func (u *UI) walkDamage(e Element, k uint64) (sub Rect, clean bool) {
 	if d, ok := e.(interface{ dirty(*Context) bool }); ok && d.dirty(&u.ctx) {
 		same = false
 	}
+	hot := false
+	if d, ok := e.(*DivEl); ok {
+		hot = d.hot(&u.ctx)
+	}
+	same = same && prev.hot == hot
 	clean = same
 	// A transformed subtree paints somewhere its layout rects do not say;
 	// its bounds are inflated (see DivEl.paintBounds) and nothing inside
@@ -283,7 +289,7 @@ func (u *UI) walkDamage(e Element, k uint64) (sub Rect, clean bool) {
 		}
 		st.addDamage(r)
 	}
-	st.cur[k] = dmgRec{rect: r, sub: sub, sig: sig, el: e}
+	st.cur[k] = dmgRec{rect: r, sub: sub, sig: sig, el: e, hot: hot}
 	st.info[e] = dmgInfo{sub: sub, clean: clean}
 	return sub, clean
 }

@@ -130,6 +130,8 @@ func (c *ChildWindow) frame(h *childHost, a *App, force bool) bool {
 	for _, k := range keys {
 		c.UI.Key(k)
 	}
+	// As for the primary window: OnInput was given the input raw.
+	input := c.UI.TakeInput() || c.OnInput != nil && len(mouse)+len(keys) > 0
 	c.Win.SetCursor(c.UI.Cursor())
 	if c.animT.IsZero() || c.Win.Focused() {
 		c.animT = time.Now()
@@ -164,7 +166,7 @@ func (c *ChildWindow) frame(h *childHost, a *App, force bool) bool {
 	// Same present-on-damage rule as the primary window; force covers
 	// global invalidation (animations/revision) computed by the caller.
 	// Unfocused children pause their time-driven content too.
-	if !force && len(mouse) == 0 && len(keys) == 0 && !resized &&
+	if !force && !input && !resized &&
 		!c.Win.TakeDamage() && !(c.UI.WantsFrame() && c.Win.Focused()) && c.lastRev != 0 {
 		return true
 	}

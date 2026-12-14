@@ -102,7 +102,10 @@ type UI struct {
 
 	// selInput is the text field being selected with a mouse drag.
 	selInput *InputEl
-	sel      selectDrag // what that drag selects by (wordselect.go)
+	// input: something happened that needs a frame (TakeInput); again: and
+	// one more after it; offered: a key was put to a handler.
+	input, again, offered bool
+	sel                   selectDrag // what that drag selects by (wordselect.go)
 	// dragBar is the scrollbar thumb being dragged.
 	dragBar scrollTarget
 }
@@ -251,6 +254,7 @@ func (u *UI) build(width, height float32) {
 	}
 	u.ctx.wantsFrame = false
 	u.ctx.scrolls = u.ctx.scrolls[:0]
+	u.ctx.zones, u.ctx.follows = u.ctx.zones[:0], false
 	u.ctx.overlays = u.ctx.overlays[:0]
 	u.ctx.overlayFocus = u.ctx.overlayFocus[:0]
 	u.ctx.focusables = u.ctx.focusables[:0]
@@ -596,9 +600,12 @@ func (u *UI) OnClick(fn func(Element)) { u.clickHook = fn }
 
 func (u *UI) Mouse(events []app.MouseEvent) {
 	if len(events) > 0 {
-		// Hover and press are read off the pointer at paint time, so a
-		// frame with input in it repaints everything (see damage.go).
-		u.ForceFullRedraw()
+		if u.onlyMoves(events) {
+			defer u.pointerMoved(u.ctx.MouseX, u.ctx.MouseY)
+		} else {
+			// Anything can come of a press, a drag or the wheel.
+			u.inputChanged()
+		}
 	}
 	for _, m := range events {
 		if m.Kind == app.MouseCancel {
@@ -875,7 +882,7 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 	// and the release that ends it is then not a click.
 	if u.gestures.tick(u, u.ctx.MouseX, u.ctx.MouseY) {
 		u.releaseCapture()
-		u.ForceFullRedraw()
+		u.inputChanged()
 	}
 }
 
@@ -930,7 +937,15 @@ func abs32(v float32) float32 {
 // Enter/Space activates a focused button's OnClick, and printable/edit
 // keys go to a focused text field. Reports whether the event was consumed.
 func (u *UI) Key(ev app.KeyEvent) bool {
-	u.ForceFullRedraw() // focus, caret and text can all move
+	u.offered = false
+	took := u.key(ev)
+	if took || u.offered {
+		u.inputChanged() // focus, caret and text can all move
+	}
+	return took
+}
+
+func (u *UI) key(ev app.KeyEvent) bool {
 	// KeyNavigation first (focus.go): it overrides the Tab chain and the
 	// focused element's own handling of the keys it names.
 	if u.keyNav(ev) {
@@ -975,6 +990,7 @@ func (u *UI) Key(ev app.KeyEvent) bool {
 	if ev.Down && len(u.ctx.shortcuts) > 0 {
 		_, typing := u.focusedEl().(*InputEl)
 		if !typing || ev.Ctrl || ev.Alt || ev.Rune == 0 && ev.Key >= app.KeyF1 && ev.Key <= app.KeyF12 {
+			u.offered = true // one that declines may still have done something
 			for _, fn := range u.ctx.shortcuts {
 				if fn(ev) {
 					return true
@@ -996,6 +1012,9 @@ func (u *UI) Key(ev app.KeyEvent) bool {
 	}
 	// A raw key handler (QML Keys.onPressed/onReleased) gets every event.
 	if kh, ok := el.(interface{ handleKey(app.KeyEvent) bool }); ok {
+		if d, ok := el.(*DivEl); ok && d.ro().keyAccept != nil {
+			u.offered = true
+		}
 		if kh.handleKey(ev) {
 			return true
 		}
