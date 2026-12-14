@@ -2,6 +2,7 @@ package p2
 
 import (
 	"math"
+	"math/rand"
 	"testing"
 
 	"github.com/sushvibez/gfx/core"
@@ -269,5 +270,31 @@ func TestSlopeDynamicsAndAreas(t *testing.T) {
 	}
 	if seen[empty] || !seen[solid] {
 		t.Errorf("areas: empty half %v, solid half %v", seen[empty], seen[solid])
+	}
+}
+
+// TestCircleCentredOnASlope: a ball whose middle lies on the slope's surface,
+// where the way out cannot be read from the line between the two, is pushed
+// out along the surface's normal and nothing becomes NaN.
+func TestCircleCentredOnASlope(t *testing.T) {
+	w := NewWorld()
+	rnd := rand.New(rand.NewSource(1))
+	for i := range 20000 {
+		hw, hh := 0.1+rnd.Float32()*5, 0.1+rnd.Float32()*5
+		slope := w.Add(Slope(hw, hh, 1), core.V2(rnd.Float32()*20-10, rnd.Float32()*20-10), 1)
+		at, _ := w.Pos(slope)
+		k := rnd.Float32()*2 - 1
+		ball := w.AddDynamic(Circle(0.5), core.V2(at.X+k*hw, at.Y+k*hh), 1, 1, Material{})
+		w.Step(1.0 / 60)
+		for _, id := range []BodyID{slope, ball} {
+			if p, ok := w.Pos(id); !ok || p.X != p.X || p.Y != p.Y {
+				t.Fatalf("try %d: a body is at %v", i, p)
+			}
+		}
+		if p, _ := w.Pos(slope); p != at {
+			t.Fatalf("try %d: the slope moved from %v to %v", i, at, p)
+		}
+		w.Remove(ball)
+		w.Remove(slope)
 	}
 }

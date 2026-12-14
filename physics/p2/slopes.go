@@ -224,12 +224,12 @@ func slopeContact(slope, other *body) (core.Vec2, float32, bool) {
 	if other.shape.Kind == KindCircle {
 		q, inside := polyClosest(poly, other.pos)
 		r := other.shape.R
-		if inside {
+		d := other.pos.Sub(q)
+		l := d.Length()
+		if inside || l == 0 { // on the surface, a hair outside by rounding, l is 0
 			d, n := polyDepth(poly, other.pos)
 			return n, d + r, true
 		}
-		d := other.pos.Sub(q)
-		l := d.Length()
 		if l >= r {
 			return core.Vec2{}, 0, false
 		}
