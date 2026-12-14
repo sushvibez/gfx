@@ -4,10 +4,11 @@
 // while render and compute passes bind the same columns as contiguous
 // storage buffers.
 //
-// What exists today is the minimal Tree that Phase 3 needed: Transform and
-// parent/depth columns plus a per-frame world-matrix propagation pass.
+// What exists today is Tree: Transform and link columns, names, children in a
+// fixed order, moving nodes between parents, freeing a subtree, and a
+// world-matrix pass over what moved.
 // Planned on top, not yet built (Phase 4+): typed node kinds (Node2D,
-// Node3D, Control, ...), names and child order, lifecycle callbacks and
+// Node3D, Control, ...), lifecycle callbacks and
 // signals, the Blueprint-style frame-synced Task coroutines for latent
 // actions (/DESIGN.md §6.3). The saved scene format that loads into this
 // tree is scene/scenefile.

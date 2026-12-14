@@ -134,3 +134,23 @@ func TestEach2IteratesIntersection(t *testing.T) {
 		t.Fatalf("moved = %d", moved)
 	}
 }
+
+// OnRemove sees the value that goes, whether the component is removed or the
+// entity despawned, and nothing else.
+func TestOnRemove(t *testing.T) {
+	w := NewWorld()
+	c := NewComponent[int](w)
+	var got []int
+	c.OnRemove(func(_ Entity, v *int) { got = append(got, *v) })
+	a, b, d, bare := w.Spawn(), w.Spawn(), w.Spawn(), w.Spawn()
+	c.Add(a, 1)
+	c.Add(b, 2)
+	c.Add(d, 3)
+	c.Remove(a)
+	c.Remove(a)
+	w.Despawn(bare)
+	w.Despawn(b)
+	if len(got) != 2 || got[0] != 1 || got[1] != 2 || *c.Get(d) != 3 {
+		t.Errorf("removed %v, want [1 2]", got)
+	}
+}

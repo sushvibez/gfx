@@ -15,6 +15,8 @@ type Component[T any] struct {
 	// cleared by whichever synced first, and the others never uploaded the
 	// change. A component nobody mirrors tracks nothing.
 	mirrors []*rowSpan
+
+	onRemove func(Entity, *T)
 }
 
 // rowSpan is one merged range of dirty rows; lo < 0 means clean.
@@ -52,6 +54,11 @@ func NewComponent[T any](w *World) *Component[T] {
 	w.columns = append(w.columns, c)
 	return c
 }
+
+// OnRemove sets fn to be called just before the component leaves an entity,
+// by Remove or by the entity's despawn, with the value it still has. fn must
+// not add or remove this component.
+func (c *Component[T]) OnRemove(fn func(Entity, *T)) { c.onRemove = fn }
 
 // markRow widens every mirror's dirty range to include row i.
 func (c *Component[T]) markRow(i int) {
@@ -111,6 +118,9 @@ func (c *Component[T]) Remove(e Entity) {
 }
 
 func (c *Component[T]) removeRow(r int32, id uint32) {
+	if c.onRemove != nil {
+		c.onRemove(c.entities[r], &c.dense[r])
+	}
 	last := int32(len(c.dense) - 1)
 	if r != last {
 		c.dense[r] = c.dense[last]

@@ -75,3 +75,25 @@ func (a Quat) Mat4() Mat4 {
 		0, 0, 0, 1,
 	}
 }
+
+// quatFromAxes is the rotation that takes the world's axes to x, y and z,
+// which are unit length, at right angles and right-handed. It divides by the
+// largest component, so that none is worked out from a difference near 0.
+func quatFromAxes(x, y, z Vec3) Quat {
+	var q Quat
+	switch tr := x.X + y.Y + z.Z; {
+	case tr > 0:
+		s := sqrt(tr+1) * 2
+		q = Quat{X: (y.Z - z.Y) / s, Y: (z.X - x.Z) / s, Z: (x.Y - y.X) / s, W: s / 4}
+	case x.X > y.Y && x.X > z.Z:
+		s := sqrt(1+x.X-y.Y-z.Z) * 2
+		q = Quat{X: s / 4, Y: (y.X + x.Y) / s, Z: (z.X + x.Z) / s, W: (y.Z - z.Y) / s}
+	case y.Y > z.Z:
+		s := sqrt(1+y.Y-x.X-z.Z) * 2
+		q = Quat{X: (y.X + x.Y) / s, Y: s / 4, Z: (z.Y + y.Z) / s, W: (z.X - x.Z) / s}
+	default:
+		s := sqrt(1+z.Z-x.X-y.Y) * 2
+		q = Quat{X: (z.X + x.Z) / s, Y: (z.Y + y.Z) / s, Z: s / 4, W: (x.Y - y.X) / s}
+	}
+	return q.Normalize()
+}

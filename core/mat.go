@@ -64,6 +64,24 @@ func Mat4TRS(t Vec3, r Quat, s Vec3) Mat4 {
 	return m
 }
 
+// TRS takes an affine matrix apart into what Mat4TRS makes it from. A
+// mirroring comes back as a negative X scale, whichever axis it was made on.
+// Shear, which a parent scaled unevenly gives a rotated child, has no place
+// in a TRS and is lost. An axis scaled to 0 leaves no rotation to read: the
+// identity comes back.
+func (a Mat4) TRS() (t Vec3, r Quat, s Vec3) {
+	t = V3(a[12], a[13], a[14])
+	x, y, z := V3(a[0], a[1], a[2]), V3(a[4], a[5], a[6]), V3(a[8], a[9], a[10])
+	s = V3(x.Length(), y.Length(), z.Length())
+	if x.Cross(y).Dot(z) < 0 {
+		s.X = -s.X
+	}
+	if s.X == 0 || s.Y == 0 || s.Z == 0 {
+		return t, QuatIdentity(), s
+	}
+	return t, quatFromAxes(x.Scale(1/s.X), y.Scale(1/s.Y), z.Scale(1/s.Z)), s
+}
+
 func (a Mat4) Transpose() Mat4 {
 	var out Mat4
 	for c := range 4 {

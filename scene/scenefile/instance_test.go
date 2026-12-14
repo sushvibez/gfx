@@ -81,6 +81,9 @@ func TestInstancesAreIndependentWithOverrides(t *testing.T) {
 	if bulbA == bulbB {
 		t.Fatal("two instances' bulbs share an ID")
 	}
+	if _, n, _ := live.Node(bulbB); live.Tree.Name(n) != "tall bulb" {
+		t.Fatalf("the tree calls the overridden bulb %q", live.Tree.Name(n))
+	}
 	if p := world(live, bulbA); p != core.V3(-2, 1, 0) {
 		t.Fatalf("lamp A's bulb at %v", p)
 	}

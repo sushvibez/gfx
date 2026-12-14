@@ -143,6 +143,7 @@ func (l *Live) Add(d *Doc, parent content.ID) error {
 		}
 		sn := l.Tree.Spawn(pnode)
 		l.Tree.SetLocal(sn, n.Pos, n.Rot, n.Scale)
+		l.Tree.SetName(sn, n.Name)
 		l.nodes[n.ID] = &liveNode{node: sn, parent: n.Parent, data: n}
 		if l.Hooks.Create != nil {
 			l.Hooks.Create(n.ID, &l.nodes[n.ID].data)

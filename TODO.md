@@ -155,7 +155,7 @@ recorded here (2026-12-11).
   overrides, and `Live` with `Create`/`Ready`/`Destroy` hooks. The gap is
   the runtime: only `examples/sceneeditor` uses it, nothing turns its
   components into draws, lights or physics bodies, and `scene.Tree` itself
-  has no typed nodes, names or signals.
+  has no typed nodes or signals.
 - **`render` post and lighting** (§9): HDR post, camera-reprojected TAA,
   spot shadow maps, quality tiers and optional software-traced lighting
   are implemented. Improve temporal stability for moving objects, add
@@ -319,7 +319,7 @@ lines of work; fix them as they are touched.
   cameras and lights are not loaded. ASCII FBX is unsupported; FBX
   materials are diffuse + shininess only.
 - **`scene`**: `Tree.Update` recomputes moved subtrees only, but every node
-  after a spawn or despawn.
+  after a spawn, a despawn or a change of parent.
 - **`physics/p3`**: dynamic bodies are spheres and boxes only (no GJK/EPA,
   dynamic capsules or hulls); adding or removing a body rebuilds the BVH
   (moving one refits it). Contacts are cached for warm-starting. Measure

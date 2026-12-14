@@ -114,7 +114,7 @@ func applyBindPose(doc *gltf.Document, bindWorlds map[int]core.Mat4) {
 			// local = inverse(parentWorld) * bindWorld
 			if inv, ok := pw.Inverse(); ok {
 				local := inv.Mul(bw)
-				t, r, s := decompose(local)
+				t, r, s := local.TRS()
 				doc.Nodes[i].T, doc.Nodes[i].R, doc.Nodes[i].S = t, r, s
 				doc.Nodes[i].HasTRS = true
 				doc.Nodes[i].RecomputeLocal()
@@ -128,58 +128,6 @@ func applyBindPose(doc *gltf.Document, bindWorlds map[int]core.Mat4) {
 	for i := range doc.Nodes {
 		resolve(i)
 	}
-}
-
-// decompose splits an affine matrix into translation, rotation quat, scale.
-func decompose(m core.Mat4) (core.Vec3, core.Quat, core.Vec3) {
-	t := core.V3(m[12], m[13], m[14])
-	// Column lengths = scale.
-	sx := core.V3(m[0], m[1], m[2]).Length()
-	sy := core.V3(m[4], m[5], m[6]).Length()
-	sz := core.V3(m[8], m[9], m[10]).Length()
-	s := core.V3(sx, sy, sz)
-	// Normalize the rotation basis, then extract a quaternion.
-	if sx == 0 || sy == 0 || sz == 0 {
-		return t, core.QuatIdentity(), s
-	}
-	var rm core.Mat4 = core.Mat4Identity()
-	rm[0], rm[1], rm[2] = m[0]/sx, m[1]/sx, m[2]/sx
-	rm[4], rm[5], rm[6] = m[4]/sy, m[5]/sy, m[6]/sy
-	rm[8], rm[9], rm[10] = m[8]/sz, m[9]/sz, m[10]/sz
-	return t, quatFromMat(rm), s
-}
-
-// quatFromMat extracts a unit quaternion from a rotation matrix (column-major).
-func quatFromMat(m core.Mat4) core.Quat {
-	tr := m[0] + m[5] + m[10]
-	var q core.Quat
-	switch {
-	case tr > 0:
-		s := float32(math.Sqrt(float64(tr+1))) * 2
-		q.W = 0.25 * s
-		q.X = (m[6] - m[9]) / s
-		q.Y = (m[8] - m[2]) / s
-		q.Z = (m[1] - m[4]) / s
-	case m[0] > m[5] && m[0] > m[10]:
-		s := float32(math.Sqrt(float64(1+m[0]-m[5]-m[10]))) * 2
-		q.W = (m[6] - m[9]) / s
-		q.X = 0.25 * s
-		q.Y = (m[4] + m[1]) / s
-		q.Z = (m[8] + m[2]) / s
-	case m[5] > m[10]:
-		s := float32(math.Sqrt(float64(1+m[5]-m[0]-m[10]))) * 2
-		q.W = (m[8] - m[2]) / s
-		q.X = (m[4] + m[1]) / s
-		q.Y = 0.25 * s
-		q.Z = (m[9] + m[6]) / s
-	default:
-		s := float32(math.Sqrt(float64(1+m[10]-m[0]-m[5]))) * 2
-		q.W = (m[1] - m[4]) / s
-		q.X = (m[8] + m[2]) / s
-		q.Y = (m[9] + m[6]) / s
-		q.Z = 0.25 * s
-	}
-	return q
 }
 
 // modelNode builds a gltf.Node from a Model's Lcl TRS (Euler-XYZ degrees).

@@ -370,6 +370,7 @@ func (d *Doc) Instantiate(t *scene.Tree, parent scene.Node) (map[content.ID]scen
 		}
 		sn := t.Spawn(p)
 		t.SetLocal(sn, n.Pos, n.Rot, n.Scale)
+		t.SetName(sn, n.Name)
 		out[n.ID] = sn
 	}
 	return out, nil

@@ -59,7 +59,7 @@ func TestUpdateMatchesFullRecompute(t *testing.T) {
 				tr.World.Despawn(nodes[rng.Intn(len(nodes))])
 				tr.World.Spawn()
 			}
-			if tr.inOrder() && len(tr.dirty) <= len(tr.order)/8 {
+			if !tr.changed && len(tr.dirty) <= len(tr.order)/8 {
 				small++
 			} else {
 				full++

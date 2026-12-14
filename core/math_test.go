@@ -3,6 +3,8 @@ package core
 import (
 	"math"
 	"testing"
+
+	"github.com/chewxy/math32"
 )
 
 func near(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-5 }
@@ -104,5 +106,34 @@ func TestVec3Basics(t *testing.T) {
 	}
 	if got := (Vec3{}).Normalize(); !vecNear(got, Vec3{}) {
 		t.Fatal("normalize zero vector must not NaN")
+	}
+}
+
+// A matrix taken apart and put together again is the same one, for every
+// branch of the rotation and for mirrored axes.
+func TestMat4TRSRoundTrip(t *testing.T) {
+	for i := range 4000 {
+		h := float32(i)
+		axis := V3(math32.Sin(h*1.3), math32.Cos(h*2.1), math32.Sin(h*0.7+1)).Normalize()
+		s := V3(0.1+math32.Mod(h, 5), 0.2+math32.Mod(h, 3), 0.3+math32.Mod(h, 7))
+		if i%2 == 0 {
+			s.X = -s.X
+		}
+		if i%3 == 0 {
+			s.Y = -s.Y
+		}
+		if i%5 == 0 {
+			s.Z = -s.Z
+		}
+		m := Mat4TRS(V3(h, -h, 2), QuatAxisAngle(axis, h*0.37), s)
+		p, r, k := m.TRS()
+		for j, x := range Mat4TRS(p, r, k) {
+			if math32.Abs(x-m[j]) > 1e-4 {
+				t.Fatalf("%d: element %d is %v, was %v", i, j, x, m[j])
+			}
+		}
+	}
+	if _, r, s := Mat4Scale(V3(2, 0, 3)).TRS(); r != QuatIdentity() || s != V3(2, 0, 3) {
+		t.Errorf("flattened: rotation %v, scale %v", r, s)
 	}
 }
