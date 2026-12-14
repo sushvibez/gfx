@@ -11,7 +11,8 @@ with either endpoint, drawn by `scene2d.DrawJoints` (G2-15, 2026-11-30). Right-t
 (`Slope`) take part in every query, areas, contacts and the character
 controller, which has `MaxSlope`, floor-following motion and `SnapDown`
 (G2-21).
-There is no broad phase yet;
+`Step` lists its near pairs once (`p2/pairs.go`, 2026-12-14); queries have
+no broad phase yet;
 [docs/roadmap-godot-unreal.md](../docs/roadmap-godot-unreal.md) G2-08 to
 G2-22 order the rest. This is the roadmap for the Godot-parity physics track, written so
 execution is a selection problem, not a research problem.
@@ -94,7 +95,8 @@ controller; gauntlet scenes in `character_test.go`.*
 *Status (2026-07): DONE (v1) — `p3/dynamics.go` / `contact.go` / `solver.go`.*
 Shipped: semi-implicit Euler + implicit damping; specialized narrowphase
 (sphere-vs-any, box-box SAT with reference-face clipping, box-vs-other by
-corner sampling — no GJK/EPA yet, dynamic capsules deferred); sequential
+corner sampling — no GJK/EPA yet, dynamic capsules deferred:
+`AddDynamicBody` returns `NilBody` for any shape but a sphere or box); sequential
 impulses with positional warm starting; **split-impulse** position pass,
 linear-only (angular position correction makes stacks "walk" sideways);
 island-atomic sleeping via per-step union-find (a lone sleeper mid-pile is
