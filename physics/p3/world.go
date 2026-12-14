@@ -153,6 +153,32 @@ func (w *World) Pose(id BodyID) (core.Vec3, core.Quat, bool) {
 	return core.Vec3{}, core.QuatIdentity(), false
 }
 
+// Shape returns a body's shape.
+func (w *World) Shape(id BodyID) (Shape, bool) {
+	if b := w.get(id); b != nil {
+		return b.shape, true
+	}
+	return Shape{}, false
+}
+
+// SetShape gives a body another shape, in place and keeping its handle. A
+// dynamic one keeps its mass, with the inertia of the new shape, and takes
+// only those AddDynamicBody does: for any other, nothing changes and it
+// returns false. It wakes the body, but not what rests on it.
+func (w *World) SetShape(id BodyID, shape Shape) bool {
+	b := w.get(id)
+	if b == nil || b.dyn != nil && shape.Kind != KindSphere && shape.Kind != KindBox {
+		return false
+	}
+	b.shape = shape
+	if b.dyn != nil {
+		b.dyn.invIL = invInertia(shape, 1/b.dyn.invMass)
+		w.wake(id.index)
+	}
+	w.setPose(id.index, b.pos, b.rot)
+	return true
+}
+
 func (w *World) get(id BodyID) *body {
 	if id.index < 0 || int(id.index) >= len(w.bodies) {
 		return nil

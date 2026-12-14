@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/sushvibez/gfx/content"
 	"github.com/sushvibez/gfx/core"
@@ -96,18 +97,17 @@ type Live struct {
 	Hooks Hooks
 
 	nodes map[content.ID]*liveNode
+	ids   map[scene.Node]content.ID
 }
 
 type liveNode struct {
-	node     scene.Node
-	parent   content.ID
-	children []content.ID
-	data     Node
+	node scene.Node
+	data Node
 }
 
 // NewLive returns an empty live scene over a tree.
 func NewLive(t *scene.Tree, load func(content.ID) (*Doc, error)) *Live {
-	return &Live{Tree: t, Load: load, nodes: map[content.ID]*liveNode{}}
+	return &Live{Tree: t, Load: load, nodes: map[content.ID]*liveNode{}, ids: map[scene.Node]content.ID{}}
 }
 
 // Node returns a live node's data and its scene node.
@@ -139,12 +139,12 @@ func (l *Live) Add(d *Doc, parent content.ID) error {
 		var pnode scene.Node
 		if pn := l.nodes[n.Parent]; pn != nil {
 			pnode = pn.node
-			pn.children = append(pn.children, n.ID)
 		}
 		sn := l.Tree.Spawn(pnode)
 		l.Tree.SetLocal(sn, n.Pos, n.Rot, n.Scale)
 		l.Tree.SetName(sn, n.Name)
-		l.nodes[n.ID] = &liveNode{node: sn, parent: n.Parent, data: n}
+		l.nodes[n.ID] = &liveNode{node: sn, data: n}
+		l.ids[sn] = n.ID
 		if l.Hooks.Create != nil {
 			l.Hooks.Create(n.ID, &l.nodes[n.ID].data)
 		}
@@ -247,29 +247,27 @@ func applyOverrides(d *Doc, inst *Instance) (*Doc, error) {
 	return cp, nil
 }
 
-// Remove tears down a node and everything under it, children first,
-// calling Destroy once per node and despawning it from the tree. Removing
-// an ID that is not live does nothing.
+// Remove tears down a node and everything under it in the tree as it is now,
+// wherever that was loaded, children first, calling Destroy once per node and
+// despawning it from the tree. Nodes the game spawned there itself go too.
+// Removing an ID that is not live does nothing.
 func (l *Live) Remove(id content.ID) {
-	n, ok := l.nodes[id]
+	if n, ok := l.nodes[id]; ok {
+		l.remove(n.node)
+	}
+}
+
+func (l *Live) remove(n scene.Node) {
+	for _, c := range slices.Backward(slices.Collect(l.Tree.Children(n))) {
+		l.remove(c)
+	}
+	l.Tree.World.Despawn(n)
+	id, ok := l.ids[n]
 	if !ok {
 		return
 	}
-	for len(n.children) > 0 {
-		c := n.children[len(n.children)-1]
-		n.children = n.children[:len(n.children)-1]
-		l.Remove(c)
-	}
-	if p := l.nodes[n.parent]; p != nil {
-		for i, c := range p.children {
-			if c == id {
-				p.children = append(p.children[:i], p.children[i+1:]...)
-				break
-			}
-		}
-	}
+	delete(l.ids, n)
 	delete(l.nodes, id)
-	l.Tree.World.Despawn(n.node)
 	if l.Hooks.Destroy != nil {
 		l.Hooks.Destroy(id)
 	}

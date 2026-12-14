@@ -153,10 +153,11 @@ recorded here (2026-12-11).
   and mirrors colliders. `scene/scenefile` (2026-12-11) has the saved
   form: a versioned document with migration, stable node IDs, typed
   components (`mesh`, `light`, `collider`, or registered), instances with
-  overrides, and `Live` with `Create`/`Ready`/`Destroy` hooks. The gap is
-  the runtime: only `examples/sceneeditor` uses it, nothing turns its
-  components into draws, lights or physics bodies, and `scene.Tree` itself
-  has no typed nodes or signals.
+  overrides, and `Live` with `Create`/`Ready`/`Destroy` hooks. `scene/play`
+  (2026-12-14) runs one: a part for each component, which follows its node;
+  `collider` becomes a body. The gap: meshes and lights have no part yet, no
+  program plays a scene (`examples/sceneeditor` only edits), and
+  `scene.Tree` itself has no typed nodes or signals.
 - **`render` post and lighting** (§9): HDR post, camera-reprojected TAA,
   spot shadow maps, quality tiers and optional software-traced lighting
   are implemented. Improve temporal stability for moving objects, add

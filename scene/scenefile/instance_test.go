@@ -226,3 +226,32 @@ func TestInstancePayloadsIndependent(t *testing.T) {
 		t.Errorf("a value component came back as %T, want Light", b.Components[1])
 	}
 }
+
+// Remove goes by the tree as it is: a node moved away stays, one moved in
+// goes, and so does what the game spawned there itself.
+func TestRemoveGoesByTheTree(t *testing.T) {
+	live := NewLive(scene.NewTree(), loader)
+	var gone []content.ID
+	live.Hooks.Destroy = func(id content.ID) { gone = append(gone, id) }
+	if err := live.Add(roomDoc(), content.ID{}); err != nil {
+		t.Fatal(err)
+	}
+	rootA, bulbA, rootB := InstanceNodeID(instA, lampRoot), InstanceNodeID(instA, lampBulb), InstanceNodeID(instB, lampRoot)
+	at := func(id content.ID) scene.Node { _, n, _ := live.Node(id); return n }
+	tr := live.Tree
+	stray := tr.Spawn(at(instA))
+	if err := tr.SetParent(at(bulbA), scene.Node{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.SetParent(at(rootB), stray); err != nil { // below a node no document has
+		t.Fatal(err)
+	}
+	live.Remove(instA)
+	want := []content.ID{InstanceNodeID(instB, lampBulb), rootB, rootA, instA}
+	if !reflect.DeepEqual(gone, want) {
+		t.Errorf("destroyed %v, want %v", gone, want)
+	}
+	if tr.World.Alive(stray) || !tr.World.Alive(at(bulbA)) || live.Len() != 3 {
+		t.Errorf("stray alive %v, the bulb moved away alive %v, %d nodes", tr.World.Alive(stray), tr.World.Alive(at(bulbA)), live.Len())
+	}
+}

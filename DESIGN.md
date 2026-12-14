@@ -273,7 +273,8 @@ missing (Phase 4 scope along with the §6.3 Task API).
 *Status (2026-12-11):* `Tree.Update` is one pass over the rows in depth
 order (the order rebuilt each call by a counting sort, linear in the node
 count; since 2026-11-15). It still recomputes every node, not dirty
-subtrees only. `scene/scenefile` is the saved form of a scene: a versioned
+subtrees only. `scene/play` runs a saved scene (a part for each component,
+so far colliders). `scene/scenefile` is the saved form of a scene: a versioned
 JSON document (older versions migrated on `Decode`) of nodes with stable
 IDs (`content.ID`), names, parents by ID, local transforms and typed
 components (`mesh`, `light`, `collider`, or one an application registers),

@@ -278,3 +278,43 @@ func TestSettingsWakeAndDoNotOutliveTheBody(t *testing.T) {
 		}
 	}
 }
+
+// SetShape changes a body where it is: rays meet the new shape, a dynamic
+// body keeps its mass and gets the inertia of one made with that shape, and
+// refuses a shape it could not collide with.
+func TestSetShape(t *testing.T) {
+	w := NewWorld()
+	w.SetGravity(core.Vec3{})
+	still := w.AddBody(Box(core.V3(1, 1, 1)), core.V3(0, 0, 0), core.QuatIdentity(), 1)
+	top := func() float32 {
+		h, _ := w.RayCast(core.V3(0, 10, 0), core.V3(0, -1, 0), 20, 1)
+		return 10 - h.T
+	}
+	near(t, top(), 1, 1e-4, "top of the box")
+	if !w.SetShape(still, Capsule(1, 2)) {
+		t.Fatal("refused")
+	}
+	near(t, top(), 3, 1e-3, "top of the capsule")
+
+	grown := w.AddDynamicBody(Sphere(0.5), core.V3(50, 0, 0), core.QuatIdentity(), 3, DefaultMaterial, 1)
+	made := w.AddDynamicBody(Box(core.V3(1, 2, 3)), core.V3(90, 0, 0), core.QuatIdentity(), 3, DefaultMaterial, 1)
+	if w.SetShape(grown, Capsule(1, 1)) {
+		t.Error("a dynamic body took a capsule")
+	}
+	if !w.SetShape(grown, Box(core.V3(1, 2, 3))) {
+		t.Fatal("refused")
+	}
+	for _, b := range []BodyID{grown, made} {
+		p, _, _ := w.Pose(b)
+		w.ApplyImpulseAt(b, core.V3(1, 2, 3), p.Add(core.V3(0.5, -0.3, 0.2)))
+	}
+	a, _ := w.AngularVelocity(grown)
+	b, _ := w.AngularVelocity(made)
+	if apart(a, b) > 1e-5 {
+		t.Errorf("spin %v, and %v for a body made that way", a, b)
+	}
+	w.RemoveBody(still)
+	if _, ok := w.Shape(still); ok || w.SetShape(still, Sphere(1)) {
+		t.Error("a removed body has a shape")
+	}
+}

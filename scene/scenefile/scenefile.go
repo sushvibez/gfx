@@ -71,7 +71,17 @@ type Light struct {
 	Range     float32    `json:"range,omitempty"`
 }
 
-// Collider is a physics shape.
+// Collider is a physics shape, centred on its node and turned with it. Size
+// is the whole of it, in the node's units:
+//
+//   - box: width, height and depth;
+//   - sphere: the diameter, in the first; the others are not used;
+//   - capsule: the diameter in the first and the full height, round ends
+//     included, along the node's Y in the second.
+//
+// The node's scale in the world, its parents' included, scales it. A sphere
+// or capsule scaled unevenly has no shape, and neither has a box skewed by
+// parents that are scaled unevenly and turned: playing those is an error.
 type Collider struct {
 	Shape   string     `json:"shape"` // "box", "sphere", "capsule"
 	Size    [3]float32 `json:"size"`
