@@ -114,6 +114,9 @@ island-atomic sleeping via per-step union-find (a lone sleeper mid-pile is
 an infinite-mass anvil the solver pumps energy against) with overlap-based
 waking BEFORE narrowphase (waking after collect leaves the woken body
 without its own support contacts for a step — energy pump).
+`p3/bodyapi.go` (2026-12-14): forces, torques and impulses at a point,
+spin, per-body damping and gravity scale, locked axes, and a material on
+static bodies too.
 Verified in `dynamics_test.go`: free-fall analytic, restitution apex,
 friction slope stick/slide, 10-box tower 1000 steps (stands and sleeps,
 also from starts 0.1 mm out of line), elastic
@@ -142,8 +145,7 @@ step is stopped at the first surface a sphere cast meets).*
 *Status (2026-12-11): partly done, ahead of P3 as allowed below; the
 paragraph at the top of this page lists what `physics/p2` has. Against
 this phase's list: circles, axis-aligned boxes and right-triangle slopes,
-no polygons or segments; bodies do not rotate; no broad phase (queries
-scan every body); its only joint is the distance joint.*
+no polygons or segments; bodies do not rotate; its only joint is the distance joint.*
 - Same architecture, circle/box/polygon/segment shapes, spatial hash or
   AABB-tree broadphase; a swarm game's steering keeps its own flow-field
   logic and uses p2 for obstacles/projectiles/triggers.

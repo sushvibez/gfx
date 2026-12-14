@@ -36,6 +36,7 @@ type manifold struct {
 	normal   core.Vec3 // from a to b
 	friction float32
 	rest     float32
+	give     float32 // how far a unit push along the normal parts the two
 	tangent  [2]core.Vec3
 	n        int // contacts in pts
 	pts      [4]contact
@@ -125,13 +126,10 @@ func (m *manifold) finish() bool {
 	if m.n == 0 {
 		return false
 	}
-	fa, ra := DefaultMaterial.Friction, DefaultMaterial.Restitution
-	if m.a.dyn != nil {
-		fa, ra = m.a.dyn.friction, m.a.dyn.restitution
-	}
+	fa, ra := m.a.mat.Friction, m.a.mat.Restitution // a is dynamic: it has one
 	fb, rb := fa, float32(0)
-	if m.b.dyn != nil {
-		fb, rb = m.b.dyn.friction, m.b.dyn.restitution
+	if m.b.hasMat {
+		fb, rb = m.b.mat.Friction, m.b.mat.Restitution
 	}
 	m.friction = math32.Sqrt(fa * fb)
 	m.rest = math32.Max(ra, rb)

@@ -43,6 +43,9 @@ type body struct {
 	bmin    core.Vec3 // world AABB
 	bmax    core.Vec3
 
+	mat    Material
+	hasMat bool // it was given one; a dynamic body always is
+
 	dyn *dynBody // nil for static/kinematic bodies
 }
 
@@ -109,6 +112,7 @@ func (w *World) add(shape Shape, pos core.Vec3, rot core.Quat, layer Layer, trig
 	b.gen++
 	b.live = true
 	b.dyn = nil
+	b.mat, b.hasMat = Material{}, false
 	b.trigger = trigger
 	b.shape = shape
 	b.layer = layer

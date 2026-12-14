@@ -35,11 +35,22 @@ func invMass(b *body) float32 {
 	return b.dyn.invMass
 }
 
+// massAlong is invMass for a push along dir, which a body locked along an
+// axis gives way to only in part.
+func massAlong(b *body, dir core.Vec3) float32 {
+	m := invMass(b)
+	if m > 0 && b.dyn.lockMove != 0 {
+		d := dir.Mul(b.dyn.free)
+		return m * d.Dot(d)
+	}
+	return m
+}
+
 // makeRow prepares the direction dir between a and b, at rA and rB from
 // their centres.
 func makeRow(a, b *body, rA, rB, dir core.Vec3) row {
 	r := row{armA: rA.Cross(dir), armB: rB.Cross(dir)}
-	k := invMass(a) + invMass(b)
+	k := massAlong(a, dir) + massAlong(b, dir)
 	if invMass(a) > 0 {
 		r.spinA = a.dyn.invIW.mul(r.armA)
 		k += r.armA.Dot(r.spinA)
@@ -61,9 +72,9 @@ func (r *row) speed(a, b *dynBody, dir core.Vec3) float32 {
 
 // push applies an impulse of size j along the row, to b and against a.
 func (r *row) push(a, b *dynBody, dir core.Vec3, j float32) {
-	a.vel = a.vel.Sub(dir.Scale(j * a.solveMass))
+	a.vel = a.vel.Sub(dir.Mul(a.solveMass.Scale(j)))
 	a.angVel = a.angVel.Sub(r.spinA.Scale(j))
-	b.vel = b.vel.Add(dir.Scale(j * b.solveMass))
+	b.vel = b.vel.Add(dir.Mul(b.solveMass.Scale(j)))
 	b.angVel = b.angVel.Add(r.spinB.Scale(j))
 }
 
@@ -97,7 +108,7 @@ func (w *World) motion(b *body) *dynBody {
 	if b.dyn == nil {
 		return &w.still
 	}
-	b.dyn.solveMass = invMass(b) // a sleeping body was not prepared
+	b.dyn.solveMass = b.dyn.free.Scale(invMass(b)) // a sleeping body was not prepared
 	return b.dyn
 }
 
@@ -125,11 +136,12 @@ const warmTol2 = 0.02 * 0.02
 func (w *World) prepare(ms []manifold, dt float32) {
 	for _, i := range w.awake {
 		b := &w.bodies[i]
-		b.dyn.invIW = worldInertia(b.rot, b.dyn.invIL)
+		b.dyn.invIW = b.spinMass()
 	}
 	for i := range ms {
 		m := &ms[i]
 		m.va, m.vb = w.motion(m.a), w.motion(m.b)
+		m.give = massAlong(m.a, m.normal) + massAlong(m.b, m.normal)
 		for j := range m.n {
 			c := &m.pts[j]
 			rA, rB := c.point.Sub(m.a.pos), c.point.Sub(m.b.pos)
@@ -223,8 +235,7 @@ func solveManifold(m *manifold) {
 // correction makes stacked boxes tilt a little every step and "walk"
 // sideways — rolling that friction (a velocity constraint) can never resist.
 func solvePosition(m *manifold) {
-	k := m.va.solveMass + m.vb.solveMass
-	if k <= 0 {
+	if m.give <= 0 {
 		return
 	}
 	for j := range m.n {
@@ -232,11 +243,11 @@ func solvePosition(m *manifold) {
 		if c.bias == 0 {
 			continue
 		}
-		dJ := (c.bias - m.vb.pvel.Sub(m.va.pvel).Dot(m.normal)) / k
+		dJ := (c.bias - m.vb.pvel.Sub(m.va.pvel).Dot(m.normal)) / m.give
 		old := c.jbn
 		c.jbn = math32.Max(old+dJ, 0)
 		imp := m.normal.Scale(c.jbn - old)
-		m.va.pvel = m.va.pvel.Sub(imp.Scale(m.va.solveMass))
-		m.vb.pvel = m.vb.pvel.Add(imp.Scale(m.vb.solveMass))
+		m.va.pvel = m.va.pvel.Sub(imp.Mul(m.va.solveMass))
+		m.vb.pvel = m.vb.pvel.Add(imp.Mul(m.vb.solveMass))
 	}
 }

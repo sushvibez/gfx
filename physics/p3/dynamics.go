@@ -23,22 +23,31 @@ type dynBody struct {
 	invIL   core.Vec3 // inverse inertia, local diagonal
 	invIW   symMat    // and turned to the world, set each step (prepare)
 
-	// The inverse mass the solver sees: 0 while asleep (motion).
-	solveMass float32
+	// The inverse mass the solver sees along each axis: 0 while asleep and
+	// where the body is locked (motion).
+	solveMass core.Vec3
 
 	// Split-impulse pseudo velocity: position correction accumulates here
 	// and is consumed at integration, never entering real velocity (no
 	// trampoline energy, warm starting stays clean). Cleared per step.
 	pvel core.Vec3
 
-	restitution float32
-	friction    float32
+	force, torque core.Vec3 // asked for since the last step
+
+	linDamp, angDamp float32   // 1/s
+	gravity          float32   // times the world's
+	lockMove         Axes      // directions it cannot move in
+	lockTurn         Axes      // and turn about
+	free             core.Vec3 // lockMove as factors: 0 where locked, else 1
 
 	sleepTime float32
 	asleep    bool
 }
 
-// Material tunes a dynamic body's contact response.
+// Material is how a body's surface answers a contact. Two in contact rub with
+// the geometric mean of their frictions and bounce with the larger of their
+// restitutions. A static body without one (SetMaterial) takes the friction
+// of what touches it and adds no bounce.
 type Material struct {
 	Restitution float32 // 0 = no bounce, 1 = perfect
 	Friction    float32 // Coulomb coefficient
@@ -59,12 +68,15 @@ func (w *World) AddDynamicBody(shape Shape, pos core.Vec3, rot core.Quat, mass f
 	id := w.add(shape, pos, rot, layer, false)
 	b := w.get(id)
 	d := &dynBody{
-		invMass:     1 / mass,
-		restitution: mat.Restitution,
-		friction:    mat.Friction,
+		invMass: 1 / mass,
+		invIL:   invInertia(shape, mass),
+		linDamp: linearDamp,
+		angDamp: angularDamp,
+		gravity: 1,
+		free:    core.V3(1, 1, 1),
 	}
-	d.invIL = invInertia(shape, mass)
 	b.dyn = d
+	b.mat, b.hasMat = mat, true
 	w.awake = append(w.awake, id.index)
 	return id
 }
@@ -82,30 +94,6 @@ func invInertia(s Shape, mass float32) core.Vec3 {
 		return core.V3(1/(c*(y*y+z*z)), 1/(c*(x*x+z*z)), 1/(c*(x*x+y*y)))
 	}
 	return core.V3(1, 1, 1)
-}
-
-// Velocity returns a dynamic body's linear velocity.
-func (w *World) Velocity(id BodyID) (core.Vec3, bool) {
-	if b := w.get(id); b != nil && b.dyn != nil {
-		return b.dyn.vel, true
-	}
-	return core.Vec3{}, false
-}
-
-// SetVelocity sets a dynamic body's linear velocity (and wakes it).
-func (w *World) SetVelocity(id BodyID, v core.Vec3) {
-	if b := w.get(id); b != nil && b.dyn != nil {
-		b.dyn.vel = v
-		w.wake(id.index)
-	}
-}
-
-// ApplyImpulse applies a world-space impulse at the body center (wakes it).
-func (w *World) ApplyImpulse(id BodyID, imp core.Vec3) {
-	if b := w.get(id); b != nil && b.dyn != nil {
-		b.dyn.vel = b.dyn.vel.Add(imp.Scale(b.dyn.invMass))
-		w.wake(id.index)
-	}
 }
 
 // Asleep reports whether a dynamic body is sleeping.
@@ -143,8 +131,8 @@ const (
 	sleepAngVel   = 0.15
 	sleepDelay    = 0.5  // seconds below threshold before sleeping
 	maxAngVel     = 20   // clamp spin (explosion guard)
-	linearDamp    = 0.05 // 1/s velocity decay (drag)
-	angularDamp   = 0.8  // 1/s spin decay — bleeds solver noise from stacks
+	linearDamp    = 0.05 // 1/s velocity decay (drag), unless SetDamping says
+	angularDamp   = 0.8  // 1/s spin decay, likewise — bleeds solver noise from stacks
 )
 
 // Gravity is the world's constant acceleration (default Earth-ish down).
@@ -169,10 +157,18 @@ func (w *World) Step(dt float32) {
 	w.sortAwake()
 	for _, i := range w.awake {
 		b := &w.bodies[i]
-		b.dyn.vel = b.dyn.vel.Add(g.Scale(dt))
+		d := b.dyn
+		d.vel = d.vel.Add(g.Scale(d.gravity * dt))
+		if d.force != (core.Vec3{}) || d.torque != (core.Vec3{}) {
+			d.vel = d.vel.Add(d.force.Scale(d.invMass * dt))
+			turn := b.spinMass()
+			d.angVel = d.angVel.Add(turn.mul(d.torque).Scale(dt))
+			d.force, d.torque = core.Vec3{}, core.Vec3{}
+		}
 		// Damping (implicit form keeps any dt stable).
-		b.dyn.vel = b.dyn.vel.Scale(1 / (1 + linearDamp*dt))
-		b.dyn.angVel = b.dyn.angVel.Scale(1 / (1 + angularDamp*dt))
+		d.vel = d.vel.Scale(1 / (1 + d.linDamp*dt))
+		d.angVel = d.angVel.Scale(1 / (1 + d.angDamp*dt))
+		d.holdLocked()
 	}
 
 	// Wake sleepers BEFORE narrowphase: waking after collectManifolds

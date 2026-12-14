@@ -187,14 +187,36 @@ func (w *World) correctJoints() {
 			if c.Length() < 1e-5 {
 				continue
 			}
+			da, db := c.Scale(ia/(ia+ib)), c.Scale(ib/(ia+ib))
+			if lockedMove(a) || lockedMove(b) {
+				da, db = shareLocked(c, a, b)
+			}
 			if ia > 0 {
-				w.setPose(j.a.index, a.pos.Add(c.Scale(ia/(ia+ib))), a.rot)
+				w.setPose(j.a.index, a.pos.Add(da), a.rot)
 			}
 			if ib > 0 && j.b != NilBody {
-				w.setPose(j.b.index, b.pos.Sub(c.Scale(ib/(ia+ib))), b.rot)
+				w.setPose(j.b.index, b.pos.Sub(db), b.rot)
 			}
 		}
 	}
+}
+
+func lockedMove(b *body) bool { return b.dyn != nil && b.dyn.lockMove != 0 }
+
+// shareLocked splits the gap c between two bodies by their inverse masses
+// along each axis, nothing going to one that is locked there.
+func shareLocked(c core.Vec3, a, b *body) (da, db core.Vec3) {
+	along := func(c float32, axis core.Vec3) (float32, float32) {
+		ia, ib := massAlong(a, axis), massAlong(b, axis)
+		if ia+ib == 0 {
+			return 0, 0
+		}
+		return c * ia / (ia + ib), c * ib / (ia + ib)
+	}
+	da.X, db.X = along(c.X, axes[0])
+	da.Y, db.Y = along(c.Y, axes[1])
+	da.Z, db.Z = along(c.Z, axes[2])
+	return da, db
 }
 
 // sweepFast stops a fast dynamic body at the first surface its motion
@@ -224,7 +246,8 @@ func (w *World) sweepFast(b *body, motion core.Vec3) core.Vec3 {
 	// Stop at the contact and take the motion into the surface out of the
 	// velocity, as a contact would (with the body's restitution).
 	if vn := b.dyn.vel.Dot(hit.Normal); vn < 0 {
-		b.dyn.vel = b.dyn.vel.Sub(hit.Normal.Scale(vn * (1 + b.dyn.restitution)))
+		b.dyn.vel = b.dyn.vel.Sub(hit.Normal.Scale(vn * (1 + b.mat.Restitution)))
+		b.dyn.holdLocked()
 	}
 	w.Swept++
 	return dir.Scale(hit.T)
