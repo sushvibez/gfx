@@ -3,17 +3,20 @@
 package scene2d
 
 import (
+	"bytes"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/gpu"
+	"github.com/sushvibez/gfx/physics/p2"
 	"github.com/sushvibez/gfx/render"
 )
 
 // drawQueue renders a queue offscreen (needs wgpu-native; skips without).
-func drawQueue(t *testing.T, w, h int, draw func(r *render.Renderer2D)) []byte {
+func drawQueue(t testing.TB, w, h int, draw func(r *render.Renderer2D)) []byte {
 	t.Helper()
 	lib := os.Getenv("GFX_WGPU_LIB")
 	if lib == "" {
@@ -163,5 +166,131 @@ func TestTilemapSeamsAndPlacement(t *testing.T) {
 	}
 	if view.Stats.Drawn != view.Stats.Visible || view.Stats.Tiles != 81 {
 		t.Fatalf("stats %+v", view.Stats)
+	}
+}
+
+// tileRegion is a plain 16-pixel tile.
+func tileRegion(r *render.Renderer2D) render.AtlasRegion {
+	reg, _ := render.NewAtlas(r.NewImage(16, 16, make([]byte, 16*16*4)), 16, 16).Add("a", 0, 0, 16, 16)
+	return reg
+}
+
+// BenchmarkSpriteQueue: a frame of 5000 sprites on three layers, one of them
+// sorted by y, submitted in no order.
+func BenchmarkSpriteQueue(b *testing.B) {
+	rng := rand.New(rand.NewSource(1))
+	items := make([]SpriteItem, 5000)
+	for i := range items {
+		items[i] = SpriteItem{Layer: rng.Intn(3), ID: uint64(i), Pos: core.V2(rng.Float32()*100, rng.Float32()*60)}
+	}
+	q := SpriteQueue{Layers: map[int]Layer{0: {Parallax: 0.5}, 1: {YSort: true}}}
+	cam := Camera{PixelsPerUnit: 16, Width: 1920, Height: 1080}
+	fill := func() {
+		q.Reset()
+		for _, it := range items {
+			q.Add(it)
+		}
+	}
+	b.Run("add", func(b *testing.B) {
+		for b.Loop() {
+			fill()
+		}
+	})
+	b.Run("add+sort", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			fill()
+			q.Sorted()
+		}
+	})
+	b.Run("add+draw", func(b *testing.B) {
+		drawQueue(b, 1920, 1080, func(r *render.Renderer2D) {
+			reg := tileRegion(r)
+			for i := range items {
+				items[i].Sprite.Region = reg
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				r.Begin(1920, 1080)
+				fill()
+				q.Draw(r, cam)
+			}
+		})
+	})
+}
+
+// BenchmarkTilemapView: a 1080p view of 16-pixel tiles, all filled, on a map
+// of 512 chunks that have all been seen.
+func BenchmarkTilemapView(b *testing.B) {
+	set := &Tileset{Name: "t", Tiles: []TileDef{{}}}
+	m := NewTilemap(set)
+	for y := 0; y < 256; y++ {
+		for x := 0; x < 512; x++ {
+			m.Set(x, y, 1)
+		}
+	}
+	v := NewTilemapView(m)
+	v.Prepare(Camera{Pos: core.V2(256, 128), Width: 600, Height: 300})
+	cam := Camera{PixelsPerUnit: 16, Width: 1920, Height: 1080, Pos: core.V2(200, 100)}
+	b.Run("prepare", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			v.Prepare(cam)
+		}
+	})
+	b.Run("draw", func(b *testing.B) {
+		drawQueue(b, 1920, 1080, func(r *render.Renderer2D) {
+			set.Tiles[0].Region = tileRegion(r)
+			v := NewTilemapView(m)
+			b.ReportAllocs()
+			for b.Loop() {
+				r.Begin(1920, 1080)
+				v.Draw(r, cam)
+			}
+			b.ReportMetric(float64(v.Stats.Tiles), "tiles/op")
+		})
+	})
+}
+
+// BenchmarkTileCollisionSync: nothing changed on a map of 512 chunks.
+func BenchmarkTileCollisionSync(b *testing.B) {
+	m := NewTilemap(&Tileset{Name: "t", Tiles: []TileDef{{Solid: true}}})
+	for y := 0; y < 256; y++ {
+		for x := 0; x < 512; x++ {
+			m.Set(x, y, 1)
+		}
+	}
+	tc := NewTileCollision(m, p2.NewWorld())
+	tc.Sync()
+	b.ReportAllocs()
+	for b.Loop() {
+		tc.Sync()
+	}
+}
+
+// TestDrawLayerParallax: sprites of layers with different parallax, submitted
+// mixed, are each drawn where ScreenPos says.
+func TestDrawLayerParallax(t *testing.T) {
+	const W, H = 200, 100
+	cam := Camera{PixelsPerUnit: 10, Width: W, Height: H, Pos: core.V2(4, 0), Rot: 0.3}
+	q := SpriteQueue{Layers: map[int]Layer{0: {Parallax: 0.5}, 2: {Fixed: true}}}
+	var tint []render.RGBA
+	pix := drawQueue(t, W, H, func(r *render.Renderer2D) {
+		reg, _ := render.NewAtlas(r.NewImage(4, 4, bytes.Repeat([]byte{255}, 64)), 4, 4).Add("s", 0, 0, 4, 4)
+		for i := range 9 {
+			c := render.RGBA{R: float32(i+1) / 10, G: 1, A: 1}
+			tint = append(tint, c)
+			q.Add(SpriteItem{Layer: i % 3, ID: uint64(i), Pos: core.V2(float32(i%3*4-3), float32(i/3*3-3)), Scale: 0.25,
+				Sprite: render.Sprite{Region: reg, Pivot: [2]float32{0.5, 0.5}, Tint: c}})
+		}
+		q.Draw(r, cam)
+	})
+	for i, it := range q.Sorted() {
+		p := q.ScreenPos(it, cam)
+		at := (int(p.Y)*W + int(p.X)) * 4
+		want := int(tint[it.ID].R*255 + 0.5)
+		if got := int(pix[at]); got < want-2 || got > want+2 || pix[at+1] != 255 {
+			t.Errorf("item %d (layer %d) is not at %v: pixel %v, want red %d", i, it.Layer, p, pix[at:at+4], want)
+		}
 	}
 }

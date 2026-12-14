@@ -59,6 +59,17 @@ type SpriteQueue struct {
 	// (pixel art, pixelart.go).
 	PixelSnap bool
 	items     []SpriteItem
+	sorted    []SpriteItem // Sorted's answer
+	keys      []spriteKey
+}
+
+// spriteKey is what the order depends on, and the item's place in items:
+// small, because sorting moves it about.
+type spriteKey struct {
+	layer, order int
+	id           uint64
+	y            float32 // 0 in a layer that does not sort by y
+	item         int32
 }
 
 // Add submits a sprite.
@@ -67,23 +78,49 @@ func (q *SpriteQueue) Add(it SpriteItem) { q.items = append(q.items, it) }
 // Reset empties the queue, keeping its layer settings and memory.
 func (q *SpriteQueue) Reset() { q.items = q.items[:0] }
 
-// Sorted returns the items in draw order (the queue's own slice, sorted).
-func (q *SpriteQueue) Sorted() []SpriteItem {
-	slices.SortStableFunc(q.items, func(a, b SpriteItem) int {
-		if c := cmp.Compare(a.Layer, b.Layer); c != 0 {
-			return c
+// sort puts the keys of the items in draw order.
+func (q *SpriteQueue) sort() {
+	q.keys = q.keys[:0]
+	var layer Layer
+	for i := range q.items {
+		it := &q.items[i]
+		if i == 0 || it.Layer != q.items[i-1].Layer {
+			layer = q.Layers[it.Layer]
 		}
-		if q.Layers[a.Layer].YSort {
-			if c := cmp.Compare(b.Pos.Y, a.Pos.Y); c != 0 { // higher y first
+		k := spriteKey{layer: it.Layer, order: it.Order, id: it.ID, item: int32(i)}
+		if layer.YSort {
+			k.y = it.Pos.Y
+		}
+		q.keys = append(q.keys, k)
+	}
+	slices.SortFunc(q.keys, func(a, b spriteKey) int {
+		if a.layer != b.layer {
+			return cmp.Compare(a.layer, b.layer)
+		}
+		if a.y != b.y {
+			if c := cmp.Compare(b.y, a.y); c != 0 { // higher y first
 				return c
 			}
 		}
-		if c := cmp.Compare(a.Order, b.Order); c != 0 {
-			return c
+		if a.order != b.order {
+			return cmp.Compare(a.order, b.order)
 		}
-		return cmp.Compare(a.ID, b.ID)
+		if a.id != b.id {
+			return cmp.Compare(a.id, b.id)
+		}
+		return cmp.Compare(a.item, b.item) // as submitted
 	})
-	return q.items
+}
+
+// Sorted returns the items in draw order. The slice is the queue's own,
+// valid until the next call.
+func (q *SpriteQueue) Sorted() []SpriteItem {
+	q.sort()
+	q.sorted = q.sorted[:0]
+	for _, k := range q.keys {
+		q.sorted = append(q.sorted, q.items[k.item])
+	}
+	return q.sorted
 }
 
 // camera is the layer's camera: the same view, its position scaled.
@@ -110,8 +147,14 @@ func (q *SpriteQueue) ScreenPos(it SpriteItem, cam Camera) core.Vec2 {
 // down, so a sprite is placed at its world position and drawn upright.
 func (q *SpriteQueue) Draw(r *render.Renderer2D, cam Camera) {
 	k := one(cam.PixelsPerUnit) * one(cam.Zoom)
-	for _, it := range q.Sorted() {
-		p := q.ScreenPos(it, cam)
+	var view projection // of the layer being drawn
+	q.sort()
+	for i, key := range q.keys {
+		it := &q.items[key.item]
+		if i == 0 || it.Layer != q.keys[i-1].layer {
+			view = q.Layers[it.Layer].camera(cam).projection()
+		}
+		p := view.screen(it.Pos)
 		if q.PixelSnap {
 			p = core.V2(math32.Round(p.X), math32.Round(p.Y))
 		}

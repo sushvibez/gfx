@@ -8,8 +8,8 @@ import (
 // Tile collision (roadmap G2-09): solid tiles become static boxes in a
 // p2.World, baked per chunk. Within a chunk, each row's runs of
 // neighbouring solid tiles on the same collision layer become one box, so
-// a floor is one body per chunk row, not one per tile. Sync re-bakes only
-// the chunks whose Version changed since the last Sync (removing a solid
+// a floor is one body per chunk row, not one per tile. Sync does
+// nothing while the map is unchanged, and otherwise re-bakes only the chunks whose Version changed since the last Sync (removing a solid
 // tile clears its collider at the next Sync; the other chunks' bodies
 // stay exactly as they were) and removes the bodies of chunks the map no
 // longer has. The bake's configuration — Layer, TileUnit, the Map and its
@@ -25,6 +25,7 @@ type TileCollision struct {
 
 	baked   map[ChunkCoord]bakedChunk
 	config  bakeConfig // what the baked bodies were made with
+	version uint64     // the map's, when they were
 	Rebaked int        // chunks re-baked by the last Sync
 }
 
@@ -54,7 +55,10 @@ func (tc *TileCollision) Sync() {
 	tc.Rebaked = 0
 	cfg := bakeConfig{tc.Layer, one(tc.TileUnit), tc.Map, tc.Map.Tileset}
 	stale := cfg != tc.config
-	tc.config = cfg
+	if !stale && tc.version == tc.Map.version {
+		return
+	}
+	tc.config, tc.version = cfg, tc.Map.version
 	for c, b := range tc.baked {
 		if ch := tc.Map.Chunk(c); ch == nil || stale || ch != b.chunk {
 			for _, id := range b.bodies {
