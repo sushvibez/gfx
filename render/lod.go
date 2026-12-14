@@ -49,8 +49,16 @@ func (l LODLevel) Tris() int { return len(l.Indices) / 3 }
 // given size (vertex clustering): each cell's vertices become their
 // average, and triangles that collapse or repeat are dropped.
 func SimplifyClusters(verts []Vertex3D, idx []uint32, cell float32) LODLevel {
+	l, _ := simplifyClusters(verts, idx, cell)
+	return l
+}
+
+// simplifyClusters is SimplifyClusters, and for each vertex it made the
+// first of the vertices merged into it (nil when nothing was merged: the
+// level is the input).
+func simplifyClusters(verts []Vertex3D, idx []uint32, cell float32) (LODLevel, []int32) {
 	if len(verts) == 0 || cell <= 0 {
-		return LODLevel{Verts: verts, Indices: idx}
+		return LODLevel{Verts: verts, Indices: idx}, nil
 	}
 	lo := verts[0].Pos
 	for _, v := range verts {
@@ -64,6 +72,7 @@ func SimplifyClusters(verts []Vertex3D, idx []uint32, cell float32) LODLevel {
 	}
 	cluster := map[key]int{}
 	var accs []acc
+	var first []int32
 	remap := make([]int, len(verts))
 	for i, v := range verts {
 		p := v.Pos.Sub(lo)
@@ -73,6 +82,7 @@ func SimplifyClusters(verts []Vertex3D, idx []uint32, cell float32) LODLevel {
 			c = len(accs)
 			cluster[k] = c
 			accs = append(accs, acc{})
+			first = append(first, int32(i))
 		}
 		a := &accs[c]
 		a.pos, a.nrm = a.pos.Add(v.Pos), a.nrm.Add(v.Normal)
@@ -104,7 +114,7 @@ func SimplifyClusters(verts []Vertex3D, idx []uint32, cell float32) LODLevel {
 		seen[k] = true
 		out.Indices = append(out.Indices, a, b, c)
 	}
-	return out
+	return out, first
 }
 
 // BuildLODs makes level 0 and one level per ratio, each with at most that
@@ -112,8 +122,23 @@ func SimplifyClusters(verts []Vertex3D, idx []uint32, cell float32) LODLevel {
 // until the simplification fits.
 func BuildLODs(verts []Vertex3D, idx []uint32, ratios []float32) []LODLevel {
 	levels := []LODLevel{{Verts: verts, Indices: idx}}
+	for _, l := range buildLODRemaps(verts, idx, ratios) {
+		levels = append(levels, l.LODLevel)
+	}
+	return levels
+}
+
+// lodRemap is a simplified level and, for each of its vertices, the first
+// source vertex merged into it.
+type lodRemap struct {
+	LODLevel
+	first []int32
+}
+
+// buildLODRemaps makes BuildLODs' levels after 0.
+func buildLODRemaps(verts []Vertex3D, idx []uint32, ratios []float32) []lodRemap {
 	if len(verts) == 0 {
-		return levels
+		return nil
 	}
 	lo, hi := verts[0].Pos, verts[0].Pos
 	for _, v := range verts {
@@ -123,14 +148,15 @@ func BuildLODs(verts []Vertex3D, idx []uint32, ratios []float32) []LODLevel {
 	diag := hi.Sub(lo).Length()
 	base := len(idx) / 3
 	cell := diag / 1024
+	var levels []lodRemap
 	for _, r := range ratios {
 		target := int(float32(base) * r)
-		l := SimplifyClusters(verts, idx, cell)
+		l, first := simplifyClusters(verts, idx, cell)
 		for l.Tris() > target && cell < diag {
 			cell *= 1.25
-			l = SimplifyClusters(verts, idx, cell)
+			l, first = simplifyClusters(verts, idx, cell)
 		}
-		levels = append(levels, l)
+		levels = append(levels, lodRemap{l, first})
 	}
 	return levels
 }
@@ -290,14 +316,7 @@ func ProjectedSize(radius, dist, fovY float32, viewH int) float32 {
 // SelectBySize is the level for a projected size, from the level shown
 // last (see the rules).
 func (s *LODSet) SelectBySize(prev int, px float32) int {
-	l := min(max(prev, 0), len(s.Thresholds))
-	for l < len(s.Thresholds) && px < s.Thresholds[l]*(1-s.Hysteresis) {
-		l++
-	}
-	for l > 0 && px > s.Thresholds[l-1]*(1+s.Hysteresis) {
-		l--
-	}
-	return l
+	return selectLODLevel(prev, px, s.Thresholds, s.Hysteresis)
 }
 
 // Select is the level for the set drawn with model, seen from eye.

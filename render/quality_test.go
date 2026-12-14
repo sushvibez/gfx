@@ -299,3 +299,19 @@ func TestQualityTrace(t *testing.T) {
 	}
 	t.Log(log)
 }
+
+// The tiers' level-of-detail bias never asks a lower tier for finer levels
+// than a higher one, and the top tiers leave the thresholds as they are.
+func TestQualityBudgetLODBias(t *testing.T) {
+	last := float32(0)
+	for tier := QualityLow; tier <= QualityUltra; tier++ {
+		b := tier.Budget().LODBias
+		if !(b > 0) || b > 1 || b < last {
+			t.Errorf("%v: LOD bias %v after %v", tier, b, last)
+		}
+		last = b
+	}
+	if last != 1 || QualityHigh.Budget().LODBias != 1 {
+		t.Errorf("high and ultra: LOD bias %v and %v, want 1", QualityHigh.Budget().LODBias, last)
+	}
+}
