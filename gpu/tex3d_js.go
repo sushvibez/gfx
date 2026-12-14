@@ -2,8 +2,6 @@
 
 package gpu
 
-import "syscall/js"
-
 // TextureStorageBinding lets a compute shader write the texture
 // (texture_storage_2d / texture_storage_3d).
 const TextureStorageBinding TextureUsage = 0x08
@@ -33,11 +31,9 @@ func (q *Queue) WriteTexture3D(t *Texture, width, height, depth int, data []byte
 		return
 	}
 	noteTextureUpload(len(data))
-	u8 := js.Global().Get("Uint8Array").New(len(data))
-	js.CopyBytesToJS(u8, data)
 	q.v.Call("writeTexture",
 		map[string]any{"texture": t.v},
-		u8,
+		uploadBytes(data),
 		map[string]any{"bytesPerRow": width * max(1, t.bpt), "rowsPerImage": height},
 		[]any{width, height, depth})
 }

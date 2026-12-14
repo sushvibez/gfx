@@ -106,9 +106,12 @@ type PostSettings struct {
 	// Post.View and Post.Projection (unjittered) every frame; FXAA is
 	// skipped while it is on.
 	TAA bool
-	// TAAMovers is for scenes where things move by themselves (walking
-	// figures): what TAA remembers is always held to what is there now, so
-	// they leave no trail. Without it detail thinner than a pixel is steadier.
+	// TAAMovers is for scenes where things move by themselves in ways the
+	// renderer is not told of: what TAA remembers is always held to what
+	// is there now, so they leave no trail. Without it detail thinner than
+	// a pixel is steadier, and only the places the renderer knows to move
+	// are held so: the skinned models it draws and what Renderer3D.Mover
+	// names (Post.UseShadow connects the two; View3D calls it).
 	TAAMovers bool
 }
 
@@ -130,6 +133,15 @@ func DefaultPostSettings() PostSettings {
 // postBloomMips caps the bloom chain; the smallest mip is at least 4 px.
 const postBloomMips = 6
 
+// postNoSkip makes Render run every pass, also those whose effect is off:
+// the tests compare the picture with and without.
+var postNoSkip bool
+
+// postEager makes Resize allocate every target, also those of effects that
+// are off, as it did before they were made on first use (and build every
+// pass, as NewPost did): the tests compare the picture with and without.
+var postEager bool
+
 // Post owns the HDR scene target and the passes that display it.
 type Post struct {
 	// Settings is the look, read each Render.
@@ -139,6 +151,7 @@ type Post struct {
 	// what they read and write. The picture is the same either way.
 	UseGraph bool
 	graph    *Graph
+	bloomVia bloomGraphState // what bloomGraph keeps from frame to frame
 	// Projection is the camera's projection matrix (perspective, depth 0…1)
 	// for the frame in the scene target: ambient occlusion rebuilds
 	// positions from depth with it. Zero disables the depth-based passes.
@@ -191,12 +204,20 @@ type Post struct {
 	plDownFirst, plDown, plUp, plAdapt, plComposite, plFinal *gpu.RenderPipeline
 	plAO, plAOBlurH, plAOBlurV                               *gpu.RenderPipeline
 
-	bgDown      []*gpu.BindGroup // into down[i]
-	bgUp        []*gpu.BindGroup // into up[i]
-	bgAdapt     [2]*gpu.BindGroup
-	bgComposite [2]*gpu.BindGroup
-	bgFinal     *gpu.BindGroup
-	bgAO        *gpu.BindGroup
+	bgDown []*gpu.BindGroup // into down[i]
+	// What reads the lit picture, reading the scene target instead: for the
+	// frames whose atmosphere has nothing to add (litIsScene).
+	bgDownScene      *gpu.BindGroup
+	bgCompositeScene [2]*gpu.BindGroup
+	adaptGap         bool             // the eye was not metered last frame: no history to ease from
+	bgUp             []*gpu.BindGroup // into up[i]
+	bgAdapt          [2]*gpu.BindGroup
+	bgComposite      [2]*gpu.BindGroup
+	bgFinal          *gpu.BindGroup
+	bgAO             *gpu.BindGroup
+	// A target the camera's bind groups read was made (or all were
+	// released): cameraBinds builds them again.
+	cameraDirty bool
 
 	// The atmosphere (post_atmos.go).
 	shadowView *gpu.TextureView // the sun's shadow map (not owned)
@@ -276,6 +297,13 @@ type Post struct {
 	foreignRefl *Reflection
 	noSky       postTex
 
+	// The pipelines of the effects are built when first used (pipe): err is
+	// the first that could not be, and pipeFailed the fields not to try
+	// again.
+	err        error
+	pipeFailed map[**gpu.RenderPipeline]bool
+	chainOff   bool // the bloom chain's passes could not be built: no bloom, lens or metering
+
 	motion postMotion // camera motion blur (post_motion.go)
 	taa    postTAA    // temporal anti-aliasing (post_taa.go)
 	pre    postTex    // the scene with the air, before anti-aliasing and blur (allocated on first use)
@@ -297,47 +325,177 @@ func (t *postTex) release() {
 	*t = postTex{}
 }
 
-// NewPost builds the passes for a display target of the given format (the
-// surface's, or a View3D's).
+// NewPost makes a Post for a display target of the given format (the
+// surface's, or a View3D's). It builds the two passes every frame runs (the
+// tone curve and the last pass) and fails if it cannot; the pass of an
+// effect is built by the first frame that uses the effect, which waits for
+// the driver to compile it (tens of milliseconds a pass, more on a cold
+// driver cache). Warm, WarmTraced or WarmAll build them before play
+// instead. The pipelines are shared with the device's other Posts
+// (post_cache.go): only the first of a format builds them.
 func NewPost(device *gpu.Device, queue *gpu.Queue, format gpu.TextureFormat) (*Post, error) {
 	p := &Post{Settings: DefaultPostSettings(), device: device, queue: queue, format: format}
 	p.linear = device.CreateSampler(true)
 	p.uni = device.CreateBuffer(gpu.BufferUniform|gpu.BufferCopyDst, postUniformSize)
-	hdr := gpu.FormatRGBA16Float
-	var err error
-	// The pipelines are shared with the device's other Posts (post_cache.go):
-	// only the first Post of a format builds them.
-	mk := func(label, body, entry string, format gpu.TextureFormat) *gpu.RenderPipeline {
-		if err != nil {
-			return nil
-		}
-		var pl *gpu.RenderPipeline
-		if pl, err = postPipeline(device, label, postCommonWGSL+body, entry, format); err != nil {
-			err = fmt.Errorf("render: post %s: %w", label, err)
-		}
-		return pl
-	}
-	p.plDownFirst = mk("post-down-first", postDownWGSL, "fs_first", hdr)
-	p.plDown = mk("post-down", postDownWGSL, "fs", hdr)
-	p.plUp = mk("post-up", postUpWGSL, "fs", hdr)
-	p.plAdapt = mk("post-adapt", postAdaptWGSL, "fs", hdr)
-	p.plComposite = mk("post-composite", postCompositeWGSL, "fs", gpu.FormatRGBA8Unorm)
-	p.plFinal = mk("post-final", postFinalWGSL, "fs", format)
-	p.plAO = mk("post-ao", postAOWGSL, "fs", gpu.FormatRGBA8Unorm)
-	p.plAOBlurH = mk("post-ao-blur-h", postAOBlurWGSL, "fs_h", gpu.FormatRGBA8Unorm)
-	p.plAOBlurV = mk("post-ao-blur-v", postAOBlurWGSL, "fs_v", gpu.FormatRGBA8Unorm)
-	p.atmosPipelines(mk)
-	p.temporalPipelines(mk)
-	p.bouncePipelines(mk)
-	p.sheenPipelines(mk)
-	p.reflectPipelines(mk)
-	p.motionPipelines(mk)
-	p.taaPipelines(mk)
-	if err != nil {
+	p.pipe(&p.plComposite, "post-composite", postCompositeWGSL, "fs", gpu.FormatRGBA8Unorm)
+	p.pipe(&p.plFinal, "post-final", postFinalWGSL, "fs", format)
+	if err := p.err; err != nil {
 		p.Release()
 		return nil, err
 	}
 	return p, nil
+}
+
+// pipe is the pipeline in *slot, built now if this is the first use of it;
+// nil if it cannot be built (Err then says why, and it is not tried again).
+// A caller whose body is not a constant checks wants first, so that a frame
+// does not put the source together to find the pipeline already there.
+func (p *Post) pipe(slot **gpu.RenderPipeline, label, body, entry string, format gpu.TextureFormat) *gpu.RenderPipeline {
+	if *slot != nil || p.pipeFailed[slot] {
+		return *slot
+	}
+	pl, err := postPipeline(p.device, label, postCommonWGSL+body, entry, format)
+	if err != nil {
+		if p.pipeFailed == nil {
+			p.pipeFailed = map[**gpu.RenderPipeline]bool{}
+		}
+		p.pipeFailed[slot] = true
+		if p.err == nil {
+			p.err = fmt.Errorf("render: post %s: %w", label, err)
+		}
+		return nil
+	}
+	*slot = pl
+	return pl
+}
+
+// wants reports whether pipe would build *slot now.
+func (p *Post) wants(slot **gpu.RenderPipeline) bool { return *slot == nil && !p.pipeFailed[slot] }
+
+// Err is why an effect is missing from the picture: the first error from
+// building a pass when it was first used (or warmed), nil when every pass
+// asked for so far was built. A pass that cannot be built is left out of
+// every frame, as if its effect were off, and is not tried again; NewPost
+// used to fail for any of them. A game checks Err after Warm, or after its
+// first frames.
+func (p *Post) Err() error {
+	if p.err != nil {
+		return p.err
+	}
+	return p.cloud.err
+}
+
+// Warm builds the passes that frames with this look and this air would
+// build on first use, so that no frame waits for a shader to compile:
+// call it while loading, and again before switching to a look that turns
+// more on. What is already built costs nothing. It needs no size (Resize)
+// and does not change Settings or Atmosphere. With clouds in the air it
+// also makes their noise and the pass a Renderer3D copies their ground
+// shadow with. The passes Post runs for a Renderer3D's traced terms are
+// WarmTraced's. It returns Err.
+func (p *Post) Warm(s PostSettings, a Atmosphere) error {
+	if s.Bloom != 0 || s.LensFlare+s.LensStreak+s.LensDirt > 0 || s.AutoExposure != 0 {
+		p.bloomPipelines()
+	}
+	if s.AO > 0 {
+		p.aoPipelines()
+	}
+	if s.Temporal > 0 {
+		p.temporalPipelines()
+	}
+	if s.MotionBlur > 0 {
+		p.motionPipeline()
+	}
+	if s.TAA {
+		p.taaPipelines()
+	}
+	if a.Shafts > 0 {
+		p.shaftPipelines(false)
+	}
+	// The combine runs for the sky, the shafts, the rain and the clouds,
+	// and for anti-aliasing, motion blur and the temporal filter, which
+	// read what it writes.
+	// The same for a foreign renderer's reflections (UseReflection).
+	if a.Sky || a.Shafts > 0 || a.Rain > 0 || a.Clouds.Coverage > 0 || s.TAA || s.MotionBlur > 0 || s.Temporal > 0 || p.reflect {
+		p.atmosPipeline()
+	}
+	if a.Clouds.Coverage > 0 {
+		p.cloudPipelines()
+		// A Renderer3D's copy of the clouds' ground shadow
+		// (copyCloudShadow): built into the device's cache here, it is
+		// there when the renderer asks (which binds Post's own map if
+		// the copy cannot be built).
+		if pl, err := postPipeline(p.device, "cloud-shadow-copy", postCommonWGSL+cloudCopyWGSL, "fs", gpu.FormatRGBA8Unorm); err == nil {
+			pl.Release()
+		}
+	}
+	return p.Err()
+}
+
+// WarmTraced builds the passes Post runs for a Renderer3D with these
+// settings (UseShadow; a View3D connects the two): reflections in the
+// air's combine, and the traced shafts, bounce, reflections and the
+// sheen's visibility. The traced passes exist in two forms, for a trace
+// scene of boxes alone and for one with meshes (SetTraceScene), and both
+// are built, since the scene may come later. It returns Err.
+func (p *Post) WarmTraced(fs FrameSettings) error {
+	reflect := fs.SceneReflection > 0 && fs.SkyReflection > 0
+	if reflect {
+		p.atmosPipeline()
+	}
+	if fs.TracedHaze {
+		p.shaftPipelines(true)
+	}
+	for _, mesh := range []bool{false, true} {
+		if fs.TracedBounce {
+			p.bouncePipeline(mesh)
+		}
+		if fs.TracedReflections && reflect {
+			p.reflectVariant(mesh)
+		}
+	}
+	if fs.SkySheen > 0 && fs.SkySheenTrace > 0 {
+		p.sheenPipeline()
+	}
+	return p.Err()
+}
+
+// WarmAll builds every pass Post has, as NewPost did before the passes were
+// built on first use: for a tool that switches looks freely, or a loading
+// screen with time to spare (about a second on a warm driver cache). It
+// returns Err.
+func (p *Post) WarmAll() error {
+	all := PostSettings{Bloom: 1, AutoExposure: 1, AO: 1, Temporal: 0.9, MotionBlur: 1, TAA: true}
+	p.Warm(all, Atmosphere{Sky: true, Shafts: 1, Clouds: Clouds{Coverage: 1}})
+	p.shaftPipelines(false) // and the shafts from the shadow map
+	fs := FrameSettings{SceneReflection: 1, SkyReflection: 1, TracedHaze: true, TracedBounce: true, TracedReflections: true, SkySheen: 1, SkySheenTrace: 1}
+	return p.WarmTraced(fs)
+}
+
+// bloomPipelines makes sure the bloom chain's passes are built: the
+// downsamples, the upsample and the eye's metering (one chain, whichever
+// of bloom, lens and auto exposure asks for it). False: they cannot be.
+func (p *Post) bloomPipelines() bool {
+	if p.plDownFirst != nil && p.plDown != nil && p.plUp != nil && p.plAdapt != nil {
+		return true
+	}
+	hdr := gpu.FormatRGBA16Float
+	p.pipe(&p.plDownFirst, "post-down-first", postDownWGSL, "fs_first", hdr)
+	p.pipe(&p.plDown, "post-down", postDownWGSL, "fs", hdr)
+	p.pipe(&p.plUp, "post-up", postUpWGSL, "fs", hdr)
+	p.pipe(&p.plAdapt, "post-adapt", postAdaptWGSL, "fs", hdr)
+	return p.plDownFirst != nil && p.plDown != nil && p.plUp != nil && p.plAdapt != nil
+}
+
+// aoPipelines makes sure ambient occlusion's three passes are built.
+func (p *Post) aoPipelines() bool {
+	if p.plAO != nil && p.plAOBlurH != nil && p.plAOBlurV != nil {
+		return true
+	}
+	p.pipe(&p.plAO, "post-ao", postAOWGSL, "fs", gpu.FormatRGBA8Unorm)
+	p.pipe(&p.plAOBlurH, "post-ao-blur-h", postAOBlurWGSL, "fs_h", gpu.FormatRGBA8Unorm)
+	p.pipe(&p.plAOBlurV, "post-ao-blur-v", postAOBlurWGSL, "fs_v", gpu.FormatRGBA8Unorm)
+	return p.plAO != nil && p.plAOBlurH != nil && p.plAOBlurV != nil
 }
 
 // Size is the scene target's size in pixels (0, 0 before Resize).
@@ -349,8 +507,12 @@ func (p *Post) SceneView() *gpu.TextureView { return p.sceneView }
 // DepthView is the depth target that goes with SceneView.
 func (p *Post) DepthView() *gpu.TextureView { return p.depthView }
 
-// Resize (re)allocates the targets for a w×h pixel image; a no-op at the
-// same size.
+// Resize sets the picture's size, w×h pixels; a no-op at the same size. It
+// allocates what every frame needs (the scene and depth targets, the
+// display-space picture); the targets of the effects are made the first
+// time a frame uses them at this size (bloomTargets, aoTargets, litTarget
+// and the like), so a look pays only for what it has had on since the last
+// Resize. Turning an effect off frees nothing until the next Resize.
 func (p *Post) Resize(w, h int) {
 	w, h = max(w, 1), max(h, 1)
 	if w == p.w && h == p.h && p.scene != nil {
@@ -360,81 +522,184 @@ func (p *Post) Resize(w, h int) {
 	p.w, p.h = w, h
 	d := p.device
 	hdr := gpu.FormatRGBA16Float
-	tex := func(w, h int, f gpu.TextureFormat) postTex {
-		t := d.CreateTexture2D(w, h, f, gpu.TextureRenderAttachment|gpu.TextureBinding)
-		return postTex{tex: t, view: t.CreateView(), w: w, h: h}
-	}
 	p.scene = d.CreateTexture2D(w, h, hdr, gpu.TextureRenderAttachment|gpu.TextureBinding)
 	p.sceneView = p.scene.CreateView()
 	p.depth = d.CreateTexture2D(w, h, gpu.FormatDepth32Float, gpu.TextureRenderAttachment|gpu.TextureBinding)
 	p.depthView = p.depth.CreateView()
-	mw, mh := w, h
-	for i := 0; i < postBloomMips; i++ {
-		mw, mh = max(mw/2, 1), max(mh/2, 1)
-		p.down = append(p.down, tex(mw, mh, hdr))
-		if min(mw, mh) <= 4 {
-			break
-		}
-	}
-	for i := 0; i < len(p.down)-1; i++ {
-		p.up = append(p.up, tex(p.down[i].w, p.down[i].h, hdr))
-	}
 	// The eye's adaptation is history, and no size: it outlives a resize
 	// (a new pair would start from black, and the exposure would flash to
 	// its maximum each time a render scale stepped).
 	if p.adapt[0].tex == nil {
-		p.adapt[0], p.adapt[1] = tex(1, 1, hdr), tex(1, 1, hdr)
+		p.adapt[0], p.adapt[1] = p.target(1, 1, hdr), p.target(1, 1, hdr)
 		p.frame = 0 // no history yet: the first frames adapt at once
 	}
-	p.ldr = tex(w, h, gpu.FormatRGBA8Unorm)
-	hw, hh := max(w/2, 1), max(h/2, 1)
-	p.ao[0], p.ao[1] = tex(hw, hh, gpu.FormatRGBA8Unorm), tex(hw, hh, gpu.FormatRGBA8Unorm)
-	p.reflectTargets(tex, w, h)
-	p.atmosTargets(tex, w, h)
-	p.temporalTargets(tex, w, h)
-	p.bounceTargets(tex, w, h)
-	p.sheenTargets(tex, w, h)
-
-	// Bind groups. Each pipeline's layout is taken, used and released (a
-	// kept layout keeps its pipeline alive).
-	group := func(pl *gpu.RenderPipeline, entries ...gpu.BindGroupEntry) *gpu.BindGroup {
-		l := pl.BindGroupLayout(0)
-		defer l.Release()
-		return d.CreateBindGroup(l, entries...)
+	p.ldr = p.target(w, h, gpu.FormatRGBA8Unorm)
+	p.atmosSetup()
+	p.bgFinal = p.group(p.plFinal, gpu.BindGroupEntry{Binding: 0, Sampler: p.linear},
+		gpu.BindGroupEntry{Binding: 1, TextureView: p.ldr.view}, gpu.BindGroupEntry{Binding: 2, Buffer: p.uni})
+	p.cameraDirty = true
+	if postEager {
+		p.WarmAll() // the targets' bind groups name the passes
+		p.bloomTargets(true)
+		p.aoTargets()
+		p.litTarget()
+		p.shaftTargets()
+		p.reflectTarget()
+		p.temporalTargets()
+		p.bounceTarget()
+		p.sheenTarget()
 	}
+}
+
+// target makes a render target of Post's that later passes sample.
+func (p *Post) target(w, h int, f gpu.TextureFormat) postTex {
+	t := p.device.CreateTexture2D(w, h, f, gpu.TextureRenderAttachment|gpu.TextureBinding)
+	return postTex{tex: t, view: t.CreateView(), w: w, h: h}
+}
+
+// group makes a bind group for pl. The pipeline's layout is taken, used
+// and released (a kept layout keeps its pipeline alive).
+func (p *Post) group(pl *gpu.RenderPipeline, entries ...gpu.BindGroupEntry) *gpu.BindGroup {
+	l := pl.BindGroupLayout(0)
+	defer l.Release()
+	return p.device.CreateBindGroup(l, entries...)
+}
+
+// bloomTargets makes sure the bloom chain's downsamples exist (the bloom,
+// the lens and the eye read them) and, with up, its upsamples (the bloom
+// and the lens).
+func (p *Post) bloomTargets(up bool) {
+	hdr := gpu.FormatRGBA16Float
 	texEntry := func(b int, v *gpu.TextureView) gpu.BindGroupEntry {
 		return gpu.BindGroupEntry{Binding: b, TextureView: v}
 	}
 	samp := gpu.BindGroupEntry{Binding: 0, Sampler: p.linear}
 	uni := func(b int) gpu.BindGroupEntry { return gpu.BindGroupEntry{Binding: b, Buffer: p.uni} }
-	for i := range p.down {
-		if i == 0 {
-			p.bgDown = append(p.bgDown, group(p.plDownFirst, samp, texEntry(1, p.lit.view)))
-		} else {
-			p.bgDown = append(p.bgDown, group(p.plDown, samp, texEntry(1, p.down[i-1].view)))
+	if len(p.down) == 0 {
+		mw, mh := p.w, p.h
+		for i := 0; i < postBloomMips; i++ {
+			mw, mh = max(mw/2, 1), max(mh/2, 1)
+			p.down = append(p.down, p.target(mw, mh, hdr))
+			if min(mw, mh) <= 4 {
+				break
+			}
+		}
+		// bgDown[0] reads the lit picture: cameraBinds makes it.
+		p.bgDown = make([]*gpu.BindGroup, len(p.down))
+		for i := 1; i < len(p.down); i++ {
+			p.bgDown[i] = p.group(p.plDown, samp, texEntry(1, p.down[i-1].view))
+		}
+		small := p.down[len(p.down)-1].view
+		for k := 0; k < 2; k++ {
+			// Frame k reads adapt[1-k] and writes adapt[k].
+			p.bgAdapt[k] = p.group(p.plAdapt, samp, texEntry(1, small), texEntry(2, p.adapt[1-k].view), uni(3))
+		}
+		p.cameraDirty = true
+	}
+	if up && len(p.up) == 0 && len(p.down) > 1 {
+		for i := 0; i < len(p.down)-1; i++ {
+			p.up = append(p.up, p.target(p.down[i].w, p.down[i].h, hdr))
+		}
+		for i := range p.up {
+			low := p.down[len(p.down)-1].view
+			if i+1 < len(p.up) {
+				low = p.up[i+1].view
+			}
+			p.bgUp = append(p.bgUp, p.group(p.plUp, samp, texEntry(1, low), texEntry(2, p.down[i].view), uni(3)))
+		}
+		p.cameraDirty = true
+	}
+}
+
+// aoTargets makes sure ambient occlusion's two half-resolution targets
+// exist.
+func (p *Post) aoTargets() {
+	if p.ao[0].tex != nil {
+		return
+	}
+	hw, hh := max(p.w/2, 1), max(p.h/2, 1)
+	p.ao[0], p.ao[1] = p.target(hw, hh, gpu.FormatRGBA8Unorm), p.target(hw, hh, gpu.FormatRGBA8Unorm)
+	texEntry := func(b int, v *gpu.TextureView) gpu.BindGroupEntry {
+		return gpu.BindGroupEntry{Binding: b, TextureView: v}
+	}
+	uni := func(b int) gpu.BindGroupEntry { return gpu.BindGroupEntry{Binding: b, Buffer: p.uni} }
+	p.bgAO = p.group(p.plAO, texEntry(0, p.depthView), uni(1))
+	p.bgAOBlur[0] = p.group(p.plAOBlurH, texEntry(0, p.depthView), texEntry(1, p.ao[0].view), uni(2))
+	p.bgAOBlur[1] = p.group(p.plAOBlurV, texEntry(0, p.depthView), texEntry(1, p.ao[1].view), uni(2))
+	p.cameraDirty = true
+}
+
+// litTarget makes sure p.lit exists: the scene with the air and the sky,
+// anti-aliased, blurred and averaged, when any of that is on. (With none of
+// it the camera's passes read the scene target itself.)
+func (p *Post) litTarget() *gpu.TextureView {
+	if p.lit.tex == nil {
+		p.lit = p.target(p.w, p.h, gpu.FormatRGBA16Float)
+		p.cameraDirty = true
+	}
+	return p.lit.view
+}
+
+// cameraBinds returns the bind groups of the camera's passes that read the
+// lit picture (the scene target itself with fromScene): the bloom chain's
+// first downsample (nil without the chain) and the tone curve's two. They
+// are built again whenever a target they read was made. Where the tone
+// curve reads a target that does not exist (the bloom with bloom and lens
+// off, the occlusion with AO off) a 1×1 stand-in is bound: the shader
+// multiplies the one by zero and does not read the other.
+func (p *Post) cameraBinds(fromScene bool) (down0 *gpu.BindGroup, composite [2]*gpu.BindGroup) {
+	if p.cameraDirty {
+		p.cameraDirty = false
+		p.cameraReleaseBinds()
+		texEntry := func(b int, v *gpu.TextureView) gpu.BindGroupEntry {
+			return gpu.BindGroupEntry{Binding: b, TextureView: v}
+		}
+		samp := gpu.BindGroupEntry{Binding: 0, Sampler: p.linear}
+		uni := gpu.BindGroupEntry{Binding: 4, Buffer: p.uni}
+		bloom, ao := p.noSky.view, p.noSky.view
+		switch {
+		case len(p.up) > 0:
+			bloom = p.up[0].view
+		case len(p.down) > 0:
+			bloom = p.down[0].view
+		}
+		if p.ao[0].view != nil {
+			ao = p.ao[0].view
+		}
+		for k := 0; k < 2; k++ {
+			p.bgCompositeScene[k] = p.group(p.plComposite, samp, texEntry(1, p.sceneView), texEntry(2, bloom), texEntry(3, p.adapt[k].view), uni, texEntry(5, ao), texEntry(6, p.depthView))
+			if p.lit.view != nil {
+				p.bgComposite[k] = p.group(p.plComposite, samp, texEntry(1, p.lit.view), texEntry(2, bloom), texEntry(3, p.adapt[k].view), uni, texEntry(5, ao), texEntry(6, p.depthView))
+			}
+		}
+		if len(p.down) > 0 {
+			p.bgDownScene = p.group(p.plDownFirst, samp, texEntry(1, p.sceneView))
+			if p.lit.view != nil {
+				p.bgDown[0] = p.group(p.plDownFirst, samp, texEntry(1, p.lit.view))
+			}
 		}
 	}
-	for i := range p.up {
-		low := p.down[len(p.down)-1].view
-		if i+1 < len(p.up) {
-			low = p.up[i+1].view
+	if fromScene {
+		return p.bgDownScene, p.bgCompositeScene
+	}
+	if len(p.bgDown) > 0 {
+		down0 = p.bgDown[0]
+	}
+	return down0, p.bgComposite
+}
+
+// cameraReleaseBinds drops what cameraBinds builds.
+func (p *Post) cameraReleaseBinds() {
+	gs := []**gpu.BindGroup{&p.bgDownScene, &p.bgComposite[0], &p.bgComposite[1], &p.bgCompositeScene[0], &p.bgCompositeScene[1]}
+	if len(p.bgDown) > 0 {
+		gs = append(gs, &p.bgDown[0])
+	}
+	for _, g := range gs {
+		if *g != nil {
+			(*g).Release()
+			*g = nil
 		}
-		p.bgUp = append(p.bgUp, group(p.plUp, samp, texEntry(1, low), texEntry(2, p.down[i].view), uni(3)))
 	}
-	bloom := p.down[0].view
-	if len(p.up) > 0 {
-		bloom = p.up[0].view
-	}
-	small := p.down[len(p.down)-1].view
-	for k := 0; k < 2; k++ {
-		// Frame k reads adapt[1-k] and writes adapt[k].
-		p.bgAdapt[k] = group(p.plAdapt, samp, texEntry(1, small), texEntry(2, p.adapt[1-k].view), uni(3))
-		p.bgComposite[k] = group(p.plComposite, samp, texEntry(1, p.lit.view), texEntry(2, bloom), texEntry(3, p.adapt[k].view), uni(4), texEntry(5, p.ao[0].view), texEntry(6, p.depthView))
-	}
-	p.bgFinal = group(p.plFinal, samp, texEntry(1, p.ldr.view), uni(2))
-	p.bgAO = group(p.plAO, texEntry(0, p.depthView), uni(1))
-	p.bgAOBlur[0] = group(p.plAOBlurH, texEntry(0, p.depthView), texEntry(1, p.ao[0].view), uni(2))
-	p.bgAOBlur[1] = group(p.plAOBlurV, texEntry(0, p.depthView), texEntry(1, p.ao[1].view), uni(2))
 }
 
 // Render displays the scene target into dst (the surface, or a view's
@@ -446,6 +711,15 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	p.time += 1.0 / 60
 	cam := p.camera()
 	p.taaSetup(cam)
+	p.chainOff = false
+	// The bloom chain is three things' input: the bloom itself and the lens
+	// (the upsampled picture), and the eye, which meters the smallest mip.
+	// With none of them on, none of it runs: the tone curve multiplies each
+	// by zero (bloomOn and meterOn are its conditions).
+	bloom, meter := p.bloomOn() || postNoSkip, p.meterOn() || postNoSkip
+	if (bloom || meter) && !p.bloomPipelines() {
+		bloom, meter, p.chainOff = false, false, true // the tone curve is told (uniforms)
+	}
 	p.queue.WriteBuffer(p.uni, 0, floatBytes(p.uniforms()))
 	black := gpu.Color{}
 	pass := func(view *gpu.TextureView, pl *gpu.RenderPipeline, bg *gpu.BindGroup) {
@@ -461,13 +735,24 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	// motion and the temporal filter: p.lit is what the camera sees.
 	k := p.frame & 1
 	blur := p.motionSetup(cam)
-	lit := p.lit.view
-	if p.taa.on || blur {
+	// The air's combine writes p.lit (nil: made if the combine runs), or
+	// p.pre when anti-aliasing or the blur come between and write p.lit.
+	pre := p.taa.on || blur
+	var lit *gpu.TextureView
+	if pre {
 		p.preTarget()
+		p.litTarget()
 		lit = p.pre.view
 	}
-	p.atmosRender(enc, lit)
+	// With nothing of the air's to add, its combine pass would copy the
+	// scene into p.lit: the camera's passes read the scene target instead.
+	// Only when nothing else writes or filters p.lit this frame.
+	fromScene := !p.atmosRender(enc, lit, !pre && !p.temporalOn() && !postNoSkip)
 	switch {
+	case pre && fromScene:
+		// The combine could not be built (Err): nothing wrote p.pre, and
+		// the frame goes without anti-aliasing and blur.
+		p.taa.valid = false
 	case p.taa.on:
 		p.taaRender(enc, k, blur)
 		if blur {
@@ -478,18 +763,30 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	}
 	p.motionRemember()
 	p.temporalRender(enc) // averaged over the frames before, when asked
-	if p.AfterLight != nil {
-		p.AfterLight(enc, p.lit.view, p.depthView)
+	// What this frame's passes need, made if this is the first to need it.
+	if bloom || meter {
+		p.bloomTargets(bloom)
 	}
-	if !p.UseGraph || p.bloomGraph(enc) != nil {
+	if p.aoOn() {
+		p.aoTargets()
+	}
+	litView := p.lit.view
+	if fromScene {
+		litView = p.sceneView
+	}
+	bgDown0, bgComposite := p.cameraBinds(fromScene)
+	if p.AfterLight != nil {
+		p.AfterLight(enc, litView, p.depthView)
+	}
+	if (bloom || meter) && (!p.UseGraph || p.bloomGraph(enc, litView, bgDown0, bloom) != nil) {
 		for i := range p.down {
-			pl := p.plDown
+			pl, bg := p.plDown, p.bgDown[i]
 			if i == 0 {
-				pl = p.plDownFirst
+				pl, bg = p.plDownFirst, bgDown0
 			}
-			pass(p.down[i].view, pl, p.bgDown[i])
+			pass(p.down[i].view, pl, bg)
 		}
-		for i := len(p.up) - 1; i >= 0; i-- {
+		for i := len(p.up) - 1; i >= 0 && bloom; i-- {
 			pass(p.up[i].view, p.plUp, p.bgUp[i])
 		}
 	}
@@ -506,58 +803,123 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		aoPass(p.ao[1].view, p.plAOBlurH, p.bgAOBlur[0])
 		aoPass(p.ao[0].view, p.plAOBlurV, p.bgAOBlur[1])
 	}
-	pass(p.adapt[k].view, p.plAdapt, p.bgAdapt[k])
-	pass(p.ldr.view, p.plComposite, p.bgComposite[k])
+	if meter {
+		pass(p.adapt[k].view, p.plAdapt, p.bgAdapt[k])
+	}
+	p.adaptGap = !meter
+	pass(p.ldr.view, p.plComposite, bgComposite[k])
 	pass(dst, p.plFinal, p.bgFinal)
 	p.frame++
 }
 
+// bloomOn reports whether the tone curve reads the upsampled bloom chain:
+// for the bloom, or for the lens (its conditions in postCompositeWGSL).
+func (p *Post) bloomOn() bool {
+	s := &p.Settings
+	return s.Bloom != 0 || s.LensFlare+s.LensStreak+s.LensDirt > 0
+}
+
+// meterOn reports whether the exposure follows the eye (postExposureWGSL),
+// which meters the bloom chain's smallest mip. While it does not, the eye
+// is not metered at all, and adapts at once when it is again (it used to
+// keep adapting unseen).
+func (p *Post) meterOn() bool { return p.Settings.AutoExposure != 0 }
+
 // bloomGraph records the bloom chain through the graph: the lit picture
-// and the chain's targets imported, each pass declaring what it reads.
-func (p *Post) bloomGraph(enc *gpu.CommandEncoder) error {
+// (lit, read by first) and the chain's targets imported, each pass
+// declaring what it reads; without up, the downsamples alone.
+func (p *Post) bloomGraph(enc *gpu.CommandEncoder, lit *gpu.TextureView, first *gpu.BindGroup, upsample bool) error {
 	if p.graph == nil {
 		p.graph = NewGraph(p.device, p.queue)
 	}
-	g := p.graph
+	g, k := p.graph, &p.bloomVia
+	k.size(len(p.down), len(p.up))
 	hdr := gpu.FormatRGBA16Float
-	full := func(pl *gpu.RenderPipeline, bg *gpu.BindGroup) func(*gpu.RenderPass) {
-		return func(rp *gpu.RenderPass) {
-			rp.SetPipeline(pl)
-			rp.SetBindGroup(0, bg)
-			rp.Draw(3, 1, 0, 0)
-		}
-	}
-	src := g.Import("lit", p.lit.view, p.w, p.h, hdr)
-	down := make([]*GraphTexture, len(p.down))
+	src := g.Import("lit", lit, p.w, p.h, hdr)
+	down, up := k.down, k.up
 	for i, d := range p.down {
-		down[i] = g.Import(fmt.Sprintf("bloom.down%d", i), d.view, d.w, d.h, hdr)
-		pl := p.plDown
+		down[i] = g.Import(k.downName[i], d.view, d.w, d.h, hdr)
+		pl, bg := p.plDown, p.bgDown[i]
 		if i == 0 {
-			pl = p.plDownFirst
+			pl, bg = p.plDownFirst, first
 		}
-		g.AddPass(fmt.Sprintf("bloom down %d", i), PassDesc{Color: down[i], Reads: []*GraphTexture{src}}, full(pl, p.bgDown[i]))
+		reads := k.reads[i : i+1 : i+1]
+		reads[0] = src
+		g.AddPass(k.downPass[i], PassDesc{Color: down[i], Reads: reads}, k.downDraw[i].of(pl, bg))
 		src = down[i]
 	}
-	up := make([]*GraphTexture, len(p.up))
+	if !upsample {
+		return g.ExecuteInto(enc, nil)
+	}
 	for i := range p.up {
-		up[i] = g.Import(fmt.Sprintf("bloom.up%d", i), p.up[i].view, p.up[i].w, p.up[i].h, hdr)
+		up[i] = g.Import(k.upName[i], p.up[i].view, p.up[i].w, p.up[i].h, hdr)
 	}
 	for i := len(p.up) - 1; i >= 0; i-- {
 		low := down[len(down)-1]
 		if i+1 < len(up) {
 			low = up[i+1]
 		}
-		g.AddPass(fmt.Sprintf("bloom up %d", i), PassDesc{Color: up[i], Reads: []*GraphTexture{low, down[i]}}, full(p.plUp, p.bgUp[i]))
+		at := len(down) + 2*i
+		reads := k.reads[at : at+2 : at+2]
+		reads[0], reads[1] = low, down[i]
+		g.AddPass(k.upPass[i], PassDesc{Color: up[i], Reads: reads}, k.upDraw[i].of(p.plUp, p.bgUp[i]))
 	}
 	return g.ExecuteInto(enc, nil)
+}
+
+// bloomGraphState is what bloomGraph declares its frame with, kept so that
+// a frame makes none of it again: the names, the handle lists, the lists
+// of what each pass reads, and the passes' draws.
+type bloomGraphState struct {
+	downName, downPass, upName, upPass []string
+	down, up, reads                    []*GraphTexture
+	downDraw, upDraw                   []fullDraw
+}
+
+// size makes the state fit a chain of nDown downsamples and nUp upsamples.
+func (k *bloomGraphState) size(nDown, nUp int) {
+	for i := len(k.downName); i < nDown; i++ {
+		k.downName = append(k.downName, fmt.Sprintf("bloom.down%d", i))
+		k.downPass = append(k.downPass, fmt.Sprintf("bloom down %d", i))
+	}
+	for i := len(k.upName); i < nUp; i++ {
+		k.upName = append(k.upName, fmt.Sprintf("bloom.up%d", i))
+		k.upPass = append(k.upPass, fmt.Sprintf("bloom up %d", i))
+	}
+	if len(k.down) != nDown || len(k.up) != nUp {
+		k.down, k.up = make([]*GraphTexture, nDown), make([]*GraphTexture, nUp)
+		k.reads = make([]*GraphTexture, nDown+2*nUp)
+		k.downDraw, k.upDraw = make([]fullDraw, nDown), make([]fullDraw, nUp)
+	}
+}
+
+// fullDraw is a pass that draws one triangle over its target with a
+// pipeline and a bind group; of returns its callback, the one it returned
+// before while the two are the same.
+type fullDraw struct {
+	pl *gpu.RenderPipeline
+	bg *gpu.BindGroup
+	fn func(*gpu.RenderPass)
+}
+
+func (d *fullDraw) of(pl *gpu.RenderPipeline, bg *gpu.BindGroup) func(*gpu.RenderPass) {
+	if d.fn == nil || d.pl != pl || d.bg != bg {
+		d.pl, d.bg = pl, bg
+		d.fn = func(rp *gpu.RenderPass) {
+			rp.SetPipeline(pl)
+			rp.SetBindGroup(0, bg)
+			rp.Draw(3, 1, 0, 0)
+		}
+	}
+	return d.fn
 }
 
 // postUniformSize is the uniform block: ten vec4f.
 const postUniformSize = 10 * 16
 
-// aoOn reports whether ambient occlusion runs: asked for, and the camera
-// known.
-func (p *Post) aoOn() bool { return p.Settings.AO > 0 && p.Projection[0] != 0 }
+// aoOn reports whether ambient occlusion runs: asked for, the camera
+// known, and its passes built (this builds them on first use).
+func (p *Post) aoOn() bool { return p.Settings.AO > 0 && p.Projection[0] != 0 && p.aoPipelines() }
 
 func (p *Post) uniforms() []float32 {
 	s := p.Settings
@@ -579,8 +941,11 @@ func (p *Post) uniforms() []float32 {
 	if s.TAA && !p.taa.moving {
 		sharpen += taaSharpen
 	}
+	if p.chainOff {
+		s.Bloom, s.LensFlare, s.LensStreak, s.LensDirt, s.AutoExposure = 0, 0, 0, 0, 0
+	}
 	rate := s.AdaptRate
-	if p.frame < 2 {
+	if p.frame < 2 || p.adaptGap {
 		rate = 1 // the first frames have no history: adapt at once
 	}
 	return []float32{
@@ -607,12 +972,13 @@ func (p *Post) releaseTargets() {
 			}
 		}
 	}
+	p.cameraReleaseBinds()
 	rel(p.bgDown...)
 	rel(p.bgUp...)
-	rel(p.bgAdapt[0], p.bgAdapt[1], p.bgComposite[0], p.bgComposite[1], p.bgFinal, p.bgAO, p.bgAOBlur[0], p.bgAOBlur[1])
+	rel(p.bgAdapt[0], p.bgAdapt[1], p.bgFinal, p.bgAO, p.bgAOBlur[0], p.bgAOBlur[1])
 	p.bgAO, p.bgAOBlur = nil, [2]*gpu.BindGroup{}
 	p.bgDown, p.bgUp, p.bgFinal = nil, nil, nil
-	p.bgAdapt, p.bgComposite = [2]*gpu.BindGroup{}, [2]*gpu.BindGroup{}
+	p.bgAdapt = [2]*gpu.BindGroup{}
 	for i := range p.down {
 		p.down[i].release()
 	}

@@ -8,7 +8,8 @@
 // attributes and uint16/uint32 indices, the metallic-roughness material
 // with its maps (PNG/JPEG), node TRS or matrix transforms, skins (skin.go)
 // and keyframed TRS animations (anim.go). Morph targets, cameras, lights
-// and sparse accessors are not read.
+// and sparse accessors are not read. Vertex and animation data may be float
+// or integer (KHR_mesh_quantization, normalized or not); floats converts.
 //
 // An asset is untrusted input: every index and byte range it names is
 // checked before use, and a malformed one is an error from Parse.
@@ -76,7 +77,10 @@ type Primitive struct {
 
 // Material is the glTF metallic-roughness material: the factors and the
 // decoded textures. Every image is nil when the material has none (or the
-// texture could not be decoded).
+// texture could not be decoded). An image the file uses more than once is
+// decoded once: every material and slot that reads it holds the same
+// pointer (an ORM map is MetallicRoughnessImage == OcclusionImage), so the
+// pixels are shared and read-only.
 type Material struct {
 	Name      string
 	BaseColor [4]float32  // factor (defaults to 1,1,1,1)
@@ -99,11 +103,169 @@ type Material struct {
 	// (glTF's default is 0,0,0: a texture without a factor emits nothing).
 	EmissiveImage  *image.RGBA
 	EmissiveFactor [3]float32
+	// EmissiveStrength is KHR_materials_emissive_strength: a scalar on
+	// EmissiveFactor, 1 without the extension. The emitted radiance is
+	// texture * EmissiveFactor * EmissiveStrength, and a strength above 1
+	// is how a file says "brighter than white". Zero reads as 1, for a
+	// Material built by hand: a file whose strength is 0 (or negative)
+	// parses to an EmissiveFactor of 0,0,0 and a strength of 1.
+	EmissiveStrength float32
+
+	// Textures is what each texture slot says about its coordinates: the
+	// UV set it reads and its KHR_texture_transform. Index it by the Slot
+	// constants. A slot the material does not use is the zero value.
+	Textures [SlotCount]TextureInfo
 
 	DoubleSided bool
 	AlphaMode   string  // "OPAQUE" (default), "MASK" or "BLEND"
 	AlphaCutoff float32 // MASK threshold (default 0.5)
 	Extras      json.RawMessage
+}
+
+// The texture slots of a Material, the indices of Material.Textures.
+const (
+	SlotBaseColor = iota
+	SlotMetallicRoughness
+	SlotNormal
+	SlotOcclusion
+	SlotEmissive
+	SlotCount
+)
+
+var slotNames = [SlotCount]string{"base colour", "metallic-roughness", "normal", "occlusion", "emissive"}
+
+// TextureInfo is one texture slot's coordinate source.
+type TextureInfo struct {
+	// Used is set when the material names a texture in this slot (whether
+	// or not its image could be decoded).
+	Used bool
+	// TexCoord is the UV set the slot reads (TEXCOORD_n): the slot's own
+	// texCoord, or the one KHR_texture_transform puts in its place. Only
+	// set 0 is loaded (Primitive.UVs).
+	TexCoord int
+	// HasTransform is set when the slot carries KHR_texture_transform, and
+	// Transform is then what it says; without one Transform is the identity.
+	HasTransform bool
+	Transform    TextureTransform
+}
+
+// TextureTransform is KHR_texture_transform: uv' = T(Offset) * R(Rotation) *
+// S(Scale) * uv, about the UV origin (glTF's: the image's top left, v down).
+type TextureTransform struct {
+	Offset   [2]float32
+	Rotation float32    // radians; see Matrix for the direction
+	Scale    [2]float32 // 1,1 when the file gives none
+}
+
+// IdentityTransform is the transform of a slot without the extension.
+func IdentityTransform() TextureTransform {
+	return TextureTransform{Scale: [2]float32{1, 1}}
+}
+
+// Matrix is the transform as the 3x2 matrix translation * rotation * scale,
+// by columns:
+//
+//	u' = m[0]*u + m[2]*v + m[4]
+//	v' = m[1]*u + m[3]*v + m[5]
+//
+// with (c, s the cosine and sine of Rotation)
+//
+//	m = [ c*Sx, -s*Sx,  s*Sy, c*Sy,  Ox, Oy ]
+//
+// that is u' = c*Sx*u + s*Sy*v + Ox and v' = -s*Sx*u + c*Sy*v + Oy: the UVs
+// turn counter-clockwise as seen with v pointing down (the extension's
+// wording), so the image turns clockwise on the surface. It is the rotation
+// three.js (Matrix3.setUvTransform) and the Khronos sample viewer build.
+func (t TextureTransform) Matrix() [6]float32 {
+	s, c := math.Sincos(float64(t.Rotation))
+	sn, cs := float32(s), float32(c)
+	return [6]float32{
+		cs * t.Scale[0], -sn * t.Scale[0],
+		sn * t.Scale[1], cs * t.Scale[1],
+		t.Offset[0], t.Offset[1],
+	}
+}
+
+// IsIdentity reports whether the transform leaves every UV where it was.
+func (t TextureTransform) IsIdentity() bool {
+	return sameMatrix(t.Matrix(), [6]float32{1, 0, 0, 1, 0, 0})
+}
+
+func sameMatrix(a, b [6]float32) bool {
+	for i := range a {
+		if d := a[i] - b[i]; d > 1e-6 || d < -1e-6 {
+			return false
+		}
+	}
+	return true
+}
+
+// slotImage is the decoded image of a slot, nil when it has none.
+func (m *Material) slotImage(slot int) *image.RGBA {
+	switch slot {
+	case SlotBaseColor:
+		return m.Image
+	case SlotMetallicRoughness:
+		return m.MetallicRoughnessImage
+	case SlotNormal:
+		return m.NormalImage
+	case SlotOcclusion:
+		return m.OcclusionImage
+	case SlotEmissive:
+		return m.EmissiveImage
+	}
+	return nil
+}
+
+// UVTransform reduces the slots' texture transforms to the one a renderer
+// with a single UV transform per material applies to every map: the base
+// colour slot's (the first textured slot's when there is no base colour
+// texture). Only slots with a decoded image count. warning is empty when
+// that is exact, and otherwise says what is lost: slots whose transform
+// differs from the one returned, and slots that ask for a UV set other than
+// TEXCOORD_0 (which is what they are sampled with).
+func (m *Material) UVTransform() (xf TextureTransform, warning string) {
+	xf = IdentityTransform()
+	ref := -1
+	for slot := 0; slot < SlotCount; slot++ {
+		if m.slotImage(slot) != nil {
+			ref = slot
+			break
+		}
+	}
+	if ref < 0 {
+		return xf, ""
+	}
+	if m.Textures[ref].HasTransform {
+		xf = m.Textures[ref].Transform
+	}
+	var differ, sets []string
+	want := xf.Matrix()
+	for slot := 0; slot < SlotCount; slot++ {
+		if m.slotImage(slot) == nil {
+			continue
+		}
+		ti := m.Textures[slot]
+		got := [6]float32{1, 0, 0, 1, 0, 0}
+		if ti.HasTransform {
+			got = ti.Transform.Matrix()
+		}
+		if !sameMatrix(got, want) {
+			differ = append(differ, slotNames[slot])
+		}
+		if ti.TexCoord != 0 {
+			sets = append(sets, fmt.Sprintf("%s (TEXCOORD_%d)", slotNames[slot], ti.TexCoord))
+		}
+	}
+	var parts []string
+	if len(differ) > 0 {
+		parts = append(parts, fmt.Sprintf("the %s texture's transform is applied to every map, and the %s map has a different one",
+			slotNames[ref], strings.Join(differ, ", ")))
+	}
+	if len(sets) > 0 {
+		parts = append(parts, "only TEXCOORD_0 is loaded, and it is what these maps are sampled with: "+strings.Join(sets, ", "))
+	}
+	return xf, strings.Join(parts, "; ")
 }
 
 // Node mirrors the glTF node hierarchy. Local is the composed matrix; the
@@ -198,6 +360,7 @@ type jsonDoc struct {
 		BufferView    *int   `json:"bufferView"`
 		ByteOffset    int    `json:"byteOffset"`
 		ComponentType int    `json:"componentType"`
+		Normalized    bool   `json:"normalized"`
 		Count         int    `json:"count"`
 		Type          string `json:"type"`
 	} `json:"accessors"`
@@ -218,37 +381,26 @@ type jsonDoc struct {
 		AlphaMode   string          `json:"alphaMode"`
 		AlphaCutoff *float32        `json:"alphaCutoff"`
 		PBR         *struct {
-			BaseColorFactor  *[4]float32 `json:"baseColorFactor"`
-			BaseColorTexture *struct {
-				Index int `json:"index"`
-			} `json:"baseColorTexture"`
-			MetallicFactor           *float32 `json:"metallicFactor"`
-			RoughnessFactor          *float32 `json:"roughnessFactor"`
-			MetallicRoughnessTexture *struct {
-				Index int `json:"index"`
-			} `json:"metallicRoughnessTexture"`
+			BaseColorFactor          *[4]float32  `json:"baseColorFactor"`
+			BaseColorTexture         *jsonTexture `json:"baseColorTexture"`
+			MetallicFactor           *float32     `json:"metallicFactor"`
+			RoughnessFactor          *float32     `json:"roughnessFactor"`
+			MetallicRoughnessTexture *jsonTexture `json:"metallicRoughnessTexture"`
 		} `json:"pbrMetallicRoughness"`
-		NormalTexture *struct {
-			Index int      `json:"index"`
-			Scale *float32 `json:"scale"`
-		} `json:"normalTexture"`
-		OcclusionTexture *struct {
-			Index    int      `json:"index"`
-			Strength *float32 `json:"strength"`
-		} `json:"occlusionTexture"`
-		EmissiveTexture *struct {
-			Index int `json:"index"`
-		} `json:"emissiveTexture"`
-		EmissiveFactor *[3]float32 `json:"emissiveFactor"`
+		NormalTexture    *jsonTexture `json:"normalTexture"`
+		OcclusionTexture *jsonTexture `json:"occlusionTexture"`
+		EmissiveTexture  *jsonTexture `json:"emissiveTexture"`
+		EmissiveFactor   *[3]float32  `json:"emissiveFactor"`
 		// KHR_materials_pbrSpecularGlossiness (deprecated but common in
 		// older Sketchfab exports): its diffuse stands in for base colour.
 		Extensions *struct {
 			SpecGloss *struct {
-				DiffuseFactor  *[4]float32 `json:"diffuseFactor"`
-				DiffuseTexture *struct {
-					Index int `json:"index"`
-				} `json:"diffuseTexture"`
+				DiffuseFactor  *[4]float32  `json:"diffuseFactor"`
+				DiffuseTexture *jsonTexture `json:"diffuseTexture"`
 			} `json:"KHR_materials_pbrSpecularGlossiness"`
+			EmissiveStrength *struct {
+				Strength *float32 `json:"emissiveStrength"`
+			} `json:"KHR_materials_emissive_strength"`
 		} `json:"extensions"`
 	} `json:"materials"`
 	Textures []struct {
@@ -258,6 +410,44 @@ type jsonDoc struct {
 		URI        string `json:"uri"`
 		BufferView *int   `json:"bufferView"`
 	} `json:"images"`
+}
+
+// jsonTexture is a textureInfo (and normalTextureInfo, occlusionTextureInfo:
+// Scale and Strength are theirs), with KHR_texture_transform.
+type jsonTexture struct {
+	Index      int      `json:"index"`
+	TexCoord   int      `json:"texCoord"`
+	Scale      *float32 `json:"scale"`
+	Strength   *float32 `json:"strength"`
+	Extensions *struct {
+		Transform *struct {
+			Offset   *[2]float32 `json:"offset"`
+			Rotation float32     `json:"rotation"`
+			Scale    *[2]float32 `json:"scale"`
+			TexCoord *int        `json:"texCoord"`
+		} `json:"KHR_texture_transform"`
+	} `json:"extensions"`
+}
+
+// info is the slot's coordinate source: its UV set and transform.
+func (t *jsonTexture) info() TextureInfo {
+	ti := TextureInfo{Used: true, TexCoord: t.TexCoord, Transform: IdentityTransform()}
+	if t.Extensions == nil || t.Extensions.Transform == nil {
+		return ti
+	}
+	x := t.Extensions.Transform
+	ti.HasTransform = true
+	ti.Transform.Rotation = x.Rotation
+	if x.Offset != nil {
+		ti.Transform.Offset = *x.Offset
+	}
+	if x.Scale != nil {
+		ti.Transform.Scale = *x.Scale
+	}
+	if x.TexCoord != nil {
+		ti.TexCoord = *x.TexCoord // the extension's set replaces the slot's
+	}
+	return ti
 }
 
 const (
@@ -355,6 +545,15 @@ type parser struct {
 	j       *jsonDoc
 	buffers [][]byte
 	resolve func(string) ([]byte, error)
+	// images holds each glTF image's decode (or its failure), by image
+	// index, so an image read by several textures, materials or slots is
+	// decoded once and every reference gets the same pointer.
+	images map[int]decodedImage
+}
+
+type decodedImage struct {
+	rgba *image.RGBA
+	err  error
 }
 
 // viewBytes returns the bytes of buffer view i, with the view's range
@@ -451,20 +650,71 @@ func typeComponents(t string) int {
 	return 0
 }
 
+// floats reads an accessor of comps components per element as float32.
+// Float data is taken as it is. Integer data (KHR_mesh_quantization, and
+// the core format's normalized weights, colours and rotations) converts by
+// the format's rule: a normalized component maps onto 0..1 or -1..1, any
+// other keeps its integer value, which the node's transform then scales.
 func (p *parser) floats(i, comps int) ([]float32, error) {
 	data, stride, count, ct, typ, err := p.accessor(i)
 	if err != nil {
 		return nil, err
 	}
-	if ct != compFloat || typeComponents(typ) != comps {
-		return nil, fmt.Errorf("gltf: accessor %d: want %d floats, got type %s/%d", i, comps, typ, ct)
+	if typeComponents(typ) != comps {
+		return nil, fmt.Errorf("gltf: accessor %d: want %d components, got type %s", i, comps, typ)
 	}
+	norm := p.j.Accessors[i].Normalized
 	out := make([]float32, count*comps)
-	for e := range count {
-		base := e * stride
-		for c := range comps {
-			out[e*comps+c] = math.Float32frombits(binary.LittleEndian.Uint32(data[base+c*4:]))
+	switch ct {
+	case compFloat:
+		for e := range count {
+			base := e * stride
+			for c := range comps {
+				out[e*comps+c] = math.Float32frombits(binary.LittleEndian.Uint32(data[base+c*4:]))
+			}
 		}
+	case compInt8:
+		for e := range count {
+			for c := range comps {
+				v := float32(int8(data[e*stride+c]))
+				if norm {
+					v = max(v/127, -1)
+				}
+				out[e*comps+c] = v
+			}
+		}
+	case compUint8:
+		for e := range count {
+			for c := range comps {
+				v := float32(data[e*stride+c])
+				if norm {
+					v /= 255
+				}
+				out[e*comps+c] = v
+			}
+		}
+	case compInt16:
+		for e := range count {
+			for c := range comps {
+				v := float32(int16(binary.LittleEndian.Uint16(data[e*stride+c*2:])))
+				if norm {
+					v = max(v/32767, -1)
+				}
+				out[e*comps+c] = v
+			}
+		}
+	case compUint16:
+		for e := range count {
+			for c := range comps {
+				v := float32(binary.LittleEndian.Uint16(data[e*stride+c*2:]))
+				if norm {
+					v /= 65535
+				}
+				out[e*comps+c] = v
+			}
+		}
+	default:
+		return nil, fmt.Errorf("gltf: accessor %d: component type %d cannot be read as floats", i, ct)
 	}
 	return out, nil
 }
@@ -478,6 +728,8 @@ func (p *parser) indices(i int) ([]uint32, error) {
 	for e := range count {
 		base := e * stride
 		switch ct {
+		case compUint8:
+			out[e] = uint32(data[base])
 		case compUint16:
 			out[e] = uint32(binary.LittleEndian.Uint16(data[base:]))
 		case compUint32:
@@ -570,7 +822,7 @@ func (p *parser) document() (*Document, error) {
 	}
 
 	for _, m := range p.j.Materials {
-		mat := Material{Name: m.Name, BaseColor: [4]float32{1, 1, 1, 1}, Metallic: 1, Roughness: 1, NormalScale: 1, OcclusionStrength: 1,
+		mat := Material{Name: m.Name, BaseColor: [4]float32{1, 1, 1, 1}, Metallic: 1, Roughness: 1, NormalScale: 1, OcclusionStrength: 1, EmissiveStrength: 1,
 			DoubleSided: m.DoubleSided, AlphaMode: m.AlphaMode, AlphaCutoff: 0.5, Extras: m.Extras}
 		if mat.AlphaMode == "" {
 			mat.AlphaMode = "OPAQUE"
@@ -596,17 +848,20 @@ func (p *parser) document() (*Document, error) {
 				if img, err := p.textureImage(m.PBR.BaseColorTexture.Index); err == nil {
 					mat.Image = img
 				}
+				mat.Textures[SlotBaseColor] = m.PBR.BaseColorTexture.info()
 			}
 			if m.PBR.MetallicRoughnessTexture != nil {
 				if img, err := p.textureImage(m.PBR.MetallicRoughnessTexture.Index); err == nil {
 					mat.MetallicRoughnessImage = img
 				}
+				mat.Textures[SlotMetallicRoughness] = m.PBR.MetallicRoughnessTexture.info()
 			}
 		}
 		if m.NormalTexture != nil {
 			if img, err := p.textureImage(m.NormalTexture.Index); err == nil {
 				mat.NormalImage = img
 			}
+			mat.Textures[SlotNormal] = m.NormalTexture.info()
 			if m.NormalTexture.Scale != nil {
 				mat.NormalScale = *m.NormalTexture.Scale
 			}
@@ -615,6 +870,7 @@ func (p *parser) document() (*Document, error) {
 			if img, err := p.textureImage(m.OcclusionTexture.Index); err == nil {
 				mat.OcclusionImage = img
 			}
+			mat.Textures[SlotOcclusion] = m.OcclusionTexture.info()
 			if m.OcclusionTexture.Strength != nil {
 				mat.OcclusionStrength = *m.OcclusionTexture.Strength
 			}
@@ -623,9 +879,17 @@ func (p *parser) document() (*Document, error) {
 			if img, err := p.textureImage(m.EmissiveTexture.Index); err == nil {
 				mat.EmissiveImage = img
 			}
+			mat.Textures[SlotEmissive] = m.EmissiveTexture.info()
 		}
 		if m.EmissiveFactor != nil {
 			mat.EmissiveFactor = *m.EmissiveFactor
+		}
+		if x := m.Extensions; x != nil && x.EmissiveStrength != nil && x.EmissiveStrength.Strength != nil {
+			if s := *x.EmissiveStrength.Strength; s > 0 {
+				mat.EmissiveStrength = s
+			} else {
+				mat.EmissiveFactor = [3]float32{} // emits nothing
+			}
 		}
 		if m.PBR == nil && m.Extensions != nil && m.Extensions.SpecGloss != nil {
 			sg := m.Extensions.SpecGloss
@@ -636,6 +900,7 @@ func (p *parser) document() (*Document, error) {
 				if img, err := p.textureImage(sg.DiffuseTexture.Index); err == nil {
 					mat.Image = img
 				}
+				mat.Textures[SlotBaseColor] = sg.DiffuseTexture.info()
 			}
 			mat.Metallic, mat.Roughness = 0, 0.6
 		}
@@ -727,6 +992,11 @@ func nodeMatrix(m *[16]float32, t *[3]float32, r *[4]float32, s *[3]float32) cor
 	return out
 }
 
+// textureImage returns the decoded image behind a texture. Textures that
+// read the same image share one decode and one *image.RGBA: the renderer
+// uploads by pointer, and recognises an ORM map (metallic-roughness and
+// occlusion in one image) by it. The pixels are therefore shared between
+// materials and must be treated as read-only.
 func (p *parser) textureImage(texIdx int) (*image.RGBA, error) {
 	if texIdx < 0 || texIdx >= len(p.j.Textures) || p.j.Textures[texIdx].Source == nil {
 		return nil, fmt.Errorf("gltf: texture %d has no source", texIdx)
@@ -735,6 +1005,19 @@ func (p *parser) textureImage(texIdx int) (*image.RGBA, error) {
 	if src < 0 || src >= len(p.j.Images) {
 		return nil, fmt.Errorf("gltf: texture %d: image %d out of range", texIdx, src)
 	}
+	if d, ok := p.images[src]; ok {
+		return d.rgba, d.err
+	}
+	rgba, err := p.decodeImage(src)
+	if p.images == nil {
+		p.images = map[int]decodedImage{}
+	}
+	p.images[src] = decodedImage{rgba, err}
+	return rgba, err
+}
+
+// decodeImage reads and decodes image src (in range) to RGBA.
+func (p *parser) decodeImage(src int) (*image.RGBA, error) {
 	img := p.j.Images[src]
 	var raw []byte
 	switch {

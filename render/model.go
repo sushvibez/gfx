@@ -3,6 +3,7 @@ package render
 import (
 	"fmt"
 	"image"
+	"os"
 	"strings"
 
 	"github.com/sushvibez/gfx/core"
@@ -35,6 +36,8 @@ type Model struct {
 	packed    []skinMat   // scratch packed palette (skinVertices)
 	seen      []bool      // updateWorlds scratch (kept: the walk runs per frame)
 	byName    map[string]int
+	jbox      [][]jointBox // per skin, the box each joint moves (movers.go)
+	ik        *IKRig       // inverse-kinematics goals, nil until IK() (ik.go)
 
 	// GPU skinning (gpuskin.go): one joint palette per skin, uploaded when
 	// the pose moves, instead of the whole deformed vertex buffer. gpuSkin
@@ -57,11 +60,15 @@ type modelItem struct {
 	// The glTF material's other maps; an item with any of them draws
 	// through the material pipeline (see draw), the base-colour-only path
 	// has no slot for them.
-	normal    *Image3D
-	arm       *Image3D
-	emissive  *Image3D
-	nscale    float32
-	emission  float32
+	normal   *Image3D
+	arm      *Image3D
+	emissive *Image3D
+	nscale   float32
+	emission float32
+	// uvXform is the material's UV transform (KHR_texture_transform), all
+	// zero when it has none; an item with one draws through the material
+	// pipeline too.
+	uvXform   [6]float32
 	mat       *Material // cached material for the mapped path
 	color     RGBA
 	metallic  float32
@@ -108,18 +115,45 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 	}
 	m := &Model{}
 
+	// One GPU texture per distinct image, however many materials and slots
+	// read it: a parsed document hands every reference to a glTF image the
+	// same *image.RGBA. m.images holds each texture once, so Release frees
+	// each once. Uploaded with a mip chain: the material pass samples
+	// trilinearly, and a single level shimmers as soon as a map is minified.
+	uploaded := map[*image.RGBA]*Image3D{}
 	upload := func(im *image.RGBA) *Image3D {
 		if im == nil {
 			return nil
 		}
+		if img, ok := uploaded[im]; ok {
+			return img
+		}
 		b := im.Bounds()
-		img := r.NewImage3D(b.Dx(), b.Dy(), im.Pix)
+		img := r.NewImage3DMipmapped(b.Dx(), b.Dy(), im.Pix)
+		uploaded[im] = img
 		m.images = append(m.images, img)
 		return img
+	}
+	// A packed ARM image is likewise built once per distinct
+	// (metallic-roughness, occlusion, strength), not once per material.
+	type armKey struct {
+		mr, occ  *image.RGBA
+		strength float32
+	}
+	arms := map[armKey]*image.RGBA{}
+	arm := func(mr, occ *image.RGBA, strength float32) *image.RGBA {
+		k := armKey{mr, occ, strength}
+		im, ok := arms[k]
+		if !ok {
+			im = armImage(mr, occ, strength)
+			arms[k] = im
+		}
+		return im
 	}
 	type matImages struct {
 		albedo, normal, arm, emissive *Image3D
 		normalScale, emission         float32
+		uvXform                       [6]float32
 	}
 	images := make([]matImages, len(doc.Materials))
 	for i, mat := range doc.Materials {
@@ -127,10 +161,24 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 		mi.albedo = upload(mat.Image)
 		mi.normal = upload(mat.NormalImage)
 		mi.normalScale = mat.NormalScale
-		mi.arm = upload(armImage(mat.MetallicRoughnessImage, mat.OcclusionImage, mat.OcclusionStrength))
+		mi.arm = upload(arm(mat.MetallicRoughnessImage, mat.OcclusionImage, mat.OcclusionStrength))
 		if mat.EmissiveImage != nil {
 			mi.emissive = upload(mat.EmissiveImage)
 			mi.emission = max(mat.EmissiveFactor[0], mat.EmissiveFactor[1], mat.EmissiveFactor[2])
+			// KHR_materials_emissive_strength: past 1 is the point of it,
+			// and nothing on the way to the shader clamps Emission.
+			if s := mat.EmissiveStrength; s != 0 {
+				mi.emission *= s
+			}
+		}
+		// KHR_texture_transform: the material pass has one UV transform
+		// for all of a material's maps, and one UV set.
+		xf, warn := mat.UVTransform()
+		if !xf.IsIdentity() {
+			mi.uvXform = xf.Matrix()
+		}
+		if warn != "" {
+			fmt.Fprintf(os.Stderr, "render: glTF material %d %q: %s\n", i, mat.Name, warn)
 		}
 	}
 
@@ -146,6 +194,7 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 		emissive  *Image3D
 		nscale    float32
 		emission  float32
+		uvXform   [6]float32
 		material  int
 		double    bool
 		blend     bool
@@ -170,10 +219,29 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 					verts[vi].Tan = p.Tangents[vi]
 				}
 			}
-			gm := r.NewMesh(verts, p.Indices)
+			indices, joints, weights := p.Indices, p.Joints, p.Weights
+			blend := p.Material >= 0 && p.Material < len(doc.Materials) && doc.Materials[p.Material].AlphaMode == "BLEND"
+			if r.OptimizeModels && !blend {
+				// A blended primitive keeps its order: its triangles
+				// composite in the order they are drawn. Tangents are
+				// derived first, so each vertex gets the one it would have
+				// had (the sums run over the triangles in order).
+				if !hasTangents(verts) {
+					generateTangents(verts, indices)
+				}
+				var order []uint32
+				verts, indices, order = OptimizeMesh(verts, indices)
+				if len(joints) == len(order) {
+					joints = ReorderVertices(joints, order)
+				}
+				if len(weights) == len(order) {
+					weights = ReorderVertices(weights, order)
+				}
+			}
+			gm := r.newMesh(verts, indices, joints, weights)
 			m.meshes = append(m.meshes, gm)
 			pr := prim{mesh: gm, color: RGBA{1, 1, 1, 1}, roughness: 0.7, material: -1,
-				joints: p.Joints, weights: p.Weights, verts: verts}
+				joints: joints, weights: weights, verts: verts}
 			if p.Material >= 0 && p.Material < len(doc.Materials) {
 				mat := doc.Materials[p.Material]
 				pr.material, pr.double, pr.blend = p.Material, mat.DoubleSided, mat.AlphaMode == "BLEND"
@@ -187,7 +255,7 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 				pr.metallic, pr.roughness = mat.Metallic, mat.Roughness
 				mi := images[p.Material]
 				pr.img, pr.normal, pr.arm, pr.emissive = mi.albedo, mi.normal, mi.arm, mi.emissive
-				pr.nscale, pr.emission = mi.normalScale, mi.emission
+				pr.nscale, pr.emission, pr.uvXform = mi.normalScale, mi.emission, mi.uvXform
 			}
 			prims[mi] = append(prims[mi], pr)
 		}
@@ -210,7 +278,7 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 				it := modelItem{
 					mesh: p.mesh, img: p.img, color: p.color,
 					normal: p.normal, arm: p.arm, emissive: p.emissive,
-					nscale: p.nscale, emission: p.emission,
+					nscale: p.nscale, emission: p.emission, uvXform: p.uvXform,
 					metallic: p.metallic, roughness: p.roughness,
 					material: p.material, double: p.double, blend: p.blend, cutoff: p.cutoff,
 					node: idx, skin: -1,
@@ -221,7 +289,9 @@ func (r *Renderer3D) BuildModel(doc *gltf.Document) (*Model, error) {
 					it.base = p.verts
 					it.joints = p.joints
 					it.weights = p.weights
-					it.scratch = make([]Vertex3D, len(p.verts))
+					// it.scratch, the CPU skinner's output, is made by
+					// applyPose when that path first runs: the GPU path
+					// never reads it.
 				}
 				m.items = append(m.items, it)
 			}
@@ -291,6 +361,11 @@ func (m *Model) updateWorlds() {
 			m.worlds[i] = m.nodes[i].Local
 		}
 	}
+	// The IK goals turn their joints here, on the world matrices of the
+	// sampled pose (ik.go).
+	if m.ik != nil && m.ik.solve() {
+		moved = true
+	}
 	for i := range m.items {
 		if s := m.items[i].skin; s >= 0 && s < len(m.skins) {
 			m.items[i].world = core.Mat4Identity()
@@ -356,20 +431,23 @@ func (m *Model) useGPUSkin(r *Renderer3D) bool {
 // the last upload — a frozen actor costs nothing per frame.
 func (m *Model) applyPose(r *Renderer3D, fade float32) {
 	if m.gpuSkin {
-		// GPU skinning: nothing but the joint palettes travels, and only
-		// when the pose actually moved (AnimationPlayer.Advance ->
+		// GPU skinning: nothing but the joint palettes travels, rebuilt
+		// only when the pose actually moved (AnimationPlayer.Advance ->
 		// updateWorlds sets poseDirty). 51 joints x 64 B = 3 KB per actor,
-		// against ~1 MB of vertices the CPU path re-uploads.
-		if !m.poseDirty {
-			return
-		}
+		// against ~1 MB of vertices the CPU path re-uploads. Each takes its
+		// place in the renderer's one palette buffer of the frame.
+		moved := m.poseDirty
 		m.poseDirty = false
 		for si, p := range m.palettes {
 			if p == nil {
 				continue
 			}
-			p.scratch = jointPalette(&m.skins[si], m.worlds, p.scratch)
-			p.upload(r, p.scratch)
+			if moved {
+				p.mats = jointPalette(&m.skins[si], m.worlds, p.mats)
+				p.rev++
+				p.stamp = 0 // a new pose takes a new place
+			}
+			r.stagePalette(p)
 		}
 		return
 	}
@@ -387,6 +465,11 @@ func (m *Model) applyPose(r *Renderer3D, fade float32) {
 		skinned := it.skin >= 0 && it.skin < len(m.skins)
 		src := it.mesh.verts
 		if skinned {
+			if len(it.scratch) != len(it.base) {
+				// Made here and not at build time: a model the GPU
+				// skins never needs it (52 B a vertex).
+				it.scratch = make([]Vertex3D, len(it.base))
+			}
 			m.palette = jointPalette(&m.skins[it.skin], m.worlds, m.palette)
 			m.packed = skinVertices(it.scratch, it.base, it.joints, it.weights, m.palette, m.packed)
 			src = it.scratch
@@ -397,6 +480,9 @@ func (m *Model) applyPose(r *Renderer3D, fade float32) {
 			src = it.dissolve(src, q)
 		}
 		r.uploadVerts(it.mesh, src)
+		// Dissolved triangles have their corners moved one by one, so
+		// corners that shared a position no longer do.
+		it.mesh.shadowStale = q < 1
 	}
 }
 
@@ -531,6 +617,9 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 		cpuFade = 1 // no dissolve: the fade is real alpha
 	}
 	m.applyPose(r, cpuFade)
+	if m.hasSkin() {
+		m.markMover(r, transform) // temporal anti-aliasing must not trail it
+	}
 	for i := range m.items {
 		it := &m.items[i]
 		c := RGBA{it.color.R * tint.R, it.color.G * tint.G, it.color.B * tint.B, it.color.A * tint.A}
@@ -562,7 +651,7 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 // mapped reports whether the item carries maps only the material pipeline
 // can apply.
 func (it *modelItem) mapped() bool {
-	return it.normal != nil || it.arm != nil || it.emissive != nil
+	return it.normal != nil || it.arm != nil || it.emissive != nil || it.uvXform != ([6]float32{})
 }
 
 // material is the item's cached material for the mapped path; the colour
@@ -573,7 +662,7 @@ func (it *modelItem) mappedMaterial(c RGBA) *Material {
 			Albedo: it.img, Normal: it.normal, ARM: it.arm, Emissive: it.emissive,
 			Metallic: it.metallic, Roughness: it.roughness,
 			NormalScale: it.nscale, Emission: it.emission, DoubleSided: it.double,
-			AlphaCutoff: it.cutoff,
+			AlphaCutoff: it.cutoff, UVTransform: it.uvXform,
 		}
 	}
 	f := it.mat
@@ -630,7 +719,7 @@ func (it *modelItem) fadeMaterial(c RGBA, alpha float32) *Material {
 		it.fadeMat = &Material{}
 	}
 	f := it.fadeMat
-	f.Albedo = it.img
+	f.Albedo, f.UVTransform = it.img, it.uvXform
 	f.Color = RGBA{R: c.R, G: c.G, B: c.B, A: 1}
 	f.Metallic, f.Roughness = it.metallic, it.roughness
 	// Material treats Alpha 0 as "unset, opaque"; a fully faded model must
@@ -662,6 +751,9 @@ type ModelPrimitive struct {
 	Emissive    *Image3D
 	NormalScale float32
 	Emission    float32
+	// UVTransform is the material's KHR_texture_transform as
+	// render.Material.UVTransform takes it (all zero: none).
+	UVTransform [6]float32
 	// Node is the glTF node that owns the primitive and Material its glTF
 	// material index (-1 if none) — the keys a scene inspector maps picks,
 	// visibility and highlighting through.
@@ -693,7 +785,7 @@ func (m *Model) Primitives() []ModelPrimitive {
 			Mesh: it.mesh, Local: it.world, Color: it.color,
 			Metallic: it.metallic, Roughness: it.roughness, Albedo: it.img,
 			Normal: it.normal, ARM: it.arm, Emissive: it.emissive,
-			NormalScale: it.nscale, Emission: it.emission,
+			NormalScale: it.nscale, Emission: it.emission, UVTransform: it.uvXform,
 			Node: it.node, Material: it.material, DoubleSided: it.double, Blend: it.blend, AlphaCutoff: it.cutoff,
 			Skinned: it.skin >= 0 && it.skin < len(m.skins),
 		})
@@ -830,6 +922,13 @@ func (m *Model) Release() {
 			it.fadeMat.Release()
 			it.fadeMat = nil
 		}
+		// The mapped-path material's bind groups hold the model's texture
+		// views. An instance's items point at the base's material, which
+		// the base releases.
+		if it.mat != nil && !m.shared {
+			it.mat.Release()
+		}
+		it.mat = nil
 	}
 	for _, p := range m.palettes {
 		if p != nil {
@@ -870,6 +969,7 @@ func (m *Model) Instance(r *Renderer3D) *Model {
 		worlds:    append([]core.Mat4(nil), m.worlds...),
 		seen:      make([]bool, len(m.nodes)),
 		byName:    m.byName,
+		jbox:      m.jointBoxes(),
 		poseDirty: true,
 	}
 	if r != nil && GPUSkinning {
@@ -883,8 +983,8 @@ func (m *Model) Instance(r *Renderer3D) *Model {
 			// CPU skinning rewrites the vertex buffer per pose: give the
 			// instance its own copy of every skinned primitive's mesh.
 			if r != nil && len(it.base) > 0 {
-				own := r.NewMesh(it.base, it.mesh.idx)
-				it.mesh = own
+				own := r.newMesh(it.base, it.mesh.idx, it.joints, it.weights)
+				it.mesh = own // its skinner's output is its own too (applyPose makes it)
 				c.ownMeshes = append(c.ownMeshes, own)
 			}
 		}

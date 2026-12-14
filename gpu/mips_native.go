@@ -2,11 +2,6 @@
 
 package gpu
 
-import (
-	"runtime"
-	"unsafe"
-)
-
 // Mipmapped textures and anisotropic sampling — what a 3D material system
 // needs to stop minified albedo/normal maps from aliasing into noise
 // (DESIGN.md §9). The mip chain itself is built on the CPU by the caller
@@ -42,7 +37,9 @@ func (d *Device) CreateTexture2DMips(width, height int, format TextureFormat, us
 	return d.newTexture(&desc, format)
 }
 
-// WriteTextureMip uploads tightly packed RGBA8 pixels into one mip level.
+// WriteTextureMip uploads tightly packed RGBA8 pixels into one mip level,
+// in bands of at most writeChunk bytes as WriteTextureRows does: level 0 of
+// a 2K map is 16 MB, sixteen times what one staging write should carry.
 func (q *Queue) WriteTextureMip(t *Texture, mip, width, height int, data []byte) {
 	countUpload(len(data))
 	if len(data) == 0 || width <= 0 || height <= 0 {
@@ -50,11 +47,7 @@ func (q *Queue) WriteTextureMip(t *Texture, mip, width, height int, data []byte)
 	}
 	noteTextureUpload(len(data))
 	defer uploadTimer(true)()
-	dst := imageCopyTexture{texture: t.h, mipLevel: uint32(mip), aspect: aspectAll}
-	layout := textureDataLayout{bytesPerRow: uint32(width * 4), rowsPerImage: uint32(height)}
-	ext := extent3D{uint32(width), uint32(height), 1}
-	wgpuQueueWriteTexture(q.h, &dst, unsafe.Pointer(&data[0]), uintptr(len(data)), &layout, &ext)
-	runtime.KeepAlive(data)
+	q.writeTextureBands(t, mip, 0, 0, 0, width, height, width*4, writeChunk, data)
 }
 
 // CreateSamplerMip returns a trilinear sampler (linear mag/min plus linear

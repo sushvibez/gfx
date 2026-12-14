@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>gfx webtest</title>
+</head>
+<body>
+  <canvas id="gfx-canvas" width="256" height="256"></canvas>
+  <script src="wasm_exec.js"></script>
+  <script>
+    // Runs main.wasm with the arguments the server gives, sends what it
+    // writes to stdout and stderr to POST /out (in order) and its exit code
+    // to POST /exit. See internal/webtest/main.go.
+    (async () => {
+      let pending = "";
+      let sending = Promise.resolve();
+      const flush = () => {
+        if (!pending) return sending;
+        const text = pending;
+        pending = "";
+        sending = sending.then(() => fetch("/out", { method: "POST", body: text })).catch(() => {});
+        return sending;
+      };
+      const say = (text) => { pending += text; };
+      const timer = setInterval(flush, 200);
+      const finish = async (code) => {
+        clearInterval(timer);
+        await flush();
+        await fetch("/exit?code=" + code, { method: "POST" });
+      };
+      try {
+        const cfg = await (await fetch("/config")).json();
+        if (cfg.needGPU) {
+          let adapter = null;
+          if (navigator.gpu) {
+            try { adapter = await navigator.gpu.requestAdapter(); } catch (e) { say("webtest: requestAdapter: " + e + "\n"); }
+          }
+          if (!adapter) {
+            say("webtest: " + (navigator.gpu ? "navigator.gpu.requestAdapter() returned null" : "navigator.gpu is missing") +
+              " (" + navigator.userAgent + ")\n");
+            return finish(126);
+          }
+          const info = adapter.info || {};
+          say("webtest: adapter " + [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" / ") +
+            (info.isFallbackAdapter || adapter.isFallbackAdapter ? " (fallback)" : "") + "\n");
+        }
+        const decoder = new TextDecoder("utf-8");
+        globalThis.fs.writeSync = (fd, buf) => { say(decoder.decode(buf)); return buf.length; };
+        const go = new Go();
+        go.argv = cfg.argv;
+        let code = 0;
+        go.exit = (c) => { code = c; };
+        const result = await WebAssembly.instantiateStreaming(fetch("main.wasm"), go.importObject);
+        await go.run(result.instance);
+        await finish(code);
+      } catch (e) {
+        say("webtest: " + (e && e.stack ? e.stack : e) + "\n");
+        await finish(125);
+      }
+    })();
+  </script>
+</body>
+</html>

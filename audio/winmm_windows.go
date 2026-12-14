@@ -59,14 +59,20 @@ func openBackend() (backend, error) {
 	if be, err := openWASAPI(); err == nil {
 		return be, nil
 	}
+	b, err := openWinmm()
+	if err != nil {
+		return nil, err // not a nil *winmmBackend in a backend
+	}
+	return b, nil
+}
+
+// openWinmm opens the waveOut device, whatever WASAPI would do: the
+// fallback of openBackend, and what the waveOut tests open.
+func openWinmm() (*winmmBackend, error) {
 	if err := waveOutOpen.Find(); err != nil {
 		return nil, errUnsupported
 	}
 	// Devices an earlier Close could not shut down may have let go since.
 	retryUnreleased()
-	b, err := openWaveOut(&winmmAPI)
-	if err != nil {
-		return nil, err // not a nil *winmmBackend in a backend
-	}
-	return b, nil
+	return openWaveOut(&winmmAPI)
 }

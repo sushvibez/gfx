@@ -58,8 +58,7 @@ func (r *Renderer2D) PushClipPath(p *Path, rule FillRule) {
 	// the path and never closed it (a canvas doing beginPath/ellipse/fill)
 	// would otherwise hand us NO subpaths, and an empty clip hides
 	// everything.
-	p.flushSub()
-	tris := triangulateRule(p.subs, rule, nil)
+	tris := r.pathTris(p, rule)
 	if len(tris) < 3 {
 		// An empty path clips everything away, which is what the spec says
 		// a degenerate clip does.

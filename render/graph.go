@@ -54,6 +54,18 @@ type Graph struct {
 	passes  []*graphPass
 	history map[string]*historyPair
 	life    []Lifetime
+
+	// A frame's declarations and Execute's working lists, kept from frame
+	// to frame so that a frame through the graph allocates nothing for
+	// them: the handles Reset took back, and the cull, the order and the
+	// textures returned to the pool this frame.
+	texFree  []*GraphTexture
+	bufFree  []*GraphBuffer
+	passFree []*graphPass
+	keep     []bool
+	done     []bool
+	order    []int
+	returned map[*gpu.Texture]bool
 }
 
 type texKey struct {
@@ -70,7 +82,8 @@ const (
 )
 
 // GraphTexture is a render-graph texture. Its GPU texture is valid during
-// Execute (imported and history textures always).
+// Execute (imported and history textures always). The handle is the
+// frame's: the declarations after the next Reset use it again.
 type GraphTexture struct {
 	name   string
 	key    texKey
@@ -78,6 +91,10 @@ type GraphTexture struct {
 	tex    *gpu.Texture
 	view   *gpu.TextureView
 	writer int // index of the pass that renders it, -1 if none
+	// Execute's: the positions of the first and last kept pass using a
+	// transient (live: some pass does).
+	first, last int
+	live        bool
 }
 
 // Texture reports the resolved GPU texture during pass execution (nil for
@@ -96,6 +113,9 @@ type GraphBuffer struct {
 	size   int
 	buf    *gpu.Buffer
 	writer int
+	// Execute's, as a GraphTexture's.
+	first, last int
+	live        bool
 }
 
 // Buffer reports the resolved GPU buffer during pass execution.
@@ -142,9 +162,31 @@ func NewGraph(device *gpu.Device, queue *gpu.Queue) *Graph {
 // Reset clears the frame's declarations; call once per frame before
 // declaring passes (Execute does it on completion as well).
 func (g *Graph) Reset() {
+	// The handles go back to be declared again (their fields are set
+	// then: until then a handle reads as it did).
+	g.texFree = append(g.texFree, g.texes...)
+	g.bufFree = append(g.bufFree, g.bufs...)
+	for _, p := range g.passes {
+		*p = graphPass{} // the callback and what it holds are let go now
+	}
+	g.passFree = append(g.passFree, g.passes...)
 	g.texes = g.texes[:0]
 	g.bufs = g.bufs[:0]
 	g.passes = g.passes[:0]
+}
+
+// newTexture declares a texture: a handle from an earlier frame when
+// there is one.
+func (g *Graph) newTexture(v GraphTexture) *GraphTexture {
+	var t *GraphTexture
+	if n := len(g.texFree); n > 0 {
+		t, g.texFree = g.texFree[n-1], g.texFree[:n-1]
+	} else {
+		t = new(GraphTexture)
+	}
+	*t = v
+	g.texes = append(g.texes, t)
+	return t
 }
 
 // Texture declares a transient RGBA8 render target for this frame.
@@ -154,21 +196,23 @@ func (g *Graph) Texture(name string, w, h int) *GraphTexture {
 
 // TextureOf declares a transient texture of any format for this frame.
 func (g *Graph) TextureOf(name string, w, h int, f gpu.TextureFormat) *GraphTexture {
-	t := &GraphTexture{name: name, key: texKey{w, h, f}, writer: -1}
-	g.texes = append(g.texes, t)
-	return t
+	return g.newTexture(GraphTexture{name: name, key: texKey{w, h, f}, writer: -1})
 }
 
 // Import declares a texture the graph does not own, by its view.
 func (g *Graph) Import(name string, view *gpu.TextureView, w, h int, f gpu.TextureFormat) *GraphTexture {
-	t := &GraphTexture{name: name, key: texKey{w, h, f}, kind: kindImported, view: view, writer: -1}
-	g.texes = append(g.texes, t)
-	return t
+	return g.newTexture(GraphTexture{name: name, key: texKey{w, h, f}, kind: kindImported, view: view, writer: -1})
 }
 
 // Buffer declares a transient storage buffer for this frame.
 func (g *Graph) Buffer(name string, size int) *GraphBuffer {
-	b := &GraphBuffer{name: name, size: size, writer: -1}
+	var b *GraphBuffer
+	if n := len(g.bufFree); n > 0 {
+		b, g.bufFree = g.bufFree[n-1], g.bufFree[:n-1]
+	} else {
+		b = new(GraphBuffer)
+	}
+	*b = GraphBuffer{name: name, size: size, writer: -1}
 	g.bufs = append(g.bufs, b)
 	return b
 }
@@ -198,9 +242,8 @@ func (g *Graph) History(name string, w, h int, f gpu.TextureFormat) (prev, cur *
 		}
 		g.history[name] = hp
 	}
-	cur = &GraphTexture{name: name, key: key, kind: kindHistory, tex: hp.tex[hp.cur], view: hp.view[hp.cur], writer: -1}
-	prev = &GraphTexture{name: name + ".prev", key: key, kind: kindHistory, tex: hp.tex[1-hp.cur], view: hp.view[1-hp.cur], writer: -1}
-	g.texes = append(g.texes, cur, prev)
+	cur = g.newTexture(GraphTexture{name: name, key: key, kind: kindHistory, tex: hp.tex[hp.cur], view: hp.view[hp.cur], writer: -1})
+	prev = g.newTexture(GraphTexture{name: name + ".prev", key: key, kind: kindHistory, tex: hp.tex[1-hp.cur], view: hp.view[1-hp.cur], writer: -1})
 	return prev, cur
 }
 
@@ -236,7 +279,13 @@ func (g *Graph) PassToTarget(name string, clear gpu.Color, fn func(*gpu.RenderPa
 
 // AddPass declares a pass by what it uses.
 func (g *Graph) AddPass(name string, d PassDesc, fn func(*gpu.RenderPass)) {
-	p := &graphPass{name: name, target: d.Color, depth: d.Depth, clear: d.Clear, reads: d.Reads,
+	var p *graphPass
+	if n := len(g.passFree); n > 0 {
+		p, g.passFree = g.passFree[n-1], g.passFree[:n-1]
+	} else {
+		p = new(graphPass)
+	}
+	*p = graphPass{name: name, target: d.Color, depth: d.Depth, clear: d.Clear, reads: d.Reads,
 		bufReads: d.ReadBuffers, bufWrites: d.Writes, fn: fn, toTarget: d.ToTarget || d.Color == nil}
 	idx := len(g.passes)
 	g.passes = append(g.passes, p)
@@ -319,23 +368,11 @@ func (g *Graph) ExecuteInto(enc *gpu.CommandEncoder, view *gpu.TextureView) erro
 	defer g.Reset()
 	// Cull: keep passes that (transitively) feed a presented-target pass
 	// or write a history or imported texture.
-	keep := make([]bool, len(g.passes))
-	var mark func(i int)
-	mark = func(i int) {
-		if i < 0 || keep[i] {
-			return
-		}
-		keep[i] = true
-		for _, r := range g.passes[i].reads {
-			mark(r.writer)
-		}
-		for _, b := range g.passes[i].bufReads {
-			mark(b.writer)
-		}
-	}
+	g.keep = append(g.keep[:0], make([]bool, len(g.passes))...)
+	keep := g.keep
 	for i, p := range g.passes {
 		if p.toTarget || (p.target != nil && p.target.kind != kindTransient) {
-			mark(i)
+			g.mark(i)
 		}
 	}
 	if err := g.validate(keep); err != nil {
@@ -343,9 +380,9 @@ func (g *Graph) ExecuteInto(enc *gpu.CommandEncoder, view *gpu.TextureView) erro
 	}
 
 	// Order: writers before readers, by repeated relaxation.
-	order := make([]int, 0, len(g.passes))
-	done := make([]bool, len(g.passes))
-	for len(order) < countTrue(keep) {
+	g.done = append(g.done[:0], make([]bool, len(g.passes))...)
+	order, done := g.order[:0], g.done
+	for kept := countTrue(keep); len(order) < kept; {
 		progressed := false
 		for i, p := range g.passes {
 			if !keep[i] || done[i] {
@@ -371,85 +408,50 @@ func (g *Graph) ExecuteInto(enc *gpu.CommandEncoder, view *gpu.TextureView) erro
 			}
 		}
 		if !progressed {
+			g.order = order
 			return fmt.Errorf("render: pass dependency cycle")
 		}
 	}
+	g.order = order
 
 	// Lifetimes of the transients, in execution positions.
-	first, last := map[*GraphTexture]int{}, map[*GraphTexture]int{}
-	bfirst, blast := map[*GraphBuffer]int{}, map[*GraphBuffer]int{}
-	note := func(t *GraphTexture, at int) {
-		if t == nil || t.kind != kindTransient {
-			return
-		}
-		if _, ok := first[t]; !ok {
-			first[t] = at
-		}
-		last[t] = at
+	for _, t := range g.texes {
+		t.first, t.last, t.live = 0, 0, false
+	}
+	for _, b := range g.bufs {
+		b.first, b.last, b.live = 0, 0, false
 	}
 	for at, i := range order {
 		p := g.passes[i]
-		note(p.target, at)
-		note(p.depth, at)
+		p.target.note(at)
+		p.depth.note(at)
 		for _, r := range p.reads {
-			note(r, at)
+			r.note(at)
 		}
-		for _, b := range append(append([]*GraphBuffer(nil), p.bufWrites...), p.bufReads...) {
-			if _, ok := bfirst[b]; !ok {
-				bfirst[b] = at
-			}
-			blast[b] = at
+		for _, b := range p.bufWrites {
+			b.note(at)
+		}
+		for _, b := range p.bufReads {
+			b.note(at)
 		}
 	}
 	g.frame++
 	g.life = g.life[:0]
-	returned := map[*gpu.Texture]bool{} // textures given back earlier this frame
-	alloc := func(t *GraphTexture) {
-		if free := g.pool[t.key]; len(free) > 0 {
-			t.tex = free[len(free)-1]
-			g.pool[t.key] = free[:len(free)-1]
-		} else {
-			usage := gpu.TextureRenderAttachment | gpu.TextureBinding | gpu.TextureCopySrc
-			t.tex = g.device.CreateTexture2D(t.key.w, t.key.h, t.key.format, usage)
-		}
-		t.view = t.tex.CreateView()
-		g.life = append(g.life, Lifetime{Name: t.name, First: first[t], Last: last[t], Aliased: returned[t.tex]})
+	if g.returned == nil {
+		g.returned = map[*gpu.Texture]bool{}
 	}
-	free := func(t *GraphTexture) {
-		t.view.Release()
-		t.view = nil
-		g.pool[t.key] = append(g.pool[t.key], t.tex)
-		g.used[t.key] = g.frame
-		returned[t.tex] = true
-		t.tex = nil
-	}
-	defer func() { // anything still held (an early return) goes back
-		for _, t := range g.texes {
-			if t.kind == kindTransient && t.tex != nil {
-				free(t)
-			}
-		}
-		for _, b := range g.bufs {
-			if b.buf != nil {
-				g.bufPool[b.size] = append(g.bufPool[b.size], b.buf)
-				b.buf = nil
-			}
-		}
-		g.evict()
-	}()
+	defer g.finish() // anything still held (an early return) goes back
 
 	for at, i := range order {
 		p := g.passes[i]
 		// Allocate what starts here.
 		for _, t := range g.texes {
-			if t.kind == kindTransient && t.tex == nil {
-				if f, ok := first[t]; ok && f == at {
-					alloc(t)
-				}
+			if t.kind == kindTransient && t.tex == nil && t.live && t.first == at {
+				g.take(t)
 			}
 		}
 		for _, b := range g.bufs {
-			if f, ok := bfirst[b]; ok && f == at && b.buf == nil {
+			if b.live && b.first == at && b.buf == nil {
 				if list := g.bufPool[b.size]; len(list) > 0 {
 					b.buf = list[len(list)-1]
 					g.bufPool[b.size] = list[:len(list)-1]
@@ -472,12 +474,12 @@ func (g *Graph) ExecuteInto(enc *gpu.CommandEncoder, view *gpu.TextureView) erro
 		rp.End()
 		// Release what ends here.
 		for _, t := range g.texes {
-			if t.kind == kindTransient && t.tex != nil && last[t] == at {
-				free(t)
+			if t.kind == kindTransient && t.tex != nil && t.last == at {
+				g.give(t)
 			}
 		}
 		for _, b := range g.bufs {
-			if b.buf != nil && blast[b] == at {
+			if b.buf != nil && b.last == at {
 				g.bufPool[b.size] = append(g.bufPool[b.size], b.buf)
 				b.buf = nil
 			}
@@ -493,6 +495,80 @@ func (g *Graph) ExecuteInto(enc *gpu.CommandEncoder, view *gpu.TextureView) erro
 		}
 	}
 	return nil
+}
+
+// mark keeps pass i and every pass it reads from.
+func (g *Graph) mark(i int) {
+	if i < 0 || g.keep[i] {
+		return
+	}
+	g.keep[i] = true
+	for _, r := range g.passes[i].reads {
+		g.mark(r.writer)
+	}
+	for _, b := range g.passes[i].bufReads {
+		g.mark(b.writer)
+	}
+}
+
+// note records that the pass at a position of the order uses a transient.
+func (t *GraphTexture) note(at int) {
+	if t == nil || t.kind != kindTransient {
+		return
+	}
+	if !t.live {
+		t.first, t.live = at, true
+	}
+	t.last = at
+}
+
+func (b *GraphBuffer) note(at int) {
+	if !b.live {
+		b.first, b.live = at, true
+	}
+	b.last = at
+}
+
+// take gives a transient its GPU texture, from the pool when it has one
+// of the size.
+func (g *Graph) take(t *GraphTexture) {
+	if free := g.pool[t.key]; len(free) > 0 {
+		t.tex = free[len(free)-1]
+		g.pool[t.key] = free[:len(free)-1]
+	} else {
+		usage := gpu.TextureRenderAttachment | gpu.TextureBinding | gpu.TextureCopySrc
+		t.tex = g.device.CreateTexture2D(t.key.w, t.key.h, t.key.format, usage)
+	}
+	t.view = t.tex.CreateView()
+	g.life = append(g.life, Lifetime{Name: t.name, First: t.first, Last: t.last, Aliased: g.returned[t.tex]})
+}
+
+// give returns a transient's GPU texture to the pool.
+func (g *Graph) give(t *GraphTexture) {
+	t.view.Release()
+	t.view = nil
+	g.pool[t.key] = append(g.pool[t.key], t.tex)
+	g.used[t.key] = g.frame
+	g.returned[t.tex] = true
+	t.tex = nil
+}
+
+// finish ends an Execute: what a transient still holds goes back to the
+// pools, and sizes no frame has used lately are let go.
+func (g *Graph) finish() {
+	for _, t := range g.texes {
+		if t.kind == kindTransient && t.tex != nil {
+			g.give(t)
+		}
+	}
+	for _, b := range g.bufs {
+		if b.buf != nil {
+			g.bufPool[b.size] = append(g.bufPool[b.size], b.buf)
+			b.buf = nil
+		}
+	}
+	clear(g.returned)
+	g.evict()
 }
 
 // Lifetimes reports the transient textures of the last Execute, in the

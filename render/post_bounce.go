@@ -86,16 +86,27 @@ fn bounce_rand(p : vec2i, k : u32) -> f32 {
 }
 `
 
-func (p *Post) bouncePipelines(mk func(label, body, entry string, format gpu.TextureFormat) *gpu.RenderPipeline) {
-	// Two of each tracing pass: without and with the mesh traversal.
-	for i, mesh := range []bool{false, true} {
-		p.plBounce[i] = mk("post-bounce", traceWGSL+traceNearestWGSL(mesh)+postBounceWGSL, "fs", gpu.FormatRGBA16Float)
+// bouncePipeline is the bounce pass for a trace scene without or with
+// meshes (two of each tracing pass: without and with the mesh traversal),
+// built on first use: nil if it cannot be.
+func (p *Post) bouncePipeline(mesh bool) *gpu.RenderPipeline {
+	i := 0
+	if mesh {
+		i = 1
 	}
+	if p.wants(&p.plBounce[i]) {
+		p.pipe(&p.plBounce[i], "post-bounce", traceWGSL+traceNearestWGSL(mesh)+postBounceWGSL, "fs", gpu.FormatRGBA16Float)
+	}
+	return p.plBounce[i]
 }
 
-// bounceTargets allocates the quarter-resolution bounce target (Resize calls it).
-func (p *Post) bounceTargets(tex func(w, h int, f gpu.TextureFormat) postTex, w, h int) {
-	p.bounce = tex(max(w/4, 1), max(h/4, 1), gpu.FormatRGBA16Float)
+// bounceTarget makes sure the quarter-resolution bounce target exists,
+// once Post has a size.
+func (p *Post) bounceTarget() {
+	if p.bounce.tex != nil || p.scene == nil {
+		return
+	}
+	p.bounce = p.target(max(p.w/4, 1), max(p.h/4, 1), gpu.FormatRGBA16Float)
 	if p.bounceUni == nil {
 		p.bounceUni = p.device.CreateBuffer(gpu.BufferUniform|gpu.BufferCopyDst, int(unsafe.Sizeof(bounceUniforms{})))
 	}
@@ -104,21 +115,27 @@ func (p *Post) bounceTargets(tex func(w, h int, f gpu.TextureFormat) postTex, w,
 
 // BounceView is the bounce pass's result, for the renderer to read the
 // next frame (Renderer3D.SetBounceLight; View3D connects the two). Nil
-// before the first Resize.
-func (p *Post) BounceView() *gpu.TextureView { return p.bounce.view }
+// before the first Resize. The target is made when it is first asked for
+// here or drawn, so ask only with FrameSettings.TracedBounce on (it holds
+// no light before the pass has drawn: black).
+func (p *Post) BounceView() *gpu.TextureView {
+	p.bounceTarget()
+	return p.bounce.view
+}
 
 // bounceRender traces the bounce for this frame's surfaces, when the
 // renderer asked for it and gave its trace scene (UseShadow).
 func (p *Post) bounceRender(enc *gpu.CommandEncoder) {
 	vp := p.Projection.Mul(p.View)
 	inv, ok := vp.Inverse()
-	pl := p.plBounce[0]
-	if p.traceMeshes {
-		pl = p.plBounce[1]
-	}
-	if !p.bounceOn || p.traceNodes == nil || !ok || p.Projection[0] == 0 || pl == nil {
+	if !p.bounceOn || p.traceNodes == nil || !ok || p.Projection[0] == 0 {
 		return
 	}
+	pl := p.bouncePipeline(p.traceMeshes)
+	if pl == nil {
+		return
+	}
+	p.bounceTarget()
 	if p.bounceDirty {
 		p.bounceDirty = false
 		if p.bgBounce != nil {

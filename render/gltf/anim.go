@@ -247,6 +247,118 @@ func (a *Animation) SampleInto(t float32, dst Pose) {
 	}
 }
 
+// KeyCursor is the memory of one playback of one clip: for each channel, the
+// key it was last sampled at. Played time almost always lands on the same
+// key pair as the frame before or on the next one, so SampleCursor looks
+// there before it searches. It belongs to whatever plays the clip (a player
+// holds one per clip), never to the clip, which many players share. The zero
+// value is ready, and a cursor handed another clip starts over on it. A
+// clip's key times must not be rewritten while a cursor follows it.
+type KeyCursor struct {
+	clip *Animation
+	k    []int32 // per channel: the last key, or cursorUnsorted
+}
+
+// cursorUnsorted marks a channel whose key times do not ascend. The search
+// still gives such a channel an answer, but which one depends on the path
+// the search takes, so the cursor leaves it to the search.
+const cursorUnsorted = -1
+
+// reset sizes the cursor for a and marks the channels a hint cannot serve.
+func (cur *KeyCursor) reset(a *Animation) {
+	cur.clip = a
+	if cap(cur.k) >= len(a.Channels) {
+		cur.k = cur.k[:len(a.Channels)]
+	} else {
+		cur.k = make([]int32, len(a.Channels))
+	}
+	for i := range a.Channels {
+		cur.k[i] = 0
+		times := a.Channels[i].Times
+		for j := 1; j < len(times); j++ {
+			if !(times[j-1] <= times[j]) { // descending, or NaN
+				cur.k[i] = cursorUnsorted
+				break
+			}
+		}
+	}
+}
+
+// SampleCursor is SampleInto with a cursor: the same pose, bit for bit, for
+// any t in any order (time running backwards, a loop wrapping and a seek
+// fall back to the search), found without the search when t is on the key
+// pair of the last call or the one after it. No allocation once the cursor
+// has seen the clip.
+func (a *Animation) SampleCursor(t float32, dst Pose, cur *KeyCursor) {
+	if cur.clip != a || len(cur.k) != len(a.Channels) {
+		cur.reset(a)
+	}
+	for i := range a.Channels {
+		c := &a.Channels[i]
+		if c.Node < 0 || c.Node >= dst.Len() || len(c.Times) == 0 {
+			continue
+		}
+		k, f := c.segmentFrom(t, &cur.k[i])
+		switch c.Path {
+		case PathTranslation:
+			dst.T[c.Node] = lerpV3(c.Vec[k], c.Vec[min(k+1, len(c.Vec)-1)], f)
+		case PathScale:
+			dst.S[c.Node] = lerpV3(c.Vec[k], c.Vec[min(k+1, len(c.Vec)-1)], f)
+		case PathRotation:
+			dst.R[c.Node] = c.Rot[k].Slerp(c.Rot[min(k+1, len(c.Rot)-1)], f)
+		}
+		dst.Touched[c.Node] = true
+	}
+}
+
+// segmentFrom is segment starting from the key the channel was last sampled
+// at (*hint, which it updates). In ascending times the pair with
+// times[k] <= t < times[k+1] is unique, so finding it at the hint or one
+// past it is finding what the search finds.
+func (c *AnimChannel) segmentFrom(t float32, hint *int32) (int, float32) {
+	times := c.Times
+	if t <= times[0] || len(times) == 1 {
+		return 0, 0
+	}
+	last := len(times) - 1
+	if t >= times[last] {
+		return last, 0
+	}
+	lo := int(*hint)
+	switch {
+	case lo < 0 || lo >= last || !(times[lo] <= t):
+		lo = -1
+	case t < times[lo+1]:
+	case lo+2 <= last && t < times[lo+2]:
+		lo++
+	default:
+		lo = -1
+	}
+	if lo < 0 {
+		hi := last
+		lo = 0
+		for lo+1 < hi {
+			mid := (lo + hi) / 2
+			if times[mid] <= t {
+				lo = mid
+			} else {
+				hi = mid
+			}
+		}
+	}
+	if *hint != cursorUnsorted {
+		*hint = int32(lo)
+	}
+	if c.Step {
+		return lo, 0
+	}
+	span := times[lo+1] - times[lo]
+	if span <= 0 {
+		return lo, 0
+	}
+	return lo, (t - times[lo]) / span
+}
+
 // BlendPose writes a→b at weight w into dst (w=0 is a, w=1 is b).
 // Translation and scale lerp; rotation slerps along the short arc (which
 // degrades to a normalized lerp for nearly parallel keys, so a crossfade

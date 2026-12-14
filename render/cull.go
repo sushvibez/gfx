@@ -21,9 +21,11 @@ import (
 //     behind one plane, so an object touching or straddling the frustum's
 //     edge is always drawn, and some boxes near a corner are kept although
 //     outside.
-//   - Only the main pass culls. Shadow passes still draw every caster (an
-//     object off screen can shadow what is on it), and picking still sees
-//     every draw. Skinned draws (their pose moves past the mesh's bind-pose
+//   - Only the main pass culls by the view. A depth pass leaves out what
+//     lies wholly outside its own light's volume (outsideLight; an
+//     instanced draw by the box around all its instances), never what is
+//     merely off screen, which can shadow what is on it; picking still
+//     sees every draw. Skinned draws (their pose moves past the mesh's bind-pose
 //     box) and lines are never culled.
 //   - Draws counts what was queued; CullStats what the main pass tested
 //     and left out since Begin.
@@ -102,4 +104,59 @@ func (r *Renderer3D) culled(mesh *Mesh, models []core.Mat4) bool {
 	}
 	r.cullStats.Culled++
 	return true
+}
+
+// unionBox gathers the world box around every instance of an instanced
+// draw: each instance's box is the one around the mesh's model-space box
+// transformed by its matrix (as worldBox), and the union is their span.
+type unionBox struct {
+	lc, le core.Vec3 // the mesh's box: centre, half extents
+	lo, hi core.Vec3
+}
+
+// start takes the mesh's bounds; false when it has none (or NaN ones).
+func (u *unionBox) start(mesh *Mesh) bool {
+	lo, hi := mesh.bmin, mesh.bmax
+	if !(lo.X <= hi.X && lo.Y <= hi.Y && lo.Z <= hi.Z) {
+		return false
+	}
+	u.lc = lo.Add(hi).Scale(0.5)
+	u.le = hi.Sub(lo).Scale(0.5)
+	inf := math32.Inf(1)
+	u.lo, u.hi = core.V3(inf, inf, inf), core.V3(-inf, -inf, -inf)
+	return true
+}
+
+// add widens the box by one instance.
+func (u *unionBox) add(m *core.Mat4) {
+	a := math32.Abs
+	lc, le := u.lc, u.le
+	c := m[0]*lc.X + m[4]*lc.Y + m[8]*lc.Z + m[12]
+	e := a(m[0])*le.X + a(m[4])*le.Y + a(m[8])*le.Z
+	u.lo.X, u.hi.X = min(u.lo.X, c-e), max(u.hi.X, c+e)
+	c = m[1]*lc.X + m[5]*lc.Y + m[9]*lc.Z + m[13]
+	e = a(m[1])*le.X + a(m[5])*le.Y + a(m[9])*le.Z
+	u.lo.Y, u.hi.Y = min(u.lo.Y, c-e), max(u.hi.Y, c+e)
+	c = m[2]*lc.X + m[6]*lc.Y + m[10]*lc.Z + m[14]
+	e = a(m[2])*le.X + a(m[6])*le.Y + a(m[10])*le.Z
+	u.lo.Z, u.hi.Z = min(u.lo.Z, c-e), max(u.hi.Z, c+e)
+}
+
+// box is the union, widened past the rounding of the sums that made it
+// (a few parts in a million of its size and distance from the origin), so
+// that it holds every instance's vertices and the cull stays on the safe
+// side. ok is false when a matrix was not finite: such a draw is not
+// culled.
+func (u *unionBox) box() (lo, hi core.Vec3, ok bool) {
+	pad := func(l, h float32) (float32, float32) {
+		p := 4e-6 * (math32.Abs(l) + math32.Abs(h))
+		return l - p, h + p
+	}
+	lo, hi = u.lo, u.hi
+	lo.X, hi.X = pad(lo.X, hi.X)
+	lo.Y, hi.Y = pad(lo.Y, hi.Y)
+	lo.Z, hi.Z = pad(lo.Z, hi.Z)
+	fin := func(v float32) bool { return v-v == 0 }
+	ok = fin(lo.X) && fin(lo.Y) && fin(lo.Z) && fin(hi.X) && fin(hi.Y) && fin(hi.Z)
+	return lo, hi, ok
 }

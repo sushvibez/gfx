@@ -9,6 +9,6 @@
 // Planned on top, not yet built (Phase 4+): typed node kinds (Node2D,
 // Node3D, Control, ...), names and child order, lifecycle callbacks and
 // signals, the Blueprint-style frame-synced Task coroutines for latent
-// actions (/DESIGN.md §6.3), and a text scene format that loads into this
-// tree (/DESIGN.md §9).
+// actions (/DESIGN.md §6.3). The saved scene format that loads into this
+// tree is scene/scenefile.
 package scene

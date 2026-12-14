@@ -49,6 +49,19 @@ type Material struct {
 	NormalScale float32 // normal-map strength (zero = 1)
 	UVScale     float32 // texture repeats per UV/world unit (zero = 1)
 
+	// UVTransform moves the mesh's UVs before every map of the material is
+	// read (and before UVScale): the 3x2 matrix, by columns,
+	//
+	//	u' = m[0]*u + m[2]*v + m[4]
+	//	v' = m[1]*u + m[3]*v + m[5]
+	//
+	// which is what glTF's KHR_texture_transform is (gltf.TextureTransform's
+	// Matrix). All zero means none. One transform serves all the maps; a
+	// normal map under it takes its tangent frame from the transformed UVs'
+	// derivatives, not the mesh's tangents. Triplanar and Sea materials
+	// read no UVs and ignore it.
+	UVTransform [6]float32
+
 	// Triplanar projects the maps from world space on the three axis
 	// planes, blended by |n|^4 — no UVs needed and no stretching.
 	Triplanar bool
@@ -149,6 +162,13 @@ type Material struct {
 	mask    *gpu.BindGroup
 	maskKey *Image3D
 	maskOf  *Renderer3D
+	// Its rank among the frame's materials (Renderer3D.orderDraws).
+	orderStamp uint64
+	orderRank  int32
+	// Its record in the frame's material table (Renderer3D.matIndex): the
+	// last one written for it, in the frame recStamp numbers.
+	recStamp uint64
+	recIndex uint32
 }
 
 // SplatLayer is a Material's steep layer: a second texture set sampled
@@ -262,7 +282,21 @@ const (
 	matSplatARM
 	matMacro
 	matSea
+	matSampleAll // tests only: read the ARM maps even when none is bound
+	matUVTransform
 )
+
+// uvIdentity is the UV transform that moves nothing.
+var uvIdentity = [6]float32{1, 0, 0, 1, 0, 0}
+
+// matForceUVTransform makes every material resolve with matUVTransform (the
+// identity when it has none), so a test can render the same scene through
+// the transformed and the plain UV paths.
+var matForceUVTransform bool
+
+// matForceSamples makes every material resolve with matSampleAll, so a
+// test can render the same scene with and without the gated texture reads.
+var matForceSamples bool
 
 // resolved is the material flattened to what the shader consumes, with
 // every "zero means default" rule already applied on the CPU.
@@ -287,6 +321,9 @@ type resolved struct {
 	sunSpec  float32
 	glowSky  float32
 	transmit float32
+	// uvXform is Material.UVTransform (the identity unless matUVTransform
+	// is among the flags).
+	uvXform [6]float32
 }
 
 func (m *Material) resolve() resolved {
@@ -394,6 +431,18 @@ func (m *Material) resolve() resolved {
 		}
 		r.macro = [2]float32{m.Macro, 1 / scale}
 	}
+	if matForceSamples {
+		flags |= matSampleAll
+	}
+	r.uvXform = uvIdentity
+	if m.Sea == nil && !m.Triplanar {
+		if m.UVTransform != ([6]float32{}) && m.UVTransform != uvIdentity {
+			flags |= matUVTransform
+			r.uvXform = m.UVTransform
+		} else if matForceUVTransform {
+			flags |= matUVTransform
+		}
+	}
 	r.flags = float32(flags)
 	return r
 }
@@ -484,12 +533,15 @@ func (r *Renderer3D) NewImage3DMipmapped(w, h int, rgba []byte) *Image3D {
 		src, lw, lh = downsampleRGBA(src, lw, lh)
 		r.queue.WriteTextureMip(tex, level, lw, lh, src)
 	}
+	// The base pipelines (DrawPBR and the rest) read the image through its
+	// own bind group: give it the trilinear sampler too, or they would
+	// snap between levels (the plain sampler has no mip filter).
 	view := tex.CreateView()
 	bind := r.device.CreateBindGroup(r.texLayout,
-		gpu.BindGroupEntry{Binding: 0, Sampler: r.sampler},
+		gpu.BindGroupEntry{Binding: 0, Sampler: r.mipSampler},
 		gpu.BindGroupEntry{Binding: 1, TextureView: view},
 	)
-	return &Image3D{tex: tex, view: view, bind: bind, holes: hasHoles(rgba)}
+	return &Image3D{tex: tex, view: view, bind: bind, holes: hasHoles(rgba), levels: levels}
 }
 
 // downsampleRGBA box-filters one mip level to the next, halving each

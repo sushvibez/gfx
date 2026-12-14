@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"unsafe"
+	"weak"
 
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/gpu"
@@ -111,6 +112,12 @@ type Renderer2D struct {
 	fallbackMore [][]byte           // further fallbacks (symbols), tried after it
 	emojiTTF     []byte             // color-emoji face inherited by NamedFonts
 
+	// faces is every font file this renderer has parsed, by the identity
+	// of its bytes (fontface.go); retired, the glyph-sheet textures that
+	// grown sheets replaced and a frame may still draw from (atlassheet.go).
+	faces   map[faceKey]weak.Pointer[fontFace]
+	retired []retiredImage
+
 	// Clip shapes reach the shaders through group(1): one small uniform
 	// buffer per distinct clip in a frame, from a pool that is rewritten
 	// each flush (a scrolling view changes its clip rect every frame, so
@@ -157,6 +164,7 @@ type Renderer2D struct {
 	mergeScratch []batch
 	clips        []clipRect  // intersection stack; top is the active clip
 	tmpTris      []core.Vec2 // scratch triangle buffer for path tessellation
+	paths        pathState   // path tessellation scratch and the fill cache (pathcache.go)
 	width        float32
 	height       float32
 	scale        float32 // DPI scale (SetScale); 0 means 1
@@ -203,7 +211,15 @@ type clipBinds struct {
 	quad, shadow, sprite, colorize, premul, stencil, premulAdd, subpixel *gpu.BindGroup
 	msdf, glyph                                                          *gpu.BindGroup
 	view                                                                 *gpu.TextureView // the mask these were built for
+	// data is what buf holds (held: it has been written): a slot whose
+	// shape is the one it had the frame before is not written again.
+	data [clipUniformFloats]float32
+	held bool
 }
+
+// clipWriteEvery writes every clip slot a frame uses, as before the slots
+// remembered what they hold (tests compare the two).
+var clipWriteEvery bool
 
 // clipRect is the clip region a batch draws under: a framebuffer-pixel box
 // (applied as the scissor) plus a corner radius the shaders round it by, so
@@ -1477,6 +1493,7 @@ func (r *Renderer2D) growQuadBuf(size int) {
 
 func (r *Renderer2D) Release() {
 	r.releaseSVGRasters()
+	r.sweepRetired(true)
 	if r.quadBind != nil {
 		r.quadBind.Release()
 	}
@@ -1674,7 +1691,9 @@ func (r *Renderer2D) Begin(width, height int) {
 	r.groupCut = r.groupCut[:0]
 	r.compVerts = r.compVerts[:0]
 	r.sweepShapes()
+	r.paths.beginFrame()
 	r.sweepSVGRasters()
+	r.sweepRetired(false)
 	// The distance-field text parameters start each frame uncommitted,
 	// so the first run that draws takes slot zero again.
 	r.msdfSlotN, r.msdfSlot = 0, -1
@@ -1757,19 +1776,13 @@ func (r *Renderer2D) prepareClips() {
 	}
 	clear(r.clipIndex)
 	r.ensureClipSlot(0, r.white.view)
-	var identity [clipUniformFloats]float32
-	r.queue.WriteBuffer(r.clipPool[0].buf, 0, floatBytes(identity[:]))
+	r.writeClipSlot(0, [clipUniformFloats]float32{})
 	// A blend group's batches were moved out of the frame's list, so they
 	// have to be resolved too: they are drawn (into the group's target)
 	// with the same clip shapes.
-	lists := [][]batch{r.batches}
+	r.prepareClipsIn(r.batches)
 	for i := range r.groups {
-		if len(r.groups[i].batch) > 0 {
-			lists = append(lists, r.groups[i].batch)
-		}
-	}
-	for _, list := range lists {
-		r.prepareClipsIn(list)
+		r.prepareClipsIn(r.groups[i].batch)
 	}
 }
 
@@ -1795,15 +1808,26 @@ func (r *Renderer2D) prepareClipsIn(batches []batch) {
 			// rect (x, y, w, h), params (radius, has-mask, _, _), then the
 			// mask's extent — the rectangle the mask texture covers, which
 			// is how the shader maps a device position into it.
-			data := [clipUniformFloats]float32{
+			r.writeClipSlot(slot, [clipUniformFloats]float32{
 				float32(c.x), float32(c.y), float32(c.w), float32(c.h),
 				c.r, hasMask, 0, 0,
 				float32(c.mx), float32(c.my), float32(c.mw), float32(c.mh),
-			}
-			r.queue.WriteBuffer(r.clipPool[slot].buf, 0, floatBytes(data[:]))
+			})
 		}
 		batches[i].clipSlot = slot
 	}
+}
+
+// writeClipSlot puts a clip shape in a slot's uniform buffer, unless the
+// buffer holds it already: a frame that clips as the last one did (the
+// usual frame of a UI) writes none.
+func (r *Renderer2D) writeClipSlot(slot int, data [clipUniformFloats]float32) {
+	cb := &r.clipPool[slot]
+	if cb.held && cb.data == data && !clipWriteEvery {
+		return
+	}
+	cb.data, cb.held = data, true
+	r.queue.WriteBuffer(cb.buf, 0, floatBytes(cb.data[:]))
 }
 
 // ensureClipSlot grows the pool to cover slot i and makes sure its bind

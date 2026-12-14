@@ -392,12 +392,14 @@ setters, prototypes, `this` (functions resolve names lexically), computed
 object keys, shorthand object properties, `>>>`, `**`, bitwise on anything
 but small integers, `Array.isArray`, `Object.keys/values/entries/assign`,
 `Array.from`, `Promise`/`async`, `setTimeout`/`setInterval`,
-`String.prototype` methods beyond the list above, translation catalogues
-(`qsTr`, `qsTranslate` and `qsTrId` return their source text, with `%n`
-filled in), the `Qt.*` members not listed (`Qt.binding`, `Qt.createComponent`, `Qt.createQmlObject`,
+`String.prototype` methods beyond the list above, translation catalogue
+files (`.qm`, `.ts`: `qsTr`, `qsTranslate` and `qsTrId` look their text up
+through the function given to `gml.SetTranslator`, and return their source
+text, with `%n` filled in, when there is none), the `Qt.*` members not listed (`Qt.createComponent`, `Qt.createQmlObject`,
 `Qt.quit`, `Qt.openUrlExternally`, `Qt.application`, `Qt.platform`),
-`Screen`, `Qt.labs.settings` persistence, JavaScript library imports
-(`.js` files). Arrays are values: a mutator (`push`, `sort`, ...) on a
+`Screen`, JavaScript library imports
+(`.js` files). `Qt.binding(function)` assigned to a declared property
+installs the function as its binding (2026-12-11). Arrays are values: a mutator (`push`, `sort`, ...) on a
 property, a local or an element of one writes the result back through it,
 and on a temporary (`a.slice().sort((x, y) => x - y)`) returns the result.
 Call arguments spread (`Math.max(...xs)`), and a thrown object reaches
@@ -889,9 +891,9 @@ Not implemented (summarised from `script/TODO.md` and the findings log):
   `lineHeight`, `style`, `font.capitalization`.
 - Modules without a backend: QtMultimedia decoding and capture, QtLocation
   tiles, QtQuick3D mesh files/textures/shadows, QtGraphs legends and axis
-  labels, Qt.labs.settings.
-- JavaScript: see the "Not supported" list above; `qsTr`/translation,
-  `Qt.binding`, dynamic object creation, `.js` imports.
+  labels.
+- JavaScript: see the "Not supported" list above; translation catalogue
+  files, dynamic object creation, `.js` imports.
 - Controls styling: Tumbler keeps the built-in wheel even when a style
   module provides one; hover/press tinting in style files reads the live
   state but `Overlay` beyond `modal` does not.

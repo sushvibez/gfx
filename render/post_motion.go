@@ -86,10 +86,14 @@ func (p *Post) ResetMotion() {
 	p.motion.have, p.motion.hasOverride = false, false
 }
 
-// motionPipelines builds the pass (NewPost calls it through mk).
-func (p *Post) motionPipelines(mk func(label, body, entry string, format gpu.TextureFormat) *gpu.RenderPipeline) {
-	p.motion.pl = mk("post-motion-blur", postMotionWGSL, "fs", gpu.FormatRGBA16Float)
-	p.motion.uni = p.device.CreateBuffer(gpu.BufferUniform|gpu.BufferCopyDst, int(unsafe.Sizeof(motionUniforms{})))
+// motionPipeline is the blur's pass, built on first use with its uniforms:
+// nil if it cannot be.
+func (p *Post) motionPipeline() *gpu.RenderPipeline {
+	m := &p.motion
+	if p.pipe(&m.pl, "post-motion-blur", postMotionWGSL, "fs", gpu.FormatRGBA16Float) != nil && m.uni == nil {
+		m.uni = p.device.CreateBuffer(gpu.BufferUniform|gpu.BufferCopyDst, int(unsafe.Sizeof(motionUniforms{})))
+	}
+	return m.pl
 }
 
 // camera works out how this frame's camera relates to the last one's.
@@ -139,7 +143,7 @@ func (p *Post) camera() postCamera {
 // motionSetup decides whether this frame is blurred and, if so, writes the
 // uniforms.
 func (p *Post) motionSetup(cam postCamera) bool {
-	if p.Settings.MotionBlur <= 0 || !cam.ok || !cam.moved {
+	if p.Settings.MotionBlur <= 0 || !cam.ok || !cam.moved || p.motionPipeline() == nil {
 		return false
 	}
 	dt := p.DeltaTime

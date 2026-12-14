@@ -62,6 +62,12 @@ type AnimationPlayer struct {
 	poseCur, posePrev, poseOut gltf.Pose
 	lastOut                    gltf.Pose // the pose apply last wrote
 
+	// cursors holds, per clip, the key each channel was last sampled at:
+	// this player's place in the clip, which other players share. A clip
+	// playing as both sides of a crossfade (a restart with a fade) sends
+	// its cursor back and forth, which costs searches, not correctness.
+	cursors []gltf.KeyCursor
+
 	// Interrupted crossfade (G3-04): a Play with a fade while a fade is in
 	// flight fades from the blended pose as it stood (poseFrom, frozen)
 	// rather than from the outgoing clip alone, so the pose does not jump;
@@ -345,7 +351,10 @@ func (p *AnimationPlayer) apply() {
 		p.poseOut = gltf.NewPose(p.model.nodes)
 	}
 	p.poseCur.Reset(p.rest)
-	p.clips[p.current].SampleInto(p.t, p.poseCur)
+	if len(p.cursors) != len(p.clips) {
+		p.cursors = make([]gltf.KeyCursor, len(p.clips))
+	}
+	p.clips[p.current].SampleCursor(p.t, p.poseCur, &p.cursors[p.current])
 	out := p.poseCur
 	switch {
 	case p.fading && p.frozen && p.fadeLen > 0 && p.poseFrom.Len() == p.poseOut.Len():
@@ -353,7 +362,7 @@ func (p *AnimationPlayer) apply() {
 		out = p.poseOut
 	case p.fading && p.prev >= 0 && p.prev < len(p.clips) && p.fadeLen > 0:
 		p.posePrev.Reset(p.rest)
-		p.clips[p.prev].SampleInto(p.prevT, p.posePrev)
+		p.clips[p.prev].SampleCursor(p.prevT, p.posePrev, &p.cursors[p.prev])
 		gltf.BlendPose(p.poseOut, p.posePrev, p.poseCur, p.fadeT/p.fadeLen)
 		out = p.poseOut
 	}

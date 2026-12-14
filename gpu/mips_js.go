@@ -2,8 +2,6 @@
 
 package gpu
 
-import "syscall/js"
-
 // Mipmapped textures and anisotropic sampling; see mips_native.go.
 
 // MipLevels returns the number of mip levels in a full chain for a
@@ -38,11 +36,9 @@ func (q *Queue) WriteTextureMip(t *Texture, mip, width, height int, data []byte)
 		return
 	}
 	noteTextureUpload(len(data))
-	u8 := js.Global().Get("Uint8Array").New(len(data))
-	js.CopyBytesToJS(u8, data)
 	q.v.Call("writeTexture",
 		map[string]any{"texture": t.v, "mipLevel": mip, "origin": []any{0, 0, 0}},
-		u8,
+		uploadBytes(data),
 		map[string]any{"bytesPerRow": width * 4, "rowsPerImage": height},
 		[]any{width, height})
 }

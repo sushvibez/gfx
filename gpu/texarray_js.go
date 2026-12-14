@@ -2,8 +2,6 @@
 
 package gpu
 
-import "syscall/js"
-
 // CreateTexture2DArray allocates a 2D texture with `layers` array layers.
 func (d *Device) CreateTexture2DArray(width, height, layers int, format TextureFormat, usage TextureUsage) *Texture {
 	v := d.v.Call("createTexture", map[string]any{
@@ -37,11 +35,9 @@ func (q *Queue) WriteTextureRegion(t *Texture, layer, x, y, width, height int, d
 	if len(data) == 0 {
 		return
 	}
-	u8 := js.Global().Get("Uint8Array").New(len(data))
-	js.CopyBytesToJS(u8, data)
 	q.v.Call("writeTexture",
 		map[string]any{"texture": t.v, "origin": []any{x, y, layer}},
-		u8,
+		uploadBytes(data),
 		map[string]any{"bytesPerRow": width * 4, "rowsPerImage": height},
 		[]any{width, height, 1})
 }

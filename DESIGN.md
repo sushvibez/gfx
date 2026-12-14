@@ -81,6 +81,34 @@ test that fails on any import of an equal or higher layer. *(Until
 2026-10-31 each layer was its own module in a `go.work` workspace and the
 module graph was the fence.)*
 
+*Status (2026-12-11):* the diagram and the table are the original plan;
+the ranks in `internal/layering` are what holds. Four layers have joined
+that neither shows, and none of them has a section below:
+
+- `md` (above `ui`, below `script`): the Markdown parser, layout and ui
+  element.
+- `content` (beside `gpu`, importing only `core`): content IDs in `.meta`
+  sidecars, cook manifests with dependency hashes, the image, glTF, data
+  and blob cookers, packs and packages; `content/stream` loads by ID
+  through bounded read, decode and upload stages. `script/cmd/cook` and
+  `script/cmd/package` are its tools.
+- `physics` (beside `app`, importing only `core`): `physics/p3` is 3D
+  (queries, a character controller, rigid bodies of spheres and boxes, a
+  ball joint), `physics/p2` 2D (circles, axis-aligned boxes and slopes;
+  queries, a character controller, areas, dynamic bodies that do not
+  rotate, distance joints), `physics/nav` a navigation mesh baked from
+  level boxes with A* and funnel paths. [physics/PLAN.md](physics/PLAN.md)
+  is its plan and status.
+- `audio` (beside `app`, over `ffi`): a software mixer running ahead of
+  the device (voices, buses with ducking, a master limiter, volume and
+  pan from a listener, streamed WAV/Ogg Vorbis/MP3) over WASAPI (waveOut
+  as the fallback), ALSA, AAudio and Web Audio; the package comment of
+  `audio/audio.go` is its design text.
+
+`scene` has also grown `scene/scenefile` (§4.1), `scene/scene2d` (the 2D
+gameplay tree and camera) and `scene/replicate` (a prototype of
+authoritative multiplayer).
+
 ## 3. Properties & signals — QML's machinery in Go
 
 Qt implements properties/signals with moc, a meta-object compiler, because C++
@@ -242,6 +270,20 @@ rescans the full column per depth level rather than walking dirty subtrees, and
 typed node kinds, names/child order, lifecycle callbacks, and signals are still
 missing (Phase 4 scope along with the §6.3 Task API).
 
+*Status (2026-12-11):* `Tree.Update` is one pass over the rows in depth
+order (the order rebuilt each call by a counting sort, linear in the node
+count; since 2026-11-15). It still recomputes every node, not dirty
+subtrees only. `scene/scenefile` is the saved form of a scene: a versioned
+JSON document (older versions migrated on `Decode`) of nodes with stable
+IDs (`content.ID`), names, parents by ID, local transforms and typed
+components (`mesh`, `light`, `collider`, or one an application registers),
+with instances of other scenes and per-node overrides; `Doc.Instantiate`
+loads one into a `scene.Tree`, and `Live` adds and removes documents with
+`Create`/`Ready`/`Destroy` hooks. `examples/sceneeditor` is its one user:
+nothing in the framework yet draws a `mesh` component or makes a body of
+a `collider`. The tree's own nodes are still untyped, unnamed and without
+signals.
+
 ## 5. GPU layer — WebGPU and nothing else
 
 - **Native**: [wgpu-native] (the C API of Rust wgpu, the same implementation
@@ -263,8 +305,9 @@ missing (Phase 4 scope along with the §6.3 Task API).
 wgpu-native **v29.x** ABI, upgraded from the original v0.19.4.1 pin) covers
 render + compute pipelines, depth/shadow, MSAA resolve, and offscreen
 texture/buffer readback; the browser backend mirrors the API surface except
-`DualSrcBlend` and MSAA textures (readback joined it 2026-12-02,
-`gpu/readback_js.go`). Two design points are not yet
+`DualSrcBlend` (readback joined it 2026-12-02,
+`gpu/readback_js.go`; MSAA textures are there too, `CreateMSAATexture`
+and `BeginRenderPassResolve` in `gpu/api_js.go`, noted 2026-12-11). Two design points are not yet
 reality: WGSL-reflection codegen for bind group layouts (pipelines use
 auto-derived layouts instead; `gfx gen` covers the inverse Go→WGSL direction),
 and batched command recording on web (each encoder call is one JS call today).
@@ -485,7 +528,7 @@ of this section that's real. Value-type APIs are followed throughout.
 | Platform | Window/input | GPU | Notes |
 |----------|--------------|-----|-------|
 | Windows  | Win32 via `syscall` | wgpu-native (D3D12) | *implemented; verified on Windows 11 (D3D12), headless and windowed, 2026-10* |
-| Linux    | X11 via purego today; native Wayland follows later | wgpu-native (Vulkan) | dev platform; the only backend with multi-window (`NewChild`) so far |
+| Linux    | X11 via purego today; native Wayland follows later | wgpu-native (Vulkan) | dev platform; multi-window (`NewChild`) works here and on Win32 |
 | Android  | `NativeActivity` + a small cgo glue (`app/android_glue.c`) | wgpu-native (Vulkan) | **min API 29**; *WORKING (2026-06-13)* — `scripts/build-apk.sh` packages a signed APK with no Gradle/Java, verified on the API-36 x86_64 emulator (the triangle renders through Vulkan). wgpu-native is cross-compiled from source for Android by `scripts/build-wgpu-android.sh` (upstream ships no Android prebuilt). |
 | Web      | canvas + DOM events via `syscall/js` | browser WebGPU | **first-class target** — see below |
 | Headless | virtual window + synthetic input | offscreen wgpu, or null GPU | no display server needed — see §8.1 |
@@ -528,6 +571,11 @@ porting notes:
   option.
 - JS boundary cost shapes the `gpu` API (§5): record native-side, cross the
   boundary in batches.
+
+*Status (2026-12-11):* `gfx pack` does not exist: the `gfx` tool
+(`script/cmd/gfx`) has one subcommand, `gen`. A web build is
+`scripts/build-web.sh <example>` (the wasm, `wasm_exec.js` and a host
+page in `examples/<name>/web/`) and an APK is `scripts/build-apk.sh`.
 
 ### 8.1 Headless mode (Godot-style)
 
@@ -684,6 +732,25 @@ stood in front of it (a band down a door jamb in the CQB port;
 `TestPostAOSilhouette`). TAA's history clamp at moving silhouettes is not
 checked headlessly.
 
+*Status (2026-12-10):* it is now, and it failed: the outline of a walking,
+skinned figure changes pixels' nearest surface again and again, which the
+flicker count took for a sub-pixel needle, so those pixels held their
+history unclipped — the figure where it had left (a dotted trail behind
+it) and the wall where it had arrived (light dots on its body), the dots
+being the count's random decay. `Renderer3D` now keeps the screen
+rectangles of what moves by itself each frame (`render/movers.go`: every
+skinned model drawn, bounded by each joint's vertices' box under that
+joint, and whatever `Renderer3D.Mover(lo, hi)` names; eight kept apart,
+the rest merged), `Post.UseShadow` names the renderer, and the resolve
+holds nothing inside this frame's and the last frame's rectangles (3 px
+wider). Needles elsewhere in the picture keep their hold;
+`PostSettings.TAAMovers` still clips everywhere. Unskinned things that
+move (a door, a carried weapon outside its bearer's rectangle) are not
+known unless named. There are still no per-object motion vectors: a mover
+is clipped to its neighbourhood, not reprojected, so it is the new frame's
+aliasing at its edges, not a converged one (`TestPostTAAMovers`,
+`TestMoverCoversSkinnedModel`).
+
 *Status (2026-12-09):* volumetric clouds (`render/clouds.go`,
 `Atmosphere.Clouds`): a layer between two altitudes marched through noise
 volumes built on the GPU, lit by the atmosphere's sun and sky, a quarter
@@ -723,6 +790,66 @@ to medium at the floor, and with the load gone (17 ms) it climbed back a
 tenth every 2 s to 1.0. `Post.RideRadius` (the same day) lets what travels
 with the eye (a cockpit, a chased aircraft) be reprojected by the turn
 alone in motion blur and TAA.
+
+*Status (2026-12-10):* `Post.Render` leaves out the passes whose effect is
+off (`TestPostSkipsIdlePasses` holds the picture to the bit): the bloom
+upsamples without bloom or lens, the downsamples and the eye too without
+auto exposure (the eye then adapts at once when it comes back on), and the
+air's combine when it would only copy the scene (the camera's passes read
+the scene target, and `AfterLight` draws on it). The last pass always runs:
+it is what stretches a scaled picture to the display, and `Post` is not
+told the display's size.
+
+*Status (2026-12-10):* `Post` makes its targets on first use. `Resize`
+allocates the scene, its depth and the display-space picture; the bloom
+chain (downsamples for bloom, lens or the eye, upsamples for bloom or
+lens), ambient occlusion's pair, the lit picture (only when the air, TAA,
+motion blur or the temporal filter write one), the shafts' pair, the two
+temporal histories and the traced reflection, bounce and sheen targets are
+made by the first frame that uses them at that size, as the TAA, motion
+blur and cloud targets already were. A bind group that names a target not
+yet made binds a 1×1 stand-in, which the shader does not read or multiplies
+by zero, and is built again when the target is made. Turning an effect off
+frees nothing; the next `Resize` (a dynamic-resolution step) does, and
+makes again only what is then in use. By `Device.AllocatedBytes` at
+1920×1080 (`TestPostTargetBytes`): 108.4 MiB before whatever was on; now
+31.6 MiB with everything off, 46.1 with the default look, 166.8 with every
+effect on (as before). `TestPostTogglesEffects` holds every frame of each
+effect switched on and off, over a `Resize`, to the bit of a `Post` that
+allocates everything up front. `Post.BounceView` makes the bounce target
+when asked, so `View3D` asks only with `TracedBounce` on. Formats are
+unchanged: the occlusion and sheen targets (RGBA8, one channel read) and
+the eye's 1×1 pair (RGBA16F, red only) would do with one channel.
+
+*Status (2026-12-10):* `Post` builds its passes on first use too.
+`NewPost` builds the two every frame runs (the tone curve and the last
+pass) and fails if it cannot; the pass of an effect is built by the first
+frame that uses the effect, the traced passes only in the form the trace
+scene needs (boxes alone, or with meshes). Measured on a device of its own
+each time (`TestPostWarmLeavesNothingToBuild`; Windows, a warm driver
+cache, a machine busy with other work, so the times are rough): `NewPost`
+built 23 pipelines from 23 shader modules in 0.7–0.9 s whatever the look,
+two thirds of it the atmosphere's combine and the five traced passes; now 2
+in about 50 ms. The default look's first frame builds 7 more (bloom chain,
+eye, occlusion; about 80 ms), every effect at once 22 over its first two
+frames (1.5 s and more, the clouds' noise included, where it was 0.3 s
+after the 0.9 s start). `Post.Warm(settings, atmosphere)` builds before
+play what frames with that look would (with clouds: their passes, their
+noise and the renderer's shadow copy), `Post.WarmTraced(frameSettings)` the
+passes run for a `Renderer3D`'s traced terms, `Post.WarmAll` everything as
+`NewPost` did; after them the first frame builds nothing (the same test). A
+pass that cannot be built no longer fails `NewPost`: its effect is left out
+and `Post.Err` says why (`CloudsError` as before). One WGSL source is one
+shader module on a device (`shaderModule` in `render/post_cache.go`, kept
+until the device is released): the passes with two entry points share
+theirs, and so do the material shader's static and skinned variants and the
+base shader's (`TestShaderModulesCompileOnce`; `WarmMaterials` with skinned
+variants then compiles only the two skinned shadow sources). Compiling a
+module is about 1 ms of the 10–100 ms a pipeline costs here, so this saves
+little; the pipelines are the cost. `TestPostLazyPipelinesSamePicture` holds
+every frame to the bit of a `Post` with every pass built first. On the web
+`postPipeline` is where `createRenderPipelineAsync` would go; it is still
+synchronous there.
 
 *Status (2026-11-11):* the post stack has started: `render.Post` takes an
 HDR scene (a `Renderer3D` built for `FormatRGBA16Float` with
@@ -770,6 +897,33 @@ skinner stays as the fallback (`render.GPUSkinning = false`, or
 `GFX_CPU_SKIN=1`) and both paths render the same pixels. With real alpha now
 reachable, `Model.DrawFaded` routes through the material pipeline's blended
 variant instead of the CPU triangle dissolve (which remains the fallback).
+*(2026-12-11)* **One palette buffer a frame**: every skinned draw's
+matrices lie back to back in one storage buffer the renderer owns
+(`framePalettes`), written once at `Render` and bound once per pipeline
+family; a draw carries the index of its first matrix (a material draw in
+its instance record, `MInst.palette`; a legacy draw, whose record is full,
+in an `array<u32>` beside the palette). A model drawn again in one pose, and models in the same pose,
+store one copy, and a frame whose palettes all lie where the buffer holds
+them writes none. 200 animated instances: 200 palette writes and 400
+palette bind-group sets a frame became 1 and 2 (`TestSkinPaletteCost`).
+*(2026-12-11)* **Material draws: instance records apart from material
+constants** (issue 148, stage B). A material draw wrote 224 bytes an
+instance, 160 of them the material's constants; now an instance is a
+64-byte `MInst` (the three rows of its affine model matrix, the index of its
+material, a skinned draw's palette base as a `u32`, two reserved words) and
+a material's 160-byte `MMat` is written once per material and frame, found
+by content (`Renderer3D.matIndex`: a `Material` changed between two draws of
+one frame takes a second record). The vertex stages rebuild the `mat4x4f`
+from the rows, so the pictures are byte for byte what they were (2972 of the
+render suite's 2974 readbacks, the other two unstable before; and
+`TestMaterialIdentity`, whose scene list is the tool for the next such
+change). Storage buffers a stage, of the default 8: main pass vertex 3,
+fragment 6; depth 2; masked depth 2 and 1; skinned depth 3 (the depth
+passes leave a sea out on the CPU instead of reading its flag). 10,000
+instances upload 642 KB a frame where they uploaded 2.24 MB, and `Render`
+takes about 110 µs where it took 200 to 235. A model matrix that is not
+affine is drawn as its affine part and reported once; the legacy `Draw*`
+path and its 96-byte record are as they were.
 *(2026-08-29)* **Offscreen 2D layers** (`render.Layer2D`): part of a UI
 renders into its own texture and the frame samples the result — QML's
 `layer.enabled`, and the prerequisite for any effect that reads pixels back.
@@ -807,6 +961,18 @@ normally, so caps, joins and widths keep working and the dashes are measured
 along the outline (they stay put when the shape animates). That covers
 canvas `setLineDash`, `ShapePath.strokeStyle`/`dashPattern` (pen-width
 units) and SVG `stroke-dasharray`.
+*(2026-12-11)* **Path fill cache.** A `Path` is flattened when it is built,
+in its own units, so its triangles depend only on its points and the fill
+rule; scale, camera and transforms are applied to them afterwards. The
+renderer keeps the triangulations of the paths it is asked to fill again
+(`render/pathcache.go`): keyed by a hash of the points, checked against a
+copy of them, kept from the second frame a path is seen, 32 MiB at most
+(`SetPathCacheBudget`), least recently drawn out first, and dropped after
+600 undrawn frames. It is the renderer's and not the `Path`'s because
+callers rebuild their paths every frame (a Shape fills a `Translated` copy,
+a canvas repaints). The scanline keeps its edges as a sweep instead of
+testing each against every slab, and the tessellator's buffers are the
+renderer's, so a warm path fill allocates nothing.
 *(2026-09-14)* **3D material and light model.** `Renderer3D` grew a second
 pipeline family beside the original PBR one (`render/material.go`,
 `lights.go`, `matshader.go`); the legacy `Draw*` entry points are untouched
@@ -850,6 +1016,25 @@ shader, not on an HDR target), local lights cast no shadows, there is no
 IBL/reflection probe, no clustered light culling, and the legacy `Draw*`
 path sees none of the new environment settings.
 
+*Status (2026-12-11):* several things the notes above call open have
+since been built. The render graph (`render/graph.go`) has transient
+textures of any format (HDR, depth, RGBA8), taken from its pool before
+their first pass and returned after their last so that later passes reuse
+them, transient buffers, imported textures and history pairs, and it
+validates a frame before recording it. `Post`'s bloom chain runs through
+it when `Post.UseGraph` is set (off by default); `Renderer3D`, the rest
+of `Post` and the 2D path still record their own passes. The material
+path draws instanced (`DrawInstanced`); a legacy `Draw*` item still draws
+one instance. `Renderer3D.Cull` (off by default) leaves static draws
+outside the camera's frustum out of the main pass, and the depth passes
+leave out what lies outside their light's volume (`render/cull.go`). A
+`SpotLight` with `Shadow` set casts shadows: the first `MaxSpotShadows`
+(4) such lights of a frame get a map each, for material draws and
+unskinned casters. Point lights cast none, and the lights are still a
+flat budget of 16 a frame, not clustered. The material pass writes HDR
+for `render.Post` (`TonemapHDR`). The scene format is `scene/scenefile`
+(§4.1).
+
 *Status (2026-12-06)*: `Vertex3D` also carries `Color`, a per-vertex tint
 the material pipelines multiply into the base colour (`render.Tint`; zero
 is untinted; stored as square roots in four bytes, location 6 so the
@@ -862,6 +1047,26 @@ cast their shadows through the holes: such draws go through a second depth
 pipeline whose fragment stage reads the base colour's alpha as `fs` does and
 discards (at the map's finest level, since mips average small holes
 away); every other draw stays depth-only.
+
+*Status (2026-12-11)*: a depth map that cannot have changed is not drawn
+again (`render/shadowcache.go`). The renderer stays immediate, so this is
+found out per pass (the sun, each spot slot, the sky): a 64-bit signature
+of the light's view-projection as the pass reads it, the map's size, and
+for every draw inside the light's volume its mesh (a number, and a count of
+vertex rewrites: CPU skinning, a dissolve), its range in the draw buffer,
+its model matrices and sea flag, and for a masked caster its whole record
+and base colour map. Equal to what the map holds: the pass is not begun,
+so the map is not cleared. The signature belongs to the map, so a renderer
+serving several views redraws where the last view left something else. A
+pass holding a GPU-skinned caster is drawn every frame (its palette is not
+read; only the sun's pass draws them), and so is the sun's whenever its
+texel-snapped volume moves with the camera. Measured (400 cubes, sun, two
+lamps, sky map): 966 depth-pass draws a frame become 0 when nothing moves,
+and one lamp's pass is saved when a caster moves under the other. Open:
+maps split into a static and a moving layer, so that one moving caster
+does not redraw the rest of the sun's map; a version on the skin palette.
+`Renderer3D.InvalidateShadows` is for a caller that discards an encoder
+after `Render`.
 
 *Status (2026-11-23):* `Material.Splat` (a `SplatLayer`) blends a second
 texture set — albedo, normal, ARM and their factors — over the material by the

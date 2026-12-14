@@ -1,6 +1,7 @@
 package p3
 
-// World: bodies in flat slices addressed by generation handles, with an
+// World: bodies (static ones, triggers, and dynamic ones, see
+// dynamics.go) in flat slices addressed by generation handles, with an
 // AABB BVH for query acceleration. Adding or removing a body rebuilds the
 // tree; moving one refits the boxes above it, until the tree has become
 // loose enough to rebuild (refresh).

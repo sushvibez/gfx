@@ -156,13 +156,19 @@ fn sheen_ray(start : vec3f, dir : vec3f, reach : f32, jit : f32, dims : vec2f) -
 }
 `
 
-func (p *Post) sheenPipelines(mk func(label, body, entry string, format gpu.TextureFormat) *gpu.RenderPipeline) {
-	p.plSheen = mk("post-sheen", postSheenWGSL, "fs", gpu.FormatRGBA8Unorm)
+// sheenPipeline is the sheen's visibility pass, built on first use: nil if
+// it cannot be.
+func (p *Post) sheenPipeline() *gpu.RenderPipeline {
+	return p.pipe(&p.plSheen, "post-sheen", postSheenWGSL, "fs", gpu.FormatRGBA8Unorm)
 }
 
-// sheenTargets allocates the half-resolution sheen target (Resize calls it).
-func (p *Post) sheenTargets(tex func(w, h int, f gpu.TextureFormat) postTex, w, h int) {
-	p.sheen = tex(max(w/2, 1), max(h/2, 1), gpu.FormatRGBA8Unorm)
+// sheenTarget makes sure the half-resolution sheen target exists (the
+// first frame that runs the pass at a size makes it).
+func (p *Post) sheenTarget() {
+	if p.sheen.tex != nil {
+		return
+	}
+	p.sheen = p.target(max(p.w/2, 1), max(p.h/2, 1), gpu.FormatRGBA8Unorm)
 	if p.sheenUni == nil {
 		p.sheenUni = p.device.CreateBuffer(gpu.BufferUniform|gpu.BufferCopyDst, int(unsafe.Sizeof(sheenUniforms{})))
 	}
@@ -184,7 +190,7 @@ func (p *Post) SheenView() *gpu.TextureView {
 func (p *Post) sheenRender(enc *gpu.CommandEncoder) {
 	vp := p.Projection.Mul(p.View)
 	inv, ok := vp.Inverse()
-	if p.sheenReach <= 0 || !ok || p.Projection[0] == 0 || p.plSheen == nil {
+	if p.sheenReach <= 0 || !ok || p.Projection[0] == 0 || p.sheenPipeline() == nil {
 		return
 	}
 	sunMap := p.shadowView
@@ -197,6 +203,7 @@ func (p *Post) sheenRender(enc *gpu.CommandEncoder) {
 	} else {
 		sunMap = p.depthView // bound, not read
 	}
+	p.sheenTarget()
 	if sunMap != p.sheenMap {
 		p.sheenMap, p.sheenDirty = sunMap, true
 	}

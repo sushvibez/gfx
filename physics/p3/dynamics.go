@@ -2,8 +2,8 @@ package p3
 
 // P2 — rigid-body dynamics (physics/PLAN.md): semi-implicit Euler
 // integration, sequential-impulse contact solving (solver.go) over
-// narrowphase manifolds (contact.go), Baumgarte position correction,
-// island-free sleeping. Dynamic shapes v1: sphere and box; they collide
+// narrowphase manifolds (contact.go), split-impulse position correction,
+// sleeping by contact island. Dynamic shapes v1: sphere and box; they collide
 // with each other and with every static shape. Deterministic: bodies
 // iterate in slice order, no map iteration anywhere in the step.
 

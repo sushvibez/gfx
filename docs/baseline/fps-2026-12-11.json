@@ -1,0 +1,634 @@
+{
+ "version": 1,
+ "tool": "examples/fps -replay -report",
+ "date": "2026-12-11T11:19:35+05:30",
+ "units": "durations in nanoseconds (names end in Ns), sizes in bytes, counts plain",
+ "machine": {
+  "os": "windows",
+  "osVersion": "Windows build 26300.10248 (26H2) Professional",
+  "arch": "amd64",
+  "cpu": "Intel(R) Core(TM) Ultra 7 356H",
+  "logicalCPUs": 16,
+  "gomaxprocs": 16,
+  "goVersion": "go1.27.4",
+  "gpuAdapter": "Intel(R) Graphics (d3d12)",
+  "commit": "122f988304d1ce212d327b93429419883544a784",
+  "commitModified": false
+ },
+ "run": {
+  "replay": "replay/bench.json",
+  "fixture": "examples/fps/bench",
+  "seed": 7,
+  "tickHz": 60,
+  "routeTicks": 760,
+  "framesRequested": 0,
+  "frames": 760,
+  "timestep": "fixed: one 60 Hz tick per frame, whatever the frame took",
+  "target": "offscreen 1920x1080 RGBA8, no window, no swapchain",
+  "font": "built-in Go Regular (golang.org/x/image/font/gofont/goregular)",
+  "clock": "QueryPerformanceCounter (Go's own monotonic clock on Windows steps about every half millisecond, more than most phases take; the GC pause figures are the runtime's and keep that step)",
+  "assets": [
+   {
+    "path": "../../build/textures/brick_pavement_02_1k/brick_pavement_02_diff_1k.jpg",
+    "present": false
+   },
+   {
+    "path": "../../build/textures/damaged_plaster_1k/damaged_plaster_diff_1k.jpg",
+    "present": false
+   },
+   {
+    "path": "../../build/textures/cracked_concrete_wall_1k/cracked_concrete_wall_diff_1k.jpg",
+    "present": false
+   },
+   {
+    "path": "../../build/textures/metal_plate_1k/metal_plate_diff_1k.jpg",
+    "present": false
+   },
+   {
+    "path": "../../build/models/CesiumMan.glb",
+    "present": false
+   }
+  ]
+ },
+ "gpuTiming": "unsupported",
+ "gpuTimingNote": "the gpu package has no timestamp queries, so there are no per-pass GPU times; gpuWait (Device.WaitIdle after the submit) is how long the CPU then waited for the GPU to finish the frame, not the GPU's own time",
+ "presentIntervalNs": null,
+ "presentIntervalNote": "an offscreen run presents nothing; submitIntervalNs is its frame-to-frame cadence, with no vsync and no compositor",
+ "determinism": "per frame: draws, submits, upload calls and bytes are the same on every run of the same build, route and assets (countsDigest; cold and warm differ from each other). Times are not.",
+ "cold": {
+  "frames": 760,
+  "setupNs": 927408600,
+  "wallNs": 2426118800,
+  "frameNs": {
+   "n": 760,
+   "p50": 2718300,
+   "p95": 5114100,
+   "p99": 6089400,
+   "max": 11849100,
+   "mean": 3187826,
+   "sum": 2422748500
+  },
+  "cpuNs": {
+   "n": 760,
+   "p50": 392700,
+   "p95": 1234000,
+   "p99": 1647500,
+   "max": 4549100,
+   "mean": 515795,
+   "sum": 392004600
+  },
+  "phasesNs": {
+   "build": {
+    "n": 760,
+    "p50": 81800,
+    "p95": 242700,
+    "p99": 334300,
+    "max": 541200,
+    "mean": 100344,
+    "sum": 76261600
+   },
+   "encode": {
+    "n": 760,
+    "p50": 44900,
+    "p95": 123700,
+    "p99": 189800,
+    "max": 322800,
+    "mean": 56282,
+    "sum": 42774600
+   },
+   "gpuWait": {
+    "n": 760,
+    "p50": 2067900,
+    "p95": 4638300,
+    "p99": 5588200,
+    "max": 8162500,
+    "mean": 2672031,
+    "sum": 2030743900
+   },
+   "hud": {
+    "n": 760,
+    "p50": 32600,
+    "p95": 112900,
+    "p99": 186800,
+    "max": 787000,
+    "mean": 47377,
+    "sum": 36007000
+   },
+   "submit": {
+    "n": 760,
+    "p50": 134700,
+    "p95": 499000,
+    "p99": 738000,
+    "max": 2668900,
+    "mean": 189356,
+    "sum": 143910700
+   },
+   "update": {
+    "n": 760,
+    "p50": 94700,
+    "p95": 263000,
+    "p99": 405800,
+    "max": 637800,
+    "mean": 117609,
+    "sum": 89383500
+   }
+  },
+  "submitIntervalNs": {
+   "n": 759,
+   "p50": 2717500,
+   "p95": 5183000,
+   "p99": 6072800,
+   "max": 8620500,
+   "mean": 3187338,
+   "sum": 2419190300
+  },
+  "hitches": [
+   {
+    "frame": 0,
+    "frameNs": 11849100,
+    "phasesNs": {
+     "build": 541200,
+     "encode": 261600,
+     "gpuWait": 7300000,
+     "hud": 787000,
+     "submit": 2668900,
+     "update": 261700
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 247420,
+    "eventCount": 0
+   },
+   {
+    "frame": 1,
+    "frameNs": 9103000,
+    "phasesNs": {
+     "build": 380000,
+     "encode": 160100,
+     "gpuWait": 8162500,
+     "hud": 103000,
+     "submit": 195000,
+     "update": 89600
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 2,
+    "frameNs": 7805700,
+    "phasesNs": {
+     "build": 105900,
+     "encode": 47300,
+     "gpuWait": 7350900,
+     "hud": 40000,
+     "submit": 162700,
+     "update": 95300
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 3,
+    "frameNs": 7238900,
+    "phasesNs": {
+     "build": 101800,
+     "encode": 52200,
+     "gpuWait": 6776800,
+     "hud": 42000,
+     "submit": 174100,
+     "update": 88900
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 4,
+    "frameNs": 7153700,
+    "phasesNs": {
+     "build": 98700,
+     "encode": 46300,
+     "gpuWait": 6658000,
+     "hud": 43100,
+     "submit": 147900,
+     "update": 154900
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 10,
+    "frameNs": 7000700,
+    "phasesNs": {
+     "build": 119800,
+     "encode": 43500,
+     "gpuWait": 6521200,
+     "hud": 35800,
+     "submit": 162800,
+     "update": 113900
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 13,
+    "frameNs": 6174200,
+    "phasesNs": {
+     "build": 166300,
+     "encode": 69200,
+     "gpuWait": 5411900,
+     "hud": 40200,
+     "submit": 195800,
+     "update": 285500
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 19,
+    "frameNs": 6089400,
+    "phasesNs": {
+     "build": 110500,
+     "encode": 56400,
+     "gpuWait": 5496500,
+     "hud": 48000,
+     "submit": 227600,
+     "update": 146400
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   }
+  ],
+  "gc": {
+   "cycles": 12,
+   "pauseTotalNs": 526700,
+   "pauseMaxNs": 526700,
+   "framesWithGC": 12,
+   "allocBytes": 25093136,
+   "mallocs": 361235,
+   "heapAllocBytes": 1970952,
+   "heapInuseBytes": 3375104,
+   "heapSysBytes": 8093696,
+   "goSysBytes": 13643776
+  },
+  "draws": {
+   "total": 65360,
+   "perFrame": {
+    "min": 86,
+    "p50": 86,
+    "max": 86
+   }
+  },
+  "submits": 760,
+  "encodingCalls": {
+   "bindGroups": 18240,
+   "pipelines": 3040,
+   "scissors": 0,
+   "vertexBuffers": 0,
+   "encoders": 760,
+   "passes": 760
+  },
+  "uploads": {
+   "bufferCalls": 3810,
+   "bufferBytes": 16124924,
+   "textureCalls": 9,
+   "textureBytes": 436224,
+   "firstFrameBytes": 247420,
+   "perFrameBytes": {
+    "n": 760,
+    "p50": 21184,
+    "p95": 21184,
+    "p99": 21184,
+    "max": 247420,
+    "mean": 21790,
+    "sum": 16561148
+   },
+   "perFrameCalls": {
+    "n": 760,
+    "p50": 5,
+    "p95": 5,
+    "p99": 5,
+    "max": 19,
+    "mean": 5,
+    "sum": 3819
+   }
+  },
+  "pipelinesBuilt": 0,
+  "memory": {
+   "source": "windows working set (GetProcessMemoryInfo): the process's resident pages, the GPU driver's and wgpu's in-process memory included; not VRAM",
+   "residentBytes": 372391936,
+   "peakResidentBytes": 377806848
+  },
+  "countsDigest": "fnv64a:8b905effeb5d89fa",
+  "endState": "tick  760  pos   4.000   0.902  39.991  yaw  1.573 pitch  0.000  door 1.000  plate false (1)  respawns 0"
+ },
+ "warm": {
+  "frames": 760,
+  "setupNs": 1117300,
+  "wallNs": 2823575700,
+  "frameNs": {
+   "n": 760,
+   "p50": 3270400,
+   "p95": 5740800,
+   "p99": 6405200,
+   "max": 7293300,
+   "mean": 3705733,
+   "sum": 2816357700
+  },
+  "cpuNs": {
+   "n": 760,
+   "p50": 1079200,
+   "p95": 1686200,
+   "p99": 1974500,
+   "max": 2803500,
+   "mean": 1113296,
+   "sum": 846105600
+  },
+  "phasesNs": {
+   "build": {
+    "n": 760,
+    "p50": 202600,
+    "p95": 362000,
+    "p99": 472100,
+    "max": 731100,
+    "mean": 216977,
+    "sum": 164902800
+   },
+   "encode": {
+    "n": 760,
+    "p50": 106100,
+    "p95": 180700,
+    "p99": 339700,
+    "max": 492200,
+    "mean": 116130,
+    "sum": 88258900
+   },
+   "gpuWait": {
+    "n": 760,
+    "p50": 2061200,
+    "p95": 4590600,
+    "p99": 5172600,
+    "max": 6185200,
+    "mean": 2592436,
+    "sum": 1970252100
+   },
+   "hud": {
+    "n": 760,
+    "p50": 96400,
+    "p95": 167000,
+    "p99": 338500,
+    "max": 637700,
+    "mean": 103597,
+    "sum": 78733800
+   },
+   "submit": {
+    "n": 760,
+    "p50": 419500,
+    "p95": 736400,
+    "p99": 916900,
+    "max": 2028800,
+    "mean": 440834,
+    "sum": 335034300
+   },
+   "update": {
+    "n": 760,
+    "p50": 203100,
+    "p95": 396900,
+    "p99": 526200,
+    "max": 1447100,
+    "mean": 227476,
+    "sum": 172881900
+   }
+  },
+  "submitIntervalNs": {
+   "n": 759,
+   "p50": 3294600,
+   "p95": 5813200,
+   "p99": 6571700,
+   "max": 7259100,
+   "mean": 3715710,
+   "sum": 2820224500
+  },
+  "hitches": [
+   {
+    "frame": 73,
+    "frameNs": 7293300,
+    "phasesNs": {
+     "build": 272200,
+     "encode": 126900,
+     "gpuWait": 5893900,
+     "hud": 121700,
+     "submit": 674400,
+     "update": 196700
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 121,
+    "frameNs": 7236900,
+    "phasesNs": {
+     "build": 221800,
+     "encode": 108000,
+     "gpuWait": 6185200,
+     "hud": 98400,
+     "submit": 439200,
+     "update": 177600
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 92,
+    "frameNs": 7067300,
+    "phasesNs": {
+     "build": 600000,
+     "encode": 127400,
+     "gpuWait": 4263800,
+     "hud": 116400,
+     "submit": 500500,
+     "update": 1447100
+    },
+    "gcCycles": 1,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 56,
+    "frameNs": 6609900,
+    "phasesNs": {
+     "build": 343400,
+     "encode": 150700,
+     "gpuWait": 4888900,
+     "hud": 143800,
+     "submit": 826500,
+     "update": 247900
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 74,
+    "frameNs": 6506700,
+    "phasesNs": {
+     "build": 250500,
+     "encode": 117700,
+     "gpuWait": 5300700,
+     "hud": 86100,
+     "submit": 328200,
+     "update": 416000
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 115,
+    "frameNs": 6430100,
+    "phasesNs": {
+     "build": 181000,
+     "encode": 97600,
+     "gpuWait": 5422400,
+     "hud": 74100,
+     "submit": 301400,
+     "update": 346000
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 107,
+    "frameNs": 6413700,
+    "phasesNs": {
+     "build": 366900,
+     "encode": 157400,
+     "gpuWait": 4641600,
+     "hud": 148800,
+     "submit": 824300,
+     "update": 265700
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   },
+   {
+    "frame": 84,
+    "frameNs": 6405200,
+    "phasesNs": {
+     "build": 731100,
+     "encode": 143500,
+     "gpuWait": 4535200,
+     "hud": 137600,
+     "submit": 619300,
+     "update": 228400
+    },
+    "gcCycles": 0,
+    "gcPauseNs": 0,
+    "draws": 86,
+    "uploadBytes": 21184,
+    "eventCount": 0
+   }
+  ],
+  "gc": {
+   "cycles": 12,
+   "pauseTotalNs": 511000,
+   "pauseMaxNs": 511000,
+   "framesWithGC": 12,
+   "allocBytes": 24373128,
+   "mallocs": 360800,
+   "heapAllocBytes": 2582760,
+   "heapInuseBytes": 3940352,
+   "heapSysBytes": 8093696,
+   "goSysBytes": 13643776
+  },
+  "draws": {
+   "total": 65360,
+   "perFrame": {
+    "min": 86,
+    "p50": 86,
+    "max": 86
+   }
+  },
+  "submits": 760,
+  "encodingCalls": {
+   "bindGroups": 18240,
+   "pipelines": 3040,
+   "scissors": 0,
+   "vertexBuffers": 0,
+   "encoders": 760,
+   "passes": 760
+  },
+  "uploads": {
+   "bufferCalls": 3800,
+   "bufferBytes": 16072768,
+   "textureCalls": 0,
+   "textureBytes": 0,
+   "firstFrameBytes": 21184,
+   "perFrameBytes": {
+    "n": 760,
+    "p50": 21184,
+    "p95": 21184,
+    "p99": 21184,
+    "max": 21184,
+    "mean": 21148,
+    "sum": 16072768
+   },
+   "perFrameCalls": {
+    "n": 760,
+    "p50": 5,
+    "p95": 5,
+    "p99": 5,
+    "max": 5,
+    "mean": 5,
+    "sum": 3800
+   }
+  },
+  "pipelinesBuilt": 0,
+  "memory": {
+   "source": "windows working set (GetProcessMemoryInfo): the process's resident pages, the GPU driver's and wgpu's in-process memory included; not VRAM",
+   "residentBytes": 372535296,
+   "peakResidentBytes": 377806848
+  },
+  "countsDigest": "fnv64a:6c19afe698767905",
+  "endState": "tick  760  pos   4.000   0.902  39.991  yaw  1.573 pitch  0.000  door 1.000  plate false (1)  respawns 0"
+ }
+}

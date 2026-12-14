@@ -17,6 +17,7 @@ package render
 // rather than reclaiming from this one.
 type packer struct {
 	w, h    int
+	lead    int // empty texels kept at the left of every shelf (atlasLead)
 	shelves []shelf
 	top     int // first row below every shelf opened so far
 }
@@ -42,7 +43,7 @@ func (p *packer) reset(w, h int) {
 // alloc finds room for a w×h glyph, leaving atlasPad between it and its
 // neighbours. ok is false when the sheet is full.
 func (p *packer) alloc(w, h int) (x, y int, ok bool) {
-	if w <= 0 || h <= 0 || w+atlasPad > p.w {
+	if w <= 0 || h <= 0 || p.lead+w+atlasPad > p.w {
 		return 0, 0, false
 	}
 	need := h + atlasPad
@@ -71,8 +72,8 @@ func (p *packer) alloc(w, h int) (x, y int, ok bool) {
 	if p.top+need > p.h {
 		return 0, 0, false
 	}
-	p.shelves = append(p.shelves, shelf{y: p.top, h: need, penX: w + atlasPad})
-	x, y = 0, p.top
+	p.shelves = append(p.shelves, shelf{y: p.top, h: need, penX: p.lead + w + atlasPad})
+	x, y = p.lead, p.top
 	p.top += need
 	return x, y, true
 }

@@ -33,14 +33,10 @@ func (f *Font) ensureFace3() bool {
 	if f.face3 != nil {
 		return true
 	}
-	if len(f.ttf) == 0 {
+	if len(f.ttf) == 0 || f.parsed == nil {
 		return false
 	}
-	parsed, err := opentype.Parse(f.ttf)
-	if err != nil {
-		return false
-	}
-	face, err := opentype.NewFace(parsed, &opentype.FaceOptions{
+	face, err := opentype.NewFace(f.parsed, &opentype.FaceOptions{
 		Size: f.size * subpixelScale, DPI: 72, Hinting: font.HintingFull,
 	})
 	if err != nil {
@@ -121,7 +117,7 @@ func (f *Font) ensureSubpixel(r rune, phase int) (glyph, bool) {
 		return g, true
 	}
 
-	page, px, py, ok := sheetFor(f.r, &f.spages, newSubpixelSheet, wout, hout)
+	page, px, py, ok := sheetFor(f.r, &f.spages, newSubpixelSheet, wout, hout, f.regridSubpixel)
 	if !ok {
 		return glyph{}, false
 	}
@@ -167,16 +163,13 @@ func (f *Font) ensureSubpixel(r rune, phase int) (glyph, bool) {
 
 	g := glyph{
 		page:     page,
-		u0:       float32(px) / atlasSize,
-		v0:       float32(py) / atlasSize,
-		u1:       float32(px+wout) / atlasSize,
-		v1:       float32(py+hout) / atlasSize,
 		w:        float32(wout),
 		h:        float32(hout),
 		bearingX: float32(alignedMin / subpixelScale),  // exact: aligned to 3
 		bearingY: float32(alignedMinY / subpixelScale), // and likewise
 		advance:  g1.advance,
 	}
+	g.u0, g.v0, g.u1, g.v1 = sheet.uv(px, py, wout, hout)
 	sheet.mark(py, py+hout)
 	f.sglyphs[key] = g
 	return g, true

@@ -191,9 +191,7 @@ func (r *Renderer2D) FillPath(p *Path, c RGBA) { r.FillPathRule(p, c, EvenOdd) }
 
 // FillPathRule is FillPath with an explicit fill rule.
 func (r *Renderer2D) FillPathRule(p *Path, c RGBA, rule FillRule) {
-	p.flushSub()
-	tris := triangulateRule(p.subs, rule, r.tmpTris[:0])
-	r.tmpTris = tris[:0]
+	tris := r.pathTris(p, rule)
 	if len(tris) == 0 {
 		return
 	}
@@ -252,9 +250,7 @@ func (r *Renderer2D) fillPathRamp(p *Path, angleRad, axisLo, axisSpan float32, f
 		r.FillPathRule(p, stops[0].Col, rule)
 		return
 	}
-	p.flushSub()
-	tris := triangulateRule(p.subs, rule, r.tmpTris[:0])
-	r.tmpTris = tris[:0]
+	tris := r.pathTris(p, rule)
 	if len(tris) == 0 {
 		return
 	}
@@ -422,9 +418,7 @@ func (r *Renderer2D) FillPathGradientStops(p *Path, c0, c1 RGBA, angleRad, s0, s
 }
 
 func (r *Renderer2D) fillGradientStopsRule(p *Path, c0, c1 RGBA, angleRad, s0, s1 float32, rule FillRule) {
-	p.flushSub()
-	tris := triangulateRule(p.subs, rule, r.tmpTris[:0])
-	r.tmpTris = tris[:0]
+	tris := r.pathTris(p, rule)
 	if len(tris) == 0 {
 		return
 	}
@@ -498,68 +492,164 @@ type fillEdge struct {
 	dir            int     // +1 the edge ran downward, -1 upward
 }
 
-// triangulateRule tessellates under a fill rule. A single simple outline
+// fillCrossing is where an edge meets a slab: x at the slab's top, bottom
+// and midline, plus the edge's direction.
+type fillCrossing struct {
+	xa, xb, xm float32
+	dir        int
+}
+
+func cmpCrossing(a, b fillCrossing) int {
+	switch {
+	case a.xm < b.xm:
+		return -1
+	case a.xm > b.xm:
+		return 1
+	}
+	return 0
+}
+
+// tessScratch is the working memory of one tessellation, kept between
+// calls so a fill allocates nothing once its buffers have grown: the
+// renderer owns one (pathState). The zero value is ready to use.
+type tessScratch struct {
+	edges     []fillEdge
+	ys        []float32
+	crossings []float32
+	row       []fillCrossing
+	order     []int32 // edges by their top Y: the sweep's arrivals
+	active    []int32 // edges the sweep is inside, in edge order
+	// the ear clipper's
+	ring, kept []core.Vec2
+	idx        []int
+	reflex     []bool
+}
+
+// triangulateRule tessellates under a fill rule with working memory of its
+// own — for a caller that tessellates once and keeps the result (an SVG
+// shape). A renderer's fills go through Renderer2D.pathTris instead.
+func triangulateRule(subs [][]core.Vec2, rule FillRule, out []core.Vec2) []core.Vec2 {
+	var s tessScratch
+	return s.triangulate(subs, rule, out)
+}
+
+// triangulate tessellates under a fill rule. A single simple outline
 // goes to the ear clipper, which is exact and cheap; anything that nests or
 // crosses itself goes to the scanline, where a rule is meaningful — ear
 // clipping has no notion of inside-ness beyond one closed ring.
-func triangulateRule(subs [][]core.Vec2, rule FillRule, out []core.Vec2) []core.Vec2 {
-	edges, ys := fillEdges(subs)
+func (s *tessScratch) triangulate(subs [][]core.Vec2, rule FillRule, out []core.Vec2) []core.Vec2 {
+	s.fillEdges(subs)
+	edges, ys := s.edges, s.ys
 	if len(edges) == 0 {
 		return out
 	}
 	if len(subs) == 1 {
-		crossings := crossingYs(edges)
+		crossings := s.crossingYs(edges)
 		if len(crossings) == 0 {
-			return earClip(subs[0], out) // simple outline: exact and cheap
+			return s.earClip(subs[0], out) // simple outline: exact and cheap
 		}
 		ys = append(ys, crossings...)
-	} else if cy := crossingYs(edges); len(cy) > 0 {
+	} else if cy := s.crossingYs(edges); len(cy) > 0 {
 		ys = append(ys, cy...)
 	}
 	slices.Sort(ys)
 	ys = slices.Compact(ys)
+	s.ys = ys
+
+	// The slabs are walked top to bottom, so the edges a slab meets are
+	// kept as a sweep: an edge joins when the slab's midline reaches its
+	// top and leaves for good once the midline has passed its bottom.
+	// Testing every edge against every slab instead was the whole cost of a
+	// large outline (a 48k-point gear: 48k slabs of 48k tests, two seconds).
+	// The active list stays in edge order, so a slab's row is built — and
+	// then sorted — from exactly the sequence the full scan produced.
+	//
+	// That needs the midlines to rise, which they do while every Y is a
+	// number: slices.Sort puts NaN first and the infinities at the ends,
+	// so the two ends of ys answer for all of it. Otherwise every edge
+	// stays active and each slab tests them all, as before.
+	sweep := isFinite32(ys[0]) && isFinite32(ys[len(ys)-1])
+	order, active := s.order[:0], s.active[:0]
+	if sweep {
+		for i := range edges {
+			order = append(order, int32(i))
+		}
+		slices.SortFunc(order, func(a, b int32) int {
+			switch ya, yb := edges[a].y0, edges[b].y0; {
+			case ya < yb:
+				return -1
+			case ya > yb:
+				return 1
+			}
+			return 0
+		})
+	} else {
+		for i := range edges {
+			active = append(active, int32(i))
+		}
+	}
+	next := 0
 
 	// x where an edge meets the slab's top, bottom and midline, plus its
 	// direction. Slab boundaries are every vertex Y *and every Y where two
 	// edges cross*, so within a slab the edges keep their left-to-right
 	// order and the quad between two of them is exactly covered.
-	type crossing struct {
-		xa, xb, xm float32
-		dir        int
-	}
-	var row []crossing
+	row := s.row
 	for k := 0; k+1 < len(ys); k++ {
 		y0, y1 := ys[k], ys[k+1]
 		if y1-y0 < 1e-6 {
 			continue
 		}
 		ym := (y0 + y1) / 2
+		if sweep {
+			// Leavers first, in place, which keeps the order.
+			n := 0
+			for _, ei := range active {
+				if edges[ei].y1 < ym {
+					continue
+				}
+				active[n] = ei
+				n++
+			}
+			active = active[:n]
+			// Then the arrivals, each put where its index belongs: a few
+			// are walked into place, many are sorted in.
+			kept := len(active)
+			for next < len(order) && edges[order[next]].y0 <= ym {
+				active = append(active, order[next])
+				next++
+			}
+			if added := len(active) - kept; added > 4 {
+				slices.Sort(active)
+			} else {
+				for i := kept; i < len(active); i++ {
+					v := active[i]
+					j := i
+					for j > 0 && active[j-1] > v {
+						active[j] = active[j-1]
+						j--
+					}
+					active[j] = v
+				}
+			}
+		}
 		row = row[:0]
-		for _, e := range edges {
+		for _, ei := range active {
+			e := &edges[ei]
 			if e.y0 > ym || e.y1 < ym {
 				continue
 			}
 			xa := e.x0 + (e.x1-e.x0)*(y0-e.y0)/(e.y1-e.y0)
 			xb := e.x0 + (e.x1-e.x0)*(y1-e.y0)/(e.y1-e.y0)
-			row = append(row, crossing{xa, xb, (xa + xb) / 2, e.dir})
+			row = append(row, fillCrossing{xa, xb, (xa + xb) / 2, e.dir})
 		}
-		slices.SortFunc(row, func(a, b crossing) int {
-			switch {
-			case a.xm < b.xm:
-				return -1
-			case a.xm > b.xm:
-				return 1
-			}
-			return 0
-		})
-		span := func(l, r crossing) {
-			out = append(out,
-				core.Vec2{X: l.xa, Y: y0}, core.Vec2{X: r.xa, Y: y0}, core.Vec2{X: r.xb, Y: y1},
-				core.Vec2{X: l.xa, Y: y0}, core.Vec2{X: r.xb, Y: y1}, core.Vec2{X: l.xb, Y: y1})
-		}
+		slices.SortFunc(row, cmpCrossing)
 		if rule == EvenOdd {
 			for i := 0; i+1 < len(row); i += 2 {
-				span(row[i], row[i+1])
+				l, r := row[i], row[i+1]
+				out = append(out,
+					core.Vec2{X: l.xa, Y: y0}, core.Vec2{X: r.xa, Y: y0}, core.Vec2{X: r.xb, Y: y1},
+					core.Vec2{X: l.xa, Y: y0}, core.Vec2{X: r.xb, Y: y1}, core.Vec2{X: l.xb, Y: y1})
 			}
 			continue
 		}
@@ -567,33 +657,37 @@ func triangulateRule(subs [][]core.Vec2, rule FillRule, out []core.Vec2) []core.
 		// running winding number is not zero, so overlaps that turn the
 		// same way stay filled instead of cancelling.
 		w := 0
-		var start crossing
-		for _, c := range row {
+		var l fillCrossing
+		for _, r := range row {
 			prev := w
-			w += c.dir
+			w += r.dir
 			switch {
 			case prev == 0 && w != 0:
-				start = c
+				l = r
 			case prev != 0 && w == 0:
-				span(start, c)
+				out = append(out,
+					core.Vec2{X: l.xa, Y: y0}, core.Vec2{X: r.xa, Y: y0}, core.Vec2{X: r.xb, Y: y1},
+					core.Vec2{X: l.xa, Y: y0}, core.Vec2{X: r.xb, Y: y1}, core.Vec2{X: l.xb, Y: y1})
 			}
 		}
 	}
+	s.row, s.order, s.active = row[:0], order[:0], active[:0]
 	return out
 }
 
-// fillEdges flattens subpaths into downward-oriented edges plus the vertex
-// Ys that bound the scanline's slabs. Horizontal edges carry no crossing
-// and are dropped.
-func fillEdges(subs [][]core.Vec2) ([]fillEdge, []float32) {
-	var edges []fillEdge
-	var ys []float32
-	for _, s := range subs {
-		if len(s) < 3 {
+func isFinite32(v float32) bool { return v-v == 0 }
+
+// fillEdges flattens subpaths into downward-oriented edges (s.edges) plus
+// the vertex Ys that bound the scanline's slabs (s.ys). Horizontal edges
+// carry no crossing and are dropped.
+func (s *tessScratch) fillEdges(subs [][]core.Vec2) {
+	edges, ys := s.edges[:0], s.ys[:0]
+	for _, sub := range subs {
+		if len(sub) < 3 {
 			continue
 		}
-		for i := range s {
-			a, b := s[i], s[(i+1)%len(s)]
+		for i := range sub {
+			a, b := sub[i], sub[(i+1)%len(sub)]
 			if a.Y == b.Y {
 				continue
 			}
@@ -603,11 +697,11 @@ func fillEdges(subs [][]core.Vec2) ([]fillEdge, []float32) {
 			}
 			edges = append(edges, fillEdge{a.X, a.Y, b.X, b.Y, dir})
 		}
-		for _, v := range s {
+		for _, v := range sub {
 			ys = append(ys, v.Y)
 		}
 	}
-	return edges, ys
+	s.edges, s.ys = edges, ys
 }
 
 // selfCrossMax bounds the O(E²) crossing search: outlines whose fill rule
@@ -619,12 +713,13 @@ const selfCrossMax = 256
 // crossingYs returns the Y of every proper crossing between two edges —
 // the slab boundaries the scanline needs to keep its left-to-right order,
 // and the answer to "does this outline overlap itself at all". Empty for a
-// simple outline, and for one too large to search.
-func crossingYs(edges []fillEdge) []float32 {
+// simple outline, and for one too large to search. The result is the
+// scratch's, good until its next call.
+func (s *tessScratch) crossingYs(edges []fillEdge) []float32 {
 	if len(edges) < 3 || len(edges) > selfCrossMax {
 		return nil
 	}
-	var out []float32
+	out := s.crossings[:0]
 	for i := 0; i < len(edges); i++ {
 		a := edges[i]
 		a1 := core.Vec2{X: a.x0, Y: a.y0}
@@ -641,6 +736,7 @@ func crossingYs(edges []fillEdge) []float32 {
 			}
 		}
 	}
+	s.crossings = out
 	return out
 }
 
@@ -664,8 +760,9 @@ func crossY(a1, a2, b1, b2 core.Vec2) (float32, bool) {
 // selfIntersects reports whether an outline crosses itself, which is what
 // makes a fill rule matter.
 func selfIntersects(poly []core.Vec2) bool {
-	edges, _ := fillEdges([][]core.Vec2{poly})
-	return len(crossingYs(edges)) > 0
+	var s tessScratch
+	s.fillEdges([][]core.Vec2{poly})
+	return len(s.crossingYs(s.edges)) > 0
 }
 
 // splitTrisAt cuts every triangle crossing the iso-line proj(p) == pv into
@@ -714,12 +811,10 @@ func splitTrisAt(tris []core.Vec2, proj func(core.Vec2) float32, pv float32) []c
 	return out
 }
 
-// earClip triangulates a simple polygon, appending triangle vertices
-// (3 per triangle) to out. It normalizes winding to counter-clockwise
-// first, so callers may pass either orientation.
 // dropCollinear removes duplicate and collinear vertices, which carry no
-// shape but stall ear clipping.
-func dropCollinear(poly []core.Vec2) []core.Vec2 {
+// shape but stall ear clipping. The result is poly itself or one of the
+// scratch's two rings, good until the next call.
+func (s *tessScratch) dropCollinear(poly []core.Vec2) []core.Vec2 {
 	if len(poly) < 4 {
 		return poly
 	}
@@ -730,13 +825,14 @@ func dropCollinear(poly []core.Vec2) []core.Vec2 {
 	// repeating its start point (`PathLine { x: startX; y: startY }`) has one,
 	// and judging a vertex against a duplicate of itself makes every corner
 	// look flat — which is how a star used to lose its top point.
-	ring := make([]core.Vec2, 0, len(poly))
+	ring := s.ring[:0]
 	for _, p := range poly {
 		if n := len(ring); n > 0 && same(ring[n-1], p) {
 			continue
 		}
 		ring = append(ring, p)
 	}
+	s.ring = ring
 	for len(ring) > 3 && same(ring[0], ring[len(ring)-1]) {
 		ring = ring[:len(ring)-1]
 	}
@@ -755,7 +851,7 @@ func dropCollinear(poly []core.Vec2) []core.Vec2 {
 	// units and SVG paths arrive already scaled to the screen).
 	const flatTol = 0.02 // px of deviation from the run's chord
 	const maxRun = 64    // bound the work on a long straight edge
-	out := make([]core.Vec2, 0, len(ring))
+	out := s.kept[:0]
 	anchor := ring[0]
 	out = append(out, anchor)
 	run := 0
@@ -782,6 +878,7 @@ func dropCollinear(poly []core.Vec2) []core.Vec2 {
 	if last := ring[len(ring)-1]; !same(out[len(out)-1], last) {
 		out = append(out, last)
 	}
+	s.kept = out
 	if len(out) < 3 {
 		return ring
 	}
@@ -801,22 +898,26 @@ func segDist(p, a, b core.Vec2) float32 {
 	return math32.Hypot(p.X-(a.X+t*dx), p.Y-(a.Y+t*dy))
 }
 
-func earClip(poly []core.Vec2, out []core.Vec2) []core.Vec2 {
+// earClip triangulates a simple polygon, appending triangle vertices
+// (3 per triangle) to out. It normalizes winding to counter-clockwise
+// first, so callers may pass either orientation.
+func (s *tessScratch) earClip(poly []core.Vec2, out []core.Vec2) []core.Vec2 {
 	// Collinear runs (a rounded rect's straight edges, a flattened curve's
 	// near-straight middle) have no ear at any of their vertices, so an
 	// ear-clipper that only accepts strictly convex tips stalls on them and
 	// bails with a few corner triangles. Drop them first.
-	poly = dropCollinear(poly)
+	poly = s.dropCollinear(poly)
 	n := len(poly)
 	if n < 3 {
 		return out
 	}
 	// Index ring; ensure CCW (positive signed area in y-down space means
 	// clockwise on screen, so flip to keep cross-product tests consistent).
-	idx := make([]int, n)
-	for i := range idx {
-		idx[i] = i
+	idx := s.idx[:0]
+	for i := 0; i < n; i++ {
+		idx = append(idx, i)
 	}
+	s.idx = idx
 	if signedArea(poly) < 0 {
 		for i, j := 0, n-1; i < j; i, j = i+1, j-1 {
 			idx[i], idx[j] = idx[j], idx[i]
@@ -827,11 +928,12 @@ func earClip(poly []core.Vec2, out []core.Vec2) []core.Vec2 {
 	// changes. Scanning the whole ring instead makes the clipper O(n^3):
 	// the shapes page's mandala and rose curves are outlines of a thousand
 	// points, rebuilt every frame, and took SECONDS a frame that way.
-	reflex := make([]bool, 0, n)
+	reflex := s.reflex[:0]
 	m := len(idx)
 	for i := 0; i < m; i++ {
 		reflex = append(reflex, cross(poly[idx[(i+m-1)%m]], poly[idx[i]], poly[idx[(i+1)%m]]) <= 0)
 	}
+	s.reflex = reflex
 	setConvexity := func(i int) {
 		m := len(idx)
 		reflex[i] = cross(poly[idx[(i+m-1)%m]], poly[idx[i]], poly[idx[(i+1)%m]]) <= 0

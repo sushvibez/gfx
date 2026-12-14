@@ -44,8 +44,9 @@ type Atmosphere struct {
 	// Lamps is how strongly the Renderer3D's point and spot lights light
 	// the air (0 = not at all; 1 = as they light surfaces): a spot lamp
 	// then shows its cone as a beam in the haze. It needs Shafts > 0 (the
-	// air must have something in it) and a renderer (UseShadow). Lamps
-	// cast no shadows, so a beam passes through what stands in it.
+	// air must have something in it) and a renderer (UseShadow). The
+	// beam of a spot lamp with SpotLight.Shadow is cut by what stands in
+	// it; the beam of any other lamp passes through.
 	Lamps float32
 	// Rain (0…1) draws rain in the air: streaks falling past the camera in
 	// three layers of depth, hidden behind whatever is nearer than they
@@ -172,7 +173,9 @@ func (p *Post) UseReflection(r *Reflection) {
 
 // UseShadow gives Post the sun's shadow map and matrix and the frame's
 // lights from a Renderer3D (as of its last Begin), for the light shafts
-// and the lamps' beams. View3D calls it.
+// and the lamps' beams, and names the renderer whose movers (the skinned
+// models it draws, Renderer3D.Mover) temporal anti-aliasing must not trail:
+// those are read at Render, after the frame's draws. View3D calls it.
 func (p *Post) UseShadow(r *Renderer3D) {
 	if r == nil {
 		if p.shadowView != nil || p.lightBuf != nil || p.skyView != nil {
@@ -183,8 +186,10 @@ func (p *Post) UseShadow(r *Renderer3D) {
 		p.traceNodes, p.traceInsts, p.traceTris, p.bounceOn, p.reflectTraced = nil, nil, nil, false, false
 		p.hazeTraced, p.sheenReach = false, 0
 		p.spotViews = [MaxSpotShadows]*gpu.TextureView{}
+		p.taa.from = nil
 		return
 	}
+	p.taa.from = r // its movers, read when the frame is rendered
 	if p.shadowView != r.shadowView || p.lightBuf != r.lightBuf || p.skyView != r.skyView || p.spotViews != r.spotViews {
 		p.shadowView, p.lightBuf, p.skyView, p.spotViews = r.shadowView, r.lightBuf, r.skyView, r.spotViews
 		p.atmosDirty = true
@@ -233,29 +238,64 @@ func (p *Post) UseSunShadow(shadow *gpu.TextureView, lightVP core.Mat4) {
 	p.lightVP = lightVP
 }
 
-// atmosInit builds the atmosphere's pipelines (NewPost calls it through mk).
-func (p *Post) atmosPipelines(mk func(label, body, entry string, format gpu.TextureFormat) *gpu.RenderPipeline) {
+// shaftPipelines makes sure the light shafts' passes are built: the march
+// (by rays through the trace scene with traced, else through the shadow
+// maps) and its two blurs. If the traced march cannot be built the shafts
+// fall back to the shadow maps. False: there are no shafts.
+func (p *Post) shaftPipelines(traced bool) bool {
 	hdr := gpu.FormatRGBA16Float
-	p.plVol = mk("post-shafts", postVolSource(false), "fs", hdr)
-	p.plVolTraced = mk("post-shafts-traced", traceWGSL+postVolSource(true), "fs", hdr)
-	p.plVolBlurH = mk("post-shafts-blur-h", postVolBlurWGSL, "fs_h", hdr)
-	p.plVolBlurV = mk("post-shafts-blur-v", postVolBlurWGSL, "fs_v", hdr)
-	p.plAtmos = mk("post-atmosphere", postAtmosWGSL, "fs", hdr)
+	if traced && p.wants(&p.plVolTraced) {
+		if p.pipe(&p.plVolTraced, "post-shafts-traced", traceWGSL+postVolSource(true), "fs", hdr) != nil {
+			p.atmosDirty = true // its bind group
+		}
+	}
+	if (!traced || p.plVolTraced == nil) && p.wants(&p.plVol) {
+		if p.pipe(&p.plVol, "post-shafts", postVolSource(false), "fs", hdr) != nil {
+			p.atmosDirty = true
+		}
+	}
+	if p.plVolBlurH == nil || p.plVolBlurV == nil {
+		p.pipe(&p.plVolBlurH, "post-shafts-blur-h", postVolBlurWGSL, "fs_h", hdr)
+		p.pipe(&p.plVolBlurV, "post-shafts-blur-v", postVolBlurWGSL, "fs_v", hdr)
+		p.atmosDirty = p.atmosDirty || (p.plVolBlurH != nil && p.plVolBlurV != nil)
+	}
+	march := p.plVol
+	if traced && p.plVolTraced != nil {
+		march = p.plVolTraced
+	}
+	return march != nil && p.plVolBlurH != nil && p.plVolBlurV != nil
 }
 
-// atmosTargets allocates the atmosphere's targets (Resize calls it).
-func (p *Post) atmosTargets(tex func(w, h int, f gpu.TextureFormat) postTex, w, h int) {
+// atmosPipeline is the combine's pass, built on first use: nil if it
+// cannot be.
+func (p *Post) atmosPipeline() *gpu.RenderPipeline {
+	return p.pipe(&p.plAtmos, "post-atmosphere", postAtmosWGSL, "fs", gpu.FormatRGBA16Float)
+}
+
+// atmosGroup is the combine's bind group without clouds, made when first
+// asked for after the bindings changed (atmosBind). The combine's pass
+// must be built.
+func (p *Post) atmosGroup() *gpu.BindGroup {
+	if p.bgAtmos == nil {
+		p.bgAtmos = p.atmosCombineGroup(p.noSky.view)
+	}
+	return p.bgAtmos
+}
+
+// atmosSetup makes what the atmosphere's passes bind at any size (the
+// stand-ins, the uniforms) and asks for its bind groups again (Resize
+// calls it). The targets are made on first use: shaftTargets, litTarget.
+func (p *Post) atmosSetup() {
 	hdr := gpu.FormatRGBA16Float
-	hw, hh := max(w/2, 1), max(h/2, 1)
-	p.vol[0], p.vol[1] = tex(hw, hh, hdr), tex(hw, hh, hdr)
-	p.lit = tex(w, h, hdr)
 	if p.noShadow.tex == nil {
 		// A stand-in for the shadow map when no renderer supplied one.
 		t := p.device.CreateTexture2D(1, 1, gpu.FormatDepth32Float, gpu.TextureRenderAttachment|gpu.TextureBinding)
 		p.noShadow = postTex{tex: t, view: t.CreateView(), w: 1, h: 1}
 	}
 	if p.noSky.tex == nil {
-		// A stand-in for a foreign renderer's sky map.
+		// A stand-in for a foreign renderer's sky map, and for every
+		// target of Post's own that a bind group names and the frame does
+		// not read (its effect being off, the target was never made).
 		t := p.device.CreateTexture2D(1, 1, hdr, gpu.TextureBinding|gpu.TextureCopyDst)
 		p.noSky = postTex{tex: t, view: t.CreateView(), w: 1, h: 1}
 	}
@@ -270,10 +310,21 @@ func (p *Post) atmosTargets(tex func(w, h int, f gpu.TextureFormat) postTex, w, 
 	p.atmosDirty = true
 }
 
+// shaftTargets makes sure the light shafts' two half-resolution targets
+// exist.
+func (p *Post) shaftTargets() {
+	if p.vol[0].tex != nil {
+		return
+	}
+	hw, hh := max(p.w/2, 1), max(p.h/2, 1)
+	p.vol[0], p.vol[1] = p.target(hw, hh, gpu.FormatRGBA16Float), p.target(hw, hh, gpu.FormatRGBA16Float)
+	p.atmosDirty = true // the blurs and the combine read them
+}
+
 // atmosBind (re)builds the atmosphere's bind groups: after a resize, or
 // when the shadow map changed.
 func (p *Post) atmosBind() {
-	if !p.atmosDirty || p.lit.view == nil {
+	if !p.atmosDirty || p.scene == nil {
 		return
 	}
 	p.atmosDirty = false
@@ -307,7 +358,9 @@ func (p *Post) atmosBind() {
 		}
 		vol = append(vol, tex(4+i, v))
 	}
-	p.bgVol = group(p.plVol, vol...)
+	if p.plVol != nil {
+		p.bgVol = group(p.plVol, vol...)
+	}
 	if p.traceNodes != nil && p.plVolTraced != nil {
 		// The traced shafts read no shadow map: the trace scene instead.
 		p.bgVolTraced = group(p.plVolTraced, tex(0, p.depthView), uni(2), gpu.BindGroupEntry{Binding: 3, Buffer: lights}, tex(8, cloudMap),
@@ -315,8 +368,10 @@ func (p *Post) atmosBind() {
 			gpu.BindGroupEntry{Binding: 11, Buffer: p.traceInsts},
 			gpu.BindGroupEntry{Binding: 13, Buffer: p.traceTris})
 	}
-	p.bgVolBlur[0] = group(p.plVolBlurH, tex(0, p.depthView), tex(1, p.vol[0].view), uni(2))
-	p.bgVolBlur[1] = group(p.plVolBlurV, tex(0, p.depthView), tex(1, p.vol[1].view), uni(2))
+	if p.vol[0].view != nil && p.plVolBlurH != nil && p.plVolBlurV != nil {
+		p.bgVolBlur[0] = group(p.plVolBlurH, tex(0, p.depthView), tex(1, p.vol[0].view), uni(2))
+		p.bgVolBlur[1] = group(p.plVolBlurV, tex(0, p.depthView), tex(1, p.vol[1].view), uni(2))
+	}
 	skyMap := p.skyView
 	if skyMap == nil {
 		skyMap = p.noShadow.view
@@ -325,38 +380,63 @@ func (p *Post) atmosBind() {
 	if p.foreignRefl != nil && p.foreignRefl.Sky != nil {
 		reflSky = p.foreignRefl.Sky
 	}
+	// The combine's own group is made when the combine first runs
+	// (atmosGroup), and the clouds' the same way; both bind these.
 	p.atmosSky, p.atmosReflSky = skyMap, reflSky
-	p.bgAtmos = p.atmosCombineGroup(p.noSky.view)
-	p.cloudReleaseCombine() // they bind the same views
-	p.reflDirty = true      // its own group reads the same views
+	p.reflDirty = true // its own group reads the same views
 }
 
 // atmosCombineGroup is the combine's bind group with cloud as its cloud
-// target (a stand-in when there are no clouds).
+// target (a stand-in when there are no clouds). The shafts and the traced
+// reflections are stand-ins too until their targets exist: the combine
+// reads the one only with shafts on (AtmU.sun.w) and the other only with
+// traced reflections on (AtmU.rain.z), and making either target asks for
+// this group again.
 func (p *Post) atmosCombineGroup(cloud *gpu.TextureView) *gpu.BindGroup {
 	l := p.plAtmos.BindGroupLayout(0)
 	defer l.Release()
 	tex := func(b int, v *gpu.TextureView) gpu.BindGroupEntry {
 		return gpu.BindGroupEntry{Binding: b, TextureView: v}
 	}
-	return p.device.CreateBindGroup(l, tex(0, p.depthView), tex(1, p.sceneView), tex(2, p.vol[0].view),
-		gpu.BindGroupEntry{Binding: 3, Buffer: p.atmosUni}, tex(4, p.atmosSky), tex(5, p.refl.view), tex(6, p.atmosReflSky),
+	vol, refl := p.noSky.view, p.noSky.view
+	if p.vol[0].view != nil {
+		vol = p.vol[0].view
+	}
+	if p.refl.view != nil {
+		refl = p.refl.view
+	}
+	return p.device.CreateBindGroup(l, tex(0, p.depthView), tex(1, p.sceneView), tex(2, vol),
+		gpu.BindGroupEntry{Binding: 3, Buffer: p.atmosUni}, tex(4, p.atmosSky), tex(5, refl), tex(6, p.atmosReflSky),
 		tex(7, cloud), gpu.BindGroupEntry{Binding: 8, Buffer: p.cloud.uni})
 }
 
-// atmosRender records the shafts and the combine pass into dst (p.lit,
-// which everything after reads, or motion blur's input).
-func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
+// atmosRender records the shafts and the combine pass into dst (motion
+// blur's input, or with nil p.lit, which everything after reads and which
+// is made here if the combine runs). It reports whether the combine ran:
+// with skipIdle, one that has nothing to add to the scene is left out, and
+// the scene target itself is the lit picture.
+func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView, skipIdle bool) bool {
 	// The shafts read the clouds' ground shadow as the frame before drew
 	// it (the clouds are drawn after them).
 	cm := p.CloudShadow()
 	if cm.View != p.cloudShView {
 		p.cloudShView, p.atmosDirty = cm.View, true
 	}
-	p.atmosBind()
 	a := p.Atmosphere
 	inv, ok := p.View.Inverse()
 	shafts := a.Shafts > 0 && ok && p.Projection[0] != 0
+	// The passes this frame runs (built if it is the first to) and the
+	// targets they draw into, before the bind groups that name them.
+	tracedHaze := p.hazeTraced && p.traceNodes != nil
+	shafts = shafts && p.shaftPipelines(tracedHaze)
+	if shafts {
+		p.shaftTargets()
+	}
+	traced := p.reflectPipeline() != nil
+	if traced {
+		p.reflectTarget()
+	}
+	p.atmosBind()
 	sky := a.Sky && ok && p.Projection[0] != 0
 	u := atmosUniforms{InvView: inv, LightVP: p.lightVP}
 	u.Cam = core.V4(inv[12], inv[13], inv[14], 1)
@@ -394,7 +474,7 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		u.Lamps.Z = 1
 	}
 	u.Rain = core.V4(0, p.time, 0, 0)
-	if p.reflectTraced && ok && p.Projection[0] != 0 {
+	if traced && ok && p.Projection[0] != 0 {
 		u.Rain.Z = 1 // the combine reads the traced reflections
 	}
 	if p.skyView != nil {
@@ -474,7 +554,7 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		pass(p.vol[0].view, p.plVolBlurV, p.bgVolBlur[1], clear)
 	}
 	p.reflectRender(enc) // the mirrors' traced reflections, for the combine
-	bgAtmos := p.bgAtmos
+	var bgAtmos *gpu.BindGroup
 	if clouds {
 		// The clouds, for the combine to lay over the sky. Without them
 		// (their passes failed to build) the stand-in is clear sky.
@@ -489,7 +569,25 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 			p.queue.WriteBuffer(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 		}
 	}
-	pass(dst, p.plAtmos, bgAtmos, gpu.Color{})
+	// The combine's own conditions (postAtmosWGSL): reflections, the sky,
+	// the clouds, the shafts, the rain. With none of them it only copies
+	// the scene.
+	idle := !(u.Lamps.Z > 0.5) && !(u.Zenith.W > 0.5) && !(u.Lamps.W > 0.5) && !(u.Sun.W > 0) && !(u.Rain.X > 0)
+	if idle && skipIdle {
+		return false
+	}
+	plAtmos := p.atmosPipeline()
+	if plAtmos == nil {
+		return false // it cannot be built (Err): the scene as it is
+	}
+	if bgAtmos == nil {
+		bgAtmos = p.atmosGroup()
+	}
+	if dst == nil {
+		dst = p.litTarget()
+	}
+	pass(dst, plAtmos, bgAtmos, gpu.Color{})
+	return true
 }
 
 // atmosBudget is what a quality tier allows of the atmosphere (set): the

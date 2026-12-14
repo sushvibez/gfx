@@ -103,15 +103,40 @@ func (q *Queue) WriteTextureRows(t *Texture, width, y, height int, data []byte) 
 	// staging path ~100× slower for every later write, permanently — see
 	// TestUploadStaysFastAfterTextureBurst. Banding avoids the dedicated
 	// path altogether; noteStaging flushes the queue every few MB besides.
-	rowBytes := width * max(1, t.bpt)
-	rowsPer := max(1, writeChunk/max(1, rowBytes))
+	q.writeTextureBands(t, 0, 0, y, 0, width, height, width*max(1, t.bpt), writeChunk, data)
+}
+
+// writeTextureBands is the one place a texture upload reaches wgpu: a
+// width×height block of rows of rowBytes bytes each, written at (x, y) of
+// layer (or depth slice) z of mip level mip, in bands of whole rows of at
+// most chunk bytes, each accounted with noteStaging. A row longer than
+// chunk goes as a band of its own (a row cannot be split: the copy's
+// bytesPerRow describes the source, and a partial row would need a second
+// origin in x for no gain). Callers pass writeChunk; the tests pass smaller
+// values, since no real texture has a row of more than 1 MB.
+//
+// Data that holds fewer than height rows is handed over in one call, as
+// it was before banding, so wgpu reports the short buffer instead of this
+// loop reading past it.
+func (q *Queue) writeTextureBands(t *Texture, mip, x, y, z, width, height, rowBytes, chunk int, data []byte) {
+	if len(data) == 0 || width <= 0 || height <= 0 || rowBytes <= 0 {
+		return
+	}
+	rowsPer := max(1, chunk/rowBytes)
+	if len(data) < rowBytes*height {
+		rowsPer = height
+	}
 	for r := 0; r < height; r += rowsPer {
 		n := min(rowsPer, height-r)
-		dst := imageCopyTexture{texture: t.h, aspect: aspectAll, origin: origin3D{0, uint32(y + r), 0}}
+		band := data[r*rowBytes:]
+		if len(band) > n*rowBytes {
+			band = band[:n*rowBytes]
+		}
+		dst := imageCopyTexture{texture: t.h, mipLevel: uint32(mip), aspect: aspectAll, origin: origin3D{uint32(x), uint32(y + r), uint32(z)}}
 		layout := textureDataLayout{bytesPerRow: uint32(rowBytes), rowsPerImage: uint32(n)}
 		ext := extent3D{uint32(width), uint32(n), 1}
-		wgpuQueueWriteTexture(q.h, &dst, unsafe.Pointer(&data[r*rowBytes]), uintptr(n*rowBytes), &layout, &ext)
-		q.noteStaging(n * rowBytes)
+		wgpuQueueWriteTexture(q.h, &dst, unsafe.Pointer(&band[0]), uintptr(len(band)), &layout, &ext)
+		q.noteStaging(len(band))
 	}
 	runtime.KeepAlive(data)
 }
