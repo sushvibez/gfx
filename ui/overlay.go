@@ -179,10 +179,12 @@ func (o *OverlayEl) layout(ctx *Context, _ Rect) {
 	// BEFORE laying it out — overlays nested inside the child then register
 	// after it, so they paint above it and hit-test before it.
 	if o.outside != nil {
-		ctx.overlays = append(ctx.overlays, &scrimEl{rect: Rect{0, 0, ctx.winW, ctx.winH}, dismiss: o.outside})
+		ctx.addScrim(&scrimEl{rect: Rect{0, 0, ctx.winW, ctx.winH}, dismiss: o.outside})
 	}
-	ctx.overlays = append(ctx.overlays, o.child)
+	start, at := len(ctx.focusables), len(ctx.overlays)
+	ctx.addOverlay(o.child, start)
 	o.child.layout(ctx, o.rect)
+	ctx.overlayFocus[at].end = len(ctx.focusables)
 }
 
 // paint is deferred: UI.Frame paints the registered child after the main
@@ -233,7 +235,7 @@ func (m *ModalEl) layout(ctx *Context, _ Rect) {
 	// reverse registration order).
 	if m.dim.A > 0 || m.onDismiss != nil {
 		scrim := &scrimEl{rect: Rect{0, 0, ctx.winW, ctx.winH}, dim: m.dim, dismiss: m.onDismiss}
-		ctx.overlays = append(ctx.overlays, scrim)
+		ctx.addScrim(scrim)
 	}
 	cw, ch := m.child.measure(ctx)
 	var x, y float32
@@ -263,7 +265,7 @@ func (m *ModalEl) layout(ctx *Context, _ Rect) {
 	if m.dim.A > 0 || m.onDismiss != nil {
 		ctx.modals = append(ctx.modals, focusRange{start, len(ctx.focusables)})
 	}
-	ctx.overlays = append(ctx.overlays, m.child)
+	ctx.addOverlay(m.child, start)
 }
 
 func (m *ModalEl) paint(*Context)               {}
@@ -300,3 +302,32 @@ func (s *scrimEl) hit(x, y float32) Element {
 }
 func (s *scrimEl) onClick() func() { return s.dismiss }
 func (s *scrimEl) bounds() Rect    { return s.rect }
+
+// addScrim registers a backdrop; it goes before the content it is behind.
+func (c *Context) addScrim(s *scrimEl) {
+	c.overlays = append(c.overlays, s)
+	c.overlayFocus = append(c.overlayFocus, focusRange{})
+}
+
+// addOverlay registers el, just laid out, to be painted over the page;
+// start is how many focusables there were before its layout.
+func (c *Context) addOverlay(el Element, start int) {
+	c.overlays = append(c.overlays, el)
+	c.overlayFocus = append(c.overlayFocus, focusRange{start, len(c.focusables)})
+}
+
+// overlayOf is the innermost overlay focusable i is in, -1 for one on the
+// page. One opened from inside another has fewer focusables, whichever of
+// the two was registered first.
+func (c *Context) overlayOf(i int) int {
+	in := -1
+	for k, f := range c.overlayFocus {
+		if i < f.start || i >= f.end {
+			continue
+		}
+		if in < 0 || f.end-f.start <= c.overlayFocus[in].end-c.overlayFocus[in].start {
+			in = k
+		}
+	}
+	return in
+}

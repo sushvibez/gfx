@@ -73,6 +73,7 @@ type focusMark struct {
 	visible bool // FocusVisibleBorder shows
 	ring    bool // the UI's ring, not the element's own style
 	at      Rect // the element's bounds
+	radius  float32
 	area    Rect // everything focus paints there
 }
 
@@ -91,13 +92,43 @@ func paintsFocusRing(el Element) bool {
 	return !ok || !custom.hasFocusStyle()
 }
 
+// paintFocusRing draws the generic ring round the focused element, unless
+// it styles its own focus. Two tones (a light halo, then blue), so focus
+// reads on any background: a single blue ring vanishes on blue-ish
+// elements. Nothing here reaches further than focusRingOut from it.
+func (u *UI) paintFocusRing() {
+	el := u.focusedEl()
+	if el == nil || !paintsFocusRing(el) {
+		return
+	}
+	b, r := el.bounds(), focusRingRadius(el)
+	u.ctx.R.Quad(b.X-focusRingOut, b.Y-focusRingOut, b.W+2*focusRingOut, b.H+2*focusRingOut, RGBA{}, r+focusRingOut, 2, RGBA{R: 1, G: 1, B: 1, A: 0.9})
+	u.ctx.R.Quad(b.X-2, b.Y-2, b.W+4, b.H+4, RGBA{}, r+2, 2, RGB(0x4c8dff))
+}
+
+// focusRingRadius is the corner radius the ring follows: the element's own,
+// so ring and element are concentric and no background shows between them
+// in the corners. An element with nothing visible in its corners (a check
+// box's row) gets a rounded ring.
+func focusRingRadius(el Element) float32 {
+	b := el.bounds()
+	most := max(min(b.W, b.H)/2, 0)
+	if r := CornerRadius(el); r > 0 {
+		return min(r, most)
+	}
+	if _, filled := FillColor(el); filled {
+		return 0
+	}
+	return min(6, most)
+}
+
 // focusMark is this frame's focus, zero when nothing holds it.
 func (u *UI) focusMark() focusMark {
 	el := u.focusedEl()
 	if el == nil {
 		return focusMark{}
 	}
-	m := focusMark{idx: u.focusIdx, visible: u.focusVisible, ring: paintsFocusRing(el), at: el.bounds()}
+	m := focusMark{idx: u.focusIdx, visible: u.focusVisible, ring: paintsFocusRing(el), at: el.bounds(), radius: focusRingRadius(el)}
 	m.area = paintBoundsOf(el)
 	if m.ring {
 		// The same pixel of antialiasing paintBoundsOf allows.

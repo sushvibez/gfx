@@ -104,6 +104,8 @@ type Context struct {
 	// overlays collects deferred, z-on-top draws (tooltips, dropdowns,
 	// menus) painted and hit-tested above the main tree.
 	overlays []Element
+	// overlayFocus is, for each of them, the focusables inside it.
+	overlayFocus []focusRange
 
 	// focusables collects keyboard-focusable elements in layout (tab)
 	// order; the UI tracks which one holds focus by index.

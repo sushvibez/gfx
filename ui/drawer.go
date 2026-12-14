@@ -171,7 +171,7 @@ func (d *DrawerEl) layout(ctx *Context, _ Rect) {
 		}
 		dim.A = a * p
 	}
-	ctx.overlays = append(ctx.overlays, &scrimEl{rect: Rect{0, 0, ctx.winW, ctx.winH}, dim: dim, dismiss: d.dismiss})
+	ctx.addScrim(&scrimEl{rect: Rect{0, 0, ctx.winW, ctx.winH}, dim: dim, dismiss: d.dismiss})
 	shown := ext * p
 	var r Rect
 	switch d.o.Edge {
@@ -186,8 +186,12 @@ func (d *DrawerEl) layout(ctx *Context, _ Rect) {
 	}
 	d.panel.W(r.W).H(r.H)
 	d.rect = r
+	start := len(ctx.focusables)
 	d.panel.layout(ctx, r)
-	ctx.overlays = append(ctx.overlays, d.panel)
+	// The scrim keeps clicks from the page behind, so focus stays off it
+	// too, as with a dialog (see UI.trapFocus).
+	ctx.modals = append(ctx.modals, focusRange{start, len(ctx.focusables)})
+	ctx.addOverlay(d.panel, start)
 }
 
 func (d *DrawerEl) paint(*Context)               {}

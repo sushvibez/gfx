@@ -176,17 +176,19 @@ func (u *UI) Frame(width, height float32) {
 	}
 	// Overlays (tooltips, dropdowns, menus) paint on top of everything,
 	// in registration order, free of any clip from the main tree.
-	for _, o := range u.ctx.overlays {
-		o.paint(&u.ctx)
+	//
+	// The focus ring belongs to its element: over the page but under any
+	// overlay when the element is on the page, and over its own overlay,
+	// under later ones, when it is in one.
+	ring := u.ctx.overlayOf(u.focusIdx)
+	if ring < 0 {
+		u.paintFocusRing()
 	}
-	// Focus ring on top of all — unless the element styles its own focus.
-	if el := u.focusedEl(); el != nil && paintsFocusRing(el) {
-		b := el.bounds()
-		// Two-tone ring (light halo + blue) so focus reads on any
-		// background — a single blue ring vanishes on blue-ish elements.
-		// Anything drawn here stays within focusRingOut of b (damage.go).
-		u.ctx.R.Quad(b.X-focusRingOut, b.Y-focusRingOut, b.W+2*focusRingOut, b.H+2*focusRingOut, RGBA{}, 9, 2, RGBA{R: 1, G: 1, B: 1, A: 0.9})
-		u.ctx.R.Quad(b.X-2, b.Y-2, b.W+4, b.H+4, RGBA{}, 8, 2, RGB(0x4c8dff))
+	for i, o := range u.ctx.overlays {
+		o.paint(&u.ctx)
+		if i == ring {
+			u.paintFocusRing()
+		}
 	}
 	// Drag ghost: a translucent snapshot of the source following the cursor.
 	if u.dragging && u.dragGhost != nil {
@@ -249,6 +251,7 @@ func (u *UI) build(width, height float32) {
 	u.ctx.wantsFrame = false
 	u.ctx.scrolls = u.ctx.scrolls[:0]
 	u.ctx.overlays = u.ctx.overlays[:0]
+	u.ctx.overlayFocus = u.ctx.overlayFocus[:0]
 	u.ctx.focusables = u.ctx.focusables[:0]
 	u.ctx.shortcuts = u.ctx.shortcuts[:0]
 	u.ctx.focusMetas = u.ctx.focusMetas[:0]
