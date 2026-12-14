@@ -174,45 +174,56 @@ func (e *SliderEl) layout(ctx *Context, r Rect) {
 func (e *SliderEl) isFocusable() bool   { return !e.disabled }
 func (e *SliderEl) focusDisabled() bool { return e.disabled }
 
-// handleKey steps a focused slider as Qt's does: Right and Up increase,
-// Left and Down decrease by stepSize (a tenth of the range when it has
-// none), Home and End go to the ends. The user moved it, so OnMoved runs.
 // takesHorizontalArrows: a slider steps on Left and Right (Navigate).
 func (e *SliderEl) takesHorizontalArrows() bool { return !e.disabled }
 
 func (e *SliderEl) handleKey(ev app.KeyEvent) bool {
-	if !ev.Down || e.disabled || e.value == nil {
+	if e.disabled || e.value == nil {
 		return false
 	}
 	lo, hi := e.from, e.to
 	if lo == hi {
 		lo, hi = 0, 1
 	}
-	step := e.step
-	if step <= 0 {
-		step = (hi - lo) / 10
+	return stepKey(ev, e.value, lo, hi, e.step, lo, hi, e.moved)
+}
+
+// stepKey moves value for a key as Qt's sliders and dials do: Right and Up
+// increase, Left and Down decrease by step (a tenth of the range when there
+// is none), Home and End go to the ends. The range is [from, to]; value
+// stays between a and b, which are the same unless another handle is in the
+// way. The user moved it, so moved runs, if it changed. It reports whether
+// the key was one of these.
+func stepKey(ev app.KeyEvent, value *core.Property[float32], from, to, step, a, b float32, moved func()) bool {
+	if !ev.Down {
+		return false
 	}
-	v := e.value.Get()
+	lo, hi := min(a, b), max(a, b)
+	by := step
+	if by <= 0 {
+		by = abs32(to-from) / 10
+	}
+	old := value.Get()
+	v := old
 	switch ev.Key {
 	case app.KeyRight, app.KeyUp:
-		v += step
+		v += by
 	case app.KeyLeft, app.KeyDown:
-		v -= step
+		v -= by
 	case app.KeyHome:
-		v = min(lo, hi)
+		v = lo
 	case app.KeyEnd:
-		v = max(lo, hi)
+		v = hi
 	default:
 		return false
 	}
-	v = min(max(v, min(lo, hi)), max(lo, hi))
-	if e.step > 0 {
-		v = snapTo(v, lo, e.step)
+	if step > 0 && v > lo && v < hi {
+		v = snapTo(v, from, step)
 	}
-	if v != e.value.Get() {
-		e.value.Set(v)
-		if e.moved != nil {
-			e.moved()
+	if v = min(max(v, lo), hi); v != old {
+		value.Set(v)
+		if moved != nil {
+			moved()
 		}
 	}
 	return true
@@ -340,6 +351,56 @@ type RangeSliderEl struct {
 	bare          bool    // paint nothing: a style's own delegates draw this
 	moved         func()
 	rect          Rect
+	handles       [2]rangeHandle // first and second, each a Tab stop
+}
+
+// rangeHandle is one handle of a range slider, for the keyboard: Tab stops
+// at each (QML's RangeSlider), and the keys move the one that has focus. The
+// pointer still goes to the slider, which picks the nearer handle.
+type rangeHandle struct {
+	e     *RangeSliderEl
+	value *core.Property[float32]
+}
+
+func (h *rangeHandle) measure(*Context) (float32, float32) { return 0, 0 }
+func (h *rangeHandle) layout(*Context, Rect)               {}
+func (h *rangeHandle) paint(*Context)                      {}
+func (h *rangeHandle) hit(float32, float32) Element        { return nil }
+func (h *rangeHandle) onClick() func()                     { return nil }
+func (h *rangeHandle) isFocusable() bool                   { return true }
+func (h *rangeHandle) takesHorizontalArrows() bool         { return true }
+func (h *rangeHandle) focusOwner() Element                 { return h.e }
+
+// bounds is the knob, where the focus ring goes. A bare slider's knobs are
+// drawn by someone else, to a size not known here, so it is the slider.
+func (h *rangeHandle) bounds() Rect {
+	e := h.e
+	if e.bare {
+		return e.rect
+	}
+	f := e.frac(h.value.Get())
+	x, y := e.rect.X+sliderKnob+(e.rect.W-2*sliderKnob)*f, e.rect.Y+e.rect.H/2
+	if e.vertical {
+		x, y = e.rect.X+e.rect.W/2, e.rect.Y+sliderKnob+(e.rect.H-2*sliderKnob)*(1-f)
+	}
+	return Rect{x - sliderKnob, y - sliderKnob, 2 * sliderKnob, 2 * sliderKnob}
+}
+
+func (h *rangeHandle) ringRadius() float32 {
+	if h.e.bare {
+		return 6
+	}
+	return sliderKnob
+}
+
+// handleKey steps the handle, which stops at the other one.
+func (h *rangeHandle) handleKey(ev app.KeyEvent) bool {
+	e := h.e
+	a, b := e.from, e.second.Get()
+	if h.value == e.second {
+		a, b = e.first.Get(), e.to
+	}
+	return stepKey(ev, h.value, e.from, e.to, e.step, a, b, e.moved)
 }
 
 // Range makes the slider span [from, to].
@@ -375,7 +436,19 @@ func (e *RangeSliderEl) measure(*Context) (float32, float32) {
 	return e.w, 2*sliderKnob + 4
 }
 
-func (e *RangeSliderEl) layout(_ *Context, r Rect) { e.rect = r }
+func (e *RangeSliderEl) layout(ctx *Context, r Rect) {
+	e.rect = r
+	e.handles = [2]rangeHandle{{e, e.first}, {e, e.second}}
+	ctx.focusables = append(ctx.focusables, &e.handles[0], &e.handles[1])
+}
+
+// handleOf is the handle, as a focusable, that moves value.
+func (e *RangeSliderEl) handleOf(value *core.Property[float32]) Element {
+	if value == e.second {
+		return &e.handles[1]
+	}
+	return &e.handles[0]
+}
 
 // frac normalizes a value to 0..1 on this slider's range.
 func (e *RangeSliderEl) frac(v float32) float32 {
@@ -428,7 +501,11 @@ func (e *RangeSliderEl) nearest(x, y float32) *core.Property[float32] {
 	if e.vertical {
 		t = 1 - valueAtY(e.rect, y)
 	}
-	if abs32(t-e.frac(e.first.Get())) <= abs32(t-e.frac(e.second.Get())) {
+	a, b := e.frac(e.first.Get()), e.frac(e.second.Get())
+	if a == b && t > a {
+		return e.second // one on the other: the one that can move that way
+	}
+	if abs32(t-a) <= abs32(t-b) {
 		return e.first
 	}
 	return e.second
@@ -513,7 +590,6 @@ func (e *DialEl) valueAtAngle(x, y float32) float32 {
 }
 
 func (e *DialEl) measure(*Context) (float32, float32) { return e.size, e.size }
-func (e *DialEl) layout(_ *Context, r Rect)           { e.rect = r }
 func (e *DialEl) paint(*Context)                      {}
 func (e *DialEl) bounds() Rect                        { return e.rect }
 func (e *DialEl) onClick() func()                     { return nil }
@@ -524,6 +600,24 @@ func (e *DialEl) hit(x, y float32) Element {
 		return e
 	}
 	return nil
+}
+
+// layout: a dial takes keyboard focus and the slider's keys (QML's Dial).
+func (e *DialEl) layout(ctx *Context, r Rect) {
+	e.rect = r
+	if e.value != nil {
+		ctx.focusables = append(ctx.focusables, e)
+	}
+}
+
+func (e *DialEl) isFocusable() bool           { return e.value != nil }
+func (e *DialEl) takesHorizontalArrows() bool { return true }
+
+// ringRadius: a dial is round.
+func (e *DialEl) ringRadius() float32 { return min(e.rect.W, e.rect.H) / 2 }
+
+func (e *DialEl) handleKey(ev app.KeyEvent) bool {
+	return stepKey(ev, e.value, e.from, e.to, e.step, e.from, e.to, e.moved)
 }
 
 // turnTo sets the value from a pointer position, reporting the move.

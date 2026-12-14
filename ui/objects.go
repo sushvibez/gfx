@@ -88,7 +88,7 @@ func (u *UI) Objects() []Object {
 	if u.root == nil {
 		return nil
 	}
-	focused := u.focusedEl()
+	focused := focusOwner(u.focusedEl())
 	var out []Object
 	var walk func(e Element, clip Rect)
 	walk = func(e Element, clip Rect) {

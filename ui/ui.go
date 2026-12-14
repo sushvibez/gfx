@@ -716,8 +716,12 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 				// (input, button, …), else blur. Update ctx.focus
 				// immediately so caret/typing work before the next build.
 				// Pointer-acquired focus is not "focus-visible".
-				if el != nil && isFocusable(el) {
-					u.focusElement(el)
+				take := el
+				if rs, ok := el.(*RangeSliderEl); ok {
+					take = rs.handleOf(rs.nearest(m.X, m.Y))
+				}
+				if take != nil && isFocusable(take) {
+					u.focusElement(take)
 					u.focusVisible = false
 				} else {
 					u.focusIdx = -1

@@ -113,6 +113,9 @@ func (u *UI) paintFocusRing() {
 func focusRingRadius(el Element) float32 {
 	b := el.bounds()
 	most := max(min(b.W, b.H)/2, 0)
+	if s, ok := el.(interface{ ringRadius() float32 }); ok {
+		return min(s.ringRadius(), most)
+	}
 	if r := CornerRadius(el); r > 0 {
 		return min(r, most)
 	}

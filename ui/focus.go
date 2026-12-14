@@ -121,6 +121,16 @@ func focusIdentity(el Element) any {
 	return nil
 }
 
+// focusOwner is the element of the tree a focusable belongs to: itself,
+// except for a part of a control that is a Tab stop of its own (a range
+// slider's handle).
+func focusOwner(el Element) Element {
+	if p, ok := el.(interface{ focusOwner() Element }); ok {
+		return p.focusOwner()
+	}
+	return el
+}
+
 // metaOf is el's focus metadata, or nil.
 func metaOf(el Element) *focusMeta {
 	if m, ok := el.(interface{ meta() *focusMeta }); ok {

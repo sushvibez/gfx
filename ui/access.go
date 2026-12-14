@@ -160,7 +160,7 @@ func (u *UI) AccessTree() *AccessNode {
 	if u.root == nil {
 		return root
 	}
-	focused := u.focusedEl()
+	focused := focusOwner(u.focusedEl())
 	var walk func(e Element, into *AccessNode, named bool)
 	walk = func(e Element, into *AccessNode, named bool) {
 		if e == nil {
@@ -327,6 +327,8 @@ func (e *RangeSliderEl) access() (Access, bool) {
 	return Access{Role: RoleSlider, Value: formatValue(e.first.Get()) + " – " + formatValue(e.second.Get()),
 		Checked: -1, Expanded: -1}, true
 }
+
+func (e *RangeSliderEl) isFocusable() bool { return true } // by its handles
 
 func (e *DialEl) access() (Access, bool) {
 	return Access{Role: RoleSlider, Value: formatValue(e.value.Get()), Checked: -1, Expanded: -1}, true
