@@ -283,6 +283,9 @@ type RenderPipelineDesc struct {
 	// a depth-only pass (shadow map) whose fragment shader only discards
 	// (cut-out leaves, glyphs). FragmentEntry must then return nothing.
 	NoColorTarget bool
+	// ExtraFormats are the colour targets after the first, unblended: see
+	// the native backend.
+	ExtraFormats []TextureFormat
 }
 
 // BlendFactor is a GPUBlendFactor: what a colour-target blend multiplies
@@ -388,6 +391,9 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 			fragMod = rp.FragmentShader
 		}
 		targets := []any{target}
+		for i := 0; i < len(rp.ExtraFormats) && i < MaxPassColors-1; i++ {
+			targets = append(targets, map[string]any{"format": string(rp.ExtraFormats[i])})
+		}
 		if rp.NoColorTarget {
 			targets = []any{}
 		}
