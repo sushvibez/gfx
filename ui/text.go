@@ -12,6 +12,7 @@ import (
 // text within its box (QML Text semantics); a pixel size selects a derived
 // font from the same family.
 type TextEl struct {
+	dmgSlot
 	objName   string // QML objectName (objects.go)
 	s         string
 	color     RGBA

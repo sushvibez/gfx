@@ -13,6 +13,7 @@ import (
 // how many lines the text wraps to at that width; inside a flex container
 // Grow()/CrossFill() supply the width and the height follows from it.
 type Paragraph struct {
+	dmgSlot
 	objName string // QML objectName (objects.go)
 	text    string
 	color   RGBA

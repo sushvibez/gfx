@@ -12,6 +12,7 @@ import (
 //
 //	ui.Div().Row().Gap(8).P(16).Bg(ui.RGB(0x202030)).Children(...)
 type DivEl struct {
+	dmgSlot
 	acc      *Access // what it is to assistive technology (access.go)
 	objName  string  // QML objectName (objects.go)
 	key      any     // Key: identity across rebuilds for pointer capture (capture.go)
@@ -1806,43 +1807,12 @@ func (d *DivEl) paintSig() uint64 {
 	h.col(d.bg)
 	h.b(d.hasHover)
 	h.col(d.hoverBg)
-	h.b(d.ro().hasPress)
-	h.col(d.ro().pressBg)
-	h.b(d.ro().hasGrad)
-	h.b(d.ro().gradRadial)
-	h.col(d.ro().gradC0)
-	h.col(d.ro().gradC1)
-	h.f32(d.ro().gradAng)
-	h.f32(d.ro().gradS0)
-	h.f32(d.ro().gradS1)
-	h.ptr(unsafe.Pointer(d.ro().gradRamp))
-	for _, st := range d.ro().gradStops {
-		h.f32(st.Pos)
-		h.col(st.Col)
-	}
 	h.f32(d.radius)
 	h.f32(d.borderW)
 	h.col(d.borderC)
-	h.b(d.ro().borderDashed)
-	h.b(d.ro().hasSide)
-	for i := range d.ro().sideW {
-		h.f32(d.ro().sideW[i])
-		h.col(d.ro().sideC[i])
-	}
-	for _, sh := range d.ro().shadows {
-		h.f32(sh.ox)
-		h.f32(sh.oy)
-		h.f32(sh.blur)
-		h.f32(sh.spread)
-		h.col(sh.c)
-	}
 	h.b(d.hasOpacity)
 	h.f32(d.opacity)
 	h.i(d.focusSlot)
-	h.f32(d.ro().focusW)
-	h.col(d.ro().focusC)
-	h.f32(d.ro().focusVisW)
-	h.col(d.ro().focusVisC)
 	h.b(d.clip)
 	if m, ok := d.xform(); ok {
 		h.f32(m.A)
@@ -1852,7 +1822,46 @@ func (d *DivEl) paintSig() uint64 {
 		h.f32(m.E)
 		h.f32(m.F)
 	}
+	if d.rare != nil {
+		d.rare.paintSig(&h)
+	}
 	return uint64(h)
+}
+
+// paintSig adds the rare part's: most boxes have none, and it is the larger.
+func (r *divRare) paintSig(h *sigHasher) {
+	h.b(r.hasPress)
+	h.col(r.pressBg)
+	h.b(r.hasGrad)
+	h.b(r.gradRadial)
+	h.col(r.gradC0)
+	h.col(r.gradC1)
+	h.f32(r.gradAng)
+	h.f32(r.gradS0)
+	h.f32(r.gradS1)
+	h.ptr(unsafe.Pointer(r.gradRamp))
+	h.i(len(r.gradStops))
+	for _, st := range r.gradStops {
+		h.f32(st.Pos)
+		h.col(st.Col)
+	}
+	h.b(r.borderDashed)
+	h.b(r.hasSide)
+	for i := range r.sideW {
+		h.f32(r.sideW[i])
+		h.col(r.sideC[i])
+	}
+	for _, sh := range r.shadows {
+		h.f32(sh.ox)
+		h.f32(sh.oy)
+		h.f32(sh.blur)
+		h.f32(sh.spread)
+		h.col(sh.c)
+	}
+	h.f32(r.focusW)
+	h.col(r.focusC)
+	h.f32(r.focusVisW)
+	h.col(r.focusVisC)
 }
 
 // Bounds exposes the div's laid-out pixel rect (last frame) so apps can map

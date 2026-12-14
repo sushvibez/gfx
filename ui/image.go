@@ -11,6 +11,7 @@ import (
 // NewImage, outside the per-frame view) at a fixed box, scaled to fit with
 // preserved aspect ratio.
 type ImageEl struct {
+	dmgSlot
 	img      *render.Image
 	w, h     float32
 	tint     RGBA

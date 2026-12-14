@@ -47,6 +47,7 @@ type Anchors struct {
 // AnchorEl wraps a child with an id and an anchor spec; an anchor container
 // resolves its rect and lays the child into it.
 type AnchorEl struct {
+	dmgSlot
 	id    string
 	a     Anchors
 	child Element
