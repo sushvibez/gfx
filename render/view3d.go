@@ -162,7 +162,8 @@ func (v *View3D) Render(enc *gpu.CommandEncoder, r3 *Renderer3D) error {
 		}
 		v.Post.AfterLight = v.rain
 		defer func() { r3.DeferRain, v.Post.AfterLight = false, nil }()
-		v.Post.UseShadow(r3) // the light shafts read the sun's shadow map
+		v.Post.UseShadow(r3)   // the light shafts read the sun's shadow map
+		v.Post.UseVelocity(r3) // motion vectors, while temporal anti-aliasing is on
 		if dx, dy := v.Post.Jitter(); dx != 0 || dy != 0 {
 			r3.Jitter(dx, dy) // temporal anti-aliasing
 		}

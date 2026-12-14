@@ -24,6 +24,7 @@ var formatNames = []struct {
 	{FormatBGRA8Unorm, "bgra8unorm"},
 	{FormatR8Unorm, "r8unorm"},
 	{FormatRGBA16Float, "rgba16float"},
+	{FormatRG16Float, "rg16float"},
 	{FormatDepth32Float, "depth32float"},
 }
 

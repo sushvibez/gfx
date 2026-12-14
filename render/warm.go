@@ -18,9 +18,27 @@ import (
 // nothing declared (OnPipeline), so a trace says what to declare.
 
 // MaterialVariant is one material pipeline: blended or opaque, culled or
-// double-sided, static or skinned.
+// double-sided, static or skinned. Velocity is its twin that writes motion
+// vectors beside the colour, which a frame under a Post with temporal
+// anti-aliasing draws with (Post.UseVelocity): a game that turns TAA on
+// warms the variants it draws with Velocity set too (WithVelocity).
 type MaterialVariant struct {
 	Blend, DoubleSided, Skinned bool
+	Velocity                    bool
+}
+
+// WithVelocity is the variants and, after them, the twin of each that
+// writes motion vectors: what WarmMaterials is given for a game that runs
+// temporal anti-aliasing.
+func WithVelocity(vs ...MaterialVariant) []MaterialVariant {
+	out := append([]MaterialVariant(nil), vs...)
+	for _, v := range vs {
+		if !v.Velocity {
+			v.Velocity = true
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func (v MaterialVariant) String() string {
@@ -35,13 +53,22 @@ func (v MaterialVariant) String() string {
 			parts = append(parts, p.n)
 		}
 	}
+	if v.Velocity {
+		parts = append(parts, "with motion vectors")
+	}
 	return strings.Join(parts, " ")
 }
 
-func (v MaterialVariant) index() int { return matVariant(v.Blend, v.DoubleSided, v.Skinned) }
+func (v MaterialVariant) index() int {
+	i := matVariant(v.Blend, v.DoubleSided, v.Skinned)
+	if v.Velocity {
+		i |= matVelBit
+	}
+	return i
+}
 
 func variantOf(i int) MaterialVariant {
-	return MaterialVariant{Blend: i&2 != 0, DoubleSided: i&1 != 0, Skinned: i&matSkinBit != 0}
+	return MaterialVariant{Blend: i&2 != 0, DoubleSided: i&1 != 0, Skinned: i&matSkinBit != 0, Velocity: i&matVelBit != 0}
 }
 
 // PipelineEvent is one pipeline the renderer created.
@@ -73,7 +100,10 @@ func (r *Renderer3D) WarmMaterials(vs ...MaterialVariant) error {
 	defer func() { r.warming = false }()
 	for _, v := range vs {
 		if !v.Skinned {
-			continue // the static variants are built with the renderer
+			if v.Velocity && !r.ensureMatVariant(v.index()) {
+				return fmt.Errorf("render: material %s: the pipeline could not be built", v)
+			}
+			continue // the other static variants are built with the renderer
 		}
 		if !r.ensureMatSkin(v.index()) || !r.ensureLegacySkin() {
 			return fmt.Errorf("render: material %s: the skinned pipeline could not be built", v)

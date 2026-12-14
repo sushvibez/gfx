@@ -754,6 +754,51 @@ is clipped to its neighbourhood, not reprojected, so it is the new frame's
 aliasing at its edges, not a converged one (`TestPostTAAMovers`,
 `TestMoverCoversSkinnedModel`).
 
+*Status (2026-12-14):* there are now (`render/velocity.go`). While TAA is
+on, `View3D` asks (`Post.UseVelocity`) and the main pass writes a second
+colour target, RG16Float, beside the picture: for every material draw
+(rigid, instanced, GPU-skinned) each pixel's place on the screen now less
+its place a frame ago, both without the jitter, so the camera's motion and
+the thing's own together. The frame before is the renderer's own record:
+last frame's instance rows and joint palettes are kept, and a draw is
+matched to itself by name — a model's primitive by the model (so
+`Model.Draw` and `Model.Instance` need no change, and a change of level of
+detail keeps its motion), any other draw by its mesh and material and its
+turn among the draws of that name; a name drawn a different number of
+times, an instanced draw whose count changed and a mesh whose vertices
+were rewritten are marked "not known" rather than guessed. The resolve
+reads the motion of the nearest surface in the 3×3 round each pixel, looks
+the history up there where it differs from the camera's (within a
+twentieth of a pixel the camera's is kept: a still scene resolves bit for
+bit as before, under a pan too), and never holds a pixel whose surface
+moved by itself or is not known, whose flicker count starts again. With
+every rectangle left out the walking figure leaves 0.3 / 0.0 / 0.8 stray
+pixels a frame (dark, bright, dark at 0.7 scale) against 0.6 / 0.1 / 5.7
+with the rectangles and 211 / 115 / 128 with neither
+(`TestPostTAAVelocity`); the rectangle of a model drawn wholly through
+the material pipelines is left out when the frame has motion vectors. The
+plain `Draw*` path writes none (it is drawn in a pass of its own first, so
+its pixels say so) and neither do CPU-skinned models (`GFX_CPU_SKIN=1`),
+particles or the sky: those keep the camera's motion and the rectangles,
+and `TAAMovers` remains. With TAA off nothing is made, compiled or
+uploaded and the pictures are byte for byte what they were
+(`TestMaterialIdentity`). Cost with it on: one more pipeline per material
+variant drawn (a second module, compiled on first use or by
+`WarmMaterials(WithVelocity(…)…)`), 4 bytes a pixel (7.9 MB at 1080p), 48
+bytes uploaded per instance whose previous transform changed and a
+palette's bytes again per pose that changed, no draw call more; on the GPU
+(pass timer, a 506-draw scene with the figure, Intel integrated graphics
+on D3D12) the main pass takes 2.51 ms for 1.72 ms at 1920×1080 (+0.79 ms,
++46%) and 1.35 ms for 0.90 ms at 0.7 scale (+0.45 ms, +50%), the resolve
+the same within 2%, the frame's passes together +13.5% and +14%, `Render`
+on the CPU 0.55 ms for 0.54 (`GFX_VELOCITY_MEASURE=1`; a constant written
+to the second target instead cost +4%, so it is what is written, not the
+attachment, and it is not understood). Open: that cost;
+motion for the plain path and for CPU skinning; motion blur still follows
+the camera alone; a sea's waves and other vertex animation are not in the
+motion; a transparent surface writes its own motion over what shows
+through it.
+
 *Status (2026-12-09):* volumetric clouds (`render/clouds.go`,
 `Atmosphere.Clouds`): a layer between two altitudes marched through noise
 volumes built on the GPU, lit by the atmosphere's sun and sky, a quarter

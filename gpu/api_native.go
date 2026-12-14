@@ -717,6 +717,11 @@ type RenderPipelineDesc struct {
 	// a depth-only pass (shadow map) whose fragment shader only discards
 	// (cut-out leaves, glyphs). FragmentEntry must then return nothing.
 	NoColorTarget bool
+	// ExtraFormats are the colour targets after the first (the fragment
+	// stage's locations 1, 2, …), for a pass begun with
+	// BeginRenderPassTargets: each is written whole, never blended,
+	// whatever the first target's blend is.
+	ExtraFormats []TextureFormat
 }
 
 func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, error) {
@@ -727,9 +732,15 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 		return nil, fmt.Errorf("gpu: dual-source blending is not available on this device")
 	}
 	vsEntry, fsEntry := []byte(rp.VertexEntry), []byte(rp.FragmentEntry)
-	target := colorTargetState{
+	var targets [MaxPassColors]colorTargetState
+	target := &targets[0]
+	*target = colorTargetState{
 		format:    uint32(rp.Format),
 		writeMask: colorWriteMaskAll,
+	}
+	extra := min(len(rp.ExtraFormats), MaxPassColors-1)
+	for i := 0; i < extra; i++ {
+		targets[1+i] = colorTargetState{format: uint32(rp.ExtraFormats[i]), writeMask: colorWriteMaskAll}
 	}
 	var blend *blendState
 	switch {
@@ -771,8 +782,8 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 		frag = fragmentState{
 			module:      fragMod.h,
 			entryPoint:  strView(fsEntry),
-			targetCount: 1,
-			targets:     uintptr(unsafe.Pointer(&target)),
+			targetCount: uintptr(1 + extra),
+			targets:     uintptr(unsafe.Pointer(target)),
 		}
 		if rp.NoColorTarget {
 			frag.targetCount = 0
@@ -846,7 +857,7 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 	h := wgpuDeviceCreateRenderPipeline(d.h, &desc)
 	runtime.KeepAlive(vsEntry)
 	runtime.KeepAlive(fsEntry)
-	runtime.KeepAlive(&target)
+	runtime.KeepAlive(&targets)
 	runtime.KeepAlive(blend)
 	runtime.KeepAlive(depth)
 	runtime.KeepAlive(&frag)

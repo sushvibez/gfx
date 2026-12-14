@@ -12,6 +12,12 @@ package render
 // the renderer keeps, each frame, the screen rectangles of what it knows to
 // move — every skinned model it draws, and whatever the application names
 // with Mover — and Post never holds inside them.
+//
+// A frame that writes motion vectors (velocity.go) knows this per pixel for
+// its material draws, and Post then leaves out the rectangles of the models
+// drawn wholly through them (moverSet.vel): the rectangles remain for what
+// has no motion vectors, the plain Draw* path (CPU-skinned models among it)
+// and what Mover names.
 
 import "github.com/sushvibez/gfx/core"
 
@@ -24,11 +30,14 @@ const maxMovers = 8
 type moverSet struct {
 	n int
 	r [maxMovers]core.Vec4
+	// vel: the rectangle is of things whose motion vectors a frame that
+	// writes them holds, pixel by pixel.
+	vel [maxMovers]bool
 }
 
-func (s *moverSet) add(b core.Vec4) {
+func (s *moverSet) add(b core.Vec4, vel bool) {
 	if s.n < maxMovers {
-		s.r[s.n] = b
+		s.r[s.n], s.vel[s.n] = b, vel
 		s.n++
 		return
 	}
@@ -43,6 +52,7 @@ func (s *moverSet) add(b core.Vec4) {
 		}
 	}
 	s.r[best] = union(s.r[best], b)
+	s.vel[best] = s.vel[best] && vel
 }
 
 // moverAcc gathers one mover's points into its rectangle.
@@ -78,7 +88,8 @@ func (r *Renderer3D) moverBox(m core.Mat4, lo, hi core.Vec3) {
 }
 
 // moverEnd keeps the gathered mover's rectangle, if any of it is on screen.
-func (r *Renderer3D) moverEnd() {
+// vel: every pixel of it has motion vectors in a frame that writes them.
+func (r *Renderer3D) moverEnd(vel bool) {
 	a := r.mover
 	if !a.front {
 		return
@@ -90,7 +101,7 @@ func (r *Renderer3D) moverEnd() {
 	if b.X > 1 || b.Y > 1 || b.Z < 0 || b.W < 0 {
 		return
 	}
-	r.movers.add(core.V4(max(b.X, 0), max(b.Y, 0), min(b.Z, 1), min(b.W, 1)))
+	r.movers.add(core.V4(max(b.X, 0), max(b.Y, 0), min(b.Z, 1), min(b.W, 1)), vel)
 }
 
 // Mover says that what lies in the world box lo…hi moves by itself this
@@ -103,7 +114,7 @@ func (r *Renderer3D) moverEnd() {
 func (r *Renderer3D) Mover(lo, hi core.Vec3) {
 	r.moverBegin()
 	r.moverBox(core.Mat4Identity(), lo, hi)
-	r.moverEnd()
+	r.moverEnd(false)
 }
 
 // jointBox is the box, in the mesh's bind space, of the vertices a joint
@@ -151,8 +162,9 @@ func (m *Model) jointBoxes() [][]jointBox {
 // markMover tells the renderer where a skinned model drawn under transform
 // lies in its pose: each joint's vertices' box carried by that joint (a
 // skinned vertex is a weighted mean of those, so it lies within their
-// hull), and the model's other meshes as they are.
-func (m *Model) markMover(r *Renderer3D, transform core.Mat4) {
+// hull), and the model's other meshes as they are. vel: all of it was drawn
+// through the material pipelines, which write motion vectors when asked.
+func (m *Model) markMover(r *Renderer3D, transform core.Mat4, vel bool) {
 	boxes := m.jointBoxes()
 	r.moverBegin()
 	for si := range m.skins {
@@ -169,5 +181,5 @@ func (m *Model) markMover(r *Renderer3D, transform core.Mat4) {
 			r.moverBox(transform.Mul(it.world), it.mesh.bmin, it.mesh.bmax)
 		}
 	}
-	r.moverEnd()
+	r.moverEnd(vel)
 }

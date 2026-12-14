@@ -43,10 +43,11 @@ the baseline before setting content and memory limits.
    from source assets to an installable build without editing Go.
 3. **Scale and stabilize.** Begin with frustum culling, mesh LODs,
    clustered lights and cached shadows. Add per-object and skinned
-   motion vectors and temporal history rejection. Use the replay to
+   motion vectors and temporal history rejection Use the replay to
    check image stability and headroom before tackling cluster-based
    geometry streaming or a wider GI solution.
    *Status (2026-12-14), mesh LODs:* `render.Model` holds levels per primitive (`SetLODs` for the caller's geometry, `GenerateLODs` by vertex clustering, `SetCookedLODs` from `lods.bin`) and `Draw` chooses one per draw by projected size (pixels of the bounding sphere, perspective or orthographic) with hysteresis, `Renderer3D.LODBias` (a tier's `QualityBudget.LODBias`), a model bias and `ForceLOD`; shadows are cast from the drawn level (the shadow cache redraws once at a change and not otherwise; `ShadowLODBias` 1 casts from the next coarser), skinned levels share the skeleton on the GPU and CPU skinning paths, picking tests the level drawn ([docs/3d.md](docs/3d.md#levels-of-detail)). Open: hierarchical proxies; a cross-fade or dither between levels (a change is a swap in one frame); levels for instanced draws (`DrawInstanced` callers choose from `ModelPrimitive.LODs` themselves); a real consumer (no example and no model of the FPS slice has levels); a simplifier with an error per level (the cook and `GenerateLODs` cluster vertices, and the cook writes one merged mesh without materials, joints or tangents, so cooked levels serve single-primitive unskinned models only).
+   *Status (2026-12-14), motion vectors:* the main pass writes them for material draws while TAA is on (`Post.UseVelocity`, `render/velocity.go`: rigid, instanced and GPU-skinned draws matched to the frame before by the renderer; RG16Float) and the resolve reprojects by them and never holds what moved; the walking figure's stray pixels are at or under the mover rectangles' with the rectangles left out ([DESIGN.md §9](DESIGN.md), [docs/3d.md](docs/3d.md#motion-vectors)). Open: the plain `Draw*` path and CPU skinning (camera-only, rectangles), motion blur from the same target, history rejection by motion beyond the neighbourhood clip, and the main pass's GPU cost while writing them (+40 to 50% measured).
 4. **Harden the shipping profile.** Add packaged-build replay, crash
    and GPU diagnostics, device recovery, and soak tests on named
    hardware. Scope multiplayer and console support when the target
@@ -160,7 +161,12 @@ recorded here (2026-12-11).
   `scene.Tree` itself has no typed nodes or signals.
 - **`render` post and lighting** (§9): HDR post, camera-reprojected TAA,
   spot shadow maps, quality tiers and optional software-traced lighting
-  are implemented. Improve temporal stability for moving objects, add
+  are implemented, and TAA follows per-object motion vectors for material
+  draws (rigid, instanced, GPU-skinned; `render/velocity.go`). Open there:
+  motion for the plain `Draw*` path and CPU skinning, motion blur from the
+  same target, and the main pass's cost while it writes them (+40 to 50%
+  on the development machine: only what moved could be drawn into the
+  second target). Add
   environment lighting, and budget shadow updates (a map whose light
   and casters are unchanged is already left alone; static and moving
   casters still share one map). Evaluate temporal
