@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/sushvibez/gfx/app"
@@ -31,64 +32,66 @@ type TextLine struct {
 // spaces where it can, mid-word where one word is wider than the line, and
 // at every line break in the text. A text ending in a line break has an
 // empty last line, for the caret to stand on.
+//
+// It measures every prefix of every line, for Xs. A text area, which
+// repaints the same text, wraps through areaWrap instead.
 func WrapLines(rs []rune, w float32, m func(string) float32) []TextLine {
 	bounds := clusterBounds(rs)
-	line := func(a, b int) TextLine {
-		ln := TextLine{Start: a, End: b, Xs: make([]float32, b-a+1)}
-		for k := a; k <= b; k++ {
-			ln.Xs[k-a] = m(string(rs[a:k]))
-		}
-		return ln
-	}
 	var out []TextLine
 	start := 0
 	for {
-		end, lastSpace := start, -1
+		// The prefix widths measured on the way to the break are the line's
+		// Xs, up to where it ends.
+		xs := []float32{m("")}
+		end := start
 		for end < len(rs) && rs[end] != '\n' {
-			if end > start && m(string(rs[start:end+1])) > w {
+			x := m(string(rs[start : end+1]))
+			if end > start && x > w {
 				break
 			}
-			if rs[end] == ' ' {
-				lastSpace = end
-			}
+			xs = append(xs, x)
 			end++
 		}
 		next := end
 		if end < len(rs) {
-			switch {
-			case rs[end] == '\n':
+			if rs[end] == '\n' {
 				next = end + 1
-			case lastSpace >= start:
-				end, next = lastSpace, lastSpace+1
-			default:
-				// Mid-word: at a character boundary, never inside a
-				// grapheme cluster (at least one character a line).
-				b := snapDown(rs, end)
-				if b <= start {
-					b = nextBoundaryIn(bounds, start)
-				}
-				end, next = b, b
+			} else {
+				end, next = breakLine(rs, bounds, start, end)
 			}
 		}
-		out = append(out, line(start, end))
+		for k := start + len(xs); k <= end; k++ { // a character wider than the line
+			xs = append(xs, m(string(rs[start:k])))
+		}
+		out = append(out, TextLine{Start: start, End: end, Xs: xs[:end-start+1]})
 		if end >= len(rs) {
 			return out
 		}
 		if next >= len(rs) {
-			return append(out, line(len(rs), len(rs)))
+			return append(out, TextLine{Start: len(rs), End: len(rs), Xs: []float32{m("")}})
 		}
 		start = next
 	}
 }
 
-// nextBoundaryIn is the first boundary after i in bounds.
-func nextBoundaryIn(bounds []int, i int) int {
-	for _, b := range bounds {
-		if b > i {
-			return b
+// breakLine is where the line from start ends and the next one starts,
+// when the rune at over is the first that does not fit: at the last space
+// before it, which neither line keeps, else mid-word at a character
+// boundary, never inside a grapheme cluster (at least one character a
+// line). bounds are the text's character boundaries.
+func breakLine(rs []rune, bounds []int, start, over int) (end, next int) {
+	for k := over - 1; k >= start; k-- {
+		if rs[k] == ' ' {
+			return k, k + 1
 		}
 	}
-	return bounds[len(bounds)-1]
+	i, _ := slices.BinarySearch(bounds, over+1)
+	if b := bounds[i-1]; b > start { // the last one at or before over
+		return b, b
+	}
+	i, _ = slices.BinarySearch(bounds, start+1)
+	b := bounds[min(i, len(bounds)-1)]
+	return b, b
 }
 
 // LineAt is the line a caret position is on. At a wrap point the caret
@@ -176,6 +179,9 @@ func (s *InputState) multiKey(ev app.KeyEvent) bool {
 		if ev.Key == app.KeyUp {
 			dir = -1
 		}
+		i := LineAt(s.lines, s.caret)
+		s.lineXs(i)
+		s.lineXs(i + dir)
 		// On a character boundary: the line above may split a cluster at x.
 		s.moveCaret(snapDown([]rune(s.Text.Get()), MoveLine(s.lines, s.caret, dir)), ev.Shift)
 		return true
@@ -211,14 +217,23 @@ func TextArea(state *InputState, w, h float32) *InputEl {
 func (e *InputEl) areaWrapW() float32 { return max(e.rect.W-2*inputPadX, 10) }
 
 // areaLayout wraps the shown text to the box, and remembers it on the
-// state so Up/Down/Home/End move by these lines.
+// state so Up/Down/Home/End move by these lines. The lines have no Xs until
+// something asks (InputState.lineXs).
 func (e *InputEl) areaLayout(ctx *Context, font *render.Font) []TextLine {
-	lines := WrapLines([]rune(e.shown()), e.areaWrapW(), func(s string) float32 {
-		w, _ := ctx.R.MeasureText(font, s)
-		return w
-	})
-	e.state.lines = lines
-	return lines
+	e.state.lines = e.state.wrap.layout(ctx.R, font, e.areaWrapW(), e.shown())
+	return e.state.lines
+}
+
+// lineXs fills in where line i's rune boundaries fall, when the layout left
+// them out, and returns them (nil past either end).
+func (s *InputState) lineXs(i int) []float32 {
+	if i < 0 || i >= len(s.lines) {
+		return nil
+	}
+	if s.lines[i].Xs == nil {
+		s.lines[i].Xs = s.wrap.xs(i)
+	}
+	return s.lines[i].Xs
 }
 
 // areaFirst is the first line drawn. When the area has focus and the caret
@@ -302,7 +317,7 @@ func (e *InputEl) paintArea(ctx *Context, font *render.Font, focused bool) {
 	lines := e.areaLayout(ctx, font)
 	lineH := font.Height()
 	first := e.areaFirst(lines, lineH)
-	runes := []rune(e.shown())
+	wrap := &e.state.wrap
 	tx, ty := e.rect.X+inputPadX, e.rect.Y+inputPadY
 	ctx.R.PushClip(e.rect.X, e.rect.Y, e.rect.W, e.rect.H)
 	defer ctx.R.PopClip()
@@ -320,12 +335,13 @@ func (e *InputEl) paintArea(ctx *Context, font *render.Font, focused bool) {
 		if focused && e.state.hasSelection() {
 			a, b := max(lo, ln.Start), min(hi, ln.End)
 			if a < b {
-				ctx.R.FillRect(tx+ln.Xs[a-ln.Start], y, ln.Xs[b-ln.Start]-ln.Xs[a-ln.Start], lineH, e.selC)
+				xa, xb := wrap.x(k, a-ln.Start), wrap.x(k, b-ln.Start)
+				ctx.R.FillRect(tx+xa, y, xb-xa, lineH, e.selC)
 			}
 		}
-		ctx.R.DrawText(font, tx, y, string(runes[ln.Start:ln.End]), e.textC)
+		ctx.R.DrawText(font, tx, y, wrap.line(k), e.textC)
 		if focused && k == cl {
-			cx := ln.Xs[min(max(e.state.caret-ln.Start, 0), len(ln.Xs)-1)]
+			cx := wrap.x(k, min(max(e.state.caret, ln.Start), ln.End)-ln.Start)
 			ctx.R.FillRect(tx+cx, y, 1.5, lineH, e.textC)
 		}
 	}
@@ -354,8 +370,8 @@ func (e *InputEl) caretAt(ctx *Context, x, y float32) int {
 	}
 	k := e.state.area.top + int((y-e.rect.Y-inputPadY)/font.Height())
 	k = min(max(k, 0), len(lines)-1)
-	ln := lines[k]
+	ln, xs := lines[k], e.state.lineXs(k)
 	rel := x - e.rect.X - inputPadX
 	return hitBoundary(clusterBounds([]rune(e.state.Text.Get())), ln.Start, ln.End,
-		func(i int) float32 { return ln.Xs[i-ln.Start] }, rel)
+		func(i int) float32 { return xs[i-ln.Start] }, rel)
 }
