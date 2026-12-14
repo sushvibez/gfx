@@ -20,9 +20,7 @@ type contact struct {
 	pen   float32   // penetration depth (>0 overlapping)
 
 	// Solver state (prepared per step).
-	rA, rB   core.Vec3 // point - center of mass
-	nMass    float32   // effective mass along the normal
-	tMass    [2]float32
+	rows     [3]row  // along the normal and the two tangents
 	bias     float32 // position-correction velocity (pseudo pass)
 	restBias float32 // restitution target velocity (real pass)
 	jn       float32 // accumulated normal impulse
@@ -33,6 +31,7 @@ type contact struct {
 // manifold is a set of contacts sharing one normal between two bodies.
 type manifold struct {
 	a, b     *body
+	va, vb   *dynBody  // their motion (World.still for a static one)
 	key      uint64    // (a index << 32) | b index — warm-start cache key
 	normal   core.Vec3 // from a to b
 	friction float32

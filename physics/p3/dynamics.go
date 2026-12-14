@@ -21,6 +21,10 @@ type dynBody struct {
 	angVel  core.Vec3
 	invMass float32
 	invIL   core.Vec3 // inverse inertia, local diagonal
+	invIW   symMat    // and turned to the world, set each step (prepare)
+
+	// The inverse mass the solver sees: 0 while asleep (motion).
+	solveMass float32
 
 	// Split-impulse pseudo velocity: position correction accumulates here
 	// and is consumed at integration, never entering real velocity (no
@@ -183,11 +187,12 @@ func (w *World) Step(dt float32) {
 	// Sequential impulses (warm-started from the previous step), then the
 	// split-impulse position pass on pseudo velocities.
 	w.prepare(manifolds, dt)
+	w.prepareJoints(dt)
 	for it := 0; it < velIterations; it++ {
 		for i := range manifolds {
 			solveManifold(&manifolds[i])
 		}
-		w.solveJoints(dt)
+		w.solveJoints()
 	}
 	for it := 0; it < posIterations; it++ {
 		for i := range manifolds {
@@ -285,17 +290,6 @@ func integrateRot(q core.Quat, w core.Vec3, dt float32) core.Quat {
 		Z: q.Z + 0.5*dq.Z*dt,
 		W: q.W + 0.5*dq.W*dt,
 	}.Normalize()
-}
-
-// invInertiaWorld returns the world-space inverse inertia applied to a
-// vector: R * diag(invIL) * Rᵀ * v.
-func (b *body) invInertiaWorld(v core.Vec3) core.Vec3 {
-	if b.dyn == nil {
-		return core.Vec3{}
-	}
-	l := b.inv.Rotate(v) // world → local
-	l = core.V3(l.X*b.dyn.invIL.X, l.Y*b.dyn.invIL.Y, l.Z*b.dyn.invIL.Z)
-	return b.rot.Rotate(l)
 }
 
 func clampf(v, lo, hi float32) float32 {

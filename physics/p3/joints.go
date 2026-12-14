@@ -129,8 +129,16 @@ func (w *World) releaseJoints(id BodyID) {
 
 var axes = [3]core.Vec3{{X: 1}, {Y: 1}, {Z: 1}}
 
-// solveJoints is one velocity iteration over the joints.
-func (w *World) solveJoints(dt float32) {
+// jointRow is a live joint made ready for the velocity iterations of a step.
+type jointRow struct {
+	va, vb *dynBody
+	rows   [3]row     // along each of axes
+	bias   [3]float32 // the speed that closes the anchors' gap
+}
+
+// prepareJoints makes the joints with a side awake ready for solveJoints.
+func (w *World) prepareJoints(dt float32) {
+	w.jointRows = w.jointRows[:0]
 	for i := range w.joints {
 		j := &w.joints[i]
 		if !j.live {
@@ -138,17 +146,25 @@ func (w *World) solveJoints(dt float32) {
 		}
 		a, b, rA, rB := w.jointBodies(j)
 		if invMass(a)+invMass(b) == 0 {
-			continue // neither side is awake
+			continue
 		}
 		c := b.pos.Add(rB).Sub(a.pos.Add(rA))
-		for _, e := range axes {
-			m := effMass(a, b, rA, rB, e)
-			if m == 0 {
-				continue
-			}
-			vrel := velocityAt(b, rB).Sub(velocityAt(a, rA)).Dot(e)
-			lambda := -(vrel + baumgarte/dt*c.Dot(e)) * m
-			applyPair(a, b, rA, rB, e.Scale(lambda))
+		jr := jointRow{va: w.motion(a), vb: w.motion(b)}
+		for k, e := range axes {
+			jr.rows[k] = makeRow(a, b, rA, rB, e)
+			jr.bias[k] = -baumgarte / dt * c.Dot(e)
+		}
+		w.jointRows = append(w.jointRows, jr)
+	}
+}
+
+// solveJoints is one velocity iteration over the joints.
+func (w *World) solveJoints() {
+	for i := range w.jointRows {
+		j := &w.jointRows[i]
+		for k, e := range axes {
+			r := &j.rows[k]
+			r.push(j.va, j.vb, e, r.mass*(j.bias[k]-r.speed(j.va, j.vb, e)))
 		}
 	}
 }

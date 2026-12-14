@@ -66,6 +66,8 @@ type World struct {
 	awake     []int32
 	pairs     []uint64   // collectManifolds' scratch
 	manifolds []manifold // and its result, both reused
+	jointRows []jointRow // prepareJoints' result, reused
+	still     dynBody    // every static body's motion to the solver: none
 
 	// Scratch for island-based sleeping (dynamics.go), reused per step.
 	islandParent []int32
