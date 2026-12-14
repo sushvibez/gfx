@@ -270,20 +270,22 @@ rescans the full column per depth level rather than walking dirty subtrees, and
 typed node kinds, names/child order, lifecycle callbacks, and signals are still
 missing (Phase 4 scope along with the §6.3 Task API).
 
-*Status (2026-12-11):* `Tree.Update` is one pass over the rows in depth
-order (the order rebuilt each call by a counting sort, linear in the node
-count; since 2026-11-15). It still recomputes every node, not dirty
-subtrees only. `scene/play` runs a saved scene (a part for each component,
-so far colliders). `scene/scenefile` is the saved form of a scene: a versioned
-JSON document (older versions migrated on `Decode`) of nodes with stable
-IDs (`content.ID`), names, parents by ID, local transforms and typed
-components (`mesh`, `light`, `collider`, or one an application registers),
-with instances of other scenes and per-node overrides; `Doc.Instantiate`
-loads one into a `scene.Tree`, and `Live` adds and removes documents with
-`Create`/`Ready`/`Destroy` hooks. `examples/sceneeditor` is its one user:
-nothing in the framework yet draws a `mesh` component or makes a body of
-a `collider`. The tree's own nodes are still untyped, unnamed and without
-signals.
+*Status (2026-12-14):* `Tree.Update` recomputes the world matrices of the
+nodes that were moved and of those below them, over a list of the rows in tree
+order; a spawn, a despawn or a change of parent makes that list again and
+recomputes every node. Nodes have names, children in a fixed order, and can be
+given another parent or freed with all below them. `scene/scenefile` is the
+saved form of a scene: a versioned JSON document (older versions migrated on
+`Decode`) of nodes with stable IDs (`content.ID`), names, parents by ID, local
+transforms and typed components (`mesh`, `light`, `collider`, or one an
+application registers), with instances of other scenes and per-node overrides;
+`Doc.Instantiate` loads one into a `scene.Tree`, and `Live` adds and removes
+documents with `Create`/`Ready`/`Destroy` hooks. `scene/play` runs documents
+through `Live`: each component type has a `Maker`, whose part follows its node
+and goes with it. So far that is the `collider`, a body in a `p3.World`;
+nothing yet draws a `mesh` or lights a `light`. `examples/sceneeditor` edits
+documents and does not play them. The tree's own nodes are still untyped and
+without signals.
 
 ## 5. GPU layer — WebGPU and nothing else
 
