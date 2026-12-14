@@ -89,6 +89,8 @@ type DivEl struct {
 
 // divRare is the part of a DivEl few boxes use.
 type divRare struct {
+	pressFocus    bool // focusOnPress
+	sideKeys      bool
 	pressBg       RGBA
 	hasPress      bool
 	gradC0        RGBA
@@ -1917,5 +1919,16 @@ func (d *DivEl) hit(x, y float32) Element {
 }
 
 func (d *DivEl) isFocusable() bool { return d.focusable }
+
+// focusOnPress makes a press on any part of the element that takes no focus
+// itself (a spin box's buttons, a tab, a tree's row) focus the element, so
+// the keys work on what was just clicked.
+func (d *DivEl) focusOnPress() *DivEl { d.rr().pressFocus = true; return d }
+
+// sideKeys makes a game pad's left and right go to the element's key
+// handler instead of moving focus (Navigate), as a slider's do.
+func (d *DivEl) sideKeys() *DivEl { d.rr().sideKeys = true; return d }
+
+func (d *DivEl) takesHorizontalArrows() bool { return d.ro().sideKeys }
 
 func (d *DivEl) onClick() func() { return d.click }

@@ -265,5 +265,5 @@ func Outliner(o *Outline) Element {
 		})
 		col.Children(zone)
 	}
-	return Div().Col().Role(RoleTree, "").Focusable().OnKeyAccept(o.key).Children(col)
+	return Div().Col().Role(RoleTree, "").Focusable().focusOnPress().OnKeyAccept(o.key).Children(col)
 }

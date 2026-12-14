@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/render"
 )
@@ -32,6 +33,7 @@ type DelayState struct {
 	prog    core.Property[float32]
 	pressed bool
 	fired   bool
+	key     bool // Space is holding it
 }
 
 // Progress is how far the current hold has got, 0..1.
@@ -57,7 +59,18 @@ func DelayButton(label string, st *DelayState, o DelayOpts) *DivEl {
 	tm := themeOr(o.Theme)
 	btn := Button(label, o.ButtonOpts)
 	if !o.Disabled {
+		// Held by Space as by the pointer; losing focus lets go, since the
+		// release then goes elsewhere.
+		btn.OnKeyAccept(func(ev app.KeyEvent) bool {
+			if ev.Rune != ' ' {
+				return false
+			}
+			st.key = ev.Down
+			return true
+		})
+		btn.OnFocusChange(func(on bool) { st.key = st.key && on })
 		btn.OnPressChanged(func(p bool) {
+			p = p || st.key
 			if p != st.pressed {
 				st.pressed = p
 				left := 1 - st.prog.Get()

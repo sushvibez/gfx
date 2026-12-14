@@ -107,7 +107,7 @@ func ComboBox(current *core.Property[int], open *core.Property[bool], o ComboOpt
 	if o.Disabled {
 		return box.Opacity(0.5)
 	}
-	box.OnKeyAccept(func(ev app.KeyEvent) bool {
+	keys := func(ev app.KeyEvent) bool {
 		if !ev.Down || len(o.Items) == 0 {
 			return false
 		}
@@ -125,7 +125,14 @@ func ComboBox(current *core.Property[int], open *core.Property[bool], o ComboOpt
 			return false
 		}
 		return true
-	})
+	}
+	if o.Input != nil {
+		// The field is the one Tab stop; the box passes focus to it.
+		o.Input.onKey = keys
+		box.FocusScope()
+	} else {
+		box.OnKeyAccept(keys)
+	}
 	if !open.Get() {
 		return box
 	}

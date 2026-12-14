@@ -64,14 +64,15 @@ func SetClipboard(get func() string, set func(string)) {
 // keyboard (shift to extend, Ctrl+A/C/X/V) and mouse drag.
 type InputState struct {
 	Text     core.Property[string]
-	caret    int          // active end, rune index
-	anchor   int          // selection anchor; anchor == caret means no selection
-	submit   func(string) // Enter handler (QML TextField.onAccepted)
-	cancel   func()       // Escape handler (QML Keys.onEscapePressed)
-	onEdit   func(string) // each committed change (QML onTextChanged / onTextEdited)
-	onBlur   func(string) // focus left the field (QML onEditingFinished)
-	focused  bool         // holds keyboard focus (QML activeFocus)
-	focusReq bool         // RequestFocus: take focus at the next layout
+	caret    int                     // active end, rune index
+	anchor   int                     // selection anchor; anchor == caret means no selection
+	submit   func(string)            // Enter handler (QML TextField.onAccepted)
+	cancel   func()                  // Escape handler (QML Keys.onEscapePressed)
+	onEdit   func(string)            // each committed change (QML onTextChanged / onTextEdited)
+	onKey    func(app.KeyEvent) bool // the control around the field (see UI.Key)
+	onBlur   func(string)            // focus left the field (QML onEditingFinished)
+	focused  bool                    // holds keyboard focus (QML activeFocus)
+	focusReq bool                    // RequestFocus: take focus at the next layout
 	// accept vets a candidate value BEFORE it is committed (QML's
 	// `validator:`, which rejects a keystroke rather than flagging it
 	// afterwards). nil accepts everything.

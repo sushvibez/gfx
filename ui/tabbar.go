@@ -79,7 +79,7 @@ func TabBar(current int, tabs []Tab, onSelect func(int)) *DivEl {
 				return false
 			}
 			return true
-		})
+		}).focusOnPress()
 	}
 	return bar
 }

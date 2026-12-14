@@ -331,7 +331,7 @@ func TableView(st *TableState, o TableOpts) Element {
 	}
 	box.Children(body)
 	if o.Selectable {
-		box.Focusable().OnKeyAccept(func(ev app.KeyEvent) bool { return tableKey(st, o, ev) })
+		box.Focusable().focusOnPress().OnKeyAccept(func(ev app.KeyEvent) bool { return tableKey(st, o, ev) })
 	}
 	return box
 }

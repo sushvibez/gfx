@@ -201,9 +201,9 @@ func NumberField(value *core.Property[float64], st *NumberState, o NumberOpts) *
 			return false
 		}
 		switch ev.Key {
-		case app.KeyUp:
+		case app.KeyUp, app.KeyRight:
 			set(value.Get() + o.Step)
-		case app.KeyDown:
+		case app.KeyDown, app.KeyLeft:
 			set(value.Get() - o.Step)
 		case app.KeyPageUp:
 			set(value.Get() + 10*o.Step)
@@ -215,7 +215,7 @@ func NumberField(value *core.Property[float64], st *NumberState, o NumberOpts) *
 			return false
 		}
 		return true
-	})
+	}).focusOnPress().sideKeys()
 	return out
 }
 

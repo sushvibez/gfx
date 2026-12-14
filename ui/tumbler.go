@@ -149,14 +149,18 @@ func Tumbler(st *TumblerState, current int, set func(int), o TumblerOpts, item f
 		set(next)
 		st.spin.Set(float32(next))
 	}
-	box.Focusable().OnKey(func(e app.KeyEvent) {
+	box.focusOnPress().OnKeyAccept(func(e app.KeyEvent) bool {
 		switch {
 		case !e.Down:
+			return false
 		case e.Key == app.KeyUp:
 			step(st.cur, -1)
 		case e.Key == app.KeyDown:
 			step(st.cur, 1)
+		default:
+			return false
 		}
+		return true
 	})
 	// A drag turns it a row at a time from the item centred at the press,
 	// so half a row does nothing and letting go leaves it snapped. Dragging

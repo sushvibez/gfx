@@ -22,6 +22,7 @@ func Checkbox(checked *core.Property[bool], label string, onToggle ...func(bool)
 	}
 	return Div().Row().Gap(10).ItemsCenter().
 		Access(Access{Role: RoleCheckBox, Name: label, Checked: checkState(checked.Get()), Expanded: -1}).
+		Focusable().
 		OnClick(func() {
 			v := !checked.Get()
 			checked.Set(v)

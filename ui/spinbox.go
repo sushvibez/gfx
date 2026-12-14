@@ -36,8 +36,9 @@ var spinWheel = map[*core.Property[int]]float32{}
 // SpinBox is a number with − and + buttons, bound to value (QML's
 // SpinBox): the buttons, the Up/Down keys (PageUp/PageDown ten steps) and
 // the wheel step it within From..To — clamped, or wrapping round with
-// Wrap — and with an Input it can be typed into, committed on Enter
-// (refused text puts the value back).
+// Wrap — and with an Input it can be typed into, committed on Enter or on
+// leaving the field (refused text puts the value back). Without one, Left
+// and Right step it too.
 func SpinBox(value *core.Property[int], o SpinOpts) *DivEl {
 	if o.Step == 0 {
 		o.Step = 1
@@ -113,6 +114,14 @@ func SpinBox(value *core.Property[int], o SpinOpts) *DivEl {
 			}
 			in.SetText(format(value.Get()))
 		})
+		// Leaving the field commits what was typed, as Enter does; Escape
+		// puts the value back.
+		in.OnBlur(func(s string) {
+			if v, ok := parse(s); ok && s != format(value.Get()) {
+				set(v)
+			}
+		})
+		in.OnCancel(func() { in.SetText(format(value.Get())) })
 		val = Input(in, w).Bg(tm.Field).TextColor(textC)
 	} else {
 		val = Div().Size(w, 32).Bg(tm.Field).Border(1, tm.Border).
@@ -124,24 +133,49 @@ func SpinBox(value *core.Property[int], o SpinOpts) *DivEl {
 	if o.Disabled {
 		return box.Opacity(0.5)
 	}
-	box.OnKeyAccept(func(ev app.KeyEvent) bool {
+	editing := o.Input != nil
+	keys := func(ev app.KeyEvent) bool {
 		if !ev.Down {
 			return false
 		}
+		by := 0
 		switch ev.Key {
 		case app.KeyUp:
-			step(1)
+			by = 1
 		case app.KeyDown:
-			step(-1)
+			by = -1
 		case app.KeyPageUp:
-			step(10)
+			by = 10
 		case app.KeyPageDown:
-			step(-10)
+			by = -10
+		case app.KeyRight:
+			by = 1
+		case app.KeyLeft:
+			by = -1
 		default:
 			return false
 		}
+		if editing {
+			if ev.Key == app.KeyRight || ev.Key == app.KeyLeft {
+				return false // they move the caret
+			}
+			if v, ok := parse(o.Input.Text.Get()); ok {
+				set(v) // step from what was typed
+			}
+		}
+		step(by)
+		if editing {
+			o.Input.SetText(format(value.Get()))
+		}
 		return true
-	})
+	}
+	if editing {
+		// The field is the one Tab stop; the box passes focus to it.
+		o.Input.onKey = keys
+		box.FocusScope()
+	} else {
+		box.OnKeyAccept(keys).focusOnPress().sideKeys()
+	}
 	box.OnWheel(func(_, dy float32) bool {
 		// The wheel turned away (negative dy) steps up, a notch a step;
 		// a touchpad's fractions add up first.

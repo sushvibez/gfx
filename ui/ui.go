@@ -419,6 +419,17 @@ func (u *UI) focusElement(el Element) {
 	}
 }
 
+// pressOwner is the innermost focusable a press on el, a part of it, gives
+// focus to (focusOnPress), or nil.
+func (u *UI) pressOwner(el Element) Element {
+	for i := len(u.ctx.focusables) - 1; i >= 0; i-- { // inner after outer
+		if d, ok := u.ctx.focusables[i].(*DivEl); ok && d.ro().pressFocus && contains(d, el) {
+			return d
+		}
+	}
+	return nil
+}
+
 // hitTest finds the topmost element at (x, y): overlays (last registered
 // first) before the main tree.
 func (u *UI) hitTest(x, y float32) Element {
@@ -720,6 +731,9 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 				if rs, ok := el.(*RangeSliderEl); ok {
 					take = rs.handleOf(rs.nearest(m.X, m.Y))
 				}
+				if take != nil && !isFocusable(take) {
+					take = u.pressOwner(take)
+				}
 				if take != nil && isFocusable(take) {
 					u.focusElement(take)
 					u.focusVisible = false
@@ -973,7 +987,11 @@ func (u *UI) Key(ev app.KeyEvent) bool {
 		return false
 	}
 	if in, ok := el.(*InputEl); ok {
-		in.state.Key(ev)
+		// The control the field is part of sees the key first: a spin box's
+		// Up and Down step it while its text is being typed.
+		if in.state.onKey == nil || !in.state.onKey(ev) {
+			in.state.Key(ev)
+		}
 		return true
 	}
 	// A raw key handler (QML Keys.onPressed/onReleased) gets every event.

@@ -162,7 +162,7 @@ func TreeView(st *TreeState, roots []TreeNode, o TreeOpts) Element {
 		}
 		body = s
 	}
-	return Div().Col().Role(RoleTree, "").Focusable().OnKeyAccept(func(ev app.KeyEvent) bool { return treeKey(st, o, ev) }).
+	return Div().Col().Role(RoleTree, "").Focusable().focusOnPress().OnKeyAccept(func(ev app.KeyEvent) bool { return treeKey(st, o, ev) }).
 		Children(body)
 }
 

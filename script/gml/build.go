@@ -7272,6 +7272,11 @@ func buildRadioButton(n *node, env *Env, doc *docState) (ui.Element, error) {
 	if !enabled {
 		ring := ui.RadioRing(pr.p, nil)
 		ring.OnClick(nil)
+		checked := int8(0)
+		if pr.p.Get() {
+			checked = 1
+		}
+		ring.Access(ui.Access{Role: ui.RoleRadio, Checked: checked, Expanded: -1, Disabled: true}) // no Tab stop
 		return withLabel(ring, label), nil
 	}
 	run := doc.handlerRunner(env)
