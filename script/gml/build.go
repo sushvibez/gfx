@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2154,6 +2155,10 @@ type docState struct {
 	// propReads memoizes each live declared-property default's read-set so
 	// rebindProps skips bindings whose inputs are unchanged.
 	propReads map[string]*core.ReadSet
+	// boundProps are the live bindings declared under boundRoot (see
+	// rebindProps).
+	boundProps []boundProp
+	boundRoot  *node
 
 	// wired tracks one-shot signal wiring on persistent refs (Slider
 	// onValueChanged etc.) so per-frame rebuilds don't stack handlers.
@@ -2893,17 +2898,14 @@ func propOf[T comparable](r Ref) (propRef[T], string, bool) {
 // components re-bind through declareProps at their per-build call.)
 // Each default's read-set is recorded so unchanged bindings are skipped —
 // an idle document does O(props) stamp compares instead of O(props) evals.
-func rebindProps(n *node, env *Env, doc *docState) {
-	// A default may read this item's own geometry (`property real s:
-	// Math.min(width, height)`), so bind it for the re-evaluation pass.
-	defer shadowSelfGeometry(n, env, doc)()
-	for _, d := range n.props {
-		key := doc.propKey(d.name)
-		if d.typ == "alias" || doc.assigned[key] {
+func rebindProps(root *node, env *Env, doc *docState) {
+	if doc.boundRoot != root {
+		doc.boundRoot, doc.boundProps = root, boundProps(root, nil, nil)
+	}
+	for _, p := range doc.boundProps {
+		key := doc.propKey(p.decl.name)
+		if doc.assigned[key] {
 			continue
-		}
-		if _, isElem := d.def.(*elemExpr); isElem {
-			continue // element defaults (FontLoader) are one-shot
 		}
 		raw, has := doc.propsRaw[key]
 		if !has {
@@ -2912,20 +2914,50 @@ func rebindProps(n *node, env *Env, doc *docState) {
 		if rs, ok := doc.propReads[key]; ok && !rs.Stale() {
 			continue
 		}
-		var v any
-		var err error
-		rs := core.TrackReads(func() { v, err = doc.bindingEval(key, d, env) })
+		v, rs, err := p.eval(key, env, doc)
 		if err != nil {
 			continue
 		}
 		doc.propReads[key] = rs
-		if str(raw.get()) != str(v) {
+		if !sameValue(raw.get(), v) {
 			_ = raw.set(v)
 		}
 	}
-	for _, c := range n.children {
-		rebindProps(c, env, doc)
+}
+
+// boundProp is a declared property with a live binding.
+type boundProp struct {
+	decl *propDecl
+	// in is the item it is declared on, after the items around that one.
+	in []*node
+}
+
+// boundProps adds the live bindings declared on n and below it to out, in
+// document order. An alias has none, and an element default (FontLoader)
+// is one-shot.
+func boundProps(n *node, around []*node, out []boundProp) []boundProp {
+	in := append(slices.Clip(around), n)
+	for i := range n.props {
+		d := &n.props[i]
+		if _, isElem := d.def.(*elemExpr); d.typ != "alias" && !isElem {
+			out = append(out, boundProp{d, in})
+		}
 	}
+	for _, c := range n.children {
+		out = boundProps(c, in, out)
+	}
+	return out
+}
+
+// eval evaluates the binding in its item's scope. A default may read the
+// item's own geometry (`property real s: Math.min(width, height)`), or that
+// of an item around it, so those are bound for it.
+func (p boundProp) eval(key string, env *Env, doc *docState) (v any, rs *core.ReadSet, err error) {
+	for _, n := range p.in {
+		defer shadowSelfGeometry(n, env, doc)()
+	}
+	rs = core.TrackReads(func() { v, err = doc.bindingEval(key, *p.decl, env) })
+	return v, rs, err
 }
 
 func newDocState() *docState {
