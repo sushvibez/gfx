@@ -1,14 +1,19 @@
 package ui
 
-import "github.com/sushvibez/gfx/app"
+import (
+	"slices"
+	"strings"
+
+	"github.com/sushvibez/gfx/app"
+)
 
 // Text undo and redo (roadmap UI-15), one history per InputState, so a
 // single-line field and a text area behave the same.
 //
 // The rules:
 //
-//   - Every change to the text from the user is a transaction holding the
-//     text, caret and selection before and after it. Undo (Ctrl+Z)
+//   - Every change to the text from the user is a transaction holding what
+//     changed and the caret and selection before and after it. Undo (Ctrl+Z)
 //     restores the before state, text and selection both; Redo (Ctrl+Y or
 //     Ctrl+Shift+Z) restores the after state.
 //   - Contiguous typing is one transaction: characters typed one after
@@ -29,19 +34,84 @@ type textSnap struct {
 	caret, anchor int
 }
 
+// transaction is one step of the history. It holds what changed, not the
+// texts, which for a long document would be two copies of it a step.
 type transaction struct {
-	kind          string // "type", "delete", or an explicit one ("paste", ...)
-	before, after textSnap
+	kind string // "type", "delete", or an explicit one ("paste", ...)
+	// gap is what happened to the text since the step before (nothing, but
+	// for a program that set Text meanwhile), and edit the step itself.
+	gap, edit     textDelta
+	before, after selSnap
+}
+
+// selSnap is the caret and the other end of the selection.
+type selSnap struct{ caret, anchor int }
+
+// textDelta turns one text into another: at byte pos, removed becomes
+// inserted.
+type textDelta struct {
+	pos               int
+	removed, inserted string
+}
+
+// deltaOf is what turns a into b.
+func deltaOf(a, b string) textDelta {
+	if a == b {
+		return textDelta{}
+	}
+	n := min(len(a), len(b))
+	pre := 0
+	for pre < n && a[pre] == b[pre] {
+		pre++
+	}
+	post := 0
+	for post < n-pre && a[len(a)-1-post] == b[len(b)-1-post] {
+		post++
+	}
+	// Copies: a part of a or b would keep the whole of it in memory.
+	return textDelta{pre, strings.Clone(a[pre : len(a)-post]), strings.Clone(b[pre : len(b)-post])}
+}
+
+func (d textDelta) apply(a string) string {
+	if d.removed == "" && d.inserted == "" {
+		return a
+	}
+	return a[:d.pos] + d.inserted + a[d.pos+len(d.removed):]
+}
+
+func (d textDelta) revert(b string) string {
+	return textDelta{d.pos, d.inserted, d.removed}.apply(b)
+}
+
+// then is d followed by next, when next goes on where d ended, as typing
+// and deleting do.
+func (d textDelta) then(next textDelta) (both textDelta, ok bool) {
+	end := d.pos + len(d.inserted)
+	switch {
+	case next.pos >= d.pos && next.pos+len(next.removed) <= end: // inside what d put in
+		at := next.pos - d.pos
+		d.inserted = d.inserted[:at] + next.inserted + d.inserted[at+len(next.removed):]
+	case next.pos+len(next.removed) == d.pos && next.inserted == "": // just before it
+		d.pos, d.removed = next.pos, next.removed+d.removed
+	case next.pos == end && next.inserted == "": // just after it
+		d.removed += next.removed
+	default:
+		return d, false
+	}
+	return d, true
 }
 
 type history struct {
 	undo, redo []transaction
-	sealed     bool // the last transaction takes no more typing
+	text       string // the text after the last step of undo
+	sealed     bool   // the last transaction takes no more typing
 }
 
 const maxUndo = 200
 
 func (s *InputState) snap() textSnap { return textSnap{s.Text.Get(), s.caret, s.anchor} }
+
+func (t textSnap) sel() selSnap { return selSnap{t.caret, t.anchor} }
 
 // record adds the change from before to now as a transaction of kind,
 // merging contiguous typing or deleting into the previous one.
@@ -55,23 +125,35 @@ func (s *InputState) record(before textSnap, kind string) {
 	}
 	h := &s.hist
 	h.redo = nil
-	if n := len(h.undo); n > 0 && !h.sealed && (kind == "type" || kind == "delete") &&
-		h.undo[n-1].kind == kind && h.undo[n-1].after == before {
-		h.undo[n-1].after = now
-		return
+	edit := deltaOf(before.text, now.text)
+	was := h.text
+	h.text = now.text
+	if n := len(h.undo); n > 0 && !h.sealed && (kind == "type" || kind == "delete") {
+		if t := &h.undo[n-1]; t.kind == kind && t.after == before.sel() && was == before.text {
+			both, ok := t.edit.then(edit)
+			if !ok { // in a run of one character the place is not certain
+				both = deltaOf(t.edit.revert(was), now.text)
+			}
+			t.edit, t.after = both, now.sel()
+			return
+		}
 	}
-	h.undo = append(h.undo, transaction{kind: kind, before: before, after: now})
+	t := transaction{kind: kind, edit: edit, before: before.sel(), after: now.sel()}
+	if len(h.undo) > 0 {
+		t.gap = deltaOf(was, before.text)
+	}
+	h.undo = append(h.undo, t)
 	if len(h.undo) > maxUndo {
-		h.undo = h.undo[1:]
+		h.undo = slices.Delete(h.undo, 0, 1)
 	}
 	h.sealed = kind != "type" && kind != "delete"
 }
 
-func (s *InputState) restore(t textSnap) {
-	s.Text.Set(t.text)
-	s.caret, s.anchor = t.caret, t.anchor
+func (s *InputState) restore(text string, at selSnap) {
+	s.Text.Set(text)
+	s.caret, s.anchor = at.caret, at.anchor
 	if s.onEdit != nil {
-		s.onEdit(t.text)
+		s.onEdit(text)
 	}
 }
 
@@ -85,7 +167,9 @@ func (s *InputState) Undo() bool {
 	h.undo = h.undo[:len(h.undo)-1]
 	h.redo = append(h.redo, t)
 	h.sealed = true
-	s.restore(t.before)
+	text := t.edit.revert(h.text)
+	h.text = t.gap.revert(text)
+	s.restore(text, t.before)
 	return true
 }
 
@@ -100,7 +184,8 @@ func (s *InputState) Redo() bool {
 	h.redo = h.redo[:len(h.redo)-1]
 	h.undo = append(h.undo, t)
 	h.sealed = true
-	s.restore(t.after)
+	h.text = t.edit.apply(t.gap.apply(h.text))
+	s.restore(h.text, t.after)
 	return true
 }
 

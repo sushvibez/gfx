@@ -57,10 +57,10 @@ type DivEl struct {
 	opacity                float32 // subtree opacity; applies when hasOpacity
 	hasOpacity             bool    // Opacity() was called: 0 means invisible, not unset
 	focusable              bool
-	focusSlot              int       // 1-based index into ctx.focusables this frame; 0 = none
-	tabIdx                 int       // Tab traversal rank (GPUI tab_index); ties resolve in layout order
-	wantFocus              bool      // requests initial keyboard focus (QML focus: true)
-	fm                     focusMeta // FocusID, KeyNav, RequestFocus, OnFocusChange (focus.go)
+	focusSlot              int        // 1-based index into ctx.focusables this frame; 0 = none
+	tabIdx                 int        // Tab traversal rank (GPUI tab_index); ties resolve in layout order
+	wantFocus              bool       // requests initial keyboard focus (QML focus: true)
+	fm                     *focusMeta // FocusID, KeyNav, RequestFocus, OnFocusChange (focus.go)
 	cursor                 app.Cursor
 	justify                Align   // main axis
 	items                  Align   // cross axis
@@ -1212,7 +1212,7 @@ func (d *DivEl) layout(ctx *Context, r Rect) {
 	}
 	// This element's run of focusables, itself and everything inside it
 	// (focus.go): closed when layout returns, whichever way it does.
-	defer ctx.beginFocus(d, &d.fm)()
+	defer ctx.beginFocus(d, d.fm)()
 	if d.focusable {
 		d.focusSlot = len(ctx.focusables) + 1
 		ctx.focusables = append(ctx.focusables, d)

@@ -41,8 +41,8 @@ func (p *modalPage) focus(u *UI) string {
 	if el == nil {
 		return ""
 	}
-	if id := metaOf(el).id; id != "" {
-		return id
+	if m := metaOf(el); m != nil && m.id != "" {
+		return m.id
 	}
 	for i, f := range u.ctx.focusables {
 		if f == el {
