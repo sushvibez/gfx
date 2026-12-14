@@ -457,12 +457,19 @@ func TweenRunning[T Animatable](p *Property[T]) bool {
 
 type spring struct {
 	key       any
-	target    float32
-	vel       float32
-	stiffness float32
-	damping   float32
-	get       func() float32
-	set       func(float32)
+	target    float64
+	vel       float64
+	stiffness float64
+	damping   float64
+	// pos is where the spring is. The property has it rounded, to a whole
+	// number or to a float32's precision, and a step smaller than that
+	// would be lost if it were read back: the spring would hang short of
+	// its target and the frame loop never rest. at is the property's value
+	// for pos; another one means someone else wrote it, and the spring goes
+	// on from there.
+	pos, at float64
+	get     func() float64
+	set     func(float64) (at float64)
 }
 
 var springs []*spring
@@ -477,16 +484,24 @@ func SpringTo[T Animatable](p *Property[T], target T) {
 func SpringConfig[T Animatable](p *Property[T], target T, stiffness, damping float32) {
 	for _, s := range springs {
 		if s.key == p { // retarget the live spring, keep velocity
-			s.target, s.stiffness, s.damping = float32(target), stiffness, damping
+			s.target, s.stiffness, s.damping = float64(target), float64(stiffness), float64(damping)
 			return
 		}
 	}
 	stopTween(p)
 	s := &spring{
-		key: p, target: float32(target), stiffness: stiffness, damping: damping,
-		get: func() float32 { return float32(p.Get()) },
-		set: func(v float32) { p.Set(T(v)) },
+		key: p, target: float64(target), stiffness: float64(stiffness), damping: float64(damping),
+		pos: float64(p.Get()),
+		get: func() float64 { return float64(p.Get()) },
+		set: func(v float64) float64 {
+			if half := float32(0.5); T(half) == 0 { // an integer type
+				v = math.Round(v)
+			}
+			p.Set(T(v))
+			return float64(T(v)) // not what a handler of the change made of it
+		},
 	}
+	s.at = s.pos
 	springs = append(springs, s)
 }
 
@@ -500,32 +515,24 @@ func stopSpring(key any) {
 }
 
 func tickSprings(dt time.Duration) bool {
-	h := float32(dt.Seconds())
-	if h > 1.0/30 {
-		h = 1.0 / 30 // clamp to keep the integrator stable on slow frames
-	}
+	h := min(dt.Seconds(), 1.0/30) // keeps the integrator stable on slow frames
 	live := springs[:0]
 	for _, s := range springs {
-		x := s.get()
+		if v := s.get(); v != s.at {
+			s.pos = v
+		}
 		// Semi-implicit Euler on a damped spring.
-		force := -s.stiffness*(x-s.target) - s.damping*s.vel
+		force := -s.stiffness*(s.pos-s.target) - s.damping*s.vel
 		s.vel += force * h
-		x += s.vel * h
-		if abs32(x-s.target) < 0.0005 && abs32(s.vel) < 0.0005 {
+		s.pos += s.vel * h
+		if math.Abs(s.pos-s.target) < 0.0005 && math.Abs(s.vel) < 0.0005 {
 			s.set(s.target) // settled
 			continue
 		}
-		s.set(x)
+		s.at = s.set(s.pos)
 		live = append(live, s)
 	}
 	clear(springs[len(live):])
 	springs = live
 	return len(springs) > 0
-}
-
-func abs32(v float32) float32 {
-	if v < 0 {
-		return -v
-	}
-	return v
 }

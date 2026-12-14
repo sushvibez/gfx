@@ -9094,31 +9094,48 @@ func validatorFunc(a attr, env *Env) func(string) bool {
 		if pattern == "" {
 			return nil
 		}
-		// QML anchors a validator's pattern at both ends, and the field
-		// has to accept every PREFIX of a match as intermediate.
-		re, err := regexp.Compile("^(?:" + pattern + ")$")
-		if err != nil {
+		re := validatorPatternOf(pattern)
+		if re == nil {
 			return nil
 		}
-		return func(text string) bool {
-			if text == "" {
-				return true
-			}
-			if re.MatchString(text) {
-				return true
-			}
-			// Intermediate: some longer string starting with this could
-			// still match. Approximated by asking whether the pattern
-			// matches the text with its own anchors relaxed at the end.
-			if open, err := regexp.Compile("^(?:" + pattern + ")"); err == nil {
-				if loc := open.FindStringIndex(text); loc != nil && loc[1] == len(text) {
-					return true
-				}
-			}
-			return false
-		}
+		return re.accepts
 	}
 	return nil
+}
+
+// validatorPattern is a RegularExpressionValidator's expression. QML anchors
+// it at both ends, and the field has to accept every PREFIX of a match as
+// intermediate.
+type validatorPattern struct{ whole, open *regexp.Regexp }
+
+func (p *validatorPattern) accepts(text string) bool {
+	if text == "" || p.whole.MatchString(text) {
+		return true
+	}
+	// Intermediate: some longer string starting with this could still
+	// match. Approximated by asking whether the pattern matches the text
+	// with its own anchors relaxed at the end.
+	loc := p.open.FindStringIndex(text)
+	return loc != nil && loc[1] == len(text)
+}
+
+// validatorPatterns keeps the compiled expressions by their source (nil: it
+// does not compile): a field's validator is made again with its tree.
+var validatorPatterns = map[string]*validatorPattern{}
+
+func validatorPatternOf(pattern string) *validatorPattern {
+	if p, ok := validatorPatterns[pattern]; ok {
+		return p
+	}
+	var p *validatorPattern
+	if whole, err := regexp.Compile("^(?:" + pattern + ")$"); err == nil {
+		p = &validatorPattern{whole: whole, open: regexp.MustCompile("^(?:" + pattern + ")")}
+	}
+	if len(validatorPatterns) >= 256 { // patterns made up as the page runs
+		clear(validatorPatterns)
+	}
+	validatorPatterns[pattern] = p
+	return p
 }
 
 // buildDelegateRow renders an unstyled ItemDelegate / SwipeDelegate: a list
