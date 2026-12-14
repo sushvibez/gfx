@@ -70,6 +70,7 @@ func (w *World) SetShape(id BodyID, s Shape) bool {
 		return false
 	}
 	b.shape = s
+	w.place(id.index)
 	return true
 }
 
@@ -192,6 +193,9 @@ func (w *World) Step(dt float32) {
 			c.b.pos = c.b.pos.Add(push.Scale(c.b.invMass))
 		}
 		w.correctJointPositions()
+	}
+	for i := range w.step.movers {
+		w.place(w.step.movers[i].index)
 	}
 	clear(w.step.contacts[:cap(w.step.contacts)]) // keep no pointers to bodies: Add may move them
 }

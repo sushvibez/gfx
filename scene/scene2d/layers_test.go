@@ -1,9 +1,13 @@
 package scene2d
 
 import (
+	"cmp"
 	"math/rand"
 	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/chewxy/math32"
 
 	"github.com/sushvibez/gfx/core"
 )
@@ -55,6 +59,56 @@ func TestLayerParallax(t *testing.T) {
 	for layer, want := range map[int]float32{0: -20, 1: -40, 2: 0} {
 		if shift := at(layer, 4) - at(layer, 0); shift != want {
 			t.Errorf("layer %d: moving the camera 4 units shifts it %v px, want %v", layer, shift, want)
+		}
+	}
+}
+
+// sortedItems is the order as its rules say it: a stable sort of the items
+// themselves.
+func sortedItems(items []SpriteItem, layers map[int]Layer) []SpriteItem {
+	out := slices.Clone(items)
+	slices.SortStableFunc(out, func(a, b SpriteItem) int {
+		if c := cmp.Compare(a.Layer, b.Layer); c != 0 {
+			return c
+		}
+		if layers[a.Layer].YSort {
+			if c := cmp.Compare(b.Pos.Y, a.Pos.Y); c != 0 {
+				return c
+			}
+		}
+		return cmp.Or(cmp.Compare(a.Order, b.Order), cmp.Compare(a.ID, b.ID))
+	})
+	return out
+}
+
+// TestSpriteOrderRandom: random frames of a queue that is kept, with many
+// equal keys, positions that are not numbers and layers that change between
+// frames, come out in the order the rules say, equal items as submitted.
+func TestSpriteOrderRandom(t *testing.T) {
+	rng := rand.New(rand.NewSource(2))
+	q := SpriteQueue{Layers: map[int]Layer{}}
+	ys := []float32{math32.NaN(), math32.Inf(1), math32.Inf(-1), 0, math32.Copysign(0, -1), 1, 2, 3, -1e-30}
+	for frame := range 200 {
+		q.Reset()
+		for l := range 4 {
+			q.Layers[l-2] = Layer{YSort: rng.Intn(2) == 0}
+		}
+		var items []SpriteItem
+		for i := range rng.Intn(200) {
+			// Scale tells equal items apart; the order ignores it.
+			it := SpriteItem{Layer: rng.Intn(5) - 2, Order: rng.Intn(3) - 1, ID: uint64(rng.Intn(4)), Scale: float32(i),
+				Pos: core.V2(0, ys[rng.Intn(len(ys))])}
+			items = append(items, it)
+			q.Add(it)
+		}
+		got, want := q.Sorted(), sortedItems(items, q.Layers)
+		if len(got) != len(want) {
+			t.Fatalf("frame %d: %d items, want %d", frame, len(got), len(want))
+		}
+		for i := range want {
+			if got[i].Scale != want[i].Scale {
+				t.Fatalf("frame %d: item %d is %+v, want %+v", frame, i, got[i], want[i])
+			}
 		}
 	}
 }

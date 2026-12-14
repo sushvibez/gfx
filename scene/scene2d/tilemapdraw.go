@@ -48,6 +48,9 @@ type TilemapView struct {
 	Stats    TilemapStats
 	cache    map[ChunkCoord]*chunkQuads
 	visible  []ChunkCoord
+
+	pruned  *Tilemap // the map, and its version, that cache was last pruned to
+	version uint64
 }
 
 // NewTilemapView returns a view of m.
@@ -90,9 +93,12 @@ func (v *TilemapView) Prepare(cam Camera) []ChunkCoord {
 	}
 	// Forget chunks that no longer exist (emptied), so the cache follows
 	// the map rather than everything ever seen.
-	for c := range v.cache {
-		if v.Map.Chunk(c) == nil {
-			delete(v.cache, c)
+	if v.pruned != v.Map || v.version != v.Map.version {
+		v.pruned, v.version = v.Map, v.Map.version
+		for c := range v.cache {
+			if v.Map.Chunk(c) == nil {
+				delete(v.cache, c)
+			}
 		}
 	}
 	return v.visible
@@ -118,12 +124,13 @@ func (v *TilemapView) rebuild(c ChunkCoord, ch *Chunk, q *chunkQuads) {
 func (v *TilemapView) Draw(r *render.Renderer2D, cam Camera) {
 	u := v.unit()
 	k := one(cam.PixelsPerUnit) * one(cam.Zoom) * u // pixels per cell
+	view := cam.projection()
 	for _, c := range v.Prepare(cam) {
 		q := v.cache[c]
 		for _, t := range q.tiles {
 			// The cell's top-left corner on screen (world y up: its top
 			// is y+1).
-			p := cam.WorldToScreen(core.V2(float32(t.x)*u, float32(t.y+1)*u))
+			p := view.screen(core.V2(float32(t.x)*u, float32(t.y+1)*u))
 			r.DrawSprite(render.Sprite{Region: t.region, W: k, H: k, Rot: -cam.Rot}, p.X, p.Y)
 		}
 		v.Stats.Drawn++

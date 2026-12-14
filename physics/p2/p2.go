@@ -20,8 +20,7 @@
 //     another body, even after its slot is reused: queries never report
 //     it, and Remove, SetPos and Pos ignore it.
 //
-// Queries scan every body; a broad phase comes when a level needs one
-// (G2-06/G2-09 measure it).
+// Queries test only the bodies near them, found through a grid (grid.go).
 package p2
 
 import (
@@ -86,6 +85,11 @@ type body struct {
 	vel     core.Vec2
 	mat     Material
 	collide Layer // the layers it collides with (0: all)
+
+	// Its place in the grid (grid.go): its cell, its neighbours on the cell's
+	// list, and where it is on its size's.
+	in               cell
+	prev, next, slot int32
 }
 
 // World holds bodies and answers queries.
@@ -93,9 +97,17 @@ type World struct {
 	bodies      []body
 	free        []int32
 	overlapping map[areaPair]bool // the area-body pairs as of the last Areas call
+	wasOverlap  map[areaPair]bool // the map it was before, kept to be filled again
 	joints      []joint           // joints.go
 	jointFree   []int32
 	step        stepScratch // pairs.go
+
+	// The grid (grid.go).
+	cells     map[cell]int32 // the first body in each cell that has one
+	sizes     []gridSize     // the bodies by cell width
+	gridEdits int            // goes up when a body changes cell
+	found     []int32        // what the lookups in progress found
+
 	// Gravity accelerates dynamic bodies (Step); zero by default.
 	Gravity core.Vec2
 	// Work counts what queries cost since it was last zeroed, so a level
@@ -105,9 +117,9 @@ type World struct {
 
 // Work is a count of collision work.
 type Work struct {
-	Queries   int // body scans (a query, a sweep or a push-out pass)
-	Tests     int // bodies tested by them (on the mask)
-	AreaTests int // area-body pairs tested by Areas
+	Queries   int // lookups (a query, a sweep or a push-out pass)
+	Tests     int // bodies near enough to be tested by them (on the mask)
+	AreaTests int // area-body pairs near enough to be tested by Areas
 }
 
 // NewWorld returns an empty world.
@@ -128,6 +140,7 @@ func (w *World) Add(s Shape, pos core.Vec2, layer Layer) BodyID {
 	b.live, b.shape, b.pos, b.layer = true, s, pos, layer
 	b.area, b.mask, b.oneWay, b.carrier = false, 0, false, false
 	b.dynamic, b.invMass, b.vel, b.mat, b.collide = false, 0, core.Vec2{}, Material{}, 0
+	w.place(idx)
 	return BodyID{index: idx, gen: b.gen}
 }
 
@@ -153,6 +166,7 @@ func (w *World) Remove(id BodyID) {
 	if b := w.get(id); b != nil {
 		w.releaseJoints(id)
 		b.live = false
+		w.unplace(id.index)
 		w.free = append(w.free, id.index)
 	}
 }
@@ -164,6 +178,7 @@ func (w *World) SetPos(id BodyID, pos core.Vec2) bool {
 		return false
 	}
 	b.pos = pos
+	w.place(id.index)
 	return true
 }
 
@@ -193,17 +208,6 @@ func (w *World) Shape(id BodyID) (Shape, bool) {
 	return Shape{}, false
 }
 
-func (w *World) each(mask Layer, fn func(id BodyID, b *body)) {
-	w.Work.Queries++
-	for i := range w.bodies {
-		b := &w.bodies[i]
-		if b.live && !b.area && b.layer&mask != 0 {
-			w.Work.Tests++
-			fn(BodyID{index: int32(i), gen: b.gen}, b)
-		}
-	}
-}
-
 // closest is the point of b's shape nearest p, and whether p is inside.
 func (b *body) closest(p core.Vec2) (core.Vec2, bool) {
 	switch b.shape.Kind {
@@ -228,7 +232,7 @@ func clamp(v, lo, hi float32) float32 { return math32.Max(lo, math32.Min(hi, v))
 
 // OverlapPoint visits every body containing p (edges included).
 func (w *World) OverlapPoint(p core.Vec2, mask Layer, visit func(BodyID)) {
-	w.each(mask, func(id BodyID, b *body) {
+	w.each(mask, p, p, core.Vec2{}, func(id BodyID, b *body) {
 		if _, in := b.closest(p); in {
 			visit(id)
 		}
@@ -237,7 +241,7 @@ func (w *World) OverlapPoint(p core.Vec2, mask Layer, visit func(BodyID)) {
 
 // OverlapCircle visits every body the circle (c, r) overlaps or touches.
 func (w *World) OverlapCircle(c core.Vec2, r float32, mask Layer, visit func(BodyID)) {
-	w.each(mask, func(id BodyID, b *body) {
+	w.each(mask, c, c, core.V2(r, r), func(id BodyID, b *body) {
 		switch b.shape.Kind {
 		case KindCircle:
 			d := c.Sub(b.pos)
@@ -259,7 +263,7 @@ func (w *World) OverlapCircle(c core.Vec2, r float32, mask Layer, visit func(Bod
 // extents half) overlaps or touches.
 func (w *World) OverlapBox(c, half core.Vec2, mask Layer, visit func(BodyID)) {
 	lo, hi := c.Sub(half), c.Add(half)
-	w.each(mask, func(id BodyID, b *body) {
+	w.each(mask, c, c, half, func(id BodyID, b *body) {
 		switch b.shape.Kind {
 		case KindCircle:
 			q := core.V2(clamp(b.pos.X, lo.X, hi.X), clamp(b.pos.Y, lo.Y, hi.Y))
@@ -294,7 +298,8 @@ type Hit struct {
 func (w *World) RayCast(origin, dir core.Vec2, maxDist float32, mask Layer) (Hit, bool) {
 	best := Hit{Body: NilBody}
 	found := false
-	w.each(mask, func(id BodyID, b *body) {
+	end := origin.Add(dir.Scale(math32.Max(maxDist, 0)))
+	w.each(mask, origin, end, core.Vec2{}, func(id BodyID, b *body) {
 		t, pt, n, inside, ok := rayBody(b, origin, dir, maxDist)
 		if !ok || (found && t >= best.T) {
 			return

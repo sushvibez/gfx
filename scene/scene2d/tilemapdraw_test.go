@@ -3,6 +3,8 @@ package scene2d
 import (
 	"testing"
 
+	"github.com/chewxy/math32"
+
 	"github.com/sushvibez/gfx/core"
 )
 
@@ -73,5 +75,56 @@ func TestTilemapEditRebuildsOneChunk(t *testing.T) {
 	v.Prepare(cam)
 	if v.Stats.Visible != 15 || len(v.cache) != 15 {
 		t.Fatalf("after clearing a chunk: %+v, cache %d", v.Stats, len(v.cache))
+	}
+}
+
+// TestTilemapCacheFollowsMap: chunks emptied out of view, and those of a map
+// that was replaced, are forgotten at the next frame, also when the new map
+// has the old one's version.
+func TestTilemapCacheFollowsMap(t *testing.T) {
+	m := NewTilemap(tileset())
+	m.Set(0, 0, 1)
+	m.Set(40, 0, 1)
+	v := NewTilemapView(m)
+	cam := Camera{PixelsPerUnit: 8, Width: 80, Height: 80}
+	v.Prepare(cam)
+	cam.Pos.X = 40
+	v.Prepare(cam)
+	if len(v.cache) != 2 {
+		t.Fatalf("%d chunks kept, want the 2 seen", len(v.cache))
+	}
+	m.Set(0, 0, 0) // out of view
+	v.Prepare(cam)
+	if len(v.cache) != 1 {
+		t.Errorf("%d chunks kept after one was emptied, want 1", len(v.cache))
+	}
+	other := NewTilemap(tileset())
+	for range 3 { // to the same version, 3
+		other.Set(-40, 0, 3-other.Get(-40, 0))
+	}
+	if other.version != m.version {
+		t.Fatalf("versions %d and %d, want equal ones", other.version, m.version)
+	}
+	v.Map = other
+	v.Prepare(cam)
+	if len(v.cache) != 0 {
+		t.Errorf("%d chunks of the old map kept", len(v.cache))
+	}
+}
+
+// TestCameraProjection: a projection worked out once puts points, bit for
+// bit, where WorldToScreen's formula does.
+func TestCameraProjection(t *testing.T) {
+	for _, cam := range []Camera{{}, {Rot: 0.7, Zoom: 1.3, PixelsPerUnit: 16, Width: 801, Height: 599, Pos: core.V2(1e6, -3)}, {Rot: -3, Width: 10, Height: 10}} {
+		view := cam.projection()
+		for _, p := range []core.Vec2{{}, {X: 1e6, Y: 2}, {X: -0.1, Y: 7.3}} {
+			k := one(cam.PixelsPerUnit) * one(cam.Zoom)
+			s, co := math32.Sincos(-cam.Rot)
+			dx, dy := p.X-cam.Pos.X, p.Y-cam.Pos.Y
+			want := core.V2(co*k*dx-s*k*dy+cam.Width/2, -s*k*dx-co*k*dy+cam.Height/2)
+			if got := view.screen(p); got != want || cam.WorldToScreen(p) != want {
+				t.Errorf("%+v: %v is at %v, want %v", cam, p, got, want)
+			}
+		}
 	}
 }

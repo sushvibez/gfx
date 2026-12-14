@@ -131,3 +131,55 @@ func TestTileCollisionLayers(t *testing.T) {
 		t.Fatalf("character on the baked floor: grounded %v feet %v", c.OnGround, c.Pos.Y-c.Half.Y)
 	}
 }
+
+// TestTileCollisionSyncUnchanged: a Sync with nothing to do does nothing;
+// each thing the bodies depend on still makes one re-bake.
+func TestTileCollisionSyncUnchanged(t *testing.T) {
+	m := bigMap(t, 64, 64) // 16 chunks
+	w := p2.NewWorld()
+	tc := NewTileCollision(m, w)
+	tc.Sync()
+	if a := testing.AllocsPerRun(10, tc.Sync); a != 0 || tc.Rebaked != 0 {
+		t.Errorf("an unchanged map: %v allocations and %d chunks re-baked, want none", a, tc.Rebaked)
+	}
+	same := bigMap(t, 64, 64)
+	otherSet := tileset()
+	ed := NewTileEditor(m)
+	for _, c := range []struct {
+		name   string
+		change func()
+		chunks int
+	}{
+		{"a cell", func() { m.Set(20, 20, 0) }, 1},
+		{"a tile's definition", func() {
+			if err := ed.SetTileMeta(floorTile, true, 2, nil); err != nil {
+				t.Fatal(err)
+			}
+		}, 16},
+		{"the layer", func() { tc.Layer = 4 }, 16},
+		{"the unit", func() { tc.TileUnit = 2 }, 16},
+		{"the tileset", func() { m.Tileset = otherSet }, 16},
+		{"the map", func() { tc.Map = same }, 16},
+		{"a chunk emptied", func() {
+			for i := range ChunkSize * ChunkSize {
+				same.Set(i%ChunkSize, i/ChunkSize, 0)
+			}
+		}, 0},
+	} {
+		c.change()
+		tc.Sync()
+		if tc.Rebaked != c.chunks {
+			t.Errorf("%s changed: %d chunks re-baked, want %d", c.name, tc.Rebaked, c.chunks)
+		}
+		bodies := 0
+		for _, cc := range tc.Map.Chunks() {
+			bodies += len(tc.Bodies(cc))
+		}
+		if bodies == 0 || bodies != w.Count() {
+			t.Errorf("%s changed: %d bodies in the world, the map's are %d", c.name, w.Count(), bodies)
+		}
+		if tc.Sync(); tc.Rebaked != 0 {
+			t.Errorf("%s changed: the Sync after re-baked %d chunks", c.name, tc.Rebaked)
+		}
+	}
+}

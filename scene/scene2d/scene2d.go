@@ -231,11 +231,24 @@ func (c Camera) PixelView() render.Affine2 {
 // centre into one float32 translation, which at a large Pos·zoom rounds
 // the half-pixel centre away. Draw through these (SpriteQueue and
 // TilemapView do), not through View, when the world is large.
-func (c Camera) WorldToScreen(p core.Vec2) core.Vec2 {
+func (c Camera) WorldToScreen(p core.Vec2) core.Vec2 { return c.projection().screen(p) }
+
+// projection is what WorldToScreen needs of a camera, worked out once for
+// many points.
+type projection struct {
+	pos, centre core.Vec2
+	cos, sin    float32 // times the scale
+}
+
+func (c Camera) projection() projection {
 	k := one(c.PixelsPerUnit) * one(c.Zoom)
 	s, co := math32.Sincos(-c.Rot)
-	dx, dy := p.X-c.Pos.X, p.Y-c.Pos.Y
-	return core.V2(co*k*dx-s*k*dy+c.Width/2, -s*k*dx-co*k*dy+c.Height/2)
+	return projection{pos: c.Pos, centre: core.V2(c.Width/2, c.Height/2), cos: co * k, sin: s * k}
+}
+
+func (p projection) screen(at core.Vec2) core.Vec2 {
+	dx, dy := at.X-p.pos.X, at.Y-p.pos.Y
+	return core.V2(p.cos*dx-p.sin*dy+p.centre.X, -p.sin*dx-p.cos*dy+p.centre.Y)
 }
 
 // ScreenToWorld inverts View analytically — un-centre, divide by the
