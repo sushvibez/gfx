@@ -193,8 +193,7 @@ func (w *World) Step(dt float32) {
 		pos := b.pos.Add(w.sweepFast(b, d.vel.Add(d.pvel).Scale(dt)))
 		rot := integrateRot(b.rot, d.angVel, dt)
 		d.pvel = core.Vec3{}
-		w.setPose(b, pos, rot)
-		w.dirty = true
+		w.setPose(int32(i), pos, rot)
 
 		// Sleep readiness: sustained near-rest velocity.
 		if d.vel.Length() < sleepVel && d.angVel.Length() < sleepAngVel {

@@ -4,13 +4,19 @@ package p3
 // (nearest surface point), OverlapSphere (bodies within a radius), and
 // CastSphere (swept sphere by conservative advancement — the primitive a
 // capsule character controller builds on). All queries filter by layer
-// mask and go through the world BVH.
+// mask and go through the world BVH. Of two bodies equally near, the one
+// with the lower index is the answer, whatever order the tree holds them in.
 
 import (
 	"github.com/chewxy/math32"
 
 	"github.com/sushvibez/gfx/core"
 )
+
+// tieSlack is how far past the nearest distance so far the walks still
+// look. A body's box distance and its surface distance are rounded apart, so
+// without it one of two equally near bodies could be pruned by the other.
+const tieSlack = 1e-3
 
 // Hit describes the nearest intersection of a query.
 type Hit struct {
@@ -28,19 +34,19 @@ func (w *World) RayCast(origin, dir core.Vec3, maxDist float32, mask Layer) (Hit
 	found := false
 	w.walkBVH(func(bmin, bmax core.Vec3) bool {
 		t, hit := core.RayAABB(origin, dir, bmin, bmax)
-		return hit && t <= best.T
+		return hit && t <= best.T+tieSlack
 	}, func(bi int32) {
 		b := &w.bodies[bi]
 		if b.trigger || b.layer&mask == 0 {
 			return
 		}
-		if t, hit := core.RayAABB(origin, dir, b.bmin, b.bmax); !hit || t > best.T {
+		if t, hit := core.RayAABB(origin, dir, b.bmin, b.bmax); !hit || t > best.T+tieSlack {
 			return
 		}
 		lo := b.toLocal(origin)
 		ld := b.inv.Rotate(dir)
-		t, n, hit := rayShape(&b.shape, lo, ld, best.T)
-		if hit && t < best.T {
+		t, n, hit := rayShape(&b.shape, lo, ld, best.T+tieSlack)
+		if hit && (t < best.T || found && t == best.T && bi < best.Body.index) {
 			best.T = t
 			best.Body = BodyID{index: bi, gen: b.gen}
 			best.Point = origin.Add(dir.Scale(t))
@@ -174,7 +180,7 @@ func (w *World) ClosestPoint(p core.Vec3, maxDist float32, mask Layer) (Hit, boo
 	best := Hit{T: maxDist, Body: NilBody}
 	found := false
 	w.walkBVH(func(bmin, bmax core.Vec3) bool {
-		return aabbDist(p, bmin, bmax) <= best.T
+		return aabbDist(p, bmin, bmax) <= best.T+tieSlack
 	}, func(bi int32) {
 		b := &w.bodies[bi]
 		if b.trigger || b.layer&mask == 0 {
@@ -182,7 +188,7 @@ func (w *World) ClosestPoint(p core.Vec3, maxDist float32, mask Layer) (Hit, boo
 		}
 		q := b.toWorld(b.shape.closestLocal(b.toLocal(p)))
 		d := q.Sub(p).Length()
-		if d < best.T {
+		if d < best.T || found && d == best.T && bi < best.Body.index {
 			best.T = d
 			best.Body = BodyID{index: bi, gen: b.gen}
 			best.Point = q
@@ -236,7 +242,7 @@ func (w *World) CastSphere(origin core.Vec3, r float32, dir core.Vec3, maxDist f
 		var bestB BodyID
 		reach := maxDist - t + r
 		w.walkBVH(func(bmin, bmax core.Vec3) bool {
-			return aabbDist(center, bmin, bmax) <= math32.Min(bestD, reach)
+			return aabbDist(center, bmin, bmax) <= math32.Min(bestD, reach)+tieSlack
 		}, func(bi int32) {
 			b := &w.bodies[bi]
 			if b.trigger || b.layer&mask == 0 || b == w.castSkip {
@@ -253,7 +259,7 @@ func (w *World) CastSphere(origin core.Vec3, r float32, dir core.Vec3, maxDist f
 					return
 				}
 			}
-			if d < bestD {
+			if d < bestD || d == bestD && bi < bestB.index {
 				bestD = d
 				bestP = q
 				bestB = BodyID{index: bi, gen: b.gen}

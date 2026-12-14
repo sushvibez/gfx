@@ -56,30 +56,19 @@ func (w *World) wakeByOverlap() {
 			if a.dyn.vel.Length() < sleepVel && a.dyn.angVel.Length() < sleepAngVel {
 				continue
 			}
-			amin := a.bmin.Sub(core.V3(skin, skin, skin))
-			amax := a.bmax.Add(core.V3(skin, skin, skin))
-			w.walkBVH(func(bmin, bmax core.Vec3) bool {
-				return bmin.X <= amax.X && bmax.X >= amin.X &&
-					bmin.Y <= amax.Y && bmax.Y >= amin.Y &&
-					bmin.Z <= amax.Z && bmax.Z >= amin.Z
-			}, func(bi int32) {
-				b := &w.bodies[bi]
-				if b == a || !b.live || b.trigger || a.layer&b.layer == 0 {
-					return
-				}
-				if b.dyn != nil && b.dyn.asleep {
+			for _, bi := range w.overlapping(int32(i), skin) {
+				if b := &w.bodies[bi]; b.dyn != nil && b.dyn.asleep {
 					w.wake(b)
 					changed = true
 				}
-			})
+			}
 		}
 	}
 }
 
 // collectManifolds walks broadphase pairs (dynamic vs solid) and generates
-// contacts. Deterministic: outer loop in body order, inner candidates
-// gathered in BVH order then filtered to index-greater dynamics or any
-// static, deduped by ordered pair.
+// contacts. Deterministic: outer loop in body order, inner candidates in
+// body order too, filtered to index-greater dynamics or any static.
 func (w *World) collectManifolds() []manifold {
 	var out []manifold
 	for i := range w.bodies {
@@ -89,24 +78,15 @@ func (w *World) collectManifolds() []manifold {
 		}
 		// Inflate slightly so resting contacts persist.
 		const skin = 0.01
-		amin := a.bmin.Sub(core.V3(skin, skin, skin))
-		amax := a.bmax.Add(core.V3(skin, skin, skin))
-		w.walkBVH(func(bmin, bmax core.Vec3) bool {
-			return bmin.X <= amax.X && bmax.X >= amin.X &&
-				bmin.Y <= amax.Y && bmax.Y >= amin.Y &&
-				bmin.Z <= amax.Z && bmax.Z >= amin.Z
-		}, func(bi int32) {
+		for _, bi := range w.overlapping(int32(i), skin) {
 			b := &w.bodies[bi]
-			if b == a || !b.live || b.trigger || a.layer&b.layer == 0 {
-				return
-			}
 			// Each dynamic pair once (lower index owns it); statics always
 			// belong to the dynamic body's pass.
 			if b.dyn != nil && int(bi) < i {
-				return
+				continue
 			}
 			if a.dyn.asleep && (b.dyn == nil || b.dyn.asleep) {
-				return
+				continue
 			}
 			m := manifold{a: a, b: b, key: uint64(i)<<32 | uint64(bi)}
 			if collide(&m) {
@@ -115,7 +95,7 @@ func (w *World) collectManifolds() []manifold {
 				mm := &out[len(out)-1]
 				mm.pts = mm.ptsArr[:len(m.pts)]
 			}
-		})
+		}
 	}
 	return out
 }

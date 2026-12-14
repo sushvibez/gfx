@@ -1,9 +1,9 @@
 package p3
 
-// World: static bodies in flat slices addressed by generation handles, with
-// a rebuilt-on-change AABB BVH for query acceleration. P0 worlds are mostly
-// static (level geometry + a few movers), so a full rebuild on mutation is
-// simple and fast enough; incremental refit arrives with dynamics.
+// World: bodies in flat slices addressed by generation handles, with an
+// AABB BVH for query acceleration. Adding or removing a body rebuilds the
+// tree; moving one refits the boxes above it, until the tree has become
+// loose enough to rebuild (refresh).
 
 import (
 	"slices"
@@ -33,6 +33,7 @@ type body struct {
 	gen     uint32
 	live    bool
 	trigger bool // area volume: overlap events only, invisible to solid queries
+	moved   bool // listed in World.moved
 	shape   Shape
 	pos     core.Vec3
 	rot     core.Quat
@@ -49,7 +50,9 @@ type World struct {
 	bodies []body
 	free   []int32
 	bvh    worldBVH
-	dirty  bool
+	dirty  bool    // bodies were added or removed: the tree must be rebuilt
+	moved  []int32 // bodies whose boxes changed since the last refresh
+	near   []int32 // overlapping's result, reused
 
 	gravity    core.Vec3
 	hasGravity bool
@@ -101,7 +104,7 @@ func (w *World) add(shape Shape, pos core.Vec3, rot core.Quat, layer Layer, trig
 	b.shape = shape
 	b.layer = layer
 	w.dirty = true
-	w.setPose(b, pos, rot)
+	w.setPose(idx, pos, rot)
 	return BodyID{index: idx, gen: b.gen}
 }
 
@@ -122,11 +125,10 @@ func (w *World) RemoveBody(id BodyID) {
 	}
 }
 
-// SetPose moves a body (marks the acceleration structure dirty).
+// SetPose moves a body.
 func (w *World) SetPose(id BodyID, pos core.Vec3, rot core.Quat) {
-	if b := w.get(id); b != nil {
-		w.setPose(b, pos, rot)
-		w.dirty = true
+	if w.get(id) != nil {
+		w.setPose(id.index, pos, rot)
 	}
 }
 
@@ -149,7 +151,12 @@ func (w *World) get(id BodyID) *body {
 	return b
 }
 
-func (w *World) setPose(b *body, pos core.Vec3, rot core.Quat) {
+func (w *World) setPose(bi int32, pos core.Vec3, rot core.Quat) {
+	b := &w.bodies[bi]
+	if !b.moved {
+		b.moved = true
+		w.moved = append(w.moved, bi)
+	}
 	b.pos = pos
 	b.rot = rot.Normalize()
 	b.inv = b.rot.Conjugate()
@@ -183,10 +190,29 @@ func (b *body) toWorld(p core.Vec3) core.Vec3 { return b.rot.Rotate(p).Add(b.pos
 // ---- world BVH over body AABBs ----
 
 type worldBVH struct {
-	nodes []meshNode // reuse the node layout (start/n index w.order)
-	order []int32    // body indices
-	keys  []bvhKey   // buildBVH's sort scratch, kept between rebuilds
+	nodes  []meshNode // reuse the node layout (start/n index w.order)
+	parent []int32    // each node's parent, -1 for the root
+	order  []int32    // body indices
+	leaf   []int32    // the leaf each body is in, by body index
+	keys   []bvhKey   // buildBVH's sort scratch, kept between rebuilds
+
+	// How far refits have loosened the tree: the summed surface of its
+	// boxes, the least that has been since the build, and the bodies
+	// refitted since then.
+	area, tight float64
+	refits      int
+	builds      int // times the tree was built
 }
+
+// The tree is rebuilt when its boxes' summed surface passes looseTree times
+// the least it has been, which is when queries begin to visit more of it
+// than they need to. The surface misses bodies that mix while they draw
+// together, so it is also rebuilt after every body has been refitted
+// staleTree times over.
+const (
+	looseTree = 1.5
+	staleTree = 16
+)
 
 // bvhKey is one body of a span being split: its centre on the split axis
 // and where it stood in the span before sorting.
@@ -195,27 +221,106 @@ type bvhKey struct {
 	pos, body int32
 }
 
-// refresh rebuilds the BVH if bodies changed.
+// refresh brings the BVH up to date with the bodies.
 func (w *World) refresh() {
 	if !w.dirty {
-		return
+		if len(w.moved) == 0 {
+			return
+		}
+		w.refit()
+		t := &w.bvh
+		if t.area <= looseTree*t.tight && t.refits <= staleTree*len(t.order) {
+			return
+		}
 	}
+	for _, bi := range w.moved {
+		w.bodies[bi].moved = false
+	}
+	w.moved = w.moved[:0]
 	w.dirty = false
+	w.bvh.builds++
 	w.bvh.nodes = w.bvh.nodes[:0]
+	w.bvh.parent = w.bvh.parent[:0]
+	if n := len(w.bodies); cap(w.bvh.leaf) < n {
+		w.bvh.leaf = make([]int32, n, 2*n)
+	} else {
+		w.bvh.leaf = w.bvh.leaf[:n]
+	}
 	w.bvh.order = w.bvh.order[:0]
 	for i := range w.bodies {
 		if w.bodies[i].live {
 			w.bvh.order = append(w.bvh.order, int32(i))
 		}
 	}
+	w.bvh.area = 0
 	if len(w.bvh.order) > 0 {
-		w.buildBVH(0, int32(len(w.bvh.order)))
+		w.buildBVH(0, int32(len(w.bvh.order)), -1)
 	}
+	w.bvh.tight, w.bvh.refits = w.bvh.area, 0
 }
 
-func (w *World) buildBVH(start, n int32) int32 {
+// refit recomputes the boxes above the moved bodies: from each one's leaf up
+// to the first box that does not change, or, when many moved, every box once.
+// A parent comes before its children in nodes, so the last to first order
+// has the children ready.
+func (w *World) refit() {
+	t := &w.bvh
+	all := len(w.moved) > len(t.order)/8
+	for _, bi := range w.moved {
+		w.bodies[bi].moved = false
+		if all {
+			continue
+		}
+		for ni := t.leaf[bi]; ni >= 0 && w.refitNode(ni); {
+			ni = t.parent[ni]
+		}
+	}
+	if all {
+		for ni := len(t.nodes) - 1; ni >= 0; ni-- {
+			w.refitNode(int32(ni))
+		}
+	}
+	t.refits += len(w.moved)
+	t.tight = min(t.tight, t.area)
+	w.moved = w.moved[:0]
+}
+
+// refitNode recomputes one box from what is in it and reports whether it
+// changed.
+func (w *World) refitNode(ni int32) bool {
+	t := &w.bvh
+	nd := &t.nodes[ni]
+	var bmin, bmax core.Vec3
+	if nd.left < 0 {
+		b := &w.bodies[t.order[nd.start]]
+		bmin, bmax = b.bmin, b.bmax
+		for _, bi := range t.order[nd.start+1 : nd.start+nd.n] {
+			b = &w.bodies[bi]
+			bmin, bmax = vmin(bmin, b.bmin), vmax(bmax, b.bmax)
+		}
+	} else {
+		l, r := &t.nodes[nd.left], &t.nodes[nd.right]
+		bmin, bmax = vmin(l.bmin, r.bmin), vmax(l.bmax, r.bmax)
+	}
+	if bmin == nd.bmin && bmax == nd.bmax {
+		return false
+	}
+	t.area += boxArea(bmin, bmax) - boxArea(nd.bmin, nd.bmax)
+	nd.bmin, nd.bmax = bmin, bmax
+	return true
+}
+
+// boxArea is half the surface of a box.
+func boxArea(bmin, bmax core.Vec3) float64 {
+	d := bmax.Sub(bmin)
+	x, y, z := float64(d.X), float64(d.Y), float64(d.Z)
+	return x*y + y*z + z*x
+}
+
+func (w *World) buildBVH(start, n, parent int32) int32 {
 	self := int32(len(w.bvh.nodes))
 	w.bvh.nodes = append(w.bvh.nodes, meshNode{left: -1, right: -1})
+	w.bvh.parent = append(w.bvh.parent, parent)
 	bmin := core.V3(math32.MaxFloat32, math32.MaxFloat32, math32.MaxFloat32)
 	bmax := bmin.Scale(-1)
 	for i := start; i < start+n; i++ {
@@ -225,8 +330,12 @@ func (w *World) buildBVH(start, n int32) int32 {
 	}
 	nd := &w.bvh.nodes[self]
 	nd.bmin, nd.bmax = bmin, bmax
+	w.bvh.area += boxArea(bmin, bmax)
 	if n <= 2 {
 		nd.start, nd.n = start, n
+		for _, bi := range w.bvh.order[start : start+n] {
+			w.bvh.leaf[bi] = self
+		}
 		return self
 	}
 	ext := bmax.Sub(bmin)
@@ -271,8 +380,8 @@ func (w *World) buildBVH(start, n int32) int32 {
 	}
 	w.bvh.keys = keys
 	half := n / 2
-	l := w.buildBVH(start, half)
-	r := w.buildBVH(start+half, n-half)
+	l := w.buildBVH(start, half, self)
+	r := w.buildBVH(start+half, n-half, self)
 	nd = &w.bvh.nodes[self]
 	nd.left, nd.right = l, r
 	return self
@@ -306,4 +415,29 @@ func (w *World) walkBVH(accept func(bmin, bmax core.Vec3) bool, visit func(bi in
 			sp += 2
 		}
 	}
+}
+
+// overlapping lists, in index order, the solid bodies other than bi that
+// share a layer with it and whose boxes come within skin of its box. The
+// order is the bodies' own, not the tree's, so the contacts of a step and
+// the order they are solved in do not depend on how the tree was built.
+// The result is valid until the next call.
+func (w *World) overlapping(bi int32, skin float32) []int32 {
+	a := &w.bodies[bi]
+	amin := a.bmin.Sub(core.V3(skin, skin, skin))
+	amax := a.bmax.Add(core.V3(skin, skin, skin))
+	meets := func(bmin, bmax core.Vec3) bool {
+		return bmin.X <= amax.X && bmax.X >= amin.X &&
+			bmin.Y <= amax.Y && bmax.Y >= amin.Y &&
+			bmin.Z <= amax.Z && bmax.Z >= amin.Z
+	}
+	w.near = w.near[:0]
+	w.walkBVH(meets, func(oi int32) {
+		// A leaf holds two bodies: the box that let us in may be the other's.
+		if b := &w.bodies[oi]; oi != bi && !b.trigger && a.layer&b.layer != 0 && meets(b.bmin, b.bmax) {
+			w.near = append(w.near, oi)
+		}
+	})
+	slices.Sort(w.near)
+	return w.near
 }

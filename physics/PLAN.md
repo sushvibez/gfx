@@ -61,8 +61,8 @@ That priority order is the whole plan: queries → characters → dynamics.
 bodies + world BVH), `p3/query.go`/`capsule.go` (RayCast, ClosestPoint,
 OverlapSphere/Capsule, CastSphere/Capsule), layers/masks on every query;
 ray primitives promoted into `core/geom.go`, shared with render picking.
-Deviations: the world BVH rebuilds on mutation instead of refitting (P0
-worlds are near-static; revisit if profiling asks); triangle meshes are
+Deviations: the world BVH rebuilds when a body is added or removed (moving
+one refits it, with a rebuild when the tree has loosened); triangle meshes are
 two-sided surfaces with no inside, so rays from "inside" report the exit
 face while solid shapes report t=0; convex hulls are query/static-only
 (dynamic hulls wait on GJK/EPA, on P2's headroom list). Verified:
@@ -104,13 +104,12 @@ an infinite-mass anvil the solver pumps energy against) with overlap-based
 waking BEFORE narrowphase (waking after collect leaves the woken body
 without its own support contacts for a step — energy pump).
 Verified in `dynamics_test.go`: free-fall analytic, restitution apex,
-friction slope stick/slide, 10-box tower 1000 steps (stands; top boxes keep
-a bounded ≤0.6 lateral wander from residual solver jiggle), elastic
+friction slope stick/slide, 10-box tower 1000 steps (stands and sleeps,
+also from starts 0.1 mm out of line), elastic
 sphere-pair momentum, bit-exact determinism (2 runs × 300 steps × 17
 bodies), sleep + impulse wake.
 Deferred to headroom (revisit when a game needs it): block solver or
-feature-ID persistent manifolds (kills the top-box wander, lets towers
-sleep), GJK/EPA convex pairs, dynamic capsules, broadphase pair cache,
+feature-ID persistent manifolds, GJK/EPA convex pairs, dynamic capsules, broadphase pair cache,
 per-body CCD for bullets, energy-drift CI gate.
 
 ### P3 — Constraints & vehicles

@@ -268,9 +268,9 @@ lines of work; fix them as they are touched.
   pass (2026-11-15; it rescanned the column once per depth level) rather
   than dirty subtrees only.
 - **`physics/p3`**: dynamic bodies are spheres and boxes only (no GJK/EPA,
-  dynamic capsules or hulls); the BVH rebuilds on every mutation instead
-  of refitting. Contacts are cached for warm-starting. Measure stack
-  stability before choosing solver changes.
+  dynamic capsules or hulls); adding or removing a body rebuilds the BVH
+  (moving one refits it). Contacts are cached for warm-starting. Measure
+  stack stability before choosing solver changes.
 - **Examples and scripts**: the web builds of `fps`, `partviewer` and
   `viewport3d` run in headless Chrome, and `fps` in desktop Chrome on a
   real GPU (2026-12-02); `partviewer`, `viewport3d` and Pointer Lock have

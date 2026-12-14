@@ -166,10 +166,10 @@ func (w *World) correctJoints() {
 				continue
 			}
 			if ia > 0 {
-				w.setPose(a, a.pos.Add(c.Scale(ia/(ia+ib))), a.rot)
+				w.setPose(j.a.index, a.pos.Add(c.Scale(ia/(ia+ib))), a.rot)
 			}
 			if ib > 0 && j.b != NilBody {
-				w.setPose(b, b.pos.Sub(c.Scale(ib/(ia+ib))), b.rot)
+				w.setPose(j.b.index, b.pos.Sub(c.Scale(ib/(ia+ib))), b.rot)
 			}
 		}
 	}

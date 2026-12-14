@@ -102,7 +102,7 @@ func (w *World) CastCapsule(a, b core.Vec3, r float32, dir core.Vec3, maxDist fl
 					return
 				}
 			}
-			if d < bestD {
+			if d < bestD || d == bestD && bi < bestB.index {
 				bestD, bestQ, bestP = d, q, p
 				bestB = BodyID{index: bi, gen: bd.gen}
 			}
