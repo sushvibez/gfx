@@ -9,6 +9,7 @@ import (
 // SVGEl draws a parsed SVG (load once with render.ParseSVG, outside the
 // per-frame view) into a fixed box, uniformly scaled to fit.
 type SVGEl struct {
+	dmgSlot
 	svg      *render.SVG
 	w, h     float32
 	tint     RGBA

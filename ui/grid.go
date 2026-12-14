@@ -28,6 +28,7 @@ package ui
 // Positioner mode (Positioned, for QML's plain `Grid`) skips the sharing
 // out: tracks stay at their preferred size and nothing stretches.
 type GridEl struct {
+	dmgSlot
 	cols, rows int
 	gapX, gapY float32
 	pad        float32 // inner padding on every side (P)

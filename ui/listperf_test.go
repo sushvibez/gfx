@@ -65,7 +65,7 @@ func BenchmarkListScroll(b *testing.B) {
 // TestListScrollReport (roadmap UI-31): the list workload's frame-time
 // p50 and p99, allocations, bytes and work per frame, logged for
 // before/after comparison; it guards the result: a plain box stays small
-// (bytes per frame under 52 KB for this workload, was 67.5 KB) and the
+// (bytes per frame under 38 KB for this workload, was 67.5 KB) and the
 // shared zero rare part of a box is never written.
 func TestListScrollReport(t *testing.T) {
 	u, st := listWorkload(false)
@@ -80,8 +80,8 @@ func TestListScrollReport(t *testing.T) {
 	})
 	t.Logf("list scroll: p50 %v p99 %v, %.0f allocs and %d bytes per frame, %d layouts and %d builds over 3000 frames",
 		p50, p99, allocs, bytes, w1.Layouts-w0.Layouts, w1.Builds-w0.Builds)
-	if bytes > 52*1024 {
-		t.Errorf("%d bytes per frame, want under 52 KB", bytes)
+	if bytes > 38*1024 {
+		t.Errorf("%d bytes per frame, want under 38 KB", bytes)
 	}
 	if !reflect.DeepEqual(noRare, divRare{}) {
 		t.Error("the shared zero divRare was written")

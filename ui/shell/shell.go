@@ -77,6 +77,10 @@ type Options struct {
 	// skipping instead of rendering continuously. Leave false for hooks
 	// that animate or poll per-frame state (cameras, benchmarks).
 	EventDriven bool
+	// KeepView keeps the view's tree between frames while no property the
+	// view read has changed (ui.UI.KeepView), for a view whose state is in
+	// properties: a property it does not read then costs it no build.
+	KeepView bool
 	// MSDFText makes distance-field text the window's default path
 	// (ui.UI.SetMSDFText — crisp when rotated or at a size that slides,
 	// one sheet for every size). GFX_MSDF=1|0 overrides it without a
@@ -406,8 +410,16 @@ func Run(o Options, hooks Hooks) error {
 	// window (a transparent one cannot be re-based), and no 3D pass under
 	// it. GFX_NO_DAMAGE=1 turns it off for comparison.
 	damageOK := msaa > 0 && !o.Transparent && hooks.Encode3D == nil &&
-		runtime.GOOS != "js" && os.Getenv("GFX_NO_DAMAGE") == ""
+		os.Getenv("GFX_NO_DAMAGE") == ""
+	// In the browser the pass that clears the MSAA target does not store it
+	// (gpu.BeginRenderPassResolve), so nothing could be loaded after it: a
+	// full frame there goes through the pass that loads and stores, over a
+	// rectangle of the clear colour.
+	clearByHand := damageOK && runtime.GOOS == "js"
 	u.EnableDamage(damageOK)
+	u.KeepView(o.KeepView)
+	// A bounded run is for looking at: its pictures are there at once.
+	u.AsyncImages(o.MaxFrames == 0)
 	var dmgArea float64
 	dmgFrames := 0
 	skippedFrames := 0
@@ -526,6 +538,9 @@ func Run(o Options, hooks Hooks) error {
 		input := 0
 		if u.TakeInput() || hooks.FrameStart != nil && len(mouse)+len(keys) > 0 {
 			input = 1
+		}
+		if hooks.FrameStart != nil && (input > 0 || !o.EventDriven) {
+			u.Touched()
 		}
 		if c, ok := drag.EdgeCursor(); ok && o.Undecorated {
 			win.SetCursor(c) // over (or dragging) a resize border
@@ -778,12 +793,14 @@ func Run(o Options, hooks Hooks) error {
 		// Anything the diff cannot see forces a full frame.
 		dmgRect, dmgFull := u.Damage()
 		partial := damageOK && !dmgFull
+		base := render.RGBA{R: float32(clear.R), G: float32(clear.G), B: float32(clear.B), A: 1}
 		if partial {
 			// Re-base the damaged rectangle on the clear colour: the pass
 			// below loads last frame, and a translucent element painted
 			// over its own old pixels would otherwise double up.
-			r.FillRect(dmgRect.X, dmgRect.Y, dmgRect.W, dmgRect.H,
-				render.RGBA{R: float32(clear.R), G: float32(clear.G), B: float32(clear.B), A: 1})
+			r.FillRect(dmgRect.X, dmgRect.Y, dmgRect.W, dmgRect.H, base)
+		} else if clearByHand {
+			r.FillRect(-1, -1, lw+2, lh+2, base) // past the edges: they are antialiased
 		}
 		u.Frame(lw, lh)
 		if splashA > 0 {
@@ -807,6 +824,8 @@ func Run(o Options, hooks Hooks) error {
 				dmgArea += float64((x1 - x0) * (y1 - y0))
 				dmgFrames++
 			}
+		case clearByHand:
+			pass = enc.BeginRenderPassResolveLoad(msaaView, view)
 		case msaaView != nil:
 			pass = enc.BeginRenderPassResolve(msaaView, view, clear)
 		case hooks.Encode3D != nil:

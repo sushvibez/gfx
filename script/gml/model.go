@@ -2,6 +2,7 @@ package gml
 
 import (
 	"github.com/sushvibez/gfx/core"
+	"slices"
 	"sync/atomic"
 
 	"fmt"
@@ -35,6 +36,8 @@ type listModel struct {
 	// theirs. Parallel to rows; rebuilt (fresh identities) whenever the
 	// rows are replaced wholesale.
 	uids []uint64
+	// keys is the last copy of uids given out (rowKeys).
+	keys []uint64
 }
 
 var rowUIDSeq atomic.Uint64
@@ -51,13 +54,17 @@ func (m *listModel) syncUIDs() {
 	}
 }
 
-// rowKeys is a snapshot of the rows' identities.
+// rowKeys is a snapshot of the rows' identities, the same one for as long
+// as they stay the same.
 func (m *listModel) rowKeys() []uint64 {
 	if m == nil {
 		return nil
 	}
 	m.syncUIDs()
-	return append([]uint64(nil), m.uids...)
+	if !slices.Equal(m.keys, m.uids) {
+		m.keys = slices.Clone(m.uids)
+	}
+	return m.keys
 }
 
 // call dispatches QML ListModel's runtime-mutation methods. Mutations
@@ -358,18 +365,91 @@ func modelObject(a attr, env *Env) any {
 // element, an integer count (rows nil, bare index only), a JS array, or a
 // ListModel reference (rows + role binding).
 func resolveModel(a attr, env *Env) (rows []map[string]any, count int, err error) {
-	rows, count, _, err = resolveModelSource(a, env)
+	mr, count, _, err := resolveModelSource(a, env)
+	if mr.arr == nil {
+		return mr.rows, count, err
+	}
+	rows = make([]map[string]any, count)
+	for i := range rows {
+		rows[i] = mr.at(i)
+	}
 	return rows, count, err
+}
+
+// modelRows are a model's rows as a view takes them: the ListModel's own,
+// or a JS array's items, each made into a row when it is first asked for —
+// a list shows a few rows of a long array. None for a plain count.
+type modelRows struct {
+	rows []map[string]any
+	arr  []any
+	made map[int]map[string]any
+}
+
+func arrayRows(arr []any) modelRows {
+	if arr == nil {
+		arr = []any{}
+	}
+	// A copy: the view shows the array as it was when the view was built.
+	return modelRows{arr: slices.Clone(arr), made: map[int]map[string]any{}}
+}
+
+// at is row i, nil where there is none.
+func (m modelRows) at(i int) map[string]any {
+	if i < len(m.rows) {
+		return m.rows[i]
+	}
+	if i >= len(m.arr) {
+		return nil
+	}
+	row, ok := m.made[i]
+	if !ok {
+		row = arrayRow(m.arr[i])
+		m.made[i] = row
+	}
+	return row
+}
+
+// role is at(i)[name].
+func (m modelRows) role(i int, name string) any {
+	if i < len(m.arr) {
+		if item, ok := m.arr[i].(map[string]any); ok {
+			if v, has := item[name]; has || name != "modelData" {
+				return v
+			}
+		}
+	}
+	return m.at(i)[name]
+}
+
+func (m modelRows) len() int { return max(len(m.rows), len(m.arr)) }
+
+// arrayRow is a JS array's item as a row. An object exposes its keys as
+// roles AND the whole object as `modelData` (QML: modelData is always
+// available, object rows or not — a delegate that reads `modelData.foo`
+// instead of the bare `foo` role, or is written for a primitive-array model
+// and reused against an object one, still resolves); anything else is
+// reachable only via `modelData`.
+func arrayRow(item any) map[string]any {
+	row, ok := item.(map[string]any)
+	if !ok {
+		return map[string]any{"modelData": item}
+	}
+	merged := make(map[string]any, len(row)+1)
+	merged["modelData"] = row
+	for k, rv := range row {
+		merged[k] = rv
+	}
+	return merged
 }
 
 // resolveModelSource is resolveModel that also names the ListModel the
 // rows came from (nil for arrays, counts and object models), whose row
 // identities key the delegates' instances.
-func resolveModelSource(a attr, env *Env) (rows []map[string]any, count int, src *listModel, err error) {
+func resolveModelSource(a attr, env *Env) (rows modelRows, count int, src *listModel, err error) {
 	// Inline element-valued model: `model: ListModel { ... }`.
 	if a.elem != nil {
 		if a.elem.typeName != "ListModel" {
-			return nil, 0, nil, fmt.Errorf("gml:%d: model wants a ListModel element, got %s", a.line, a.elem.typeName)
+			return modelRows{}, 0, nil, fmt.Errorf("gml:%d: model wants a ListModel element, got %s", a.line, a.elem.typeName)
 		}
 		// The REGISTERED instance when there is one (see registerModel /
 		// registerInlineModel): its rows include whatever a handler
@@ -379,18 +459,18 @@ func resolveModelSource(a attr, env *Env) (rows []map[string]any, count int, src
 		for _, name := range []string{inlineModelVar(a.elem), nodeID(a.elem)} {
 			if m := modelFromEnv(env, name); m != nil {
 				rows, n := m.tracked()
-				return rows, n, m, nil
+				return modelRows{rows: rows}, n, m, nil
 			}
 		}
 		rows, err := listModelRows(a.elem, env)
-		return rows, len(rows), nil, err
+		return modelRows{rows: rows}, len(rows), nil, err
 	}
 	if a.expr == nil {
-		return nil, 0, nil, nil
+		return modelRows{}, 0, nil, nil
 	}
 	v, err := resolveAny(a.expr, env)
 	if err != nil {
-		return nil, 0, nil, err
+		return modelRows{}, 0, nil, err
 	}
 	// A bare identifier bound to a declared `property var` resolves to the
 	// Ref itself (resolveAny intentionally doesn't dereference — callers
@@ -400,14 +480,8 @@ func resolveModelSource(a attr, env *Env) (rows []map[string]any, count int, src
 	}
 	if m, ok := v.(*listModel); ok {
 		rows, n := m.tracked()
-		return rows, n, m, nil
+		return modelRows{rows: rows}, n, m, nil
 	}
-	// A plain JS array: object elements expose their keys as roles AND the
-	// whole row object as `modelData` (QML: modelData is always available,
-	// object rows or not — a delegate that reads `modelData.foo` instead of
-	// the bare `foo` role, or is written for a primitive-array model and
-	// reused against an object one, still resolves); primitive elements are
-	// reachable only via `modelData`.
 	// An object-backed model: a Go backend (or any element) exposing rows.
 	// QML's C++ models are objects too — a QSqlQueryModel bound straight to
 	// a ListView — so accept anything carrying a `rows` (or `table`) array.
@@ -415,33 +489,18 @@ func resolveModelSource(a attr, env *Env) (rows []map[string]any, count int, src
 		v = arr
 	}
 	if arr, ok := v.([]any); ok {
-		rows := make([]map[string]any, len(arr))
-		for i, item := range arr {
-			if row, ok := item.(map[string]any); ok {
-				merged := make(map[string]any, len(row)+1)
-				for k, rv := range row {
-					merged[k] = rv
-				}
-				if _, has := merged["modelData"]; !has {
-					merged["modelData"] = row
-				}
-				rows[i] = merged
-			} else {
-				rows[i] = map[string]any{"modelData": item}
-			}
-		}
-		return rows, len(rows), nil, nil
+		return arrayRows(arr), len(arr), nil, nil
 	}
 	if nullish(v) {
 		// `model: null` — or a `property var` holding the model that the
 		// backend has not filled yet. QML shows nothing; it is not an error.
-		return nil, 0, nil, nil
+		return modelRows{}, 0, nil, nil
 	}
 	n, err := toInt(v)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("gml:%d: model wants a count or a ListModel: %v", a.line, err)
+		return modelRows{}, 0, nil, fmt.Errorf("gml:%d: model wants a count or a ListModel: %v", a.line, err)
 	}
-	return nil, n, nil, nil
+	return modelRows{}, n, nil, nil
 }
 
 // bindRow injects row i's scope into env (index, model, and each role as a
@@ -454,6 +513,9 @@ func resolveModelSource(a attr, env *Env) (rows []map[string]any, count int, src
 // plain binding, for rows that cannot be hashed and for handler runs,
 // which rebind a row outside any build.
 func bindRow(env *Env, row map[string]any, i int, vals *rowVals) func() {
+	if vals != nil {
+		return bindNames(env, vals.names, row == nil)
+	}
 	type prev struct {
 		v  any
 		ok bool
@@ -467,26 +529,14 @@ func bindRow(env *Env, row map[string]any, i int, vals *rowVals) func() {
 		v, ok := env.vars[k]
 		snap[k] = prev{v, ok}
 	}
-	if vals != nil {
-		env.vars["index"] = rowValRef{vals, "index"}
-		if row != nil {
-			env.vars["model"] = rowValRef{vals, "model"}
-			for k := range row {
-				env.vars[k] = rowValRef{vals, k}
-			}
-		} else {
-			delete(env.vars, "model")
+	env.vars["index"] = float64(i)
+	if row != nil {
+		env.vars["model"] = row
+		for k, v := range row {
+			env.vars[k] = v
 		}
 	} else {
-		env.vars["index"] = float64(i)
-		if row != nil {
-			env.vars["model"] = row
-			for k, v := range row {
-				env.vars[k] = v
-			}
-		} else {
-			delete(env.vars, "model")
-		}
+		delete(env.vars, "model")
 	}
 	return func() {
 		for k, p := range snap {
@@ -499,6 +549,33 @@ func bindRow(env *Env, row map[string]any, i int, vals *rowVals) func() {
 	}
 }
 
+// bindNames binds names into env in order, hiding `model` first for a row
+// that has none, and returns the undo.
+func bindNames(env *Env, names []rowKV, noModel bool) func() {
+	undo := takeUndo(len(names) + 1)
+	if noModel {
+		v, ok := env.vars["model"]
+		undo = append(undo, scopeSaved{name: "model", v: v, ok: ok})
+		delete(env.vars, "model")
+	}
+	for _, kv := range names {
+		v, ok := env.vars[kv.name]
+		undo = append(undo, scopeSaved{name: kv.name, v: v, ok: ok})
+		env.vars[kv.name] = kv.v
+	}
+	return func() {
+		for i := len(undo) - 1; i >= 0; i-- {
+			s := undo[i]
+			if s.ok {
+				env.vars[s.name] = s.v
+			} else {
+				delete(env.vars, s.name)
+			}
+		}
+		putUndo(undo)
+	}
+}
+
 // rowBind is one delegate row's scope, kept so handlers built inside the
 // row can re-establish it when they run (possibly frames later).
 type rowBind struct {
@@ -507,9 +584,16 @@ type rowBind struct {
 	// ids are the per-row bindings this scope made (the delegate's ids and
 	// its declared properties), so a handler can be run inside them long
 	// after the row itself was built.
-	ids map[string]any
+	ids *rowIDs
 	// tok is the row's token (rowtoken.go), nil for an untracked row.
 	tok *core.Property[uint64]
+}
+
+// rowIDs are the names a row's scope bound: its own declaration's, which a
+// cached declaration shares between builds and nothing writes to, and those
+// of the component instances built inside it since.
+type rowIDs struct {
+	decl, more map[string]any
 }
 
 // handlerRunner captures the row-scope stack active at build time and
@@ -569,7 +653,7 @@ func (doc *docState) handlerRunner(env *Env) func(stmts []stmt, what string) {
 		restores := []func(){bindParent()}
 		for _, rb := range scope {
 			restores = append(restores, bindRow(env, rb.row, rb.idx, nil))
-			restores = append(restores, bindVars(env, rb.ids))
+			restores = append(restores, bindVars(env, rb.ids.decl), bindVars(env, rb.ids.more))
 		}
 		if len(ev) > 0 {
 			restores = append(restores, bindVars(env, eventVars(env.events, ev)))
@@ -655,10 +739,7 @@ func buildRepeaterRows(n *node, env *Env, doc *docState, each func(*node) (ui.El
 	doc.retireRows(viewKey, keys)
 	out := make([]ui.Element, 0, count)
 	for i := 0; i < count; i++ {
-		var row map[string]any
-		if rows != nil {
-			row = rows[i]
-		}
+		row := rows.at(i)
 		restore := enterRowKeyed(viewKey, delegate, env, doc, row, i, rowKeyAt(keys, i))
 		var el ui.Element
 		var err error

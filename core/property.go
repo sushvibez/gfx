@@ -131,22 +131,36 @@ func Revision() uint64 { return revision }
 // BumpRevision marks reactive state as changed for observers of Revision —
 // for mutations that live outside Property values (e.g. a script-side model
 // row edit) but must still invalidate revision-keyed caches.
-func BumpRevision() { revision++ }
+func BumpRevision() { revision++; bumps++ }
+
+// bumps counts the BumpRevision calls.
+var bumps uint64
+
+// Bumps returns a counter of BumpRevision calls: a cache checked against a
+// read-set, which knows only property writes, compares it as well.
+func Bumps() uint64 { return bumps }
 
 // current is the binding being evaluated right now. Package-level state is
 // correct here because all properties live on the event-loop goroutine.
 var current *binding
 
+// evalCount numbers the evaluations of all bindings.
+var evalCount uint64
+
 // dirtyQueue holds invalidated bindings awaiting FlushBindings. A binding
 // pulled earlier by a Get simply flushes as a no-op.
 var dirtyQueue []*binding
+
+// spareQueue is the memory of a flushed queue, for the next one.
+var spareQueue []*binding
 
 // binding connects a closure to the property it computes. It is untyped so
 // depSet can hold bindings of heterogeneous properties.
 type binding struct {
 	run        func() // recompute and store the owner property's value
 	ownerSubs  *depSet
-	sources    []*depSet // depSets we are registered with, re-captured per eval
+	sources    []source // what it read, re-captured per eval
+	evalID     uint64   // the evaluation sources are from (see addSource)
 	dirty      bool
 	evaluating bool
 	dropped    bool
@@ -182,6 +196,8 @@ func (b *binding) eval() {
 	}
 	b.evaluating = true
 	b.clearSources()
+	evalCount++
+	b.evalID = evalCount
 	prev := current
 	current = b
 	// Deferred so a closure that panics does not leave this binding as the
@@ -213,14 +229,23 @@ func (b *binding) setDirty(v bool) {
 	}
 }
 
+// addSource registers b with a property it reads. A closure reads the same
+// properties over and over; the property remembers the last evaluation it
+// was read in, so a repeat costs a comparison. (A binding evaluated in
+// between, by a Get in the same closure, hides that: the property then holds
+// b twice, which does no harm.)
 func (b *binding) addSource(d *depSet) {
-	d.add(b)
-	b.sources = append(b.sources, d)
+	if d.readIn == b.evalID {
+		return
+	}
+	d.readIn = b.evalID
+	b.sources = append(b.sources, source{d: d, at: int32(len(d.edges))})
+	d.edges = append(d.edges, edge{b: b, src: int32(len(b.sources) - 1)})
 }
 
 func (b *binding) clearSources() {
-	for _, d := range b.sources {
-		d.remove(b)
+	for _, s := range b.sources {
+		s.d.remove(s.at)
 	}
 	b.sources = b.sources[:0]
 }
@@ -273,12 +298,14 @@ func FlushBindings() {
 	}()
 	for len(dirtyQueue) > 0 {
 		q, next = dirtyQueue, 0
-		dirtyQueue = nil
+		dirtyQueue, spareQueue = spareQueue, nil
 		for ; next < len(q); next++ {
 			if b := q[next]; b.dirty && !b.dropped {
 				b.eval()
 			}
 		}
+		clear(q)
+		spareQueue, q, next = q[:0], nil, 0
 	}
 }
 
@@ -521,34 +548,39 @@ func (rs *ReadSet) staleNow() (stale, settled bool) {
 
 // depSet is the set of bindings depending on one property.
 type depSet struct {
-	bindings []*binding
-	stamp    uint64 // revision of the owning property's last real change
+	edges  []edge
+	readIn uint64 // the last evaluation that read the property
+	stamp  uint64 // revision of the owning property's last real change
 	// pending marks a bound owner whose binding is waiting to re-evaluate:
 	// its value may change with no write so far (see binding.setDirty).
 	pending bool
 }
 
-func (d *depSet) add(b *binding) {
-	if slices.Contains(d.bindings, b) {
-		return
-	}
-	d.bindings = append(d.bindings, b)
+// An edge and a source are the two ends of one dependency, the property's
+// and the binding's. Each knows where the other is, so that a binding leaves
+// a property that thousands read without being looked for.
+type edge struct {
+	b   *binding
+	src int32 // b.sources[src] is the other end
 }
 
-func (d *depSet) remove(b *binding) {
-	for i, x := range d.bindings {
-		if x == b {
-			last := len(d.bindings) - 1
-			d.bindings[i] = d.bindings[last]
-			d.bindings[last] = nil
-			d.bindings = d.bindings[:last]
-			return
-		}
-	}
+type source struct {
+	d  *depSet
+	at int32 // d.edges[at] is the other end
+}
+
+// remove takes out the edge at i; the last one takes its place.
+func (d *depSet) remove(i int32) {
+	last := len(d.edges) - 1
+	e := d.edges[last]
+	d.edges[i] = e
+	e.b.sources[e.src].at = i
+	d.edges[last] = edge{}
+	d.edges = d.edges[:last]
 }
 
 func (d *depSet) invalidate() {
-	for _, b := range d.bindings {
-		b.invalidate()
+	for _, e := range d.edges {
+		e.b.invalidate()
 	}
 }

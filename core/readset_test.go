@@ -116,7 +116,7 @@ func TestBindingPanicRestoresTracking(t *testing.T) {
 	if got := out.Get(); got != 3 {
 		t.Errorf("out = %d after the binding could evaluate again, want 3", got)
 	}
-	if n := len(other.subs.bindings); n != 0 {
+	if n := len(other.subs.edges); n != 0 {
 		t.Errorf("a read outside any binding became a dependency of %d bindings", n)
 	}
 }

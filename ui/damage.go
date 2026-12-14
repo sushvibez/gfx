@@ -15,10 +15,10 @@ import (
 // After layout, diff walks the tree once. Every element is keyed by its
 // PATH from the root (child index by child index), which is stable across
 // the per-frame rebuilds a retained-view UI does, and compared against last
-// frame's entry at that path: the same element pointer at the same rect is
-// unchanged, and so is a fresh pointer whose PAINT SIGNATURE — a hash of
-// everything its paint reads from itself — matches. That second test is
-// what makes the pass work at all: a gml page rebuilds the ancestor chain
+// frame's entry at that path: an element at the same rect is unchanged when
+// its PAINT SIGNATURE — a hash of everything its paint reads from itself —
+// matches, or, for a type without one, when it is the same pointer. The
+// signature is what makes the pass work at all: a gml page rebuilds the ancestor chain
 // of anything that animates and a Go view rebuilds everything, so pointer
 // identity alone would find the whole window changed every frame.
 //
@@ -33,27 +33,33 @@ import (
 // other than the pointer passing over (pointerzone.go), overlays, a drag, an
 // expose, a resize, the first frame.
 
-// dmgInfo is what culling needs to know about an element this frame.
-type dmgInfo struct {
-	sub   Rect
-	clean bool
-}
-
-// dmgRec is one element's entry in the per-frame damage map.
+// dmgRec is what the diff keeps of one element of a frame's tree.
 type dmgRec struct {
 	rect Rect    // the element's own paint bounds
 	sub  Rect    // those of its whole subtree
 	sig  uint64  // its paint signature (0 when the type has none)
 	el   Element // the element itself, for pointer identity
-	hot  bool    // it showed its hover colour
+	// at is which of its parent's children it is, and end the index of the
+	// first record after its subtree's: the two lead from a record to its
+	// children, so last frame's element at a path is found without a map.
+	at, end int32
+	hot     bool // it showed its hover colour
+	clean   bool // nothing in the subtree changed
 }
+
+// dmgSlot is embedded by the elements there are many of. It is the index of
+// the element's record in the last diff, checked against the record: an
+// element can be in two windows' trees.
+type dmgSlot struct{ rec int32 }
+
+func (s *dmgSlot) damageSlot() *dmgSlot { return s }
 
 // damageState is the UI's frame-to-frame damage tracking.
 type damageState struct {
 	on         bool
-	prev, cur  map[uint64]dmgRec
-	info       map[Element]dmgInfo // this frame, by element: subtree bounds and cleanliness
-	rect       Rect                // this frame's damage (valid when !full && any)
+	prev, cur  []dmgRec          // last frame's tree and this one's, parents before children
+	info       map[Element]int32 // records of the elements without a dmgSlot
+	rect       Rect              // this frame's damage (valid when !full && any)
 	any        bool
 	full       bool
 	forceFull  bool // set by input, resize, expose, first frame
@@ -154,7 +160,7 @@ func (u *UI) focusMark() focusMark {
 // paints everything, as before.
 func (u *UI) EnableDamage(on bool) {
 	if u.dmg == nil {
-		u.dmg = &damageState{prev: map[uint64]dmgRec{}, cur: map[uint64]dmgRec{}, info: map[Element]dmgInfo{}}
+		u.dmg = &damageState{info: map[Element]int32{}}
 	}
 	u.dmg.on = on
 	if !on {
@@ -212,7 +218,7 @@ func (u *UI) diffTree() {
 	st := u.dmg
 	st.any, st.full = false, false
 	st.rect = Rect{}
-	clear(st.cur)
+	st.prev, st.cur = st.cur, st.prev[:0]
 	clear(st.info)
 	overlays := len(u.ctx.overlays) > 0
 	// The frame after the overlays go is full too: they are painted outside
@@ -233,15 +239,12 @@ func (u *UI) diffTree() {
 	}
 	st.forceFull = false
 	st.frames++
-	u.walkDamage(u.root, 1)
-	// Whatever was in the tree last frame and is not now: its pixels are
-	// stale wherever it painted.
-	for k, rec := range st.prev {
-		if _, ok := st.cur[k]; !ok {
-			st.addDamage(rec.sub)
-		}
+	was := int32(-1)
+	if len(st.prev) > 0 {
+		was = 0
 	}
-	st.prev, st.cur = st.cur, st.prev
+	u.walkDamage(u.root, 0, was)
+	clear(st.prev) // hold on to no element of the last tree
 	if st.any && u.ctx.R != nil {
 		st.rect = snapOut(st.rect, u.ctx.R.Scale())
 	}
@@ -250,48 +253,93 @@ func (u *UI) diffTree() {
 	st.culled, st.painted = 0, 0
 }
 
-// walkDamage visits e under path key k and returns its subtree's paint
-// bounds and whether the subtree is clean.
-func (u *UI) walkDamage(e Element, k uint64) (sub Rect, clean bool) {
+// walkDamage visits e, its parent's child number at, whose place in the tree
+// last frame was that of the record st.prev[was] (none: -1), and returns the
+// index of its record.
+func (u *UI) walkDamage(e Element, at, was int32) int32 {
 	st := u.dmg
-	r := paintBoundsOf(e)
-	sub = r
-	sig, hasSig := uint64(0), false
+	i := int32(len(st.cur))
+	rec := dmgRec{rect: paintBoundsOf(e), el: e, at: at}
+	rec.sub = rec.rect
+	hasSig := false
 	if ps, ok := e.(interface{ paintSig() uint64 }); ok {
-		sig, hasSig = ps.paintSig(), true
+		rec.sig, hasSig = ps.paintSig(), true
 	}
-	prev, had := st.prev[k]
-	same := had && prev.rect == r && (prev.el == e || (hasSig && prev.sig == sig))
+	if d, ok := e.(*DivEl); ok {
+		rec.hot = d.hot(&u.ctx)
+	}
+	same := false
+	next, end := int32(0), int32(0) // last frame's children not met yet
+	if was >= 0 {
+		prev := &st.prev[was]
+		next, end = was+1, prev.end
+		// A kept element can look different too (a slider's property was
+		// set): its signature decides, if it has one.
+		same = prev.rect == rec.rect && prev.hot == rec.hot
+		if hasSig {
+			same = same && prev.sig == rec.sig
+		} else {
+			same = same && prev.el == e
+		}
+	}
 	if d, ok := e.(interface{ dirty(*Context) bool }); ok && d.dirty(&u.ctx) {
 		same = false
 	}
-	hot := false
-	if d, ok := e.(*DivEl); ok {
-		hot = d.hot(&u.ctx)
+	st.cur = append(st.cur, rec)
+	if s, ok := e.(interface{ damageSlot() *dmgSlot }); ok {
+		s.damageSlot().rec = i
+	} else {
+		st.info[e] = i
 	}
-	same = same && prev.hot == hot
-	clean = same
+	sub, clean := rec.sub, same
 	// A transformed subtree paints somewhere its layout rects do not say;
 	// its bounds are inflated (see DivEl.paintBounds) and nothing inside
 	// it is ever culled (see Context.culled), so it is one unit here.
-	for i, c := range Children(e) {
+	for k, c := range Children(e) {
 		if c == nil {
 			continue
 		}
-		cs, cc := u.walkDamage(c, k*1000003+uint64(i)+1)
-		sub = unionRect(sub, cs)
-		clean = clean && cc
+		// Whatever was in the tree last frame and is not now: its pixels
+		// are stale wherever it painted.
+		for ; next < end && st.prev[next].at < int32(k); next = st.prev[next].end {
+			st.addDamage(st.prev[next].sub)
+		}
+		cwas := int32(-1)
+		if next < end && st.prev[next].at == int32(k) {
+			cwas, next = next, st.prev[next].end
+		}
+		in := &st.cur[u.walkDamage(c, int32(k), cwas)]
+		sub = unionRect(sub, in.sub)
+		clean = clean && in.clean
+	}
+	for ; next < end; next = st.prev[next].end {
+		st.addDamage(st.prev[next].sub)
 	}
 	if !same {
-		if had {
+		if was >= 0 {
 			// Where it WAS: a moved element leaves its old pixels behind.
-			st.addDamage(prev.rect)
+			st.addDamage(st.prev[was].rect)
 		}
-		st.addDamage(r)
+		st.addDamage(rec.rect)
 	}
-	st.cur[k] = dmgRec{rect: r, sub: sub, sig: sig, el: e, hot: hot}
-	st.info[e] = dmgInfo{sub: sub, clean: clean}
-	return sub, clean
+	done := &st.cur[i]
+	done.sub, done.clean, done.end = sub, clean, int32(len(st.cur))
+	return i
+}
+
+// record is e's record in the last diff, nil if it was not in the tree.
+func (st *damageState) record(e Element) *dmgRec {
+	i, ok := int32(0), false
+	if s, has := e.(interface{ damageSlot() *dmgSlot }); has {
+		i = s.damageSlot().rec
+		ok = int(i) < len(st.cur) && st.cur[i].el == e
+	} else {
+		i, ok = st.info[e]
+	}
+	if !ok {
+		return nil
+	}
+	return &st.cur[i]
 }
 
 func (st *damageState) addDamage(r Rect) {
@@ -316,8 +364,8 @@ func (c *Context) culled(e Element) bool {
 		st.painted++
 		return false
 	}
-	in, ok := st.info[e]
-	if !ok || !in.clean || (st.any && intersects(in.sub, st.rect)) {
+	in := st.record(e)
+	if in == nil || !in.clean || (st.any && intersects(in.sub, st.rect)) {
 		st.painted++
 		return false
 	}
@@ -390,8 +438,11 @@ func (h *sigHasher) b(v bool) {
 		h.u64(1)
 	}
 }
-func (h *sigHasher) i(v int)              { h.u64(uint64(v)) }
-func (h *sigHasher) col(c RGBA)           { h.f32(c.R); h.f32(c.G); h.f32(c.B); h.f32(c.A) }
+func (h *sigHasher) i(v int) { h.u64(uint64(v)) }
+func (h *sigHasher) col(c RGBA) {
+	h.u64(uint64(math.Float32bits(c.R)) | uint64(math.Float32bits(c.G))<<32)
+	h.u64(uint64(math.Float32bits(c.B)) | uint64(math.Float32bits(c.A))<<32)
+}
 func (h *sigHasher) ptr(p unsafe.Pointer) { h.u64(uint64(uintptr(p))) }
 func (h *sigHasher) str(s string) {
 	x := uint64(*h)

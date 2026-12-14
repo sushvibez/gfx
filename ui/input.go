@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"unicode"
+	"unsafe"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/core"
@@ -93,6 +94,10 @@ type InputState struct {
 	// the caret stays in view when the text is wider than the field (Qt
 	// scrolls a TextInput the same way). Kept by paint.
 	scrollX float32
+	// drawn is the text the damage diff last saw, and drawnRev counts the
+	// times it was another (InputEl.paintSig).
+	drawn    string
+	drawnRev uint64
 	// A text area's vertical scroll (textarea.go): top is the first line
 	// shown; it follows the caret when the caret moves (caretSeen is where
 	// it was last followed) and the wheel or the scrollbar move it
@@ -548,6 +553,35 @@ func (e *InputEl) layout(ctx *Context, r Rect) {
 
 func (e *InputEl) isFocusable() bool       { return true }
 func (e *InputEl) cursorShape() app.Cursor { return app.CursorText }
+
+// paintSig: the text and the look (see damage.go).
+func (e *InputEl) paintSig() uint64 {
+	s := e.state
+	if t := s.Text.Get(); t != s.drawn { // not hashed: it can be long
+		s.drawn = t
+		s.drawnRev++
+	}
+	h := newSig(0x1f1)
+	h.ptr(unsafe.Pointer(s))
+	h.u64(s.drawnRev)
+	h.f32(s.scrollX)
+	h.i(s.area.top)
+	h.col(e.bg)
+	h.col(e.borderC)
+	h.col(e.textC)
+	h.f32(e.radius)
+	h.f32(e.borderW)
+	h.b(e.hasPlaceholdr)
+	h.str(e.placeholder)
+	h.col(e.placeholderC)
+	h.f64(e.sizePx)
+	h.b(e.center)
+	h.b(e.hasEcho)
+	h.b(e.noEcho)
+	h.u64(uint64(e.echo))
+	h.b(e.area)
+	return uint64(h)
+}
 
 // dirty while focused: the caret blinks and the text is being edited.
 func (e *InputEl) dirty(ctx *Context) bool {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1948,12 +1949,12 @@ type docState struct {
 	// runs — bindRow's build-time scope is long gone by then.
 	rowScope []rowBind
 	// rowDecls are the rows' cached scope declarations by row prefix,
-	// declRecord the bindings list a declaration in progress records into,
+	// declRecord the declaration in progress, recording what it binds,
 	// rowDeclHits the declarations served from cache (rowdecl.go).
 	rowDecls map[string]*rowDecl
 	// viewRows are each keyed view's row identities at its last build
 	// (retireRows); retiredRows counts the row instances dropped.
-	viewRows    map[string]map[uint64]bool
+	viewRows    map[string]*viewRowSet
 	retiredRows int
 	// Rows built during layout, and the rows removed, until they are
 	// dropped (rowdrop.go).
@@ -1961,11 +1962,13 @@ type docState struct {
 	lazyViews   map[string]int // the frame each view last built a row in
 	goneRows    []goneRow
 	nextDrop    int // how many lazyRows to look for idle ones at
-	declRecord  *[]rowKV
+	declRecord  *rowDecl
 	rowDeclHits int
 	hpRefs      ccol[hoverPress]             // per element key (see hoverPressRefs)
 	instToks    ccol[*core.Property[uint64]] // component instances' use-site tokens (see instToken)
-	rowToks     ccol[*core.Property[uint64]] // delegate rows' tokens (see rowToken)
+	rowToks     ccol[*rowTok]                // delegate rows' tokens (see rowToken)
+	rowNames    map[string]*viewRowNames     // the rows' keys, by view (see rowName)
+	sections    map[string]*listSections     // sectioned lists' plans, by view
 	// Subtree patching (see noteSlot, patch): the entry build() last
 	// produced, the ancestors' scope bindings in force, and a count.
 	lastEntry *subtreeEntry
@@ -2152,6 +2155,10 @@ type docState struct {
 	// propReads memoizes each live declared-property default's read-set so
 	// rebindProps skips bindings whose inputs are unchanged.
 	propReads map[string]*core.ReadSet
+	// boundProps are the live bindings declared under boundRoot (see
+	// rebindProps).
+	boundProps []boundProp
+	boundRoot  *node
 
 	// wired tracks one-shot signal wiring on persistent refs (Slider
 	// onValueChanged etc.) so per-frame rebuilds don't stack handlers.
@@ -2891,17 +2898,14 @@ func propOf[T comparable](r Ref) (propRef[T], string, bool) {
 // components re-bind through declareProps at their per-build call.)
 // Each default's read-set is recorded so unchanged bindings are skipped —
 // an idle document does O(props) stamp compares instead of O(props) evals.
-func rebindProps(n *node, env *Env, doc *docState) {
-	// A default may read this item's own geometry (`property real s:
-	// Math.min(width, height)`), so bind it for the re-evaluation pass.
-	defer shadowSelfGeometry(n, env, doc)()
-	for _, d := range n.props {
-		key := doc.propKey(d.name)
-		if d.typ == "alias" || doc.assigned[key] {
+func rebindProps(root *node, env *Env, doc *docState) {
+	if doc.boundRoot != root {
+		doc.boundRoot, doc.boundProps = root, boundProps(root, nil, nil)
+	}
+	for _, p := range doc.boundProps {
+		key := doc.propKey(p.decl.name)
+		if doc.assigned[key] {
 			continue
-		}
-		if _, isElem := d.def.(*elemExpr); isElem {
-			continue // element defaults (FontLoader) are one-shot
 		}
 		raw, has := doc.propsRaw[key]
 		if !has {
@@ -2910,20 +2914,50 @@ func rebindProps(n *node, env *Env, doc *docState) {
 		if rs, ok := doc.propReads[key]; ok && !rs.Stale() {
 			continue
 		}
-		var v any
-		var err error
-		rs := core.TrackReads(func() { v, err = doc.bindingEval(key, d, env) })
+		v, rs, err := p.eval(key, env, doc)
 		if err != nil {
 			continue
 		}
 		doc.propReads[key] = rs
-		if str(raw.get()) != str(v) {
+		if !sameValue(raw.get(), v) {
 			_ = raw.set(v)
 		}
 	}
-	for _, c := range n.children {
-		rebindProps(c, env, doc)
+}
+
+// boundProp is a declared property with a live binding.
+type boundProp struct {
+	decl *propDecl
+	// in is the item it is declared on, after the items around that one.
+	in []*node
+}
+
+// boundProps adds the live bindings declared on n and below it to out, in
+// document order. An alias has none, and an element default (FontLoader)
+// is one-shot.
+func boundProps(n *node, around []*node, out []boundProp) []boundProp {
+	in := append(slices.Clip(around), n)
+	for i := range n.props {
+		d := &n.props[i]
+		if _, isElem := d.def.(*elemExpr); d.typ != "alias" && !isElem {
+			out = append(out, boundProp{d, in})
+		}
 	}
+	for _, c := range n.children {
+		out = boundProps(c, in, out)
+	}
+	return out
+}
+
+// eval evaluates the binding in its item's scope. A default may read the
+// item's own geometry (`property real s: Math.min(width, height)`), or that
+// of an item around it, so those are bound for it.
+func (p boundProp) eval(key string, env *Env, doc *docState) (v any, rs *core.ReadSet, err error) {
+	for _, n := range p.in {
+		defer shadowSelfGeometry(n, env, doc)()
+	}
+	rs = core.TrackReads(func() { v, err = doc.bindingEval(key, *p.decl, env) })
+	return v, rs, err
 }
 
 func newDocState() *docState {
@@ -7905,18 +7939,14 @@ func wireScrollEdge(n *node, env *Env, doc *docState, st *ui.ListState, handlers
 // explicit height, else the implicit one, evaluated with the first row bound
 // so a binding on a model role resolves. Zero when it cannot be read (the
 // caller keeps its default).
-func delegateHeight(delegate *node, rows []map[string]any, env *Env, doc *docState, viewKey string) float32 {
+func delegateHeight(delegate *node, rows modelRows, env *Env, doc *docState, viewKey string) float32 {
 	return delegateExtent(delegate, rows, env, doc, viewKey, "height", "implicitHeight")
 }
 
 // delegateExtent is a delegate's size as its first row states it: the
 // first of names it gives a positive value for.
-func delegateExtent(delegate *node, rows []map[string]any, env *Env, doc *docState, viewKey string, names ...string) float32 {
-	var row map[string]any
-	if len(rows) > 0 {
-		row = rows[0]
-	}
-	restore := enterRow(viewKey, delegate, env, doc, row, 0)
+func delegateExtent(delegate *node, rows modelRows, env *Env, doc *docState, viewKey string, names ...string) float32 {
+	restore := enterRow(viewKey, delegate, env, doc, rows.at(0), 0)
 	defer restore()
 	restoreGeom := shadowSelfGeometry(delegate, env, doc)
 	defer restoreGeom()
@@ -8482,7 +8512,7 @@ func buildGridView(n *node, env *Env, doc *docState) (ui.Element, error) {
 	var width, height, cellW, cellH float32 = 300, 300, 100, 100
 	var hasW, hasH bool
 	count := 0
-	var rows []map[string]any
+	var rows modelRows
 	var rowKeys []uint64 // ListModel row identities (rowKeyAt)
 	var gridHighlight *node
 	gridInitialCur, gridHasCur := -1, false
@@ -8587,10 +8617,7 @@ func buildGridView(n *node, env *Env, doc *docState) (ui.Element, error) {
 		}
 	}
 	s := ui.GridView(scrollState, o, func(i int) ui.Element {
-		var row map[string]any
-		if rows != nil {
-			row = rows[i]
-		}
+		row := rows.at(i)
 		restore := enterRowKeyed(viewKey, delegate, env, doc, row, i, rowKeyAt(rowKeys, i))
 		defer restore()
 		el, err := build(delegate, env, doc)
@@ -8626,7 +8653,7 @@ func buildList(n *node, env *Env, doc *docState) (ui.Element, error) {
 	var sectionRole string
 	var sectionDelegate *node
 	count := 0
-	var rows []map[string]any
+	var rows modelRows
 	var rowKeys []uint64 // ListModel row identities (rowKeyAt)
 	var highlight *node
 	initialCur, hasCur := -1, false
@@ -8779,20 +8806,20 @@ func buildList(n *node, env *Env, doc *docState) (ui.Element, error) {
 	rowEnv := doc.scopeSnapshot(env, "rows|"+viewKey)
 	// A sectioned list has more rows than the model does: one header per
 	// run of equal section values, each with its own height.
-	plan := sectionPlan(rows, sectionRole, sectionDelegate != nil)
-	if len(plan) > 0 {
+	if sectionRole != "" && sectionDelegate != nil && rows.len() > 0 {
 		secH := rowHeight
 		if h := delegateHeight(sectionDelegate, rows, env, doc, doc.key(n)+"|sect"); h > 0 {
 			secH = h
 		}
-		heights := make([]float32, len(plan))
-		for i, sl := range plan {
-			if sl.header {
-				heights[i] = secH
-			} else {
-				heights[i] = rowHeight
+		sections := doc.sections[viewKey]
+		if sections == nil || !sections.holds(rows, sectionRole, secH, rowHeight) {
+			sections = planSections(rows, sectionRole, secH, rowHeight)
+			if doc.sections == nil {
+				doc.sections = map[string]*listSections{}
 			}
+			doc.sections[viewKey] = sections
 		}
+		plan := sections.plan
 		return listHeaderFooter(doc, env, headerNode, footerNode, height, listDirection(ui.List(st, rowHeight, len(plan), func(i int) ui.Element {
 			sl := plan[i]
 			env := rowEnv
@@ -8807,10 +8834,7 @@ func buildList(n *node, env *Env, doc *docState) (ui.Element, error) {
 				}
 				return el
 			}
-			var row map[string]any
-			if rows != nil {
-				row = rows[sl.index]
-			}
+			row := rows.at(sl.index)
 			restore := enterRowKeyed(viewKey, delegate, env, doc, row, sl.index, rowKeyAt(rowKeys, sl.index))
 			defer restore()
 			el, err := build(delegate, env, doc)
@@ -8818,13 +8842,10 @@ func buildList(n *node, env *Env, doc *docState) (ui.Element, error) {
 				return ui.Text("gml: "+err.Error(), ui.RGB(0xffb4b4))
 			}
 			return el
-		}).Heights(heights).Spacing(rowSpacing).H(height).AutoHideBar(), bottomUp)), nil
+		}).HeightsRev(sections.heights, 0).Spacing(rowSpacing).H(height).AutoHideBar(), bottomUp)), nil
 	}
 	return listHeaderFooter(doc, env, headerNode, footerNode, height, listDirection(ui.List(st, rowHeight, count, func(i int) ui.Element {
-		var row map[string]any
-		if rows != nil {
-			row = rows[i]
-		}
+		row := rows.at(i)
 		env := rowEnv
 		restore := enterRowKeyed(viewKey, delegate, env, doc, row, i, rowKeyAt(rowKeys, i))
 		defer restore()
@@ -8867,24 +8888,51 @@ type listSlot struct {
 	index   int
 }
 
-// sectionPlan expands a model into header-and-item rows, one header per run
-// of equal section values. Returns nil when the list has no sections, so
-// the plain (uniform-height) path stays untouched.
-func sectionPlan(rows []map[string]any, role string, hasDelegate bool) []listSlot {
-	if role == "" || !hasDelegate || len(rows) == 0 {
-		return nil
-	}
-	var plan []listSlot
+// listSections is a sectioned list's plan, kept between builds while the
+// model's sections and the row heights stay as they were. Not written to
+// once made: the element built from it keeps it.
+type listSections struct {
+	plan       []listSlot
+	heights    []float32
+	secH, rowH float32
+}
+
+// planSections expands a model into header-and-item rows, one header per run
+// of equal section values.
+func planSections(rows modelRows, role string, secH, rowH float32) *listSections {
+	s := &listSections{secH: secH, rowH: rowH}
 	last := ""
-	for i, row := range rows {
-		sect := str(row[role])
+	for i := range rows.len() {
+		sect := str(rows.role(i, role))
 		if i == 0 || sect != last {
-			plan = append(plan, listSlot{header: true, section: sect})
+			s.plan = append(s.plan, listSlot{header: true, section: sect})
+			s.heights = append(s.heights, secH)
 			last = sect
 		}
-		plan = append(plan, listSlot{index: i})
+		s.plan = append(s.plan, listSlot{index: i})
+		s.heights = append(s.heights, rowH)
 	}
-	return plan
+	return s
+}
+
+// holds reports whether planning these rows again would give s.
+func (s *listSections) holds(rows modelRows, role string, secH, rowH float32) bool {
+	if s.secH != secH || s.rowH != rowH {
+		return false
+	}
+	next, last := 0, "" // the next slot of the plan, the section it is in
+	for i := range rows.len() {
+		sect := str(rows.role(i, role))
+		if next < len(s.plan) && s.plan[next].header {
+			last = s.plan[next].section
+			next++
+		}
+		if next >= len(s.plan) || s.plan[next].index != i || sect != last {
+			return false
+		}
+		next++
+	}
+	return next == len(s.plan)
 }
 
 // pendingProp is a property default awaiting re-evaluation (forward refs).
@@ -9046,31 +9094,48 @@ func validatorFunc(a attr, env *Env) func(string) bool {
 		if pattern == "" {
 			return nil
 		}
-		// QML anchors a validator's pattern at both ends, and the field
-		// has to accept every PREFIX of a match as intermediate.
-		re, err := regexp.Compile("^(?:" + pattern + ")$")
-		if err != nil {
+		re := validatorPatternOf(pattern)
+		if re == nil {
 			return nil
 		}
-		return func(text string) bool {
-			if text == "" {
-				return true
-			}
-			if re.MatchString(text) {
-				return true
-			}
-			// Intermediate: some longer string starting with this could
-			// still match. Approximated by asking whether the pattern
-			// matches the text with its own anchors relaxed at the end.
-			if open, err := regexp.Compile("^(?:" + pattern + ")"); err == nil {
-				if loc := open.FindStringIndex(text); loc != nil && loc[1] == len(text) {
-					return true
-				}
-			}
-			return false
-		}
+		return re.accepts
 	}
 	return nil
+}
+
+// validatorPattern is a RegularExpressionValidator's expression. QML anchors
+// it at both ends, and the field has to accept every PREFIX of a match as
+// intermediate.
+type validatorPattern struct{ whole, open *regexp.Regexp }
+
+func (p *validatorPattern) accepts(text string) bool {
+	if text == "" || p.whole.MatchString(text) {
+		return true
+	}
+	// Intermediate: some longer string starting with this could still
+	// match. Approximated by asking whether the pattern matches the text
+	// with its own anchors relaxed at the end.
+	loc := p.open.FindStringIndex(text)
+	return loc != nil && loc[1] == len(text)
+}
+
+// validatorPatterns keeps the compiled expressions by their source (nil: it
+// does not compile): a field's validator is made again with its tree.
+var validatorPatterns = map[string]*validatorPattern{}
+
+func validatorPatternOf(pattern string) *validatorPattern {
+	if p, ok := validatorPatterns[pattern]; ok {
+		return p
+	}
+	var p *validatorPattern
+	if whole, err := regexp.Compile("^(?:" + pattern + ")$"); err == nil {
+		p = &validatorPattern{whole: whole, open: regexp.MustCompile("^(?:" + pattern + ")")}
+	}
+	if len(validatorPatterns) >= 256 { // patterns made up as the page runs
+		clear(validatorPatterns)
+	}
+	validatorPatterns[pattern] = p
+	return p
 }
 
 // buildDelegateRow renders an unstyled ItemDelegate / SwipeDelegate: a list
@@ -9202,7 +9267,7 @@ func (doc *docState) signalMethod(id, name string, fn any) {
 // the delegates side by side, each at its own width, in a ui.List that
 // scrolls sideways (Horizontal): only the delegates in view are built, the
 // wheel scrolls it, and its header and footer scroll with the rows.
-func buildHorizontalList(n *node, env *Env, doc *docState, delegate *node, rows []map[string]any,
+func buildHorizontalList(n *node, env *Env, doc *docState, delegate *node, rows modelRows,
 	count int, spacing, height float32, curRef Ref, highlight, header, footer *node) ui.Element {
 	viewKey := doc.key(n)
 	rowEnv := doc.scopeSnapshot(env, "rows|"+viewKey)
@@ -9214,10 +9279,7 @@ func buildHorizontalList(n *node, env *Env, doc *docState, delegate *node, rows 
 		est = 80
 	}
 	l := ui.List(st, est, count, func(i int) ui.Element {
-		var row map[string]any
-		if rows != nil {
-			row = rows[i]
-		}
+		row := rows.at(i)
 		restore := enterRow(viewKey, delegate, rowEnv, doc, row, i)
 		defer restore()
 		el, err := build(delegate, rowEnv, doc)

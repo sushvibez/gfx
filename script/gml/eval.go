@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+	"weak"
 
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/ui"
@@ -2735,16 +2736,18 @@ func stringGlobal() *callableNS {
 // Every ScrollState now has a token carrying a hash of what a binding can
 // read off it (offsets, content and view sizes), stamped once per frame by
 // beginFrame; a read Gets the token, so the subtree is stale exactly when
-// the view moved or its content changed. The registry is process-wide:
-// states belong to one document each, and there is one goroutine.
-var scrollToks = map[*ui.ScrollState]*core.Property[uint64]{}
+// the view moved or its content changed. The registry is process-wide (there
+// is one goroutine) and holds the states weakly: one goes with its document,
+// or its row, and its token with it.
+var scrollToks = map[weak.Pointer[ui.ScrollState]]*core.Property[uint64]{}
 
 func scrollTok(s *ui.ScrollState) *core.Property[uint64] {
-	t := scrollToks[s]
+	key := weak.Make(s)
+	t := scrollToks[key]
 	if t == nil {
 		t = &core.Property[uint64]{}
 		t.Set(scrollHash(s))
-		scrollToks[s] = t
+		scrollToks[key] = t
 	}
 	return t
 }
@@ -2759,10 +2762,14 @@ func scrollHash(s *ui.ScrollState) uint64 {
 }
 
 // stampScrollTokens writes every token's current hash (a no-op while the
-// state is unchanged).
+// state is unchanged), and drops those whose state is gone.
 func stampScrollTokens() {
-	for s, t := range scrollToks {
-		t.Set(scrollHash(s))
+	for key, t := range scrollToks {
+		if s := key.Value(); s != nil {
+			t.Set(scrollHash(s))
+		} else {
+			delete(scrollToks, key)
+		}
 	}
 }
 

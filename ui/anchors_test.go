@@ -8,7 +8,7 @@ func rectEq(a, b Rect) bool {
 
 func TestAnchorResolve(t *testing.T) {
 	parent := Rect{0, 0, 400, 300}
-	resolved := map[string]Rect{"parent": parent}
+	resolved := &anchorRects{byID: map[string]Rect{"parent": parent}}
 
 	cases := []struct {
 		name string
@@ -38,7 +38,7 @@ func TestAnchorResolve(t *testing.T) {
 func TestAnchorResolveSibling(t *testing.T) {
 	parent := Rect{0, 0, 400, 300}
 	// box occupies the top-left; item anchors its left edge to box's right.
-	resolved := map[string]Rect{"parent": parent, "box": {10, 10, 60, 30}}
+	resolved := &anchorRects{byID: map[string]Rect{"parent": parent, "box": {10, 10, 60, 30}}}
 	a := Anchors{Left: &AnchorLink{"box", EdgeRight}, Top: &AnchorLink{"box", EdgeTop}, LeftMargin: 5}
 	got := a.resolve(50, 30, resolved, parent)
 	if !rectEq(got, Rect{75, 10, 50, 30}) { // 70 + 5 margin
@@ -78,7 +78,7 @@ func TestAnchorCentreOffsets(t *testing.T) {
 		HCenterOffset: 10,
 		VCenterOffset: -40,
 	}
-	resolved := map[string]Rect{"parent": parent}
+	resolved := &anchorRects{byID: map[string]Rect{"parent": parent}}
 	got := a.resolve(40, 20, resolved, parent)
 	want := Rect{80 + 10, 40 - 40, 40, 20}
 	if got != want {

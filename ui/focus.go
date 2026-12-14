@@ -46,21 +46,29 @@ type focusMeta struct {
 
 // active reports whether the element takes part in focus resolution.
 func (m *focusMeta) active() bool {
-	return m.id != "" || m.request || m.onChange != nil || m.actionScope
+	return m != nil && (m.id != "" || m.request || m.onChange != nil || m.actionScope)
 }
 
-func (d *DivEl) meta() *focusMeta   { return &d.fm }
+func (d *DivEl) meta() *focusMeta   { return d.fm }
 func (e *InputEl) meta() *focusMeta { return &e.fm }
+
+// setMeta is the box's focus metadata for writing: few boxes have any.
+func (d *DivEl) setMeta() *focusMeta {
+	if d.fm == nil {
+		d.fm = &focusMeta{}
+	}
+	return d.fm
+}
 
 // FocusID names the element for focus moves (KeyNav, UI.FocusID). The name
 // must be stable across frames and unique in the frame.
-func (d *DivEl) FocusID(id string) *DivEl { d.fm.id = id; return d }
+func (d *DivEl) FocusID(id string) *DivEl { d.setMeta().id = id; return d }
 
 // KeyNav makes the key for dir move focus from this element to the one
 // named id (FocusID), before the element's own key handlers see it (QML's
 // KeyNavigation with its default BeforeItem priority). Implies Focusable.
 func (d *DivEl) KeyNav(dir NavDir, id string) *DivEl {
-	d.fm.nav[dir] = id
+	d.setMeta().nav[dir] = id
 	d.focusable = true
 	return d
 }
@@ -69,8 +77,9 @@ func (d *DivEl) KeyNav(dir NavDir, id string) *DivEl {
 // once, from whatever holds it (QML forceActiveFocus()). It makes the
 // element focusable, except a FocusScope, which passes focus inside.
 func (d *DivEl) RequestFocus() *DivEl {
-	d.fm.request = true
-	if !d.fm.scope {
+	m := d.setMeta()
+	m.request = true
+	if !m.scope {
 		d.focusable = true
 	}
 	return d
@@ -78,13 +87,13 @@ func (d *DivEl) RequestFocus() *DivEl {
 
 // FocusScope makes the element a focus scope (see above). Call it before
 // RequestFocus.
-func (d *DivEl) FocusScope() *DivEl { d.fm.scope = true; return d }
+func (d *DivEl) FocusScope() *DivEl { d.setMeta().scope = true; return d }
 
 // OnFocusChange reports, after every layout, whether focus is on the
 // element (or, for a FocusScope, inside it). It does not make the element
 // focusable.
 func (d *DivEl) OnFocusChange(fn func(focused bool)) *DivEl {
-	d.fm.onChange = fn
+	d.setMeta().onChange = fn
 	return d
 }
 

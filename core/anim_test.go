@@ -77,6 +77,49 @@ func TestSpringSettlesAtTarget(t *testing.T) {
 	}
 }
 
+// TestSpringSettles: a spring ends on its target, exactly and soon, also
+// where a step of it is less than the property can hold: a whole number, or
+// a float32 in the thousands.
+func TestSpringSettles(t *testing.T) {
+	settle := func(name string, dt time.Duration, get func() float64, want float64) {
+		t.Helper()
+		var ran time.Duration
+		for ; AnimationsRunning(); ran += dt {
+			if ran > 5*time.Second {
+				t.Errorf("%s at %v a frame: still running at %v, going to %v", name, dt, get(), want)
+				springs = nil
+				return
+			}
+			TickAnimations(dt)
+		}
+		if get() != want {
+			t.Errorf("%s at %v a frame: settled at %v, want %v", name, dt, get(), want)
+		}
+	}
+	for _, dt := range []time.Duration{time.Second / 60, time.Second / 240} {
+		for _, to := range []float32{10, 10000, 12345.67, -1234567} {
+			var p Property[float32]
+			SpringTo(&p, to)
+			settle("float32", dt, func() float64 { return float64(p.Get()) }, float64(to))
+		}
+		for _, to := range []int{1, 10, -10000} {
+			var p Property[int]
+			SpringTo(&p, to)
+			settle("int", dt, func() float64 { return float64(p.Get()) }, float64(to))
+		}
+	}
+	// Someone else moves the value: the spring goes on from there.
+	var p Property[int]
+	SpringTo(&p, 1000)
+	TickAnimations(16 * time.Millisecond)
+	p.Set(990)
+	TickAnimations(16 * time.Millisecond)
+	if got := p.Get(); got < 990 || got > 1030 { // it keeps its speed
+		t.Errorf("after a write of 990 the spring is at %d", got)
+	}
+	settle("moved", 16*time.Millisecond, func() float64 { return float64(p.Get()) }, 1000)
+}
+
 func TestSpringRetargetsKeepingVelocity(t *testing.T) {
 	var p Property[float32]
 	SpringTo(&p, 100)

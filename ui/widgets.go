@@ -487,6 +487,22 @@ func (e *RangeSliderEl) frac(v float32) float32 {
 	return min(max((v-e.from)/(e.to-e.from), 0), 1)
 }
 
+// paintSig: the two values and the look (see damage.go).
+func (e *RangeSliderEl) paintSig() uint64 {
+	h := newSig(0x512)
+	h.f32(e.first.Get())
+	h.f32(e.second.Get())
+	h.f32(e.from)
+	h.f32(e.to)
+	h.b(e.bare)
+	h.b(e.vertical)
+	h.col(e.tm.Track)
+	h.col(e.tm.Accent)
+	h.col(e.tm.Knob)
+	h.col(e.tm.KnobBorder)
+	return uint64(h)
+}
+
 func (e *RangeSliderEl) paint(ctx *Context) {
 	if ctx.culled(e) {
 		return
@@ -620,6 +636,7 @@ func (e *DialEl) valueAtAngle(x, y float32) float32 {
 
 func (e *DialEl) measure(*Context) (float32, float32) { return e.size, e.size }
 func (e *DialEl) paint(*Context)                      {}
+func (e *DialEl) paintSig() uint64                    { return 0x513 }
 func (e *DialEl) bounds() Rect                        { return e.rect }
 func (e *DialEl) onClick() func()                     { return nil }
 func (e *DialEl) fixedWH() (float32, float32)         { return e.size, e.size }

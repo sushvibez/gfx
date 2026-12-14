@@ -32,7 +32,14 @@ type UI struct {
 	root      Element
 	work      WorkCounts // running totals, minus the context's uncleared counts
 	trace     *Trace     // frame tracing (trace.go), nil when off
-	lastW     float32    // the size of the last build (Objects' window)
+	// What the view built, while KeepView keeps it, and its Memos; memoIn
+	// is the Memo being built (memo.go).
+	keepView  bool
+	kept      keptTree
+	memos     map[any]*keptTree
+	memoIn    *keptTree
+	focusSeen int     // focusIdx when the last build began
+	lastW     float32 // the size of the last build (Objects' window)
 	// modalReturn is where focus goes back to as each open blocking modal
 	// closes (UI.trapFocus), one entry per modal, the top last.
 	modalReturn  []focusReturn
@@ -117,7 +124,7 @@ func New(r *render.Renderer2D, font *render.Font, view func() Element) *UI {
 	// latch a hover state it never loses (a headless render has no pointer
 	// at all, and its flat buttons were coming out tinted).
 	return &UI{ctx: Context{R: r, Font: font, MouseX: noPointer, MouseY: noPointer},
-		view: view, focusIdx: -1, prevFocusIdx: -1}
+		view: view, focusIdx: -1, prevFocusIdx: -1, focusSeen: -1}
 }
 
 // noPointer is "the pointer is not over this window" — far outside any
@@ -233,13 +240,16 @@ func (u *UI) Layout(width, height float32) {
 }
 
 func (u *UI) build(width, height float32) {
-	u.work.Builds++
 	var cause string
 	var t0 time.Time
 	if u.trace != nil {
 		cause = u.trace.traceBuildStart(width, height)
 	}
 	u.lastW, u.lastH = width, height
+	if u.focusIdx != u.focusSeen {
+		u.focusSeen = u.focusIdx
+		inputs++ // a view may read what has focus
+	}
 	// What holds focus, by identity, before the tree is rebuilt: the
 	// rebuilt focusables can come in another order (a list reordered, a
 	// control inserted above), and an index would hand focus to whatever
@@ -270,14 +280,23 @@ func (u *UI) build(width, height float32) {
 	u.ctx.opacity, u.ctx.opacityInit = 1, false
 	u.ctx.winW, u.ctx.winH = width, height
 	u.ctx.frame++
-	u.root = u.view()
+	outer := building
+	building = u
+	defer func() { building = outer }()
+	built := u.buildRoot()
 	if u.trace != nil {
+		if !built {
+			cause = "kept"
+		}
 		u.trace.add(TraceRow{Phase: "build", Name: "view", Dur: time.Since(t0), Detail: cause})
 		t0 = time.Now()
 	}
 	layouts := u.ctx.LayoutCalls
 	u.root.layout(&u.ctx, Rect{0, 0, width, height})
 	u.laidOut = true
+	u.dropMemos()
+	collectImages()
+	u.sweepImages()
 	if u.trace != nil {
 		u.trace.add(TraceRow{Phase: "layout", Name: "root", Dur: time.Since(t0), Count: u.ctx.LayoutCalls - layouts})
 		u.trace.lastRev, u.trace.built = core.Revision(), true

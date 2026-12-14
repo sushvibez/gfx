@@ -75,8 +75,8 @@ type actionHandler struct {
 // reports whether it acted; false passes the key to an enclosing scope.
 func (d *DivEl) Action(name string, fn func() bool) *DivEl {
 	d.rr().actions = append(d.ro().actions, actionHandler{name, fn})
-	if d.fm.id == "" && !d.fm.scope {
-		d.fm.actionScope = true // so its focus range is recorded (focus.go)
+	if m := d.setMeta(); m.id == "" && !m.scope {
+		m.actionScope = true // so its focus range is recorded (focus.go)
 	}
 	return d
 }

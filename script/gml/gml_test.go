@@ -1261,10 +1261,13 @@ func TestImageElement(t *testing.T) {
 	if el := d.View()(); el == nil {
 		t.Fatal("nil view")
 	}
-	// The source's bytes are read once into a retained cell.
+	// The source has a retained cell, which reads the file as it decodes.
 	cell := d.doc.images["pic.png"]
-	if cell == nil || len(cell.Data) == 0 {
-		t.Fatalf("image bytes not loaded into cell: %+v", cell)
+	if cell == nil || cell.Open == nil || len(cell.Data) != 0 {
+		t.Fatalf("no cell that reads the image's file: %+v", cell)
+	}
+	if data, err := cell.Open(); err != nil || len(data) == 0 {
+		t.Fatalf("the cell reads %d bytes, %v", len(data), err)
 	}
 
 	// Path resolution: scheme stripping, relative join, absolute, remote.
@@ -3512,12 +3515,12 @@ func hasElemSuffix(d *Document, name string) bool {
 // section.delegate header in front of each — with its own height, so the
 // rows below it do not all shift by the wrong amount.
 func TestListViewSections(t *testing.T) {
-	plan := sectionPlan([]map[string]any{
+	plan := planSections(modelRows{rows: []map[string]any{
 		{"name": "Apple", "category": "Fruits"},
 		{"name": "Banana", "category": "Fruits"},
 		{"name": "Carrot", "category": "Veg"},
 		{"name": "Bread", "category": "Bakery"},
-	}, "category", true)
+	}}, "category", 10, 20).plan
 	want := []listSlot{
 		{header: true, section: "Fruits"},
 		{index: 0}, {index: 1},
@@ -3536,9 +3539,9 @@ func TestListViewSections(t *testing.T) {
 	}
 	// A repeated value that is not consecutive gets its own header, which is
 	// what QML does (and why the corpus' model is pre-sorted).
-	split := sectionPlan([]map[string]any{
+	split := planSections(modelRows{rows: []map[string]any{
 		{"category": "A"}, {"category": "B"}, {"category": "A"},
-	}, "category", true)
+	}}, "category", 10, 20).plan
 	heads := 0
 	for _, sl := range split {
 		if sl.header {
@@ -3547,13 +3550,6 @@ func TestListViewSections(t *testing.T) {
 	}
 	if heads != 3 {
 		t.Errorf("%d headers for A,B,A — want 3 (runs, not groups)", heads)
-	}
-	// No section role, or no delegate: the plain uniform-height path.
-	if sectionPlan([]map[string]any{{"category": "A"}}, "", true) != nil {
-		t.Error("a list with no section.property must not be planned")
-	}
-	if sectionPlan([]map[string]any{{"category": "A"}}, "category", false) != nil {
-		t.Error("a list with no section.delegate must not be planned")
 	}
 }
 

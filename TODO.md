@@ -110,9 +110,9 @@ state kept.
 
 ### gml frame cost (2026-10-10)
 509 → 147 µs on the buttons page; pages built out of delegate rows moved
-much further. What still rebuilds is animating content; the next
-measured step is skipping a cached row's scope declaration, and buttons
-needs a layered scope to go further. → [`script/TODO.md`](script/TODO.md).
+much further. A cached row no longer declares its scope either. What
+still rebuilds is animating content, and buttons needs a layered scope to
+go further. → [`script/TODO.md`](script/TODO.md).
 
 ### QML parity review (2026-11-28)
 

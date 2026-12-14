@@ -48,11 +48,11 @@ func (p *ImagePlayer) now() time.Time {
 // the count is known before any texture exists). A GIF frame with no
 // delay shows for 100 ms, as the texture decode treats it.
 func (p *ImagePlayer) load() {
-	if p.loaded || p.cell == nil || len(p.cell.Data) == 0 {
+	if p.loaded || p.cell == nil || !p.cell.hasSource() {
 		return
 	}
 	p.loaded = true
-	g, err := gif.DecodeAll(bytes.NewReader(p.cell.Data))
+	g, err := gif.DecodeAll(bytes.NewReader(p.cell.source()))
 	if err != nil || len(g.Image) < 2 {
 		return
 	}

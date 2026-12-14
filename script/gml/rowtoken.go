@@ -2,8 +2,7 @@ package gml
 
 import (
 	"fmt"
-	"sort"
-	"strconv"
+	"math"
 	"time"
 
 	"github.com/sushvibez/gfx/core"
@@ -44,6 +43,8 @@ type rowVals struct {
 	h   uint64
 	row map[string]any
 	idx float64
+	// names are the row's names as bound, each a rowValRef.
+	names []rowKV
 	// over holds values a delegate ASSIGNED to a row name. Created on the
 	// first write, which nearly never happens; until then a read costs a
 	// map lookup in the row itself and no copy of it.
@@ -111,19 +112,91 @@ func (doc *docState) rowToken(viewKey string, row map[string]any, i int) (*rowVa
 	if !ok {
 		return nil, false
 	}
-	key := doc.intern(viewKey + "#" + strconv.Itoa(i) + "/row")
+	key := doc.rowTokKey(viewKey, i)
 	t := doc.rowToks.get(key)
 	if t == nil {
-		t = &core.Property[uint64]{}
+		t = &rowTok{}
 		doc.rowToks.set(key, t)
 	}
-	t.Set(h)
-	return &rowVals{tok: t, h: h, row: row, idx: float64(i)}, true
+	t.tok.Set(h)
+	if v := t.vals; v != nil && v.h == h && v.over == nil {
+		v.row = row // the same contents, maybe in another map
+		return v, true
+	}
+	v := &rowVals{tok: &t.tok, h: h, row: row, idx: float64(i)}
+	v.names = make([]rowKV, 0, len(row)+2)
+	name := func(s string) { v.names = append(v.names, rowKV{s, rowValRef{v, s}}) }
+	name("index")
+	if row != nil {
+		name("model")
+		for k := range row {
+			name(k)
+		}
+	}
+	t.vals = v
+	return v, true
+}
+
+// rowTok is a row position's token, and the values last bound there.
+type rowTok struct {
+	tok  core.Property[uint64]
+	vals *rowVals
+}
+
+// viewRowNames are the key strings and ids of a view's rows, which every
+// build of a row needs: its prefix by position or by identity, and its
+// token's key by position. Made again after a drop (dropKeys).
+type viewRowNames struct {
+	pos map[int]string
+	uid map[uint64]string
+	tok map[int]keyID
+}
+
+func (doc *docState) viewNames(viewKey string) *viewRowNames {
+	v := doc.rowNames[viewKey]
+	if v == nil {
+		v = &viewRowNames{map[int]string{}, map[uint64]string{}, map[int]keyID{}}
+		if doc.rowNames == nil {
+			doc.rowNames = map[string]*viewRowNames{}
+		}
+		doc.rowNames[viewKey] = v
+	}
+	return v
+}
+
+// rowName is the prefix of the keys of a view's row: by its identity if it
+// has one, else by its position.
+func (doc *docState) rowName(viewKey string, i int, uid uint64) string {
+	v := doc.viewNames(viewKey)
+	if uid != 0 {
+		s, ok := v.uid[uid]
+		if !ok {
+			s = goneRow{viewKey, uid}.prefix()
+			v.uid[uid] = s
+		}
+		return s
+	}
+	s, ok := v.pos[i]
+	if !ok {
+		s = rowPos(viewKey, i)
+		v.pos[i] = s
+	}
+	return s
+}
+
+func (doc *docState) rowTokKey(viewKey string, i int) keyID {
+	v := doc.viewNames(viewKey)
+	k, ok := v.tok[i]
+	if !ok {
+		k = doc.intern(rowPos(viewKey, i) + "row")
+		v.tok[i] = k
+	}
+	return k
 }
 
 // rowHash folds a row and its index into one number, or reports that it
-// cannot. Keys are walked in order so the hash does not depend on map
-// iteration.
+// cannot. The entries of a map are added up, so that the order they are
+// walked in does not matter.
 //
 // What it refuses is the point of it: anything whose CONTENTS it would
 // not follow — a Ref or an element object (live state behind a pointer),
@@ -131,36 +204,46 @@ func (doc *docState) rowToken(viewKey string, row map[string]any, i int) (*rowVa
 // deeper than it walks. Refusing costs a rebuild; guessing costs a wrong
 // frame.
 func rowHash(row map[string]any, i int) (uint64, bool) {
-	h := uint64(1469598103934665603)
-	mix := func(v uint64) { h ^= v; h *= 1099511628211 }
-	mix(uint64(i) + 0x9e3779b9)
+	h := mix64(uint64(i) + 0x9e3779b9)
 	if row == nil {
 		return h, true
 	}
-	keys := make([]string, 0, len(row))
-	for k := range row {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		v, ok := rowValueHash(row[k], 0)
+	v, ok := mapHash(row, 0)
+	return mix64(h ^ v), ok
+}
+
+// mix64 spreads every bit of v over the whole word (MurmurHash3's last
+// step), so that sums and products of its results do not cancel out.
+func mix64(v uint64) uint64 {
+	v ^= v >> 33
+	v *= 0xff51afd7ed558ccd
+	v ^= v >> 33
+	v *= 0xc4ceb9fe1a85ec53
+	v ^= v >> 33
+	return v
+}
+
+func mapHash(m map[string]any, depth int) (uint64, bool) {
+	h := uint64(len(m))
+	for k, x := range m {
+		v, ok := rowValueHash(x, depth)
 		if !ok {
 			return 0, false
 		}
-		mix(hashStr(k))
-		mix(v)
+		h += mix64(mix64(hashStr(k)) ^ v)
 	}
-	return h, true
+	return mix64(h), true
 }
 
-// rowValueHash hashes one row value exactly, or reports that it cannot.
+// rowHashDepth is how deep a row's values are walked.
 const rowHashDepth = 4
 
+// rowValueHash hashes one row value exactly, or reports that it cannot.
+// Each type has its own constant in, so that equal bits of two types differ.
 func rowValueHash(v any, depth int) (uint64, bool) {
 	if depth > rowHashDepth {
 		return 0, false
 	}
-	const prime = 1099511628211
 	switch t := v.(type) {
 	case nil:
 		return 0x9e37, true
@@ -172,44 +255,27 @@ func rowValueHash(v any, depth int) (uint64, bool) {
 		}
 		return 0x2f1b, true
 	case string:
-		return hashStr(t), true
+		return mix64(hashStr(t)), true
 	case colorVal:
-		return hashStr(string(t)), true
+		return mix64(hashStr(string(t)) + 1), true
 	case float64:
-		return hashStr(str(t)), true
+		return mix64(math.Float64bits(t) + 2), true
 	case float32:
-		return hashStr(str(float64(t))), true
+		return mix64(math.Float64bits(float64(t)) + 2), true
 	case int:
-		return uint64(t) * prime, true
+		return mix64(uint64(t) + 3), true
 	case int64:
-		return uint64(t) * prime, true
+		return mix64(uint64(t) + 3), true
 	case map[string]any:
-		h := uint64(14695981039346656037)
-		keys := make([]string, 0, len(t))
-		for k := range t {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			x, ok := rowValueHash(t[k], depth+1)
-			if !ok {
-				return 0, false
-			}
-			h ^= hashStr(k)
-			h *= prime
-			h ^= x
-			h *= prime
-		}
-		return h, true
+		return mapHash(t, depth+1)
 	case []any:
-		h := uint64(14695981039346656037) ^ uint64(len(t))
+		h := uint64(len(t)) + 0x5bd1e995 // not an object of as many entries
 		for _, x := range t {
 			y, ok := rowValueHash(x, depth+1)
 			if !ok {
 				return 0, false
 			}
-			h ^= y
-			h *= prime
+			h = mix64(h ^ y)
 		}
 		return h, true
 	}

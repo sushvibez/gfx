@@ -41,6 +41,7 @@ func (a *Activity) Run(on bool) {
 func (a *Activity) Running() bool { return a.on }
 func (a *Activity) Phase() float32 {
 	if a.on {
+		core.MarkUntrackedRead() // the clock: not to be kept (Memo)
 		// Written into the property as it is read, so a build that cached
 		// the last phase sees it change.
 		t := (core.AnimClock() - a.start) % activityCycle

@@ -32,7 +32,10 @@ type rowDecl struct {
 	delegate *node
 	env      *Env
 	rs       *core.ReadSet
-	binds    []rowKV
+	// The names bound, in order and by name. Both are shared by every
+	// build served from the declaration, and not written to after it.
+	binds []rowKV
+	vars  map[string]any
 }
 
 // noRowDeclCache (GFX_NO_ROW_DECL_CACHE=1) declares every row in full, every
@@ -51,12 +54,12 @@ func (doc *docState) declareRowScopeCached(delegate *node, env *Env, row map[str
 			return doc.replayRowDecl(d, env)
 		}
 	}
-	var binds []rowKV
 	prev := doc.declRecord
+	doc.declRecord = nil
+	var d *rowDecl
 	if tracked {
-		doc.declRecord = &binds
-	} else {
-		doc.declRecord = nil
+		d = &rowDecl{delegate: delegate, env: env}
+		doc.declRecord = d
 	}
 	var restore func()
 	rs := core.TrackReads(func() { restore = declareRowScope(delegate, env, doc, row, viewKey, i) })
@@ -65,7 +68,8 @@ func (doc *docState) declareRowScopeCached(delegate *node, env *Env, row map[str
 		if doc.rowDecls == nil {
 			doc.rowDecls = map[string]*rowDecl{}
 		}
-		doc.rowDecls[key] = &rowDecl{delegate: delegate, env: env, rs: rs, binds: binds}
+		d.rs = rs
+		doc.rowDecls[key] = d
 	}
 	return restore
 }
@@ -74,44 +78,13 @@ func (doc *docState) declareRowScopeCached(delegate *node, env *Env, row map[str
 // bound them: into env (undone by the returned func), the row's handler
 // scope, and the patch binds.
 func (doc *docState) replayRowDecl(d *rowDecl, env *Env) func() {
-	var mine map[string]any
 	if n := len(doc.rowScope); n > 0 {
-		if doc.rowScope[n-1].ids == nil {
-			doc.rowScope[n-1].ids = make(map[string]any, len(d.binds))
-		}
-		mine = doc.rowScope[n-1].ids
+		doc.rowScope[n-1].ids.decl = d.vars
 	}
-	var bound map[string]any
-	if !noPatch {
-		bound = make(map[string]any, len(d.binds))
-	}
-	popBinds := doc.pushBinds(bound, true)
-	type saved struct {
-		name string
-		v    any
-		ok   bool
-	}
-	undo := make([]saved, 0, len(d.binds))
-	for _, kv := range d.binds {
-		prev, ok := env.vars[kv.name]
-		undo = append(undo, saved{kv.name, prev, ok})
-		env.vars[kv.name] = kv.v
-		if bound != nil {
-			bound[kv.name] = kv.v
-		}
-		if mine != nil {
-			mine[kv.name] = kv.v
-		}
-	}
+	popBinds := doc.pushBinds(d.vars, true)
+	undo := bindNames(env, d.binds, false)
 	return func() {
 		popBinds()
-		for i := len(undo) - 1; i >= 0; i-- {
-			s := undo[i]
-			if s.ok {
-				env.vars[s.name] = s.v
-			} else {
-				delete(env.vars, s.name)
-			}
-		}
+		undo()
 	}
 }
