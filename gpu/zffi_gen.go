@@ -31,6 +31,7 @@ var (
 	addr_wgpuCommandEncoderCopyTextureToBuffer uintptr
 	addr_wgpuCommandEncoderFinish              uintptr
 	addr_wgpuCommandEncoderRelease             uintptr
+	addr_wgpuCommandEncoderResolveQuerySet     uintptr
 	addr_wgpuComputePassEncoderDispatch        uintptr
 	addr_wgpuComputePassEncoderEnd             uintptr
 	addr_wgpuComputePassEncoderRelease         uintptr
@@ -43,6 +44,7 @@ var (
 	addr_wgpuDeviceCreateBuffer                uintptr
 	addr_wgpuDeviceCreateCommandEncoder        uintptr
 	addr_wgpuDeviceCreateComputePipeline       uintptr
+	addr_wgpuDeviceCreateQuerySet              uintptr
 	addr_wgpuDeviceCreateRenderPipeline        uintptr
 	addr_wgpuDeviceCreateSampler               uintptr
 	addr_wgpuDeviceCreateShaderModule          uintptr
@@ -54,6 +56,7 @@ var (
 	addr_wgpuInstanceCreateSurface             uintptr
 	addr_wgpuInstanceProcessEvents             uintptr
 	addr_wgpuInstanceRelease                   uintptr
+	addr_wgpuQuerySetRelease                   uintptr
 	addr_wgpuQueueRelease                      uintptr
 	addr_wgpuQueueSubmit                       uintptr
 	addr_wgpuQueueWriteBuffer                  uintptr
@@ -160,6 +163,10 @@ func wgpuCommandEncoderRelease(encoder uintptr) {
 	ffi.Call(addr_wgpuCommandEncoderRelease, encoder, 0, 0, 0, 0, 0)
 }
 
+func wgpuCommandEncoderResolveQuerySet(enc uintptr, querySet uintptr, first uint32, count uint32, dst uintptr, dstOffset uint64) {
+	ffi.Call(addr_wgpuCommandEncoderResolveQuerySet, enc, querySet, uintptr(first), uintptr(count), dst, uintptr(dstOffset))
+}
+
 func wgpuComputePassEncoderDispatch(pass uintptr, x uint32, y uint32, z uint32) {
 	ffi.Call(addr_wgpuComputePassEncoderDispatch, pass, uintptr(x), uintptr(y), uintptr(z), 0, 0)
 }
@@ -208,6 +215,10 @@ func wgpuDeviceCreateComputePipeline(device uintptr, desc *computePipelineDescri
 	return ffi.Call(addr_wgpuDeviceCreateComputePipeline, device, uintptr(unsafe.Pointer(desc)), 0, 0, 0, 0)
 }
 
+func wgpuDeviceCreateQuerySet(device uintptr, desc *querySetDescriptor) uintptr {
+	return ffi.Call(addr_wgpuDeviceCreateQuerySet, device, uintptr(unsafe.Pointer(desc)), 0, 0, 0, 0)
+}
+
 func wgpuDeviceCreateRenderPipeline(device uintptr, desc *renderPipelineDescriptor) uintptr {
 	return ffi.Call(addr_wgpuDeviceCreateRenderPipeline, device, uintptr(unsafe.Pointer(desc)), 0, 0, 0, 0)
 }
@@ -250,6 +261,10 @@ func wgpuInstanceProcessEvents(instance uintptr) {
 
 func wgpuInstanceRelease(a0 uintptr) {
 	ffi.Call(addr_wgpuInstanceRelease, a0, 0, 0, 0, 0, 0)
+}
+
+func wgpuQuerySetRelease(querySet uintptr) {
+	ffi.Call(addr_wgpuQuerySetRelease, querySet, 0, 0, 0, 0, 0)
 }
 
 func wgpuQueueRelease(a0 uintptr) {
@@ -382,6 +397,7 @@ func bindGenerated(lib *ffi.Lib) {
 	addr_wgpuCommandEncoderCopyTextureToBuffer = lib.MustSym("wgpuCommandEncoderCopyTextureToBuffer")
 	addr_wgpuCommandEncoderFinish = lib.MustSym("wgpuCommandEncoderFinish")
 	addr_wgpuCommandEncoderRelease = lib.MustSym("wgpuCommandEncoderRelease")
+	addr_wgpuCommandEncoderResolveQuerySet = lib.MustSym("wgpuCommandEncoderResolveQuerySet")
 	addr_wgpuComputePassEncoderDispatch = lib.MustSym("wgpuComputePassEncoderDispatchWorkgroups")
 	addr_wgpuComputePassEncoderEnd = lib.MustSym("wgpuComputePassEncoderEnd")
 	addr_wgpuComputePassEncoderRelease = lib.MustSym("wgpuComputePassEncoderRelease")
@@ -394,6 +410,7 @@ func bindGenerated(lib *ffi.Lib) {
 	addr_wgpuDeviceCreateBuffer = lib.MustSym("wgpuDeviceCreateBuffer")
 	addr_wgpuDeviceCreateCommandEncoder = lib.MustSym("wgpuDeviceCreateCommandEncoder")
 	addr_wgpuDeviceCreateComputePipeline = lib.MustSym("wgpuDeviceCreateComputePipeline")
+	addr_wgpuDeviceCreateQuerySet = lib.MustSym("wgpuDeviceCreateQuerySet")
 	addr_wgpuDeviceCreateRenderPipeline = lib.MustSym("wgpuDeviceCreateRenderPipeline")
 	addr_wgpuDeviceCreateSampler = lib.MustSym("wgpuDeviceCreateSampler")
 	addr_wgpuDeviceCreateShaderModule = lib.MustSym("wgpuDeviceCreateShaderModule")
@@ -405,6 +422,7 @@ func bindGenerated(lib *ffi.Lib) {
 	addr_wgpuInstanceCreateSurface = lib.MustSym("wgpuInstanceCreateSurface")
 	addr_wgpuInstanceProcessEvents = lib.MustSym("wgpuInstanceProcessEvents")
 	addr_wgpuInstanceRelease = lib.MustSym("wgpuInstanceRelease")
+	addr_wgpuQuerySetRelease = lib.MustSym("wgpuQuerySetRelease")
 	addr_wgpuQueueRelease = lib.MustSym("wgpuQueueRelease")
 	addr_wgpuQueueSubmit = lib.MustSym("wgpuQueueSubmit")
 	addr_wgpuQueueWriteBuffer = lib.MustSym("wgpuQueueWriteBuffer")

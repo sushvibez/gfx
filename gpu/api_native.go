@@ -528,6 +528,12 @@ func (a *Adapter) RequestDevice() (*Device, error) {
 	if dual {
 		feats = append(feats, featureDualSourceBlending)
 	}
+	// Timestamp queries (GPU pass timing) where the adapter has them:
+	// asked for, never required.
+	stamps := a.wantTimestamps()
+	if stamps {
+		feats = append(feats, featureTimestampQuery)
+	}
 	limits, got := a.requestedLimits()
 	desc := deviceDescriptor{
 		requiredFeatureCount: uintptr(len(feats)),
@@ -546,7 +552,11 @@ func (a *Adapter) RequestDevice() (*Device, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Device{h: h, limits: got, dualSource: dual, mem: &memAccount{}}, nil
+	d := &Device{h: h, limits: got, dualSource: dual, mem: &memAccount{}}
+	if stamps {
+		d.initTimestamps()
+	}
+	return d, nil
 }
 
 // DualSourceBlending reports whether the device was created with the
@@ -580,6 +590,8 @@ func ErrorCount() uint64 { return atomic.LoadUint64(&errorCount) }
 type Device struct {
 	limits     Limits
 	dualSource bool
+	timestamps bool    // created with timestamp-query, and its period is known
+	tsPeriod   float64 // nanoseconds a timestamp tick
 	h          uintptr
 	// staging counts bytes written through the queue since its last
 	// submit (shared by every Queue wrapper of this device).
@@ -1040,6 +1052,11 @@ type CommandEncoder struct {
 	h   uintptr
 	rp  RenderPass
 	buf CommandBuffer
+	// ts is the ring timing this encoder's passes (timestamps.go), and
+	// tsSlot the results its copy went to, told when the buffer is submitted.
+	ts     *TimestampRing
+	tsGen  uint32
+	tsSlot *tsSlot
 }
 
 // pass is the wrapper of the render pass just begun on e.
@@ -1063,6 +1080,7 @@ func (e *CommandEncoder) BeginRenderPass(view *TextureView, clear Color) *Render
 		colorAttachmentCount: 1,
 		colorAttachments:     uintptr(unsafe.Pointer(&att)),
 	}
+	desc.timestampWrites = e.stamp()
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&att)
 	return e.pass(h)
@@ -1083,6 +1101,7 @@ func (e *CommandEncoder) BeginRenderPassLoad(view *TextureView) *RenderPass {
 		colorAttachmentCount: 1,
 		colorAttachments:     uintptr(unsafe.Pointer(&att)),
 	}
+	desc.timestampWrites = e.stamp()
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&att)
 	return e.pass(h)
@@ -1105,6 +1124,7 @@ func (e *CommandEncoder) BeginRenderPassResolve(msaa, resolve *TextureView, clea
 		colorAttachmentCount: 1,
 		colorAttachments:     uintptr(unsafe.Pointer(&att)),
 	}
+	desc.timestampWrites = e.stamp()
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&att)
 	return e.pass(h)
@@ -1127,6 +1147,7 @@ func (e *CommandEncoder) BeginRenderPassResolveLoad(msaa, resolve *TextureView) 
 		colorAttachmentCount: 1,
 		colorAttachments:     uintptr(unsafe.Pointer(&att)),
 	}
+	desc.timestampWrites = e.stamp()
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&att)
 	return e.pass(h)
@@ -1148,7 +1169,10 @@ func (e *CommandEncoder) Finish() *CommandBuffer {
 	// An encoding that failed (an invalid buffer or bind group in it,
 	// after an allocation was refused) is reported here, synchronously;
 	// Submit then drops the buffer instead of letting wgpu abort.
-	e.buf = CommandBuffer{h: h, failed: atomic.LoadUint64(&finishErrors) != before}
+	e.buf = CommandBuffer{h: h, failed: atomic.LoadUint64(&finishErrors) != before, tsSlot: e.tsSlot}
+	if r := e.timing(); r != nil { // finished inside a timed frame: the frame is not timed
+		r.abandon()
+	}
 	return &e.buf
 }
 
@@ -1173,7 +1197,8 @@ func (r *RenderPass) End() {
 
 type CommandBuffer struct {
 	h      uintptr
-	failed bool // its encoding reported an error: never submitted
+	failed bool    // its encoding reported an error: never submitted
+	tsSlot *tsSlot // timestamps copied by this buffer (timestamps.go)
 }
 
 type Queue struct {
@@ -1188,6 +1213,10 @@ func (q *Queue) Submit(bufs ...*CommandBuffer) {
 	countSubmit()
 	handles := make([]uintptr, 0, len(bufs))
 	for _, b := range bufs {
+		if b.tsSlot != nil {
+			b.tsSlot.submitted(b.failed)
+			b.tsSlot = nil
+		}
 		if b.failed {
 			atomic.AddUint64(&droppedSubs, 1)
 			continue

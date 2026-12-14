@@ -221,9 +221,11 @@ type Buffer struct {
 	size int
 	sim  bool        // counted against GFX_SIM_VRAM_MB
 	acct *memAccount // counted in its device's AllocatedBytes
+	amap bufferMap   // MapReadAsync's state (timestamps_native.go)
 }
 
 func (b *Buffer) Release() {
+	b.forgetMap()
 	b.acct.sub(int64(b.size))
 	b.acct = nil
 	if b.sim {
