@@ -1646,8 +1646,10 @@ func (r *Renderer3D) pushSkin(mesh *Mesh, model core.Mat4, color RGBA, metallic,
 // shadow pass from the light, then the lit main pass — into enc.
 func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureView, clear gpu.Color) error {
 	if len(r.items) == 0 && len(r.mitems) == 0 {
+		enc.PassLabel(PassMain)
 		pass := enc.BeginRenderPassDepth(color, depth, clear)
 		pass.End()
+		enc.PassLabel("")
 		return nil
 	}
 	if len(r.items) > 0 {
@@ -1681,6 +1683,7 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 	if r.sc.draw[maskSun] {
 		// One shadow pass for both draw lists — the second BeginShadowPass
 		// would clear what the first wrote.
+		enc.PassLabel(PassShadowSun) // labels: GPU pass timing (passtimer.go)
 		sp := enc.BeginShadowPass(r.shadowView)
 		if len(r.items) > 0 {
 			r.drawItems(sp, false)
@@ -1695,11 +1698,13 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 			if !r.sc.draw[maskSpot+i] {
 				continue
 			}
+			enc.PassLabel(spotPassLabels[i])
 			sp := enc.BeginShadowPass(r.spotViews[i])
 			r.drawMatShadows(sp, r.spotBinds[i], maskSpot+i)
 			sp.End()
 		}
 		if r.skyOn && r.sc.draw[maskSky] {
+			enc.PassLabel(PassShadowSky)
 			sp := enc.BeginShadowPass(r.skyView)
 			r.drawMatShadows(sp, r.skyBind, maskSky)
 			sp.End()
@@ -1707,6 +1712,7 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 	}
 
 	r.prepareParticles()
+	enc.PassLabel(PassMain)
 	var mp *gpu.RenderPass
 	if r.KeepDepth {
 		mp = enc.BeginRenderPassDepthStore(color, depth, clear)
@@ -1724,6 +1730,7 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 		r.drawRain(mp)
 	}
 	mp.End()
+	enc.PassLabel("")
 	return nil
 }
 

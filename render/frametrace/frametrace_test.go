@@ -202,3 +202,59 @@ func TestFrameEvents(t *testing.T) {
 		t.Errorf("events %v %v", fs[0].Events, fs[1].Events)
 	}
 }
+
+// GPU pass times arrive late and are added to the frame they belong to;
+// a frame none arrived for keeps null, and the header says how they were
+// measured.
+func TestGPUPassesArriveLate(t *testing.T) {
+	s := &sim{}
+	r := New(Options{GPUTiming: GPUTimingTimestamps,
+		Clock: func() time.Duration { return s.now }, GC: func() GCStats { return s.gc }, Counters: func() gpu.Counters { return s.cnt }})
+	var index []int
+	for i := 0; i < 3; i++ {
+		r.BeginFrame()
+		index = append(index, r.FrameIndex())
+		r.EndFrame()
+		if i == 1 { // frame 0's times, a frame late
+			r.GPUPass(index[0], "shadow", 1500)
+			r.GPUPass(index[0], "main", 4000)
+		}
+	}
+	if r.FrameIndex() != 3 || index[0] != 0 || index[2] != 2 {
+		t.Fatalf("frame indices %v, next %d", index, r.FrameIndex())
+	}
+	r.GPUPass(2, "main", 5000)
+	r.GPUPass(2, "main", 250) // the label twice in a frame: summed by GPUPassTimes
+	r.GPUPass(7, "main", 1)   // no such frame: ignored
+	r.GPUPass(-1, "main", 1)
+	f := r.Frames()
+	if len(f[0].GPUPasses) != 2 || f[0].GPUPasses[1] != (Phase{"main", 4000}) || f[1].GPUPasses != nil || len(f[2].GPUPasses) != 2 {
+		t.Fatalf("gpu passes %+v / %+v / %+v", f[0].GPUPasses, f[1].GPUPasses, f[2].GPUPasses)
+	}
+	if l := GPUPassLabels(f); len(l) != 2 || l[0] != "shadow" || l[1] != "main" {
+		t.Errorf("labels %v", l)
+	}
+	if m := GPUPassTimes(f, "main"); len(m) != 2 || m[0] != 4000 || m[1] != 5250 {
+		t.Errorf("main times %v", m)
+	}
+	if sh := GPUPassTimes(f, "shadow"); len(sh) != 1 || sh[0] != 1500 {
+		t.Errorf("shadow times %v", sh)
+	}
+	if tot := GPUFrameTimes(f); len(tot) != 2 || tot[0] != 5500 || tot[1] != 5250 {
+		t.Errorf("frame totals %v", tot)
+	}
+	var b bytes.Buffer
+	if err := r.WriteJSONL(&b); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(b.String()), "\n")
+	if !strings.Contains(lines[0], `"gpuTiming":"timestamp-query"`) ||
+		!strings.Contains(lines[1], `"gpuPasses":[{"name":"shadow","ns":1500},{"name":"main","ns":4000}]`) ||
+		!strings.Contains(lines[2], `"gpuPasses":null`) {
+		t.Errorf("trace:\n%s", b.String())
+	}
+	h, back, err := ReadJSONL(bytes.NewReader(b.Bytes()))
+	if err != nil || h.GPUTiming != GPUTimingTimestamps || len(back[0].GPUPasses) != 2 || back[1].GPUPasses != nil {
+		t.Fatalf("read back: %v %+v", err, h)
+	}
+}
