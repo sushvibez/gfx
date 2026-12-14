@@ -351,22 +351,7 @@ func (t *TextEl) paint(ctx *Context) {
 		tw = t.rect.W
 	}
 	if t.trunc && tw > 0 && cw > tw {
-		ell := "…"
-		if t.truncCl {
-			ell = ""
-		}
-		ew, _ := ctx.R.MeasureText(f, ell)
-		budget := tw - ew
-		runes := []rune(t.s)
-		n := len(runes)
-		for n > 0 {
-			w, _ := ctx.R.MeasureText(f, string(runes[:n]))
-			if w <= budget {
-				break
-			}
-			n--
-		}
-		s = string(runes[:n]) + ell
+		s = ctx.truncateLabel(f, s, tw, t.truncCl)
 		cw, ch = ctx.R.MeasureText(f, s)
 	}
 	switch t.halign {

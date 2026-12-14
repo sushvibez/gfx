@@ -83,9 +83,11 @@ type InputState struct {
 	secret bool
 	mask   inputMask // SetMask: a Qt input mask, applied as edits commit (inputmask.go)
 	// multiline is a text area's state (textarea.go); lines is the
-	// layout the area last drew, for Up/Down/Home/End.
+	// layout the area last drew, for Up/Down/Home/End, and wrap what it
+	// was drawn from (textwrap.go).
 	multiline bool
 	lines     []TextLine
+	wrap      areaWrap
 	// scrollX is how far a single-line field's text is scrolled left, so
 	// the caret stays in view when the text is wider than the field (Qt
 	// scrolls a TextInput the same way). Kept by paint.
