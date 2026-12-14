@@ -50,6 +50,21 @@ type Renderer3D struct {
 	// exactly equal depth may swap which is seen.
 	OptimizeModels bool
 
+	// LODBias multiplies the projected size of every model with levels of
+	// detail before it is compared with the model's thresholds
+	// (modellod.go): above 1 keeps finer levels to a greater distance,
+	// below 1 gives them up sooner (a quality tier's QualityBudget.LODBias).
+	// 0 means 1. ShadowLODBias 1 casts shadows from the level after the one
+	// drawn (0: from the same). LODDebug tints models by their level
+	// (LODDebugColor).
+	LODBias       float32
+	ShadowLODBias int
+	LODDebug      bool
+	lodStats      LODStats
+	// caster is the mesh the next queued draw casts its shadow from when
+	// that is not the mesh it is drawn with (Model.draw sets and clears it).
+	caster *Mesh
+
 	// DeferRain leaves the rain (FrameSettings.Rain) out of Render: the
 	// caller draws it afterwards with RenderRain, over the finished picture.
 	DeferRain bool
@@ -287,6 +302,10 @@ type matItem struct {
 	// nil = static geometry.
 	sattrs *gpu.Buffer
 	spal   *skinPalette
+
+	// caster is the mesh the depth passes draw in place of mesh (a coarser
+	// level of detail, Renderer3D.ShadowLODBias); nil: mesh.
+	caster *Mesh
 }
 
 // Image3D is a texture usable as a 3D base-color map.
@@ -425,6 +444,10 @@ type drawItem struct {
 	// nil = static geometry.
 	sattrs *gpu.Buffer
 	spal   *skinPalette
+
+	// caster is the mesh the depth passes draw in place of mesh (a coarser
+	// level of detail, Renderer3D.ShadowLODBias); nil: mesh.
+	caster *Mesh
 }
 
 // frameUniforms mirrors the WGSL Frame struct (frameWGSL in matshader.go).
@@ -1360,6 +1383,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	r.matStamp = matStamps.Add(1)
 	r.camPos = camPos
 	r.frustum, r.cullStats = frustumPlanes(viewProj), CullStats{}
+	r.lodStats = LODStats{}
 	r.pickTag = -1
 	r.movers.n = 0
 	r.beginPalettes()
@@ -1475,6 +1499,7 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		tag:     r.pickTag,
 		sattrs:  sattrs,
 		spal:    spal,
+		caster:  r.caster,
 		noCast:  spal == nil && int(res.flags)&matSea != 0,
 		mask:    !blend && spal == nil && res.cutoff > 0 && int(res.flags)&(matSea|matWater) == 0 && (res.color.A < 1 || m.Albedo != nil && m.Albedo.holes),
 	}
@@ -1636,7 +1661,7 @@ func (r *Renderer3D) pushSkin(mesh *Mesh, model core.Mat4, color RGBA, metallic,
 		r.pal.skinBase(len(r.items), spal)
 	}
 	r.items = append(r.items, drawItem{mesh: mesh, img: img, model: model, tag: r.pickTag,
-		sattrs: sattrs, spal: spal, hidden: spal == nil && r.culled(mesh, []core.Mat4{model})})
+		sattrs: sattrs, spal: spal, caster: r.caster, hidden: spal == nil && r.culled(mesh, []core.Mat4{model})})
 	r.data = append(r.data, model[:]...)
 	r.data = append(r.data, color.R, color.G, color.B, color.A)
 	r.data = append(r.data, metallic, roughness, unlit, ambient)
@@ -1844,6 +1869,15 @@ func (b *boundBuffers) bind(pass *gpu.RenderPass, vbuf, ibuf *gpu.Buffer) {
 	}
 }
 
+// shadowMesh is the mesh a depth pass draws for a draw of mesh: its caster
+// when it has one (a coarser level of detail).
+func shadowMesh(mesh, caster *Mesh) *Mesh {
+	if caster != nil {
+		return caster
+	}
+	return mesh
+}
+
 // skinAttrs binds a skinned primitive's joint/weight buffer.
 func (b *boundBuffers) skinAttrs(pass *gpu.RenderPass, attrs *gpu.Buffer) {
 	if b.all || attrs != b.skin {
@@ -1927,10 +1961,12 @@ func (r *Renderer3D) drawItems(pass *gpu.RenderPass, main bool) {
 		}
 		if main {
 			bufs.mesh(pass, it.mesh)
+			pass.DrawIndexedInstanced(it.mesh.indices, 1, i)
 		} else {
-			bufs.depthMesh(pass, it.mesh)
+			cm := shadowMesh(it.mesh, it.caster)
+			bufs.depthMesh(pass, cm)
+			pass.DrawIndexedInstanced(cm.indices, 1, i)
 		}
-		pass.DrawIndexedInstanced(it.mesh.indices, 1, i)
 	}
 }
 
@@ -1972,16 +2008,17 @@ func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, 
 			}
 			lastMask = nil
 		}
+		cm := shadowMesh(it.mesh, it.caster)
 		if masked {
 			if b := r.maskBind(it.mat); b != lastMask || r.noStateFilter {
 				pass.SetBindGroup(1, b)
 				lastMask = b
 			}
-			bufs.mesh(pass, it.mesh) // the mask reads UVs
+			bufs.mesh(pass, cm) // the mask reads UVs
 		} else {
-			bufs.depthMesh(pass, it.mesh)
+			bufs.depthMesh(pass, cm)
 		}
-		pass.DrawIndexedInstanced(it.mesh.indices, it.count, it.base)
+		pass.DrawIndexedInstanced(cm.indices, it.count, it.base)
 	}
 }
 
@@ -2086,12 +2123,13 @@ func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 				pass.SetBindGroup(1, group)
 				lastGroup = group
 			}
+			cm := shadowMesh(it.mesh, it.caster)
 			if k == 2 {
-				bufs.mesh(pass, it.mesh) // the mask reads UVs
+				bufs.mesh(pass, cm) // the mask reads UVs
 			} else {
-				bufs.depthMesh(pass, it.mesh)
+				bufs.depthMesh(pass, cm)
 			}
-			pass.DrawIndexedInstanced(it.mesh.indices, it.count, it.base)
+			pass.DrawIndexedInstanced(cm.indices, it.count, it.base)
 		}
 		return
 	}

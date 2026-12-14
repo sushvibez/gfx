@@ -152,7 +152,7 @@ func TestPickSkinnedPose(t *testing.T) {
 			// what the frame drew.
 			if c.gpu {
 				bend(model, 0)
-				model.applyPose(r, 1)
+				model.applyPose(r, 1, 0)
 				if _, ok := r.Pick(arm, down); !ok {
 					t.Fatal("the pick followed a pose the frame did not draw")
 				}

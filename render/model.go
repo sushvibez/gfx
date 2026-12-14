@@ -48,10 +48,13 @@ type Model struct {
 	palettes  []*skinPalette
 	one       [1]core.Mat4 // scratch for the single-instance material path
 
-	// Dissolve state (DrawFaded): fade is the alpha whose dissolve pattern
-	// is currently resident in the GPU buffers, 1 = intact geometry.
-	fade        float32
-	fadeApplied bool
+	// poseRev numbers the poses the CPU path has been asked to draw: a
+	// primitive's vertex buffer is current when it holds this one
+	// (modelItem.posed).
+	poseRev uint32
+
+	// Levels of detail (modellod.go): nil when the model has none.
+	lod *modelLODs
 }
 
 type modelItem struct {
@@ -104,6 +107,19 @@ type modelItem struct {
 	faded    []Vertex3D
 	solo     []int32
 	soloDone bool
+
+	// What the CPU path last uploaded into mesh.vbuf: the pose (a
+	// Model.poseRev; 0 = none yet) and, when dissolved is set, the dissolve
+	// level (otherwise the geometry is intact, 1).
+	posed     uint32
+	fade      float32
+	dissolved bool
+
+	// lods are the primitive's coarser levels of detail, finest first
+	// (modellod.go). Of each only the geometry is read: mesh, base, joints,
+	// weights, attrs and the CPU path's scratch and upload state. The
+	// material, the palette and the placement are this item's.
+	lods []*modelItem
 }
 
 // BuildModel uploads a parsed glTF document.
@@ -419,6 +435,11 @@ func (m *Model) useGPUSkin(r *Renderer3D) bool {
 			m.palettes[it.skin] = &skinPalette{}
 		}
 		it.attrs, it.pal = attrs, m.palettes[it.skin]
+		for _, g := range it.lods {
+			if g.attrs == nil { // an Instance shares its base model's
+				g.attrs = r.newSkinAttrBuffer(g.joints, g.weights)
+			}
+		}
 	}
 	m.gpuSkin = true
 	m.poseDirty = true
@@ -429,7 +450,7 @@ func (m *Model) useGPUSkin(r *Renderer3D) bool {
 // and uploads the result (needs the renderer's queue; called from Draw).
 // Work is skipped entirely when neither the pose nor the fade changed since
 // the last upload — a frozen actor costs nothing per frame.
-func (m *Model) applyPose(r *Renderer3D, fade float32) {
+func (m *Model) applyPose(r *Renderer3D, fade float32, level int) {
 	if m.gpuSkin {
 		// GPU skinning: nothing but the joint palettes travels, rebuilt
 		// only when the pose actually moved (AnimationPlayer.Advance ->
@@ -451,18 +472,29 @@ func (m *Model) applyPose(r *Renderer3D, fade float32) {
 		}
 		return
 	}
-	if !m.fadeApplied {
-		m.fade = 1
+	if m.poseDirty {
+		m.poseDirty = false
+		m.poseRev++
 	}
 	q := quantizeFade(fade)
-	if !m.poseDirty && q == m.fade {
-		return
-	}
-	m.poseDirty = false
-	m.fade, m.fadeApplied = q, q < 1
 	for i := range m.items {
-		it := &m.items[i]
+		// The geometry this draw shows: the item's own, or the level of
+		// detail chosen for it. A level's buffer holds the pose it was
+		// last drawn in, so one that comes back into use is skinned anew.
+		it := m.items[i].at(level)
 		skinned := it.skin >= 0 && it.skin < len(m.skins)
+		if !skinned && q >= 1 {
+			// Static geometry is not written at full alpha, as before
+			// levels existed: one that was dissolved stays as it was left.
+			continue
+		}
+		held := float32(1)
+		if it.dissolved {
+			held = it.fade
+		}
+		if held == q && !(skinned && it.posed != m.poseRev) {
+			continue // the buffer is current
+		}
 		src := it.mesh.verts
 		if skinned {
 			if len(it.scratch) != len(it.base) {
@@ -473,8 +505,6 @@ func (m *Model) applyPose(r *Renderer3D, fade float32) {
 			m.palette = jointPalette(&m.skins[it.skin], m.worlds, m.palette)
 			m.packed = skinVertices(it.scratch, it.base, it.joints, it.weights, m.palette, m.packed)
 			src = it.scratch
-		} else if q >= 1 && !m.fadeApplied {
-			continue // static geometry, nothing dissolved: buffer is current
 		}
 		if q < 1 {
 			src = it.dissolve(src, q)
@@ -483,6 +513,7 @@ func (m *Model) applyPose(r *Renderer3D, fade float32) {
 		// Dissolved triangles have their corners moved one by one, so
 		// corners that shared a position no longer do.
 		it.mesh.shadowStale = q < 1
+		it.posed, it.fade, it.dissolved = m.poseRev, q, q < 1
 	}
 }
 
@@ -616,7 +647,20 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 	if blend {
 		cpuFade = 1 // no dissolve: the fade is real alpha
 	}
-	m.applyPose(r, cpuFade)
+	// The level of detail of this draw, and the one its shadows are cast
+	// from (modellod.go). A model without levels has neither.
+	level, shadow := 0, 0
+	if m.lod != nil {
+		level, shadow = m.selectLOD(r, &transform)
+		if cpuFade < 1 {
+			shadow = level // a dissolve punches holes in the level it draws
+		}
+		if r.LODDebug {
+			c := LODDebugColor(level)
+			tint = RGBA{tint.R * c.R, tint.G * c.G, tint.B * c.B, tint.A}
+		}
+	}
+	m.applyPose(r, cpuFade, level)
 	if m.hasSkin() {
 		m.markMover(r, transform) // temporal anti-aliasing must not trail it
 	}
@@ -624,10 +668,22 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 		it := &m.items[i]
 		c := RGBA{it.color.R * tint.R, it.color.G * tint.G, it.color.B * tint.B, it.color.A * tint.A}
 		world := transform.Mul(it.world)
+		// The geometry: the item's own, or a level's mesh and (skinned)
+		// its joints and weights; the palette is the skin's at any level.
+		mesh, attrs := it.mesh, it.attrs
+		if m.lod != nil {
+			g := it.at(level)
+			mesh, attrs = g.mesh, g.attrs
+			r.lodStats.Tris += mesh.indices / 3
+			r.lodStats.Tris0 += it.mesh.indices / 3
+			if shadow != level && it.skin < 0 {
+				r.caster = it.at(shadow).mesh // nil again below
+			}
+		}
 		switch {
 		case blend:
 			m.one[0] = world
-			r.drawInstanced(it.mesh, m.one[:], it.fadeMaterial(c, fade), it.attrs, it.pal)
+			r.drawInstanced(mesh, m.one[:], it.fadeMaterial(c, fade), attrs, it.pal)
 		case (it.mapped() || it.cutoff > 0 || r.settings.Tonemap == TonemapHDR) && (it.pal != nil || it.skin < 0):
 			// (An alpha-masked material too: its cutoff is the material
 			// pipeline's; the base path cuts at a fixed 0.5.)
@@ -639,12 +695,13 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 			// CPU-skinned item keeps the base path, which re-uploads its
 			// deformed vertices.)
 			m.one[0] = world
-			r.drawInstanced(it.mesh, m.one[:], it.mappedMaterial(c), it.attrs, it.pal)
+			r.drawInstanced(mesh, m.one[:], it.mappedMaterial(c), attrs, it.pal)
 		case it.pal != nil:
-			r.drawSkinnedPBR(it.mesh, world, c, it.metallic, it.roughness, it.img, it.attrs, it.pal)
+			r.drawSkinnedPBR(mesh, world, c, it.metallic, it.roughness, it.img, attrs, it.pal)
 		default:
-			r.DrawPBR(it.mesh, world, c, it.metallic, it.roughness, it.img)
+			r.DrawPBR(mesh, world, c, it.metallic, it.roughness, it.img)
 		}
+		r.caster = nil
 	}
 }
 
@@ -772,6 +829,11 @@ type ModelPrimitive struct {
 	// alone, so an instancing caller cannot share the geometry between
 	// instances: skip it, or fall back to Draw.
 	Skinned bool
+	// LODs are the meshes of the primitive's coarser levels of detail,
+	// finest first (nil when it has none): for a caller that instances the
+	// primitive itself and chooses the level (LODSet.SelectBySize, or its
+	// own rule). Model.Draw chooses for the draws it makes.
+	LODs []*Mesh
 }
 
 // Primitives lists the model's drawable pieces in the current pose. The
@@ -789,6 +851,10 @@ func (m *Model) Primitives() []ModelPrimitive {
 			Node: it.node, Material: it.material, DoubleSided: it.double, Blend: it.blend, AlphaCutoff: it.cutoff,
 			Skinned: it.skin >= 0 && it.skin < len(m.skins),
 		})
+		for _, g := range it.lods {
+			p := &out[len(out)-1]
+			p.LODs = append(p.LODs, g.mesh)
+		}
 	}
 	return out
 }
@@ -936,6 +1002,7 @@ func (m *Model) Release() {
 		}
 	}
 	m.palettes = nil
+	m.releaseLODs()
 	for _, mesh := range m.ownMeshes {
 		mesh.Release()
 	}
@@ -981,14 +1048,32 @@ func (m *Model) Instance(r *Renderer3D) *Model {
 		it.pal, it.fadeMat, it.scratch = nil, nil, nil
 		if it.skin >= 0 && (!GPUSkinning || r == nil) {
 			// CPU skinning rewrites the vertex buffer per pose: give the
-			// instance its own copy of every skinned primitive's mesh.
+			// instance its own copy of every skinned primitive's mesh,
+			// and of each of its levels of detail.
 			if r != nil && len(it.base) > 0 {
 				own := r.newMesh(it.base, it.mesh.idx, it.joints, it.weights)
 				it.mesh = own // its skinner's output is its own too (applyPose makes it)
+				it.posed, it.fade, it.dissolved = 0, 0, false
 				c.ownMeshes = append(c.ownMeshes, own)
+				lods := make([]*modelItem, len(it.lods))
+				for li, g := range it.lods {
+					own := r.newMesh(g.base, g.mesh.idx, g.joints, g.weights)
+					lods[li] = &modelItem{mesh: own, skin: g.skin, node: g.node,
+						base: g.base, joints: g.joints, weights: g.weights}
+					c.ownMeshes = append(c.ownMeshes, own)
+				}
+				it.lods = lods
 			}
 		}
 		c.items[i] = it
+	}
+	if m.lod != nil {
+		// The same levels and rule; the choice (and a forced level or a
+		// bias set afterwards) is the instance's own.
+		l := *m.lod
+		l.thresholds = append([]float32(nil), l.thresholds...)
+		l.prev, l.stamp, l.n, l.last = nil, 0, 0, 0
+		c.lod = &l
 	}
 	return c
 }
