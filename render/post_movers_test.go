@@ -25,6 +25,11 @@ type moverCfg struct {
 	speed   float32             // the figure's walk, in metres a frame (0 = moverSpeed)
 	frames  int
 	unnamed bool // the limbs are not named to the renderer as movers (Renderer3D.Mover)
+
+	velocity bool    // the frames ask for motion vectors, as View3D does (Post.UseVelocity)
+	box      bool    // a rigid box walks in the figure's place
+	still    bool    // nothing walks: a field of posts stands in the figure's place
+	pan      float32 // the camera turns by this much a frame, in radians
 }
 
 const (
@@ -127,6 +132,10 @@ func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 	out := make([][]byte, 0, cfg.frames)
 	for i := 0; i < cfg.frames; i++ {
 		player.Advance(1.0 / 60)
+		if cfg.pan != 0 {
+			a := float64(cfg.pan) * float64(i)
+			view = core.Mat4LookAt(eye, core.V3(7*float32(math.Sin(a)), 1.3, -7*float32(math.Cos(a))), core.V3(0, 1, 0))
+		}
 		// As View3D.Render connects a Renderer3D and its Post.
 		post.Resize(rw, rh)
 		r3.SetRenderSize(rw, rh)
@@ -143,19 +152,35 @@ func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 			x = span/2 - (d - span)
 		}
 		body := core.Mat4Translate(core.V3(x, 0, -7))
-		m.DrawTinted(r3, body.Mul(core.Mat4Scale(core.V3(size, size, size))).Mul(core.Mat4Translate(core.V3(0, -lo.Y, 0))), figC)
-		// Arms and legs: thin boxes swinging from the shoulder and the hip.
-		sw := float32(math.Sin(float64(i) * 0.22))
-		for _, l := range []struct{ x, y, len, sign float32 }{{-0.22, 1.45, 0.7, 1}, {0.22, 1.45, 0.7, -1}, {-0.1, 0.9, 0.9, -1}, {0.1, 0.9, 0.9, 1}} {
-			limb := body.Mul(core.Mat4Translate(core.V3(l.x, l.y, 0))).Mul(core.Mat4RotateZ(0.6 * sw * l.sign)).
-				Mul(core.Mat4Translate(core.V3(0, -l.len/2, 0))).Mul(core.Mat4Scale(core.V3(0.09, l.len, 0.09)))
-			r3.DrawMaterial(r3.CubeMesh(), limb, limbM)
+		switch {
+		case cfg.still:
+			// Thin and thick posts across the view, at three depths.
+			for k := 0; k < 30; k++ {
+				fk := float32(k)
+				post := core.Mat4Translate(core.V3(-5.8+0.4*fk, 0.9, -5-float32(k%3)*2)).Mul(core.Mat4RotateZ(0.05 * (fk - 15))).
+					Mul(core.Mat4Scale(core.V3(0.04+0.05*float32(k%4), 1.8, 0.1)))
+				r3.DrawMaterial(r3.CubeMesh(), post, limbM)
+			}
+		case cfg.box:
+			r3.DrawMaterial(r3.CubeMesh(), body.Mul(core.Mat4Translate(core.V3(0, 0.8, 0))).Mul(core.Mat4Scale(core.V3(0.5, 1.6, 0.5))), limbM)
+		default:
+			m.DrawTinted(r3, body.Mul(core.Mat4Scale(core.V3(size, size, size))).Mul(core.Mat4Translate(core.V3(0, -lo.Y, 0))), figC)
+			// Arms and legs: thin boxes swinging from the shoulder and the hip.
+			sw := float32(math.Sin(float64(i) * 0.22))
+			for _, l := range []struct{ x, y, len, sign float32 }{{-0.22, 1.45, 0.7, 1}, {0.22, 1.45, 0.7, -1}, {-0.1, 0.9, 0.9, -1}, {0.1, 0.9, 0.9, 1}} {
+				limb := body.Mul(core.Mat4Translate(core.V3(l.x, l.y, 0))).Mul(core.Mat4RotateZ(0.6 * sw * l.sign)).
+					Mul(core.Mat4Translate(core.V3(0, -l.len/2, 0))).Mul(core.Mat4Scale(core.V3(0.09, l.len, 0.09)))
+				r3.DrawMaterial(r3.CubeMesh(), limb, limbM)
+			}
 		}
-		if !cfg.unnamed {
+		if !cfg.unnamed && !cfg.still {
 			// The limbs are plain draws: the renderer cannot know they move.
 			r3.Mover(core.V3(x-0.85, 0, -7.6), core.V3(x+0.85, 1.55, -6.4))
 		}
 		post.UseShadow(r3)
+		if cfg.velocity {
+			post.UseVelocity(r3)
+		}
 		if dx, dy := post.Jitter(); dx != 0 || dy != 0 {
 			r3.Jitter(dx, dy)
 		}

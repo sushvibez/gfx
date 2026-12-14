@@ -47,6 +47,7 @@ type Model struct {
 	skinReady bool
 	palettes  []*skinPalette
 	one       [1]core.Mat4 // scratch for the single-instance material path
+	motionID  uint64       // names its draws from frame to frame (velocity.go)
 
 	// poseRev numbers the poses the CPU path has been asked to draw: a
 	// primitive's vertex buffer is current when it holds this one
@@ -661,9 +662,13 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 		}
 	}
 	m.applyPose(r, cpuFade, level)
-	if m.hasSkin() {
-		m.markMover(r, transform) // temporal anti-aliasing must not trail it
+	// The draws' names for the motion vectors (velocity.go): this model and
+	// the primitive's number. motion: every draw went through the material
+	// pipelines, which write them.
+	if m.motionID == 0 {
+		m.motionID = modelIDs.Add(1)
 	}
+	motion := true
 	for i := range m.items {
 		it := &m.items[i]
 		c := RGBA{it.color.R * tint.R, it.color.G * tint.G, it.color.B * tint.B, it.color.A * tint.A}
@@ -680,6 +685,7 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 				r.caster = it.at(shadow).mesh // nil again below
 			}
 		}
+		r.motionKey = m.motionID<<20 | uint64(i+1)
 		switch {
 		case blend:
 			m.one[0] = world
@@ -697,11 +703,18 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 			m.one[0] = world
 			r.drawInstanced(mesh, m.one[:], it.mappedMaterial(c), attrs, it.pal)
 		case it.pal != nil:
+			motion = false
 			r.drawSkinnedPBR(mesh, world, c, it.metallic, it.roughness, it.img, attrs, it.pal)
 		default:
+			motion = false
 			r.DrawPBR(mesh, world, c, it.metallic, it.roughness, it.img)
 		}
 		r.caster = nil
+	}
+	r.motionKey = 0
+	if m.hasSkin() {
+		// Temporal anti-aliasing must not trail it.
+		m.markMover(r, transform, motion && !r.skinFailed)
 	}
 }
 

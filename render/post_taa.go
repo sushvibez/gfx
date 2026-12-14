@@ -27,16 +27,39 @@ package render
 // nearer arrives: in some of the jitter's frames the needle is missing
 // from the whole neighbourhood, and clipping would wipe it each time. (A
 // drone leaving a pixel changes it once, and is still clipped away.)
-// Things that move by themselves have no motion vectors: the clip alone
-// keeps them from ghosting. A walking figure's outline changes pixels again
-// and again too, which would be taken for such a needle and held: the
+// Things that move by themselves: a walking figure's outline changes pixels
+// again and again too, which would be taken for such a needle and held: the
 // figure where it has left (a trail of dots behind it), the background
-// where it has arrived (dots on its body). So nothing holds inside the
-// screen rectangles of what the renderer knows to move by itself, this
-// frame and the last (movers.go: every skinned model drawn, and what
-// Renderer3D.Mover names); PostSettings.TAAMovers clips everywhere. The
-// blend runs on exposed, tone-compressed colour (c / (1 + luma)), so one
-// hot sample cannot dominate a pixel.
+// where it has arrived (dots on its body).
+//
+// With motion vectors (UseVelocity; View3D asks for them while TAA is on:
+// velocity.go) the renderer's material draws say, pixel by pixel, how far
+// their surface moved across the screen since the frame before, the
+// camera's motion and their own together. The resolve reads the motion of
+// the nearest surface round the pixel (the same neighbour the depth is
+// taken from, so an outline carries its thing's motion a pixel out) and
+// looks the history up there, so a moving thing keeps its history and is
+// anti-aliased like a still one, where the camera's motion alone would
+// have looked it up on the background behind. Where the two agree within a
+// twentieth of a pixel (a thing that does not move by itself: the motion
+// target's half floats and the depth buffer say the same of it) the
+// camera's is kept, so a still scene is resolved bit for bit as it was
+// without motion vectors, whatever the camera does. A pixel whose surface
+// moved by itself (its motion is not the camera's by a quarter of a pixel,
+// or it was drawn with no known place a frame ago) never holds, and its
+// count of flickers starts again, so the background it uncovers a frame
+// later does not hold the thing's colour either. Where no motion was
+// written (the sky, the plain Draw* path with its CPU-skinned models,
+// particles) the camera's motion is used as before.
+//
+// Without motion vectors, and for what has none, the clip alone keeps a
+// mover from ghosting, and nothing holds inside the screen rectangles of
+// what the renderer knows to move by itself, this frame and the last
+// (movers.go: every skinned model drawn, and what Renderer3D.Mover names);
+// the rectangles of models whose every pixel has motion vectors are left
+// out. PostSettings.TAAMovers clips everywhere. The blend runs on exposed,
+// tone-compressed colour (c / (1 + luma)), so one hot sample cannot
+// dominate a pixel.
 //
 // The pass runs on the HDR image after the atmosphere and before motion
 // blur and the bloom. FXAA is skipped while it is on, and the final pass
@@ -55,7 +78,7 @@ type taaUniforms struct {
 	Reproj core.Mat4                // this frame's view space to the previous frame's clip space
 	M      core.Vec4                // x 1 = the history holds, y the eye's travel in pixels at distance 1, z the new frame's weight, w how much of the clip a still picture lets go
 	Ride   core.Mat4                // Reproj for a point that rides with the eye (Post.RideRadius)
-	R      core.Vec4                // x the ride radius, y how many of Mv are set
+	R      core.Vec4                // x the ride radius, y how many of Mv are set, z 1 = the motion target holds this frame's motion vectors
 	Mv     [2 * maxMovers]core.Vec4 // where things move by themselves, this frame and the last: uv rectangles
 }
 
@@ -111,6 +134,14 @@ type postTAA struct {
 
 	from   *Renderer3D // whose movers the frame's are (UseShadow); nil: none
 	movers moverSet    // the last frame's
+
+	// Motion vectors (UseVelocity): the target the renderer's main pass
+	// writes them into, made the first time a frame asks; who was asked
+	// this frame; and whether the last frame's resolve read them.
+	vel     postTex
+	velOf   *Renderer3D
+	velUsed bool
+	bgVel   *gpu.TextureView // the motion target the bind groups name (nil: none, a stand-in)
 
 	hist   [2]postTex // the result, frame by frame in turn; alpha keeps log2(1 + distance)
 	uni    *gpu.Buffer
@@ -222,19 +253,43 @@ func (p *Post) taaSetup(cam postCamera) {
 	}
 	was := t.movers
 	t.movers = now
+	// The frame's motion vectors: the renderer that was asked wrote them,
+	// and knew the frame before.
+	vel := t.velOf != nil && t.velOf.velocityFor(p) && !taaNoVelocity
+	wasVel := t.velUsed
+	t.velOf, t.velUsed = nil, false
 	t.on = p.Settings.TAA && p.Projection[0] != 0 && p.taaPipelines()
 	if !t.on {
 		t.valid = false
 		return
 	}
+	t.velUsed = vel
 	if t.hist[0].tex == nil {
 		p.preTarget()
 		for i := range t.hist {
 			tx := p.device.CreateTexture2D(p.w, p.h, gpu.FormatRGBA16Float, gpu.TextureRenderAttachment|gpu.TextureBinding)
 			t.hist[i] = postTex{tex: tx, view: tx.CreateView(), w: p.w, h: p.h}
 		}
-		l, lc := t.pl.BindGroupLayout(0), t.plCopy.BindGroupLayout(0)
+		lc := t.plCopy.BindGroupLayout(0)
+		for k := range t.bgCopy {
+			t.bgCopy[k] = p.device.CreateBindGroup(lc, gpu.BindGroupEntry{Binding: 0, TextureView: t.hist[k].view})
+		}
+		lc.Release()
+		t.valid = false
+	}
+	// The resolve's groups name the motion target: made here, and again
+	// when the target first exists (a renderer was asked after TAA's first
+	// frame). Without one the eye's adaptation stands in, unread.
+	if t.bg[0] == nil || t.bgVel != t.vel.view {
+		l := t.pl.BindGroupLayout(0)
 		for k := range t.bg {
+			if t.bg[k] != nil {
+				t.bg[k].Release()
+			}
+			motion := t.vel.view
+			if motion == nil {
+				motion = p.adapt[1-k].view
+			}
 			t.bg[k] = p.device.CreateBindGroup(l,
 				gpu.BindGroupEntry{Binding: 0, Sampler: p.linear},
 				gpu.BindGroupEntry{Binding: 1, TextureView: p.pre.view},
@@ -242,12 +297,11 @@ func (p *Post) taaSetup(cam postCamera) {
 				gpu.BindGroupEntry{Binding: 3, TextureView: p.depthView},
 				gpu.BindGroupEntry{Binding: 4, Buffer: p.uni},
 				gpu.BindGroupEntry{Binding: 5, Buffer: t.uni},
-				gpu.BindGroupEntry{Binding: 6, TextureView: p.adapt[1-k].view})
-			t.bgCopy[k] = p.device.CreateBindGroup(lc, gpu.BindGroupEntry{Binding: 0, TextureView: t.hist[k].view})
+				gpu.BindGroupEntry{Binding: 6, TextureView: p.adapt[1-k].view},
+				gpu.BindGroupEntry{Binding: 7, TextureView: motion})
 		}
 		l.Release()
-		lc.Release()
-		t.valid = false
+		t.bgVel = t.vel.view
 	}
 	t.moving = p.taaCameraMoving(cam)
 	hold := float32(taaHold)
@@ -259,14 +313,23 @@ func (p *Post) taaSetup(cam postCamera) {
 	if hold > 0 && !taaNoMovers {
 		// Wider by the pixels the resolve reads round each one.
 		px, py := taaMoverPad/float32(p.w), taaMoverPad/float32(p.h)
+		// A rectangle of things whose every pixel has motion vectors is
+		// left out: the resolve knows them pixel by pixel (the last frame's
+		// when that frame's resolve read its motion too).
 		n := 0
-		for _, s := range [2]*moverSet{&now, &was} {
-			for _, b := range s.r[:s.n] {
+		for i, s := range [2]*moverSet{&now, &was} {
+			for j, b := range s.r[:s.n] {
+				if s.vel[j] && vel && (i == 0 || wasVel) && !taaKeepMovers {
+					continue
+				}
 				u.Mv[n] = core.V4(b.X-px, b.Y-py, b.Z+px, b.W+py)
 				n++
 			}
 		}
 		u.R.Y = float32(n)
+	}
+	if vel {
+		u.R.Z = 1
 	}
 	if t.valid && cam.ok {
 		u.M.X = 1
@@ -304,7 +367,30 @@ func (p *Post) taaReleaseTargets() {
 		}
 		t.hist[k].release()
 	}
+	t.vel.release()
+	t.velOf, t.velUsed, t.bgVel = nil, false, nil
 	t.valid = false
+}
+
+// UseVelocity asks r, after its Begin and before its Render into SceneView,
+// to write this frame's motion vectors beside the picture (velocity.go),
+// for temporal anti-aliasing to follow what moves by itself. It does
+// nothing while TAA is off: no target is made, and the renderer draws the
+// frame with the pipelines and the passes it always did. The target (two
+// half floats a pixel) is made the first time a frame asks at this size.
+// Call it every frame, as View3D does; a frame that does not is resolved
+// from the camera's motion alone.
+func (p *Post) UseVelocity(r *Renderer3D) {
+	t := &p.taa
+	t.velOf = nil
+	if r == nil || !p.Settings.TAA || p.scene == nil || p.Projection[0] == 0 {
+		return
+	}
+	if t.vel.tex == nil {
+		t.vel = p.target(p.w, p.h, velFormat)
+	}
+	r.setVelocity(t.vel.view, p)
+	t.velOf = r
 }
 
 func (p *Post) taaRelease() {
@@ -328,7 +414,9 @@ var _ = [1]struct{}{}[2*maxMovers-16]
 
 // taaNoMovers leaves the movers' rectangles out of the resolve, as before
 // there were any: the tests compare the picture with and without.
-var taaNoMovers bool
+// taaNoVelocity has the resolve ignore the motion vectors a frame wrote,
+// and taaKeepMovers keeps the rectangles the motion vectors stand in for.
+var taaNoMovers, taaNoVelocity, taaKeepMovers bool
 
 // postTAAWGSL: the resolve. The output's alpha keeps log2(1 + distance) of
 // the nearest surface round the pixel (taaSky for the sky), for the next
@@ -342,6 +430,7 @@ const postTAAWGSL = `
 struct TaaU { reproj : mat4x4f, m : vec4f, ride : mat4x4f, r : vec4f, mv : array<vec4f, ` + taaMoverSlots + `> };
 @group(0) @binding(5) var<uniform> T : TaaU;
 @group(0) @binding(6) var adapt : texture_2d<f32>;
+@group(0) @binding(7) var motion : texture_2d<f32>;
 ` + postDepthWGSL + postExposureWGSL + `
 const taaSky = 31.0;
 // Exposed colour compressed into 0…1 (and back), so the blend and the
@@ -421,7 +510,22 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
     }
     if (pc.w <= 1e-6) { return vec4f(raw, keep); }
     let puv = vec2f(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
-    let vel = unjitter(un) - puv;                   // the camera's motion here, in uv
+    var vel = unjitter(un) - puv;                   // the camera's motion here, in uv
+    // The motion the renderer wrote for that nearest surface (velocity.go):
+    // the camera's and its own together. own is how far it moved by
+    // itself, in pixels; a surface drawn with no known place a frame ago
+    // (x = 200) moved, no one knows how far, and one with no motion
+    // written (x = 100: the sky, a plain draw) is the camera's alone.
+    var own = 0.0;
+    if (T.r.z > 0.5) {
+        let mv = textureLoad(motion, cn, 0).xy;
+        if (mv.x > 150.0) {
+            own = 1e3;
+        } else if (mv.x < 50.0) {
+            own = length((mv - vel) * dims);
+            if (own > 0.05) { vel = mv; }           // else the two agree: a thing that stands
+        }
+    }
     let huv = in.uv - vel;
     if (any(huv < vec2f(0.0)) || any(huv > vec2f(1.0))) { return vec4f(raw, keep); }
     // What the history kept there: the nearest distance, and how much the
@@ -441,7 +545,10 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
     } else if (ign(in.pos.xy + vec2f(U.p3.x * 3593.0, U.p3.x * 1931.0)) < 0.15) {
         f = max(hf - 1.0, 0.0);
     }
-    let flick = select(0.0, 1.0, hf >= 2.0);
+    // What moves by itself is no needle: its count starts again, so the
+    // pixels it uncovers next do not hold what it left there.
+    if (own > 0.25) { f = 0.0; }
+    let flick = select(0.0, 1.0, hf >= 2.0 && own <= 0.25);
     let came = select(0.0, 1.0, expect < hk - 0.3);  // something nearer came in
     // A point the history did not see (it kept a different distance there,
     // and the eye's travel moves things by a pixel's fraction).

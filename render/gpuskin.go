@@ -39,6 +39,7 @@ package render
 import (
 	"math"
 	"os"
+	"slices"
 	"sync/atomic"
 	"unsafe"
 
@@ -145,6 +146,17 @@ type framePalettes struct {
 	bases   []uint32    // per legacy draw item (up to the last skinned one), its first matrix
 	baseBuf *gpu.Buffer // array<u32>
 
+	// The frame before, for the motion vectors (velocity.go): its palettes
+	// as they lay (prev, of the frame prevStamp), and the buffer a frame
+	// that writes motion binds beside buf. It is written only when a frame
+	// asks, and then only when it does not hold these matrices already
+	// (prevHeld).
+	prev      []core.Mat4
+	prevStamp uint64
+	prevBuf   *gpu.Buffer
+	prevHeld  []core.Mat4
+	prevBytes int // what the frame wrote of them
+
 	bind [palSlots]*gpu.BindGroup
 
 	// own (tests only) is the path before the shared buffer: every palette
@@ -167,6 +179,13 @@ type skinPalette struct {
 	liveStamp, liveRev uint64
 	liveBase           int
 
+	// For the motion vectors: the last frame it was staged in and its place
+	// there (now), and the same of the time before (was). A draw whose
+	// palette's was is the frame before reads its old pose at wasBase of
+	// the previous palettes.
+	nowStamp, wasStamp uint64
+	nowBase, wasBase   int
+
 	// The path before the shared buffer (framePalettes.own).
 	buf      *gpu.Buffer
 	joints   int
@@ -178,8 +197,9 @@ type skinPalette struct {
 // beginPalettes starts a frame's palettes (Begin).
 func (r *Renderer3D) beginPalettes() {
 	f := &r.pal
+	f.prev, f.data = f.data, f.prev[:0] // the frame before, as it lay
+	f.prevStamp = f.stamp
 	f.stamp = palStamps.Add(1)
-	f.data = f.data[:0]
 	f.bases = f.bases[:0]
 	clear(f.seen)
 }
@@ -213,6 +233,7 @@ func (r *Renderer3D) stagePalette(p *skinPalette) {
 	key := paletteKey(p.mats)
 	if b, ok := f.seen[key]; ok && samePalette(f.data, int(b), p.mats) {
 		p.base = int(b)
+		p.staged(f.stamp)
 		return
 	}
 	base := len(f.data)
@@ -221,10 +242,44 @@ func (r *Renderer3D) stagePalette(p *skinPalette) {
 		f.dirty = true
 	}
 	p.base, p.liveBase, p.liveStamp, p.liveRev = base, base, f.stamp, p.rev
+	p.staged(f.stamp)
 	if f.seen == nil {
 		f.seen = map[uint64]int32{}
 	}
 	f.seen[key] = int32(base)
+}
+
+// staged notes the palette's place in the frame, and keeps the place it
+// had the last time it was staged: its pose a frame ago, when that was the
+// frame before.
+func (p *skinPalette) staged(stamp uint64) {
+	if p.nowStamp != stamp {
+		p.wasStamp, p.wasBase = p.nowStamp, p.nowBase
+	}
+	p.nowStamp, p.nowBase = stamp, p.base
+}
+
+// uploadPrevPalettes makes sure the buffer of the frame before's palettes
+// exists and holds them (Render, in a frame that writes motion vectors).
+func (r *Renderer3D) uploadPrevPalettes() {
+	f := &r.pal
+	f.prevBytes = 0
+	need := max(len(f.prev), 1) * int(unsafe.Sizeof(core.Mat4{}))
+	if f.prevBuf == nil || f.prevBuf.Size() < need {
+		size := max(need, 16*1024)
+		if f.prevBuf != nil {
+			size = max(need, 2*f.prevBuf.Size())
+		}
+		rel(f.prevBuf)
+		f.prevBuf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, size)
+		f.prevHeld = f.prevHeld[:0]
+		f.releaseBinds()
+	}
+	if n := len(f.prev); n > 0 && (len(f.prevHeld) < n || !slices.Equal(f.prevHeld[:n], f.prev)) {
+		r.queue.WriteBuffer(f.prevBuf, 0, mat4Bytes(f.prev))
+		f.prevHeld = append(f.prevHeld[:0], f.prev...)
+		f.prevBytes = n * int(unsafe.Sizeof(core.Mat4{}))
+	}
 }
 
 // paletteKey hashes a palette's first, middle and last matrices: enough to
@@ -326,12 +381,22 @@ func (r *Renderer3D) paletteGroup(p *skinPalette, slot int, layout *gpu.BindGrou
 }
 
 // newPaletteGroup builds a palette bind group: the matrices, and for the
-// legacy pipelines the draws' bases.
+// legacy pipelines the draws' bases, for the material pipelines that write
+// motion vectors the matrices of the frame before.
 func (r *Renderer3D) newPaletteGroup(slot int, layout *gpu.BindGroupLayout, buf *gpu.Buffer) *gpu.BindGroup {
 	if slot == palLegacy || slot == palLegacyShadow {
 		return r.device.CreateBindGroup(layout,
 			gpu.BindGroupEntry{Binding: 0, Buffer: buf},
 			gpu.BindGroupEntry{Binding: 1, Buffer: r.pal.baseBuf})
+	}
+	if slot >= palMat && (slot-palMat)&matVelBit != 0 {
+		prev := r.pal.prevBuf
+		if r.pal.own || prev == nil {
+			prev = buf // no draw is told of an older pose (velPrepare)
+		}
+		return r.device.CreateBindGroup(layout,
+			gpu.BindGroupEntry{Binding: 0, Buffer: buf},
+			gpu.BindGroupEntry{Binding: 1, Buffer: prev})
 	}
 	return r.device.CreateBindGroup(layout, gpu.BindGroupEntry{Binding: 0, Buffer: buf})
 }
@@ -347,7 +412,8 @@ func (f *framePalettes) release() {
 	f.releaseBinds()
 	rel(f.buf)
 	rel(f.baseBuf)
-	f.buf, f.baseBuf, f.live = nil, nil, 0
+	rel(f.prevBuf)
+	f.buf, f.baseBuf, f.prevBuf, f.live = nil, nil, nil, 0
 }
 
 func (p *skinPalette) releaseBinds() {
@@ -580,33 +646,9 @@ func (r *Renderer3D) ensureMatSkin(variant int) bool {
 	if r.matPL[variant] != nil && r.matSkinShadowPL != nil {
 		return true
 	}
-	if r.matPL[variant] == nil {
-		// The material shader's one module on this device (post_cache.go):
-		// the static variants compiled it, and every skinned variant is
-		// another pipeline of it.
-		mod, err := shaderModule(r.device, "renderer3d-material", shaderMaterial)
-		if err != nil {
-			r.skinFailed = true
-			return false
-		}
-		pl, err := r.device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
-			Shader: mod, VertexEntry: "vs_skin", FragmentEntry: "fs",
-			Format: r.format, DepthTest: true,
-			CullBack:      variant&1 == 0,
-			AlphaBlend:    variant&2 != 0,
-			VertexLayouts: skinVertexLayouts(5),
-		})
-		if err != nil {
-			r.skinFailed = true
-			return false
-		}
-		pipeBuilds.pipelines.Add(1)
-		r.matPL[variant] = pl
-		r.matLayout[variant] = pl.BindGroupLayout(0)
-		r.matTexLayout[variant] = pl.BindGroupLayout(1)
-		r.matPalLayout[variant] = pl.BindGroupLayout(2)
-		r.matBind[variant] = r.device.CreateBindGroup(r.matLayout[variant], r.matFrameEntries()...)
-		r.notePipeline("material", variant) // warm.go
+	if !r.ensureMatVariant(variant) {
+		r.skinFailed = true
+		return false
 	}
 	if r.matSkinShadowPL == nil {
 		mod, err := shaderModule(r.device, "renderer3d-material-skin-shadow", skinShadowWGSL(matDrawWGSL, "", matShadowModel, matShadowBase))
@@ -629,6 +671,54 @@ func (r *Renderer3D) ensureMatSkin(variant int) bool {
 		r.matSkinShPalLayout = pl.BindGroupLayout(1)
 		r.rebuildMatSkinShadowBind()
 	}
+	return true
+}
+
+// ensureMatVariant builds (once) the material pipeline of a variant that
+// is not built with the renderer: a skinned one, or one that writes motion
+// vectors beside the colour (matVelBit, velocity.go). False: the device
+// refused it.
+func (r *Renderer3D) ensureMatVariant(variant int) bool {
+	if r.matPL[variant] != nil {
+		return true
+	}
+	// The material shader's one module on this device (post_cache.go): the
+	// static variants compiled it, and every skinned variant is another
+	// pipeline of it. The variants that write motion share a second one.
+	label, src := "renderer3d-material", shaderMaterial
+	desc := gpu.RenderPipelineDesc{
+		VertexEntry: "vs", FragmentEntry: "fs",
+		Format: r.format, DepthTest: true,
+		CullBack:      variant&1 == 0,
+		AlphaBlend:    variant&2 != 0,
+		VertexLayouts: vertexLayout3D(5),
+	}
+	if variant&matSkinBit != 0 {
+		desc.VertexEntry, desc.VertexLayouts = "vs_skin", skinVertexLayouts(5)
+	}
+	if variant&matVelBit != 0 {
+		label, src = "renderer3d-material-velocity", shaderMaterialVelocity()
+		desc.ExtraFormats = []gpu.TextureFormat{velFormat}
+		r.velBuffers() // its group 0 binds them
+	}
+	mod, err := shaderModule(r.device, label, src)
+	if err != nil {
+		return false
+	}
+	desc.Shader = mod
+	pl, err := r.device.CreateRenderPipeline(&desc)
+	if err != nil {
+		return false
+	}
+	pipeBuilds.pipelines.Add(1)
+	r.matPL[variant] = pl
+	r.matLayout[variant] = pl.BindGroupLayout(0)
+	r.matTexLayout[variant] = pl.BindGroupLayout(1)
+	if variant&matSkinBit != 0 {
+		r.matPalLayout[variant] = pl.BindGroupLayout(2)
+	}
+	r.matBind[variant] = r.device.CreateBindGroup(r.matLayout[variant], r.matFrameEntries(variant)...)
+	r.notePipeline("material", variant) // warm.go
 	return true
 }
 

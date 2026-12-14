@@ -251,13 +251,22 @@ type Renderer3D struct {
 	// defaultMat is what a draw with a nil material uses; the renderer
 	// owns its bind groups and releases them in Release.
 	defaultMat Material
+
+	// vel is the frame's motion vectors (velocity.go): the target a Post
+	// asked the main pass to write them into, and what the frame before
+	// drew, to tell how far each thing moved. motionKey names the draws of
+	// a model, which have no mesh and material pair of their own.
+	vel       velocityState
+	motionKey uint64
 }
 
 // matVariants is the number of material pipeline variants: opaque/blended
-// crossed with back-face-culled/double-sided crossed with static/skinned.
-// The four static variants are built eagerly by initMaterialPass; the four
-// skinned ones (matSkinBit) are built on demand by ensureMatSkin.
-const matVariants = 8
+// crossed with back-face-culled/double-sided crossed with static/skinned,
+// and each of those again writing motion vectors beside the colour
+// (matVelBit, velocity.go). The four static variants are built eagerly by
+// initMaterialPass; the skinned ones (matSkinBit) and all that write
+// motion are built on demand by ensureMatVariant.
+const matVariants = 16
 
 // matSkinBit marks the skinned half of the variant space.
 const matSkinBit = 4
@@ -306,6 +315,10 @@ type matItem struct {
 	// caster is the mesh the depth passes draw in place of mesh (a coarser
 	// level of detail, Renderer3D.ShadowLODBias); nil: mesh.
 	caster *Mesh
+
+	// motion names the draw from frame to frame for the motion vectors
+	// (velocity.go): a model's primitive; 0 = by its mesh and material.
+	motion uint64
 }
 
 // Image3D is a texture usable as a 3D base-color map.
@@ -810,7 +823,7 @@ func (r *Renderer3D) growMDraws(size, matSize int) {
 		if r.matLayout[v] == nil {
 			continue // a skinned variant no draw has asked for yet
 		}
-		r.matBind[v] = r.device.CreateBindGroup(r.matLayout[v], r.matFrameEntries()...)
+		r.matBind[v] = r.device.CreateBindGroup(r.matLayout[v], r.matFrameEntries(v)...)
 	}
 	r.matShadowBind = r.device.CreateBindGroup(r.matShLayout,
 		gpu.BindGroupEntry{Binding: 0, Buffer: r.frame},
@@ -847,10 +860,11 @@ func (r *Renderer3D) growMDraws(size, matSize int) {
 // view they hold that was replaced.
 func (r *Renderer3D) rebuildMDraws() { r.growMDraws(r.minstBuf.Size(), r.mmatBuf.Size()) }
 
-// matFrameEntries is group 0 of the material pass: the frame block, the
-// instances and the material table, the sun's shadow map, the lights and
-// the spot lights' shadow maps.
-func (r *Renderer3D) matFrameEntries() []gpu.BindGroupEntry {
+// matFrameEntries is group 0 of a material pipeline variant: the frame
+// block, the instances and the material table, the sun's shadow map, the
+// lights and the spot lights' shadow maps; for a variant that writes motion
+// vectors, where the instances were a frame ago and the two cameras.
+func (r *Renderer3D) matFrameEntries(variant int) []gpu.BindGroupEntry {
 	e := []gpu.BindGroupEntry{
 		{Binding: 0, Buffer: r.frame},
 		{Binding: 1, Buffer: r.minstBuf},
@@ -871,6 +885,10 @@ func (r *Renderer3D) matFrameEntries() []gpu.BindGroupEntry {
 		sheen = r.white.view // no sheen pass (yet): all of the glow seen
 	}
 	e = append(e, gpu.BindGroupEntry{Binding: 15, TextureView: r.cloudShadowView()})
+	if variant&matVelBit != 0 {
+		e = append(e, gpu.BindGroupEntry{Binding: 17, Buffer: r.vel.prevBuf},
+			gpu.BindGroupEntry{Binding: 18, Buffer: r.vel.uni})
+	}
 	return append(e, gpu.BindGroupEntry{Binding: 9, TextureView: r.skyView},
 		gpu.BindGroupEntry{Binding: 10, Buffer: r.traceNodes},
 		gpu.BindGroupEntry{Binding: 11, Buffer: r.traceInsts},
@@ -984,6 +1002,7 @@ func (r *Renderer3D) Release() {
 	rel(r.pipeline)
 	rel(r.shadowPL)
 	r.releaseSkin()
+	r.vel.release()
 	for v := range matVariants {
 		rel(r.matBind[v])
 		rel(r.matLayout[v])
@@ -1378,7 +1397,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	r.items = r.items[:0]
 	r.data = r.data[:0]
 	r.mitems = r.mitems[:0]
-	r.minst = r.minst[:0]
+	r.velBegin() // r.minst starts empty; what it held may be kept as the frame before
 	r.mmats = r.mmats[:0]
 	r.matStamp = matStamps.Add(1)
 	r.camPos = camPos
@@ -1500,6 +1519,7 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		sattrs:  sattrs,
 		spal:    spal,
 		caster:  r.caster,
+		motion:  r.motionKey,
 		noCast:  spal == nil && int(res.flags)&matSea != 0,
 		mask:    !blend && spal == nil && res.cutoff > 0 && int(res.flags)&(matSea|matWater) == 0 && (res.color.A < 1 || m.Albedo != nil && m.Albedo.holes),
 	}
@@ -1670,7 +1690,14 @@ func (r *Renderer3D) pushSkin(mesh *Mesh, model core.Mat4, color RGBA, metallic,
 // Render uploads the frame's draw list and records both passes — the
 // shadow pass from the light, then the lit main pass — into enc.
 func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureView, clear gpu.Color) error {
+	// Motion vectors, when a Post asked for them: the instance records are
+	// marked before they are written below.
+	vel := r.velPrepare()
 	if len(r.items) == 0 && len(r.mitems) == 0 {
+		if vel {
+			r.velPasses(enc, color, depth, clear) // nothing moves: the target says so
+			return nil
+		}
 		enc.PassLabel(PassMain)
 		pass := enc.BeginRenderPassDepth(color, depth, clear)
 		pass.End()
@@ -1701,6 +1728,9 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 		r.orderDraws()
 	}
 	r.uploadPalettes()
+	if vel {
+		r.uploadPrevPalettes()
+	}
 
 	// A depth pass is recorded only when its map would come out different
 	// from what it holds (shadowcache.go): beginning one clears the map.
@@ -1714,7 +1744,7 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 			r.drawItems(sp, false)
 		}
 		if len(r.mitems) > 0 {
-			r.drawMatItems(sp, false)
+			r.drawMatItems(sp, false, 0)
 		}
 		sp.End()
 	}
@@ -1737,6 +1767,10 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 	}
 
 	r.prepareParticles()
+	if vel {
+		r.velPasses(enc, color, depth, clear)
+		return nil
+	}
 	enc.PassLabel(PassMain)
 	var mp *gpu.RenderPass
 	if r.KeepDepth {
@@ -1748,7 +1782,7 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 		r.drawItems(mp, true)
 	}
 	if len(r.mitems) > 0 {
-		r.drawMatItems(mp, true)
+		r.drawMatItems(mp, true, 0)
 	}
 	if !r.DeferRain {
 		r.drawParticles(mp)
@@ -2079,8 +2113,10 @@ func outsideLight(vp *core.Mat4, lo, hi core.Vec3, model *core.Mat4) bool {
 // drawMatItems records the material draw list. In the main pass it walks
 // r.order (opaques first, then blended back-to-front) and switches pipeline
 // only when the variant changes; in the shadow pass it draws the opaque
-// items, in the same order, with the depth-only pipelines.
-func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
+// items, in the same order, with the depth-only pipelines. vbit is
+// matVelBit in a main pass that writes motion vectors too (velPasses), and
+// 0 otherwise.
+func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool, vbit int) {
 	bufs := boundBuffers{all: r.noStateFilter, plainIndex: r.noShadowIndex}
 	if !textures {
 		kind := -1
@@ -2147,8 +2183,8 @@ func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool) {
 		if it.hidden {
 			continue // outside the view (cull.go); shadows still drew it
 		}
-		if it.variant != variant {
-			variant = it.variant
+		if it.variant|vbit != variant {
+			variant = it.variant | vbit
 			pass.SetPipeline(r.matPL[variant])
 			pass.SetBindGroup(0, r.matBind[variant])
 			lastBind, lastPal = nil, nil
