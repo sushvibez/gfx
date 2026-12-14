@@ -1955,6 +1955,12 @@ type docState struct {
 	// (retireRows); retiredRows counts the row instances dropped.
 	viewRows    map[string]map[uint64]bool
 	retiredRows int
+	// Rows built during layout, and the rows removed, until they are
+	// dropped (rowdrop.go).
+	lazyRows    map[string]*lazyRow
+	lazyViews   map[string]int // the frame each view last built a row in
+	goneRows    []goneRow
+	nextDrop    int // how many lazyRows to look for idle ones at
 	declRecord  *[]rowKV
 	rowDeclHits int
 	hpRefs      ccol[hoverPress]             // per element key (see hoverPressRefs)
@@ -1970,7 +1976,9 @@ type docState struct {
 	seenLog   []keyID // keys counted in keySeen during a patch (undone on failure)
 	// The key intern table (see keyid.go).
 	keyIDs  map[string]keyID
-	keyStrs []string
+	keyStrs ccol[string]
+	lastKey keyID                       // the last id given
+	keyGen  uint32                      // bumped when keys are dropped (dropKeys)
 	hereIDs map[string]map[string]keyID // [prefix][id] → id of prefix+id
 	// parentObjs are the per-key `parent` objects (see parentObject).
 	parentObjs ccol[*elemObject]
@@ -3112,7 +3120,7 @@ func (doc *docState) observableSignature() uint64 {
 // the latest layout.
 func (doc *docState) geometrySignature() uint64 {
 	var sig uint64
-	for k, el := range doc.elems.v {
+	for k, el := range doc.elems.all() {
 		if el == nil {
 			continue
 		}
@@ -3129,7 +3137,7 @@ func (doc *docState) geometrySignature() uint64 {
 // that: it folds each key's name in, so it is non-zero the moment anything
 // is registered, bounds or not.
 func (doc *docState) anyLaidOut() bool {
-	for _, el := range doc.elems.v {
+	for _, el := range doc.elems.all() {
 		if el == nil {
 			continue
 		}
@@ -3345,10 +3353,11 @@ func (doc *docState) beginFrame() {
 	// Close last frame's registry (evictions still owed to it) and open
 	// this frame's overlay: prevElems now reads what it holds.
 	doc.nextRegistryFrame()
+	doc.dropRows()
 	// The registry is keyed the same way elements are — the instance/row
 	// prefix included — so a delegate inside a styled control or a delegate
 	// row finds ITS element, not the document-global one of the same id.
-	for i, eo := range doc.elemObjs.v {
+	for i, eo := range doc.elemObjs.all() {
 		if eo == nil {
 			continue
 		}
@@ -3379,7 +3388,7 @@ func (doc *docState) stampTokens(elems interface{ get(keyID) ui.Element }) {
 		return
 	}
 	doc.stampedAt = doc.frameNo
-	for i, t := range doc.geoTok.v {
+	for i, t := range doc.geoTok.all() {
 		if t != nil {
 			t.Set(geomHash(elems.get(keyID(i))))
 		}
@@ -3388,7 +3397,7 @@ func (doc *docState) stampTokens(elems interface{ get(keyID) ui.Element }) {
 	// registry key (a queued handler's refreshed scope, an effect capture
 	// re-pointing a source): stamp from what the OBJECT holds as well, so
 	// a reader is never served for ever against a key nothing registers.
-	for i, eo := range doc.elemObjs.v {
+	for i, eo := range doc.elemObjs.all() {
 		if eo == nil {
 			continue
 		}

@@ -58,6 +58,7 @@ type node struct {
 	kid       keyID
 	kidPrefix string
 	kidDoc    *docState
+	kidGen    uint32 // docState.keyGen it was cached at
 	// instTok is a component instance's use-site token (see
 	// docState.instToken); set on the instance copy only.
 	instTok   *core.Property[uint64]

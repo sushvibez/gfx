@@ -1,5 +1,7 @@
 package gml
 
+import "iter"
+
 // Integer element keys.
 //
 // Every piece of per-element state the document keeps is filed under the
@@ -16,38 +18,35 @@ package gml
 type keyID uint32
 
 // intern returns the id of a key string, allocating one on first sight.
-// Id 0 is never a key.
+// Id 0 is never a key. An id is never given to another key, even once its
+// own is dropped (dropKeys): whatever still holds it then reads nothing,
+// where a reused id would read some other element.
 func (doc *docState) intern(s string) keyID {
 	if id, ok := doc.keyIDs[s]; ok {
 		return id
 	}
 	if doc.keyIDs == nil {
 		doc.keyIDs = map[string]keyID{}
-		doc.keyStrs = []string{""}
 	}
-	id := keyID(len(doc.keyStrs))
+	doc.lastKey++
+	id := doc.lastKey
 	doc.keyIDs[s] = id
-	doc.keyStrs = append(doc.keyStrs, s)
+	doc.keyStrs.set(id, s)
 	return id
 }
 
-// keyStr is the string a keyID was interned from.
-func (doc *docState) keyStr(id keyID) string {
-	if int(id) < len(doc.keyStrs) {
-		return doc.keyStrs[id]
-	}
-	return ""
-}
+// keyStr is the string a keyID was interned from ("" once dropped).
+func (doc *docState) keyStr(id keyID) string { return doc.keyStrs.get(id) }
 
 // keyID is doc.key(n) as an id, cached on the node for the document and
 // prefix it was asked under (a style file's nodes are shared by every
 // instance of the control, each under its own prefix).
 func (doc *docState) keyID(n *node) keyID {
-	if n.kidDoc == doc && n.kidPrefix == doc.rowPrefix && n.kid != 0 {
+	if n.kidDoc == doc && n.kidPrefix == doc.rowPrefix && n.kid != 0 && n.kidGen == doc.keyGen {
 		return n.kid
 	}
 	id := doc.intern(doc.key(n))
-	n.kidDoc, n.kidPrefix, n.kid = doc, doc.rowPrefix, id
+	n.kidDoc, n.kidPrefix, n.kid, n.kidGen = doc, doc.rowPrefix, id, doc.keyGen
 	return id
 }
 
@@ -77,43 +76,100 @@ func (doc *docState) idIn(prefix, id string) keyID {
 // idKey is `rowPrefix + id` as a string, without building it each time.
 func (doc *docState) idKey(id string) string { return doc.keyStr(doc.here(id)) }
 
-// col is per-element state as a COLUMN: a slice indexed by keyID instead
+// col is per-element state as a COLUMN: an array indexed by keyID instead
 // of a map keyed by it. Ids are dense (interned in order of first sight),
-// so the slice is compact; a read past the end is the zero value, a write
-// grows it. What used to be a map lookup per element per frame — the
-// registry, the id objects, the tokens — is an index.
+// so the array is compact; a read of one never written is the zero value.
+// What used to be a map lookup per element per frame — the registry, the
+// id objects, the tokens — is an index.
+//
+// The array is in pages, so that a document whose rows come and go gives
+// back the pages whose keys are all dropped (dropKeys).
 type col[T any] struct {
-	v []T
-	n int // entries ever set from zero (a size for scopeGeneration)
+	pages []*colPage[T]
+	n     int // entries ever set from zero (a size for scopeGeneration)
+}
+
+const colPageBits = 8
+
+type colPage[T any] [1 << colPageBits]T
+
+func pageOf(k keyID) (page, at int) {
+	return int(k >> colPageBits), int(k & (1<<colPageBits - 1))
 }
 
 func (c *col[T]) get(k keyID) T {
-	if int(k) < len(c.v) {
-		return c.v[k]
+	if p, i := pageOf(k); p < len(c.pages) && c.pages[p] != nil {
+		return c.pages[p][i]
 	}
 	var zero T
 	return zero
 }
 
-func (c *col[T]) set(k keyID, v T) {
-	if int(k) >= len(c.v) {
-		grown := make([]T, int(k)+1+len(c.v)/2)
-		copy(grown, c.v)
-		c.v = grown
+// slot is where k's value is kept, made if need be.
+func (c *col[T]) slot(k keyID) *T {
+	p, i := pageOf(k)
+	if p >= len(c.pages) {
+		c.pages = append(c.pages, make([]*colPage[T], p+1-len(c.pages))...)
+	}
+	if c.pages[p] == nil {
+		c.pages[p] = new(colPage[T])
 		c.n++
 	}
-	c.v[k] = v
+	return &c.pages[p][i]
 }
+
+func (c *col[T]) set(k keyID, v T) { *c.slot(k) = v }
 
 // del zeroes the slot.
 func (c *col[T]) del(k keyID) {
-	if int(k) < len(c.v) {
+	if p, i := pageOf(k); p < len(c.pages) && c.pages[p] != nil {
 		var zero T
-		c.v[k] = zero
+		c.pages[p][i] = zero
 	}
 }
 
-func (c *col[T]) clear() { clear(c.v) }
+// dropPage gives back a page whose keys are all dropped.
+func (c *col[T]) dropPage(p int) {
+	if p < len(c.pages) {
+		c.pages[p] = nil
+	}
+}
+
+func (c *col[T]) clear() {
+	for _, p := range c.pages {
+		if p != nil {
+			clear(p[:])
+		}
+	}
+}
+
+// all ranges over the pages held, zero values included.
+func (c *col[T]) all() iter.Seq2[keyID, T] {
+	return func(yield func(keyID, T) bool) {
+		for pi, p := range c.pages {
+			if p == nil {
+				continue
+			}
+			for i := range p {
+				if !yield(keyID(pi<<colPageBits|i), p[i]) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// clone is an independent copy.
+func (c *col[T]) clone() col[T] {
+	out := col[T]{pages: make([]*colPage[T], len(c.pages)), n: c.n}
+	for i, p := range c.pages {
+		if p != nil {
+			cp := *p
+			out.pages[i] = &cp
+		}
+	}
+	return out
+}
 
 // count is the number of distinct ids ever written (grows only).
 func (c *col[T]) count() int { return c.n }
@@ -124,21 +180,17 @@ type ccol[T comparable] struct{ col[T] }
 
 func (c *ccol[T]) get2(k keyID) (T, bool) {
 	var zero T
-	if int(k) < len(c.v) && c.v[k] != zero {
-		return c.v[k], true
-	}
-	return zero, false
+	v := c.get(k)
+	return v, v != zero
 }
 
 func (c *ccol[T]) set(k keyID, v T) {
 	var zero T
-	if int(k) >= len(c.v) || c.v[k] == zero {
+	n := c.n
+	s := c.slot(k)
+	c.n = n
+	if *s == zero {
 		c.n++
 	}
-	if int(k) >= len(c.v) {
-		grown := make([]T, int(k)+1+len(c.v)/2)
-		copy(grown, c.v)
-		c.v = grown
-	}
-	c.v[k] = v
+	*s = v
 }

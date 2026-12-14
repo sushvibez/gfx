@@ -105,7 +105,7 @@ Item {
 	u.Layout(300, 100)
 	u.Layout(300, 100)
 	var found float32
-	for ki, el := range d.doc.elems.v {
+	for ki, el := range d.doc.elems.all() {
 		k := keyID(ki)
 		if el == nil {
 			continue

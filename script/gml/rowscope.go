@@ -45,6 +45,9 @@ func enterRowKeyed(viewKey string, delegate *node, env *Env, doc *docState, row 
 	}
 	if doc.rowDepth == 0 {
 		doc.topView, doc.topRow = viewKey, doc.rowPrefix
+		if !doc.reg.inBuild {
+			doc.noteLazyRow(viewKey, doc.rowPrefix, i)
+		}
 	}
 	doc.rowDepth++
 	if !tracked {
@@ -90,7 +93,8 @@ func rowKeyAt(keys []uint64, i int) uint64 {
 // state of rows that have left it since the last build: their property
 // refs (and the on<Prop>Changed handlers wired on them), broken-binding
 // marks and cached declarations. A row added again later is a new row
-// with a new identity, so it starts from its defaults.
+// with a new identity, so it starts from its defaults. The rest of what
+// they left goes later, many rows at a time (dropRows).
 func (doc *docState) retireRows(viewKey string, keys []uint64) {
 	if keys == nil && doc.viewRows[viewKey] == nil {
 		return
@@ -103,6 +107,7 @@ func (doc *docState) retireRows(viewKey string, keys []uint64) {
 	for k := range doc.viewRows[viewKey] {
 		if !now[k] {
 			gone = append(gone, viewKey+"#u"+strconv.FormatUint(k, 10)+"/")
+			doc.goneRows = append(doc.goneRows, goneRow{viewKey, k})
 		}
 	}
 	if doc.viewRows == nil {

@@ -42,12 +42,12 @@ type regState struct {
 	frame   uint32 // the registry frame (overlay generation)
 	build   uint32 // the top-level build within it
 	settle  uint32 // eviction passes
-	ovEl    []ui.Element
-	ovFrame []uint32
+	ovEl    col[ui.Element]
+	ovFrame col[uint32]
 	// atBuild/atFrame: the build and frame that last registered each key
 	// (a registration of the element it already held included): an
 	// element registered again is never evicted as a leftover.
-	atBuild, atFrame []uint32
+	atBuild, atFrame col[uint32]
 	retired          []*subtreeEntry
 	// loose: registrations outside every cached build, this frame and
 	// last; looseEnts: entries built or reused with nothing enclosing
@@ -70,8 +70,8 @@ type prevReg struct{ doc *docState }
 
 func (p *prevReg) get(k keyID) ui.Element {
 	r := &p.doc.reg
-	if int(k) < len(r.ovFrame) && r.ovFrame[k] == r.frame {
-		return r.ovEl[k]
+	if r.ovFrame.get(k) == r.frame && r.frame != 0 {
+		return r.ovEl.get(k)
 	}
 	return p.doc.elems.get(k)
 }
@@ -85,31 +85,16 @@ func (p *prevReg) get2(k keyID) (ui.Element, bool) {
 // this frame.
 func (doc *docState) keep(k keyID) {
 	r := &doc.reg
-	if int(k) >= len(r.ovFrame) {
-		n := int(k) + 1 + len(r.ovFrame)/2
-		el := make([]ui.Element, n)
-		copy(el, r.ovEl)
-		fr := make([]uint32, n)
-		copy(fr, r.ovFrame)
-		r.ovEl, r.ovFrame = el, fr
-	}
-	if r.ovFrame[k] != r.frame {
-		r.ovEl[k] = doc.elems.get(k)
-		r.ovFrame[k] = r.frame
+	if f := r.ovFrame.slot(k); *f != r.frame {
+		r.ovEl.set(k, doc.elems.get(k))
+		*f = r.frame
 	}
 }
 
 func (doc *docState) regSet(k keyID, el ui.Element) {
 	r := &doc.reg
-	if int(k) >= len(r.atBuild) {
-		n := int(k) + 1 + len(r.atBuild)/2
-		b := make([]uint32, n)
-		copy(b, r.atBuild)
-		f := make([]uint32, n)
-		copy(f, r.atFrame)
-		r.atBuild, r.atFrame = b, f
-	}
-	r.atBuild[k], r.atFrame[k] = r.build, r.frame
+	r.atBuild.set(k, r.build)
+	r.atFrame.set(k, r.frame)
 	doc.traceReg("set", k, el)
 	if doc.elems.get(k) == el {
 		return
@@ -252,7 +237,7 @@ func (doc *docState) nextRegistryFrame() {
 		// start this frame's registry from nothing, the old way, keeping
 		// last frame's as the overlay; every hit replays.
 		r.sweepAll, r.replayAll = false, true
-		for k, el := range doc.elems.v {
+		for k, el := range doc.elems.all() {
 			if el != nil {
 				doc.keep(keyID(k))
 			}
@@ -312,7 +297,7 @@ func (doc *docState) verifyRegistry() {
 		}
 	}
 	if regVerify == "all" {
-		for k, el := range doc.elems.v {
+		for k, el := range doc.elems.all() {
 			if el != nil {
 				if _, ok := want[keyID(k)]; !ok {
 					fmt.Fprintf(os.Stderr, "gml: registry: %s is registered but not in the tree\n", doc.keyStr(keyID(k)))
@@ -326,9 +311,7 @@ func (doc *docState) verifyRegistry() {
 // vals is the registry as the frame found it, as a slice by key (tests
 // and diagnostics; a fresh slice).
 func (p *prevReg) vals() []ui.Element {
-	r := &p.doc.reg
-	n := max(len(p.doc.elems.v), len(r.ovFrame))
-	out := make([]ui.Element, n)
+	out := make([]ui.Element, p.doc.lastKey+1)
 	for k := range out {
 		out[k] = p.get(keyID(k))
 	}
@@ -339,13 +322,10 @@ func (p *prevReg) vals() []ui.Element {
 // with build 0, the given frame).
 func (doc *docState) registeredIn(k keyID, build, frame uint32) bool {
 	r := &doc.reg
-	if int(k) >= len(r.atBuild) {
-		return false
-	}
 	if build != 0 {
-		return r.atBuild[k] == build
+		return r.atBuild.get(k) == build
 	}
-	return r.atFrame[k] == frame
+	return r.atFrame.get(k) == frame
 }
 
 // regTrace (GFX_REG_TRACE=substring) logs every registry write and delete
@@ -396,7 +376,7 @@ func (doc *docState) noteCollision(n *node, el ui.Element) {
 	if r.patchRegs[k] {
 		return
 	}
-	if int(k) < len(r.atBuild) && r.atBuild[k] == r.build && r.atFrame[k] == r.frame {
+	if r.atBuild.get(k) == r.build && r.atFrame.get(k) == r.frame {
 		if cur := doc.elems.get(k); cur != nil && cur != el {
 			fmt.Fprintf(os.Stderr, "gml: collide %s %s line %d rows=%d patching=%d\n", doc.keyStr(k), n.typeName, n.line, doc.rowDepth, doc.patching)
 		}

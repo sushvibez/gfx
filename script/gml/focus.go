@@ -198,6 +198,9 @@ func (doc *docState) focusScope(n *node, env *Env) *Env {
 	}
 	reads, seen := doc.readsFocus[n]
 	if !seen {
+		if len(doc.readsFocus) >= 4096 {
+			clear(doc.readsFocus) // most builds derive their nodes afresh
+		}
 		for i := range n.attrs {
 			if attrMentions(&n.attrs[i], activeFocusName) {
 				reads = true

@@ -3383,7 +3383,7 @@ Rectangle {
 	// Ids inside a file component are scoped to the instance, so the key
 	// carries that instance's prefix.
 	var el ui.Element
-	for ki, v := range d.doc.elems.v {
+	for ki, v := range d.doc.elems.all() {
 		k := keyID(ki)
 		if v == nil {
 			continue
@@ -3496,7 +3496,7 @@ Rectangle {
 // hasElemSuffix reports whether any built element's id key ends in name —
 // ids inside a delegate row carry that row's scope prefix.
 func hasElemSuffix(d *Document, name string) bool {
-	for ki, kv := range d.doc.elems.v {
+	for ki, kv := range d.doc.elems.all() {
 		k := keyID(ki)
 		if kv == nil {
 			continue
@@ -4726,7 +4726,7 @@ Rectangle {
 	u := ui.New(nil, nil, d.View())
 	u.Layout(400, 400)
 	find := func(id string) ui.Element {
-		for ki, v := range d.doc.elems.v {
+		for ki, v := range d.doc.elems.all() {
 			k := keyID(ki)
 			if v == nil {
 				continue
@@ -4780,7 +4780,7 @@ Rectangle {
 	u.Layout(400, 100)
 	for _, id := range []string{"bar", "tall"} {
 		found := false
-		for ki, kv := range d.doc.elems.v {
+		for ki, kv := range d.doc.elems.all() {
 			k := keyID(ki)
 			if kv == nil {
 				continue
@@ -4818,7 +4818,7 @@ Rectangle {
 	u.Layout(300, 200)
 	for _, id := range []string{"turned", "spun", "tilted"} {
 		found := false
-		for ki, kv := range d.doc.elems.v {
+		for ki, kv := range d.doc.elems.all() {
 			k := keyID(ki)
 			if kv == nil {
 				continue
