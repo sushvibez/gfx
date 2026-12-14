@@ -295,6 +295,8 @@ func (u *UI) build(width, height float32) {
 	u.root.layout(&u.ctx, Rect{0, 0, width, height})
 	u.laidOut = true
 	u.dropMemos()
+	collectImages()
+	u.sweepImages()
 	if u.trace != nil {
 		u.trace.add(TraceRow{Phase: "layout", Name: "root", Dur: time.Since(t0), Count: u.ctx.LayoutCalls - layouts})
 		u.trace.lastRev, u.trace.built = core.Revision(), true

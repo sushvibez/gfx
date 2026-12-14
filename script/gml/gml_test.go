@@ -1261,10 +1261,13 @@ func TestImageElement(t *testing.T) {
 	if el := d.View()(); el == nil {
 		t.Fatal("nil view")
 	}
-	// The source's bytes are read once into a retained cell.
+	// The source has a retained cell, which reads the file as it decodes.
 	cell := d.doc.images["pic.png"]
-	if cell == nil || len(cell.Data) == 0 {
-		t.Fatalf("image bytes not loaded into cell: %+v", cell)
+	if cell == nil || cell.Open == nil || len(cell.Data) != 0 {
+		t.Fatalf("no cell that reads the image's file: %+v", cell)
+	}
+	if data, err := cell.Open(); err != nil || len(data) == 0 {
+		t.Fatalf("the cell reads %d bytes, %v", len(data), err)
 	}
 
 	// Path resolution: scheme stripping, relative join, absolute, remote.

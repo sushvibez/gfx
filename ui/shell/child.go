@@ -99,6 +99,7 @@ func (a *App) OpenChild(o Options, view func() ui.Element) (*ChildWindow, error)
 	c.resizeBand = o.resizeBand()
 	c.UI = ui.New(a.R2, a.Font, view)
 	c.UI.SetLineHeight(h.lineHeight)
+	c.UI.AsyncImages(true)
 	if h.msaa > 0 {
 		c.msaaTex = h.device.CreateMSAATexture(w, hh, h.format, h.msaa)
 		c.msaaView = c.msaaTex.CreateView()

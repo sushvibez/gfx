@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"time"
 	"unsafe"
 
@@ -80,8 +81,22 @@ func (e *ImageEl) fixedWH() (float32, float32)  { return e.w, e.h }
 // document's state) so an image loads only once.
 type ImageCell struct {
 	Data []byte // source PNG/JPEG/GIF bytes (nil/empty = no image)
+	// Open, when Data is empty, returns the bytes each time the image is
+	// decoded, so they need not be kept. It may be called on another
+	// goroutine (UI.AsyncImages).
+	Open func() ([]byte, error)
 	img  *render.Image
 	done bool
+	// Decoding away from the UI goroutine, and the window that shows the
+	// cell (imageload.go): the decode under way, one that is finished and
+	// not uploaded, and a count of those, so that a repaint is due.
+	load, ready *imageLoad
+	rev         uint64
+	home        *Context
+	seen        uint64 // home's frame that last laid it out
+	sized       bool   // small is known:
+	small       bool   // the source has few enough pixels to decode at once
+	pinned      bool   // used outside the tree: its texture is not swept
 	// decodedAt is the box size the bytes were decoded for, and atSource
 	// says the decode was already the source's own resolution. A cell that
 	// first paints small (a layout still settling, a thumbnail that grows
@@ -118,36 +133,19 @@ func (c *ImageCell) ensureSized(r *render.Renderer2D, maxDim int) *render.Image 
 // ShaderEffect whose source is an Image samples the image's OWN texture, as
 // Qt does (an Image is a texture provider there).
 func (c *ImageCell) EnsureSized(r *render.Renderer2D, maxDim int) *render.Image {
+	c.pinned, c.home = true, nil
 	return c.ensureSized(r, maxDim)
 }
 
 // ensureAt is ensureSized rendering animated frames at an explicit time —
 // the shell freezes it to pause GIFs in unfocused windows.
 func (c *ImageCell) ensureAt(r *render.Renderer2D, maxDim int, now time.Time) *render.Image {
+	c.load, c.ready = nil, nil // not waited for
 	if c.needsRedecode(maxDim) {
 		c.Release()
 	}
 	if !c.done {
-		c.done = true
-		c.decodedAt = maxDim
-		if len(c.Data) > 0 {
-			if frames, delays, err := r.LoadGIFFramesScaled(c.Data, maxDim); err == nil && len(frames) > 1 {
-				c.frames, c.delays = frames, delays
-				for _, d := range delays {
-					if d <= 0 {
-						d = 10 // GIFs with 0 delay default to ~100ms
-					}
-					c.totalCs += d
-				}
-				c.img = frames[0]
-			} else if img, err := r.LoadImageScaled(c.Data, maxDim); err == nil {
-				c.img = img
-				// The decode came back smaller than the box asked for:
-				// that IS the source's resolution, so there is nothing to
-				// gain from decoding again.
-				c.atSource = maxDim <= 0 || img.W < maxDim && img.H < maxDim
-			}
-		}
+		c.decode(r, maxDim)
 	}
 	if c.totalCs > 0 {
 		return c.frameAt(now)
@@ -155,12 +153,48 @@ func (c *ImageCell) ensureAt(r *render.Renderer2D, maxDim int, now time.Time) *r
 	return c.img
 }
 
+// decode decodes the source and uploads it, here and now.
+func (c *ImageCell) decode(r *render.Renderer2D, maxDim int) {
+	c.done, c.decodedAt = true, maxDim
+	data := c.source()
+	if len(data) == 0 {
+		return
+	}
+	if isGIF(data) {
+		if frames, delays, err := r.LoadGIFFramesScaled(data, maxDim); err == nil && len(frames) > 1 {
+			c.frames, c.delays = frames, delays
+			for _, d := range delays {
+				if d <= 0 {
+					d = 10 // GIFs with 0 delay default to ~100ms
+				}
+				c.totalCs += d
+			}
+			c.img = frames[0]
+			return
+		}
+	}
+	pix, atSource := decodeImage(data, maxDim)
+	c.upload(r, pix, atSource)
+}
+
+// upload makes the texture of a decoded still image (nil: not an image).
+func (c *ImageCell) upload(r *render.Renderer2D, pix *image.NRGBA, atSource bool) {
+	if pix == nil {
+		return
+	}
+	c.img = r.NewImage(pix.Rect.Dx(), pix.Rect.Dy(), pix.Pix)
+	// A decode that is the source's own resolution has nothing to gain
+	// from being done again for a bigger box.
+	c.atSource = atSource
+}
+
 // SetData replaces the cell's encoded bytes and re-decodes on next paint —
 // for images that arrive asynchronously (network fetches) after the cell
 // already painted its placeholder. Call from the UI goroutine.
 func (c *ImageCell) SetData(b []byte) {
 	c.Release()
-	c.Data = b
+	c.Data, c.sized = b, false
+	c.rev++
 }
 
 // Release frees the cell's GPU textures and resets it to undecoded. Call it
@@ -169,13 +203,19 @@ func (c *ImageCell) SetData(b []byte) {
 // textures alive under any still in-flight frame, so releasing between
 // frames is safe.
 func (c *ImageCell) Release() {
+	c.load, c.ready = nil, nil
+	c.free()
+}
+
+// free is Release but for a decode under way.
+func (c *ImageCell) free() {
 	for _, f := range c.frames {
 		f.Release()
 	}
 	if c.img != nil && len(c.frames) == 0 {
 		c.img.Release()
 	}
-	c.done = false
+	c.done, c.atSource = false, false
 	c.img = nil
 	c.frames = nil
 	c.delays = nil
@@ -300,13 +340,21 @@ func (e *LazyImageEl) measure(*Context) (float32, float32) {
 	}
 	return w, h
 }
-func (e *LazyImageEl) layout(_ *Context, r Rect) { e.rect = r }
+func (e *LazyImageEl) layout(ctx *Context, r Rect) {
+	e.rect = r
+	if e.cell != nil {
+		e.cell.use(ctx)
+	}
+}
 
 // paintSig: the cell (its decode is retained state, so the pointer is the
 // identity), the box and the tint; a playing GIF is dirty every frame.
 func (e *LazyImageEl) paintSig() uint64 {
 	h := newSig(0x1a2)
 	h.ptr(unsafe.Pointer(e.cell))
+	if e.cell != nil {
+		h.u64(e.cell.rev)
+	}
 	h.f32(e.w)
 	h.f32(e.h)
 	h.col(e.tint)
@@ -354,7 +402,15 @@ func (e *LazyImageEl) paint(ctx *Context) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if img := e.cell.ensureAt(ctx.R, maxDim, now); img != nil {
+	var img *render.Image
+	if ctx.asyncImages && !e.cell.pinned && !e.cell.isSmall(e.natW*e.natH) {
+		if img = e.cell.ensureSoon(ctx.R, maxDim); e.cell.totalCs > 0 {
+			img = e.cell.frameAt(now)
+		}
+	} else {
+		img = e.cell.ensureAt(ctx.R, maxDim, now)
+	}
+	if img != nil {
 		if e.frameFn != nil && len(e.cell.frames) > 0 {
 			f, _ := e.frameFn()
 			img = e.cell.frames[((f%len(e.cell.frames))+len(e.cell.frames))%len(e.cell.frames)]
@@ -381,9 +437,10 @@ func (e *LazyImageEl) paint(ctx *Context) {
 		}
 		return
 	}
-	// No source bytes yet (an async fetch still in flight): reserve the box
-	// but paint nothing, like gpui's img() while loading.
-	if len(e.cell.Data) == 0 {
+	// No source bytes yet (an async fetch still in flight), or not decoded
+	// yet: reserve the box but paint nothing, like gpui's img() while
+	// loading.
+	if !e.cell.hasSource() || e.cell.load != nil {
 		return
 	}
 	// Decode failed: a muted, bordered box so a broken source stays visible.

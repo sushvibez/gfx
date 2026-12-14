@@ -413,6 +413,8 @@ func Run(o Options, hooks Hooks) error {
 		runtime.GOOS != "js" && os.Getenv("GFX_NO_DAMAGE") == ""
 	u.EnableDamage(damageOK)
 	u.KeepView(o.KeepView)
+	// A bounded run is for looking at: its pictures are there at once.
+	u.AsyncImages(o.MaxFrames == 0)
 	var dmgArea float64
 	dmgFrames := 0
 	skippedFrames := 0

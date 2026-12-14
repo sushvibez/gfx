@@ -1,12 +1,13 @@
 package gml
 
 import (
-	"bytes"
+	"bufio"
 	"fmt"
 	"image"
 	_ "image/gif"  // sourceSize reads the header of whatever the page loads
 	_ "image/jpeg" //
 	_ "image/png"  //
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,8 +20,8 @@ import (
 )
 
 // QML Image element. The source is a file path (relative to the document, or
-// absolute); common URL-ish schemes are tolerated. Raster bytes are read once
-// into a retained ImageCell (keyed by source) and decoded+uploaded lazily on
+// absolute); common URL-ish schemes are tolerated. A raster source has a
+// retained ImageCell (keyed by source), read, decoded and uploaded lazily on
 // first paint, so the per-frame view rebuild doesn't re-read or re-upload.
 // A .svg source renders as vector paths and honors `rotation:` (degrees,
 // around the center — how QML spins an image). fillMode fits, stretches,
@@ -235,21 +236,39 @@ func (doc *docState) svgFor(src string) *render.SVG {
 	return svg
 }
 
-// imageCell returns the retained cell for a source, reading its bytes once.
+// imageCell returns the retained cell for a source. The file is read when
+// the image is decoded; a GIF's bytes are kept, for its player to count.
 func (doc *docState) imageCell(src string) *ui.ImageCell {
 	if c := doc.images[src]; c != nil {
 		return c
 	}
 	c := &ui.ImageCell{}
 	if path := resolveImagePath(doc.baseDir, src); path != "" {
-		if data, err := os.ReadFile(path); err == nil {
-			c.Data = data
-		} else {
+		open := func() ([]byte, error) { return os.ReadFile(path) }
+		if head, err := fileHead(path); err != nil {
 			logf("gml: Image source %q: %v", src, err)
+		} else if !strings.HasPrefix(head, "GIF8") {
+			c.Open = open
+		} else if data, err := open(); err == nil {
+			c.Data = data
 		}
 	}
 	doc.images[src] = c
 	return c
+}
+
+// fileHead is the first bytes of a file.
+func fileHead(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var b [4]byte
+	if _, err := io.ReadFull(f, b[:]); err != nil {
+		return "", err
+	}
+	return string(b[:]), nil
 }
 
 // resolveImagePath maps a QML source to a filesystem path: it strips
@@ -374,9 +393,12 @@ func (doc *docState) rasterSize(src string) (float64, float64) {
 		return wh[0], wh[1]
 	}
 	var wh [2]float64
-	if c := doc.imageCell(src); c != nil && len(c.Data) > 0 {
-		if cfg, _, err := image.DecodeConfig(bytes.NewReader(c.Data)); err == nil {
-			wh = [2]float64{float64(cfg.Width), float64(cfg.Height)}
+	if c := doc.imageCell(src); len(c.Data) > 0 || c.Open != nil {
+		if f, err := os.Open(resolveImagePath(doc.baseDir, src)); err == nil {
+			if cfg, _, err := image.DecodeConfig(bufio.NewReader(f)); err == nil {
+				wh = [2]float64{float64(cfg.Width), float64(cfg.Height)}
+			}
+			f.Close()
 		}
 	}
 	doc.rasterSizes[src] = wh
