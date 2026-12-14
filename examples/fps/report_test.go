@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sushvibez/gfx/gpu"
+	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/render/frametrace"
 )
 
@@ -73,8 +75,106 @@ func TestFPSReportDeterministic(t *testing.T) {
 		t.Errorf("end states differ or the door is not open:\n%s\n%s\n%s\n%s", a.Cold.EndState, a.Warm.EndState, b.Cold.EndState, b.Warm.EndState)
 	}
 	// What is not measured says so rather than reading zero.
-	if a.GPUTiming != frametrace.GPUTimingUnsupported || a.PresentIntervalNs != nil || a.Machine.GPUAdapter == "" || a.Machine.GoVersion == "" {
-		t.Errorf("gpu timing %q, present interval %v, machine %+v", a.GPUTiming, a.PresentIntervalNs, a.Machine)
+	if a.PresentIntervalNs != nil || a.Machine.GPUAdapter == "" || a.Machine.GoVersion == "" {
+		t.Errorf("present interval %v, machine %+v", a.PresentIntervalNs, a.Machine)
+	}
+	// GPU pass times: there for every frame and every pass where the
+	// device has timestamp queries, null where it has none.
+	for _, p := range []struct {
+		name string
+		p    *reportPass
+	}{{"cold", a.Cold}, {"warm", a.Warm}, {"cold again", b.Cold}, {"warm again", b.Warm}} {
+		checkReportGPU(t, p.name, a.GPUTiming, p.p, frames)
+	}
+}
+
+// checkReportGPU holds a pass's GPU times to what the report says of
+// them.
+func checkReportGPU(t *testing.T, name, timing string, p *reportPass, frames int) {
+	t.Helper()
+	switch timing {
+	case frametrace.GPUTimingUnsupported:
+		if p.GPUPassesNs != nil || p.GPUFrameNs != nil || p.GPUPassOrder != nil || p.GPUFramesTimed != 0 {
+			t.Errorf("%s: GPU times in a report that says it has none: %+v", name, p.GPUPassesNs)
+		}
+	case frametrace.GPUTimingTimestamps:
+		// The report waits for the GPU after every frame, so no frame's
+		// times are lost; the sun's shadow pass runs only when its map
+		// would change, the scene and the HUD every frame.
+		if p.GPUFramesTimed != frames || p.GPUFramesDropped != 0 || p.GPUFrameNs == nil || p.GPUFrameNs.N != frames {
+			t.Fatalf("%s: %d of %d frames have GPU times (%d dropped): %+v", name, p.GPUFramesTimed, frames, p.GPUFramesDropped, p.GPUFrameNs)
+		}
+		for _, label := range []string{render.PassMain, passHUD} {
+			d, ok := p.GPUPassesNs[label]
+			if !ok || d.N != frames || d.P50 <= 0 || d.P50 > d.P95 || d.P95 > d.Max {
+				t.Errorf("%s: GPU pass %q: %+v", name, label, d)
+			}
+		}
+		if d := p.GPUPassesNs[render.PassShadowSun]; d.N == 0 || d.N > frames || d.P50 <= 0 {
+			t.Errorf("%s: GPU pass %q: %+v", name, render.PassShadowSun, d)
+		}
+		if len(p.GPUPassOrder) != len(p.GPUPassesNs) || !slices.Contains(p.GPUPassOrder, render.PassMain) {
+			t.Errorf("%s: pass order %v for %d passes", name, p.GPUPassOrder, len(p.GPUPassesNs))
+		}
+		// The GPU's time in the passes fits in the time the frames took.
+		if p.GPUFrameNs.Sum <= 0 || p.GPUFrameNs.Sum >= p.WallNs || p.GPUFrameNs.Max >= p.WallNs {
+			t.Errorf("%s: GPU time %d ns in all (worst frame %d) against a wall time of %d ns", name, p.GPUFrameNs.Sum, p.GPUFrameNs.Max, p.WallNs)
+		}
+		t.Logf("%s: gpu frame p50 %.3f p95 %.3f max %.3f ms; main p50 %.3f, hud p50 %.3f, %s p50 %.3f ms on %d frames", name,
+			ms(p.GPUFrameNs.P50), ms(p.GPUFrameNs.P95), ms(p.GPUFrameNs.Max), ms(p.GPUPassesNs[render.PassMain].P50),
+			ms(p.GPUPassesNs[passHUD].P50), render.PassShadowSun, ms(p.GPUPassesNs[render.PassShadowSun].P50), p.GPUPassesNs[render.PassShadowSun].N)
+	default:
+		t.Errorf("%s: gpu timing %q", name, timing)
+	}
+}
+
+// With GPU pass timing off — by the flag, or on a device made without
+// timestamp queries — the report says "unsupported", has no GPU times,
+// and counts exactly what the timed report counts: the timing adds no
+// draw, upload, submit, encoder or pass.
+func TestFPSReportGPUTimingOff(t *testing.T) {
+	const frames = 40
+	run := func() *report {
+		rep, err := buildReport("replay/bench.json", "test", frames, offW, offH)
+		if err != nil {
+			if strings.Contains(err.Error(), "wgpu") || strings.Contains(err.Error(), "adapter") || strings.Contains(err.Error(), "load") {
+				t.Skip(err)
+			}
+			t.Fatal(err)
+		}
+		return rep
+	}
+	on := run()
+	gpuTime = false
+	flagOff := run()
+	gpuTime = true
+	gpu.SetTimestampsEnabled(false)
+	featureOff := run()
+	gpu.SetTimestampsEnabled(true)
+	for _, c := range []struct {
+		name string
+		rep  *report
+	}{{"-gpu-time=false", flagOff}, {"no timestamp-query feature", featureOff}} {
+		if c.rep.GPUTiming != frametrace.GPUTimingUnsupported || !strings.Contains(c.rep.GPUTimingNote, "no per-pass GPU times") {
+			t.Errorf("%s: gpu timing %q, note %q", c.name, c.rep.GPUTiming, c.rep.GPUTimingNote)
+		}
+		for _, p := range []struct {
+			name      string
+			off, with *reportPass
+		}{{"cold", c.rep.Cold, on.Cold}, {"warm", c.rep.Warm, on.Warm}} {
+			checkReportGPU(t, c.name+" "+p.name, c.rep.GPUTiming, p.off, frames)
+			if !slices.Equal(p.off.counts, p.with.counts) || p.off.CountsDigest != p.with.CountsDigest || p.off.Calls != p.with.Calls {
+				t.Errorf("%s %s: counts differ from the timed run's: digest %s calls %+v, timed %s %+v",
+					c.name, p.name, p.off.CountsDigest, p.off.Calls, p.with.CountsDigest, p.with.Calls)
+			}
+		}
+	}
+	b, err := json.Marshal(flagOff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"gpuPassesNs":null`) || !strings.Contains(string(b), `"gpuFrameNs":null`) {
+		t.Error("GPU times that were not measured are not written as null")
 	}
 }
 

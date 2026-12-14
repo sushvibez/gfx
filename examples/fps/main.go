@@ -37,6 +37,7 @@ import (
 	"github.com/sushvibez/gfx/gpu/plat"
 	"github.com/sushvibez/gfx/physics/p3"
 	"github.com/sushvibez/gfx/render"
+	"github.com/sushvibez/gfx/render/frametrace"
 	"github.com/sushvibez/gfx/script/gml"
 	"github.com/sushvibez/gfx/ui"
 	"github.com/sushvibez/gfx/ui/shell"
@@ -366,6 +367,7 @@ func main() {
 	every := flag.Uint64("every", 60, "with -replay: print a checkpoint every N ticks")
 	reportPath := flag.String("report", "", "with -replay: render the route offscreen twice (cold, then warm) at one tick per frame, at most -frames each, and write the baseline report (JSON)")
 	size := flag.String("size", "", "with -report: the offscreen target, WIDTHxHEIGHT (default 1024x640)")
+	flag.BoolVar(&gpuTime, "gpu-time", true, "with -report or -trace: time each pass on the GPU where the device has timestamp queries")
 	flag.Parse()
 	var err error
 	switch {
@@ -398,7 +400,7 @@ func main() {
 func frame(dev *gpu.Device, q *gpu.Queue, r3 *render.Renderer3D, r2 *render.Renderer2D,
 	u *ui.UI, l *level, cam pose,
 	view, depthView *gpu.TextureView, w, h int) error {
-	return framePhased(dev, q, r3, r2, u, l, cam, view, depthView, w, h, noPhase)
+	return framePhased(dev, q, r3, r2, u, l, cam, view, depthView, w, h, noPhase, nil, 0)
 }
 
 func noPhase(string) func() { return func() {} }
@@ -412,11 +414,18 @@ const (
 	phaseSubmit = "submit" // the command buffer finished and submitted
 )
 
+// passHUD is the HUD pass's label in the GPU pass times, beside the 3D
+// renderer's own (render.PassShadowSun, render.PassMain).
+const passHUD = "hud"
+
 // framePhased is frame with each phase timed: phase opens a named span
-// and returns the func that closes it.
+// and returns the func that closes it. With a timer (nil: none) the
+// frame's passes are timed on the GPU as frame number frameIndex; the
+// times come out of the timer's Collect some frames later.
 func framePhased(dev *gpu.Device, q *gpu.Queue, r3 *render.Renderer3D, r2 *render.Renderer2D,
 	u *ui.UI, l *level, cam pose,
-	view, depthView *gpu.TextureView, w, h int, phase func(string) func()) error {
+	view, depthView *gpu.TextureView, w, h int, phase func(string) func(),
+	timer *render.PassTimer, frameIndex int) error {
 	end := phase(phaseBuild)
 	vp, eye := cam.viewProj(w, h)
 	r3.Begin(vp, lightDir, eye)
@@ -428,6 +437,7 @@ func framePhased(dev *gpu.Device, q *gpu.Queue, r3 *render.Renderer3D, r2 *rende
 
 	end = phase(phaseEncode)
 	enc := dev.CreateCommandEncoder()
+	timer.Begin(enc, frameIndex)
 	err = r3.Render(enc, view, depthView, gpu.Color{R: 0.10, G: 0.11, B: 0.14, A: 1})
 	end()
 	if err != nil {
@@ -436,6 +446,7 @@ func framePhased(dev *gpu.Device, q *gpu.Queue, r3 *render.Renderer3D, r2 *rende
 	end = phase(phaseHUD)
 	r2.Begin(w, h)
 	u.Frame(float32(w), float32(h))
+	enc.PassLabel(passHUD)
 	pass := enc.BeginRenderPassLoad(view)
 	err = r2.Flush(pass)
 	pass.End()
@@ -444,6 +455,7 @@ func framePhased(dev *gpu.Device, q *gpu.Queue, r3 *render.Renderer3D, r2 *rende
 		return err
 	}
 	end = phase(phaseSubmit)
+	timer.End(enc) // the timestamps' resolve and copy: no draw, no upload
 	q.Submit(enc.Finish())
 	end()
 	return nil
@@ -631,7 +643,38 @@ type offscreen struct {
 	p         *player // whose state the HUD shows
 	adapter   string  // the GPU adapter's name and backend
 	w, h      int
+	// timer times the passes on the GPU for the report and the trace; nil
+	// when the device has no timestamp queries or -gpu-time=false.
+	timer *render.PassTimer
 }
+
+// gpuTime is -gpu-time: whether the report and the trace time passes on
+// the GPU where the device can.
+var gpuTime = true
+
+// gpuTiming is what a trace or report of this target says of GPU pass
+// times.
+func (o *offscreen) gpuTiming() string {
+	if o.timer == nil {
+		return frametrace.GPUTimingUnsupported
+	}
+	return frametrace.GPUTimingTimestamps
+}
+
+// renderTimed is render with the frame's passes timed on the GPU as the
+// frame rec is recording, and the times that have arrived for earlier
+// frames added to them.
+func (o *offscreen) renderTimed(s *fpsSim, rec *frametrace.Recorder) error {
+	err := framePhased(o.device, o.queue, o.r3, o.r2, o.u, s.l, s.pose(), o.view, o.depthView, o.w, o.h, noPhase, o.timer, rec.FrameIndex())
+	if o.timer != nil { // the method value is made only when there is a timer
+		o.timer.Collect(rec.GPUPass)
+	}
+	return err
+}
+
+// gpuFlushTimeout bounds the wait for the last frames' GPU times at the
+// end of a run.
+const gpuFlushTimeout = 5 * time.Second
 
 const offW, offH = 1024, 640
 
@@ -667,6 +710,13 @@ func newOffscreenSized(s *fpsSim, w, h int) (*offscreen, error) {
 		return nil, err
 	}
 	o.u = ui.New(o.r2, font, func() ui.Element { return hud(o.p, float32(o.w), float32(o.h)) })
+	if gpuTime {
+		// A trace submits several frames in the time the GPU draws one
+		// (nothing presents, nothing waits), so the timer keeps many
+		// frames' results on their way back; past that a frame goes
+		// untimed rather than the run waiting.
+		o.timer = render.NewPassTimerSized(device, 0, 256)
+	}
 	return o, nil
 }
 

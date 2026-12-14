@@ -59,6 +59,10 @@ type ComputePass struct{ h uintptr }
 
 // BeginComputePass starts recording compute commands.
 func (e *CommandEncoder) BeginComputePass() *ComputePass {
+	if tw := e.stamp(); tw != 0 {
+		desc := computePassDescriptor{timestampWrites: tw}
+		return &ComputePass{wgpuCommandEncoderBeginComputePass(e.h, unsafe.Pointer(&desc))}
+	}
 	return &ComputePass{wgpuCommandEncoderBeginComputePass(e.h, nil)}
 }
 

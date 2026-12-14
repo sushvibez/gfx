@@ -96,6 +96,7 @@ func (e *CommandEncoder) BeginShadowPass(depth *TextureView) *RenderPass {
 	desc := renderPassDescriptor{
 		depthStencilAttachment: uintptr(unsafe.Pointer(&depthAtt)),
 	}
+	desc.timestampWrites = e.stamp()
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&depthAtt)
 	return e.pass(h)
@@ -154,6 +155,7 @@ func beginDepthPassStore(e *CommandEncoder, view, depth *TextureView, clear Colo
 		colorAttachments:       uintptr(unsafe.Pointer(&att)),
 		depthStencilAttachment: uintptr(unsafe.Pointer(&depthAtt)),
 	}
+	desc.timestampWrites = e.stamp()
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&att)
 	runtime.KeepAlive(&depthAtt)
@@ -213,6 +215,7 @@ func (e *CommandEncoder) BeginRenderPassOver(view, depth *TextureView) *RenderPa
 		colorAttachments:       uintptr(unsafe.Pointer(&att)),
 		depthStencilAttachment: uintptr(unsafe.Pointer(&depthAtt)),
 	}
+	desc.timestampWrites = e.stamp()
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
 	runtime.KeepAlive(&att)
 	runtime.KeepAlive(&depthAtt)
