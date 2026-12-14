@@ -21,6 +21,9 @@ import (
 // job.
 const maxLights = 16
 
+// MaxLights is how many point and spot lights, together, light a frame.
+const MaxLights = maxLights
+
 // PointLight is an omnidirectional light with a smooth range cutoff.
 type PointLight struct {
 	Pos    core.Vec3

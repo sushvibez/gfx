@@ -63,7 +63,11 @@ type Mesh struct {
 	Asset content.ID `json:"asset"`
 }
 
-// Light is a punctual light.
+// Light is a light at its node. A spot shines along the node's -Z and so does
+// a sun, whose place does not matter; a point light shines every way.
+// Intensity multiplies Color, in the units of render's lights: about 3 is a
+// sun at noon (render.FrameSettings.Sun), and a lamp's falls off with distance
+// to nothing at Range (0: 10). The node's scale changes neither.
 type Light struct {
 	Type      string     `json:"type"` // "point", "spot", "sun"
 	Color     [3]float32 `json:"color"`

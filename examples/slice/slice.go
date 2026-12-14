@@ -28,12 +28,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/sushvibez/gfx/content"
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/render/gltf"
+	"github.com/sushvibez/gfx/scene/play"
 )
 
 // ---- content ----
@@ -94,12 +94,10 @@ type checkpointDoc struct {
 }
 
 // cooked is the slice's content as a cook left it: a manifest and the
-// directory of its outputs. A mutex guards the pack: streaming reads run
-// on worker goroutines.
+// directory of its outputs.
 type cooked struct {
 	dir  string
 	pack *content.Pack
-	mu   sync.Mutex
 }
 
 // openContent opens the installed package's content, or — in
@@ -151,16 +149,13 @@ func sourceDir() string {
 	return ""
 }
 
-// read returns a content file's (first) output by source path.
+// read returns a content file's output by source path.
 func (c *cooked) read(source string) ([]byte, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	h, err := c.pack.Acquire(c.idOf(source), "")
+	b, err := c.pack.Read(c.idOf(source), "")
 	if err != nil {
 		return nil, fmt.Errorf("slice: %s: %w", source, err)
 	}
-	defer h.Release()
-	return append([]byte(nil), h.Data...), nil
+	return b, nil
 }
 
 // idOf is a source path's content ID, from the manifest.
@@ -184,19 +179,7 @@ func (c *cooked) gltfDoc(source string) (*gltf.Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gltf.Parse(data, func(uri string) ([]byte, error) {
-		id, err := content.ParseID(strings.TrimPrefix(uri, "content:"))
-		if err != nil {
-			return nil, err
-		}
-		c.mu.Lock()
-		e, ok := c.pack.Entry(id)
-		c.mu.Unlock()
-		if !ok || len(e.Outputs) == 0 {
-			return nil, fmt.Errorf("slice: %s references content %s, which the package lacks", source, id)
-		}
-		return c.readOutput(e.Outputs[0].Path)
-	})
+	return play.ParseMesh(c.pack, data)
 }
 
 func readJSON[T any](c *cooked, source string) (*T, error) {

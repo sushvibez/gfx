@@ -50,6 +50,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/sushvibez/gfx/content"
 )
@@ -409,6 +410,20 @@ func (s *Streamer) Idle() bool {
 		case Queued, Reading, ReadDone, Decoding, Decoded:
 			return false
 		}
+	}
+	return true
+}
+
+// Settle pumps until nothing is queued or on its way, or until limit has
+// passed, and reports whether it got there: for a loading screen, a
+// screenshot or a test. A resource that its class's budget has no room for
+// stays on its way.
+func (s *Streamer) Settle(limit time.Duration) bool {
+	for end := time.Now().Add(limit); !s.Idle(); time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			return false
+		}
+		s.Pump()
 	}
 	return true
 }

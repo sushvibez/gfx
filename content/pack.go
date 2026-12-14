@@ -194,6 +194,17 @@ func (p *Pack) LoadOptional(id ID, name string, fallback []byte) ([]byte, bool) 
 	return b, true
 }
 
+// Read reads an output (name "" for an asset with exactly one) without
+// holding it. Unlike the pack's other methods it may be called from any
+// goroutine, so that streaming workers can read while the game uses the pack.
+func (p *Pack) Read(id ID, name string) ([]byte, error) {
+	e, o, err := p.output(id, name)
+	if err != nil {
+		return nil, err
+	}
+	return p.read(e, o)
+}
+
 // Live lists the outputs held by open handles, with their reference
 // counts.
 func (p *Pack) Live() map[string]int {

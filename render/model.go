@@ -56,6 +56,13 @@ type Model struct {
 
 	// Levels of detail (modellod.go): nil when the model has none.
 	lod *modelLODs
+
+	// UseMaterials draws all of the model through the material pipeline.
+	// Without it, a primitive that has no maps beyond its colour takes the
+	// plain path when there is no Post, and that has one fixed sun: the point
+	// and spot lights and FrameSettings do not reach it. (A CPU-skinned
+	// primitive has only the plain path.) An Instance starts with its base's.
+	UseMaterials bool
 }
 
 type modelItem struct {
@@ -690,7 +697,7 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 		case blend:
 			m.one[0] = world
 			r.drawInstanced(mesh, m.one[:], it.fadeMaterial(c, fade), attrs, it.pal)
-		case (it.mapped() || it.cutoff > 0 || r.settings.Tonemap == TonemapHDR) && (it.pal != nil || it.skin < 0):
+		case (m.UseMaterials || it.mapped() || it.cutoff > 0 || r.settings.Tonemap == TonemapHDR) && (it.pal != nil || it.skin < 0):
 			// (An alpha-masked material too: its cutoff is the material
 			// pipeline's; the base path cuts at a fixed 0.5.)
 			// Normal / ARM / emissive maps: the material pipeline. So is
@@ -1042,7 +1049,7 @@ func (m *Model) Release() {
 // the base after every instance.
 func (m *Model) Instance(r *Renderer3D) *Model {
 	c := &Model{
-		shared: true,
+		shared: true, UseMaterials: m.UseMaterials,
 		images: m.images, meshes: m.meshes,
 		nodes: append([]gltf.Node(nil), m.nodes...),
 		roots: m.roots, skins: m.skins,

@@ -282,9 +282,12 @@ application registers), with instances of other scenes and per-node overrides;
 `Doc.Instantiate` loads one into a `scene.Tree`, and `Live` adds and removes
 documents with `Create`/`Ready`/`Destroy` hooks. `scene/play` runs documents
 through `Live`: each component type has a `Maker`, whose part follows its node
-and goes with it. So far that is the `collider`, a body in a `p3.World`;
-nothing yet draws a `mesh` or lights a `light`. `examples/sceneeditor` edits
-documents and does not play them. The tree's own nodes are still untyped and
+and goes with it. A `collider` becomes a body in a `p3.World`. A `play.Drawing`
+handles `mesh` (a model streamed from cooked content, loaded once for all the
+nodes that show it; a magenta cube when it cannot be) and `light` (the point
+and spot lights nearest the camera, and one sun), and draws them in a
+`Renderer3D` frame; `examples/playscene` saves, loads and draws a scene that
+way. `examples/sceneeditor` edits documents and does not play them. The tree's own nodes are still untyped and
 without signals.
 
 ## 5. GPU layer — WebGPU and nothing else

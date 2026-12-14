@@ -3,12 +3,12 @@
 // which follows its node until the node goes. DESIGN.md §4.1.
 //
 // What a component becomes is up to the Maker its type has. "collider" comes
-// with a Scene: a body in its physics world. A game adds its own types, and
-// one that only simulates leaves out those that draw: a type without a Maker
-// is passed over.
+// with a Scene: a body in its physics world. "mesh" and "light" come with a
+// Drawing, which a program that only simulates does not make. A game adds its
+// own types; a type without a Maker is passed over.
 //
 // The game owns the loop: each frame it moves nodes through Tree, then calls
-// Update. All of a Scene belongs to one goroutine.
+// Update, then Drawing.Draw. All of a Scene belongs to one goroutine.
 package play
 
 import (
