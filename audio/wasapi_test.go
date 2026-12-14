@@ -17,8 +17,8 @@ type fakeWASAPI struct {
 	played   []int16 // what reached the "speakers", in order
 	got      []int16 // what was filled, in order
 	started  bool
-	stalled  bool // wait plays nothing: a device that stopped taking audio
-	lostOnce bool // the next fill finds the endpoint gone
+	stalled  bool        // wait plays nothing: a device that stopped taking audio
+	lostOnce bool        // the next fill finds the endpoint gone
 	changed  atomic.Bool // Windows made another device the default
 	closed   bool
 	waits    atomic.Int32
