@@ -1,6 +1,10 @@
 package ui
 
-import "github.com/sushvibez/gfx/render"
+import (
+	"unsafe"
+
+	"github.com/sushvibez/gfx/render"
+)
 
 // Canvas is an immediate-mode drawing leaf: it occupies a laid-out
 // rectangle and calls draw with the renderer and that rect, so callers can
@@ -18,6 +22,9 @@ type Canvas struct {
 	// known once it is measured with the renderer's fonts.
 	flowH func(r *render.Renderer2D, f *render.Font, w float32) float32
 	rect  Rect
+	vis   Rect                   // what of rect shows, during paint (Visible)
+	sig   func(rect Rect) uint64 // the opt-in paint signature (PaintSig)
+	owner Element                // the element in the tree, when not c (Owner)
 }
 
 // NewCanvas builds a fixed-size canvas; draw is called each paint with the
@@ -46,6 +53,27 @@ func NewCanvasFlow(w float32, height func(r *render.Renderer2D, f *render.Font, 
 // vector content that is positioned by an item but not bounded by it
 // (QtQuick Shapes render unclipped; a QML Canvas does not).
 func (c *Canvas) Unclipped() *Canvas { c.noClip = true; return c }
+
+// PaintSig opts the canvas in to damage tracking. By default a canvas is
+// repainted, whole, in every painted frame: nothing can tell what its draw
+// callback will draw. One that gives a signature is repainted only when the
+// signature or its rect changes (or something over or under it does), as
+// any other element is. sig is called after layout, with the rect the
+// canvas got, and must change whenever the callback would draw something
+// else; the callback must then draw inside the rect, and may be skipped for
+// many frames, so it is no place to keep state up to date.
+func (c *Canvas) PaintSig(sig func(rect Rect) uint64) *Canvas { c.sig = sig; return c }
+
+// Owner names the element that stands in the tree for this canvas, for a
+// type that embeds one: damage tracking knows elements by identity, and
+// without this a wrapped canvas is never found clean at paint time.
+func (c *Canvas) Owner(e Element) *Canvas { c.owner = e; return c }
+
+// Visible is the part of the canvas's rect that can show, for a draw
+// callback with more to draw than fits the window: inside a Scroll it is
+// what the viewport leaves of the rect (a few pixels generous), elsewhere,
+// and under a transform, all of it. Valid during the draw callback.
+func (c *Canvas) Visible() Rect { return c.vis }
 
 // W and H override the size a canvas asks for — a layout item states it as
 // Layout.preferredWidth/Height.
@@ -77,12 +105,31 @@ func (c *Canvas) measure(ctx *Context) (float32, float32) {
 func (c *Canvas) layout(_ *Context, r Rect) { c.rect = r }
 
 // dirty: a canvas runs its draw function every paint, and nothing here
-// can tell what that function will draw.
-func (c *Canvas) dirty(*Context) bool { return true }
+// can tell what that function will draw — unless it was given a signature.
+func (c *Canvas) dirty(*Context) bool { return c.sig == nil }
+
+func (c *Canvas) paintSig() uint64 {
+	h := newSig(0xca7)
+	if c.sig == nil {
+		h.ptr(unsafe.Pointer(c))
+		return uint64(h)
+	}
+	h.b(c.noClip)
+	h.u64(c.sig(c.rect))
+	return uint64(h)
+}
 
 func (c *Canvas) paint(ctx *Context) {
-	if ctx.culled(c) {
+	self := c.owner
+	if self == nil {
+		self = c
+	}
+	if ctx.culled(self) {
 		return
+	}
+	c.vis = c.rect
+	if ctx.viewOn && ctx.dmgLock == 0 {
+		c.vis = intersectRect(c.rect, inflate(ctx.view, viewCullMargin))
 	}
 	// Drawing is confined to the canvas's own rect — a QML Canvas paints
 	// into a texture of its item size, so anything outside is not visible

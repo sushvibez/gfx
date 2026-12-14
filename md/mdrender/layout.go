@@ -70,6 +70,7 @@ type Page struct {
 	Anchors map[string]float32
 	imgs    ImageSource
 	m       Metrics
+	chunks  []extent // the heights each run of ops covers (see DrawIn)
 }
 
 // Anchor is where a "#name" link points, if the page has it.
@@ -153,6 +154,7 @@ func LayoutImages(doc *md.Node, width float32, st *Style, m Metrics, imgs ImageS
 	l := &layouter{st: st, m: m, imgs: imgs, page: &Page{W: width, imgs: imgs, m: m, Anchors: map[string]float32{}}}
 	y := l.blocks(doc.Children, 0, 0, width, 0)
 	l.page.H = y
+	l.page.index()
 	return l.page
 }
 

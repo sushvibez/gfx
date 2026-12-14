@@ -22,6 +22,7 @@ import (
 type View struct {
 	opts Options
 	src  string
+	doc  *document // src's, nil until it is wanted
 	// OnScroll, when set, is asked to bring a height on the page (from
 	// its top) into view: a "#heading" or footnote link was clicked.
 	OnScroll func(y float32)
@@ -49,7 +50,7 @@ func NewView(src string, opts Options) *View {
 // SetSource replaces the text, dropping the selection if it changed.
 func (v *View) SetSource(src string) {
 	if src != v.src {
-		v.src, v.hasSel = src, false
+		v.src, v.doc, v.hasSel = src, nil, false
 	}
 }
 
@@ -61,21 +62,40 @@ var selColor = render.RGBA{R: 0.35, G: 0.55, B: 0.95, A: 0.35}
 
 // Element is the page for this frame's tree, w wide.
 func (v *View) Element(w float32) ui.Element {
-	el := Markdown(v.src, w, v.opts)
-	el.Canvas = ui.NewCanvasFlow(w, func(r *render.Renderer2D, f *render.Font, w float32) float32 {
-		return el.layout(r, f, w).H
-	}, func(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
-		v.rect = rect
-		p := el.layout(r, f, rect.W)
-		v.page = p
+	el := newElement(v.document(), w, v.opts)
+	el.under = func(r *render.Renderer2D, rect ui.Rect, p *mdrender.Page, top, bottom float32) {
+		v.page, v.rect = p, rect
 		if v.hasSel {
-			for _, s := range p.Rects(v.anchor, v.caret) {
+			for _, s := range p.RectsIn(v.anchor, v.caret, top, bottom) {
 				r.FillRect(rect.X+s.X, rect.Y+s.Y, s.W, s.H, selColor)
 			}
 		}
-		p.Draw(r, fontsFor(r, f, v.opts.Style.Size), rect.X, rect.Y)
-	})
-	return ui.Div().Children(el.Canvas).OnPointer(v.pointer).OnKey(v.key).Cursor(app.CursorText)
+	}
+	el.underSig = func() uint64 {
+		if !v.hasSel {
+			return 0
+		}
+		sig := mix(1, uint64(v.anchor.Op))
+		sig = mix(sig, uint64(v.anchor.Off))
+		sig = mix(sig, uint64(v.caret.Op))
+		return mix(sig, uint64(v.caret.Off))
+	}
+	return ui.Div().Children(el.Canvas).OnPointer(func(x, y float32, phase ui.DragPhase) {
+		if phase == ui.DragStart && el.page != nil {
+			// A view shown twice is pressed in one place, which need not
+			// be the one drawn last.
+			v.page, v.rect = el.page, el.Bounds()
+		}
+		v.pointer(x, y, phase)
+	}).OnKey(v.key).Cursor(app.CursorText)
+}
+
+// document is the view's text, parsed once for as long as it is the text.
+func (v *View) document() *document {
+	if v.doc == nil {
+		v.doc = documentFor(v.src)
+	}
+	return v.doc
 }
 
 // clickSlopPx is how far a press may travel and still be a click.
@@ -168,4 +188,4 @@ func (v *View) Selection() string {
 
 // PlainText is the whole document as text, for a host that wants it
 // without laying it out.
-func (v *View) PlainText() string { return md.PlainText(parsed(v.src)) }
+func (v *View) PlainText() string { return md.PlainText(v.document().node()) }
