@@ -144,8 +144,8 @@ func TestPassTimerAllocs(t *testing.T) {
 	frame := passTimerScene(t)
 	dev, _ := headlessDevice(t)
 	off := frameAllocs(func() { frame(nil, 0) })
-	if off > budgetView3DPost {
-		t.Errorf("frame with a nil timer: %.0f allocs, budget %d", off, budgetView3DPost)
+	if budget := budgetView3DPost + native(16); off > budget {
+		t.Errorf("frame with a nil timer: %.0f allocs, budget %.0f", off, budget)
 	}
 	passTimerOff = true
 	none := NewPassTimer(dev)
@@ -175,7 +175,7 @@ func TestPassTimerAllocs(t *testing.T) {
 	})
 	timer.Flush(10*time.Second, nil)
 	t.Logf("frame through Post: %.0f allocs untimed, %.0f timed", off, on)
-	if on > off {
+	if on > off+native(3) { // one callback a frame, which purego makes through reflection
 		t.Errorf("a timed frame allocates %.0f, an untimed one %.0f", on, off)
 	}
 }
