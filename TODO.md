@@ -17,6 +17,7 @@ Layers big enough to have their own story keep their own list:
 | [`md/TODO.md`](md/TODO.md) | Markdown: parser done, what the renderer and ui element still lack |
 | [`physics/PLAN.md`](physics/PLAN.md) | P0–P2 implemented (2026-08-14); of P3 a ball joint and a sweep for fast bodies, of P4 `physics/p2` (2026-12-11); the rest planned |
 | [`docs/notes/sdf-ideas.md`](docs/notes/sdf-ideas.md) | signed distance fields: the MSDF glyph atlas is done, the rest is an idea list |
+| [`docs/notes/outside-projects.md`](docs/notes/outside-projects.md) | outside projects judged for gfx (meshoptimizer, RTX NTC, foliage, Gaussian splats, NetWasm.UI): what to take, what to leave |
 | [GPUI and QML parity](docs/roadmap-gpui-qml.md) | prioritized UI tickets with dependencies and acceptance checks |
 | [Godot and Unreal parity](docs/roadmap-godot-unreal.md) | prioritized game-engine tickets for shared systems, 2D and 3D |
 | [Roadmap progress](docs/roadmap-progress.md) | the ticket queue and review status of both roadmaps |
@@ -198,6 +199,28 @@ recorded here (2026-12-11).
   bundles, indirect draws, GPU culling or shared compute skinning
   when the measurements justify them. Explore persistent pipeline
   caching separately from manifest-driven warmup.
+- **Mesh cooking and LODs** (2026-12-14): the load-time pieces exist and
+  the cook does not use them yet. Done: depth and shadow passes draw from
+  a position-only index buffer (`render/shadowindex.go`);
+  `OptimizeVertexCache` and `OptimizeVertexFetch` (`render/meshopt.go`)
+  order a model's triangles and vertices behind
+  `Renderer3D.OptimizeModels`, off by default because triangle order
+  matters to blended and dissolving surfaces; quantised glTF
+  (`KHR_mesh_quantization`, `gltfpack`'s default output) loads, checked on
+  hand-built files, not on a real `gltfpack` output; `Model` picks a LOD
+  by projected size (step 3 above). Open: `gltfpack` or the ordering
+  passes in the cook, so shipped meshes arrive ordered; a simplifier with
+  an error bound and attribute awareness (the levels come from vertex
+  clustering today); `EXT_meshopt_compression`. Ports, not the library
+  (no cgo). Meshlets wait for cluster streaming.
+  [What to take](docs/notes/outside-projects.md#meshoptimizer--use)
+- **Foliage material** (2026-12-08): no leaf shading or wind. A foliage
+  variant of the material shader (backlit translucency, shadow tint, rim,
+  crown warmth), camera-facing leaf cards and height-masked vertex wind
+  weighted by UV1; reimplemented from the idea, not from the
+  non-commercial source. Near trees only; far ones are the impostors
+  below.
+  [What to take](docs/notes/outside-projects.md#foliage-mass-prototype--ideas-and-assets-only)
 - **`render` APIs**: define a user-facing shader API and choose adaptive
   flattening defaults for pixel-space paths. The render graph has HDR
   and depth transients, buffers, imports and history pairs (roadmap
@@ -362,6 +385,21 @@ stay local enough that independent subtrees reduce on different cores
 without locks, and what that does to the single-owner threading rule.
 Must degrade to one thread on js/wasm. Open: read the HVM2 paper,
 prototype on the `core` dependency graph first.
+
+### From the outside-projects note (2026-12-08)
+Each waits on a measurement or a request; reasons and what to skip are in
+[`docs/notes/outside-projects.md`](docs/notes/outside-projects.md).
+
+- **Neural texture compression, decode at load only**: a WGSL port of
+  RTX NTC's fallback decoder as a compute pass, transcoding to ordinary
+  textures. Waits on texture download size being a measured problem.
+- **`EXT_meshopt_compression` decoder in Go**: waits on mesh download
+  size mattering (a web build), after the cook uses `gltfpack`.
+- **Gaussian splats**: no splat renderer exists; deformation by an XPBD
+  cage in `physics/p3` is the route if one is ever asked for.
+- **gml, build once and patch by signal**: bind a `Property` straight to
+  the element field it feeds instead of rebuilding rows. Waits on the
+  memoisation in [`script/TODO.md`](script/TODO.md) running out.
 
 ## Recently closed
 
