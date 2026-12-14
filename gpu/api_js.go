@@ -134,9 +134,16 @@ func (a *Adapter) RequestDevice() (*Device, error) {
 		}
 		desc.Set("requiredLimits", req)
 	}
+	// Timestamp queries (GPU pass timing) where the adapter has them:
+	// asked for, never required.
+	stamps := a.wantTimestamps()
+	if stamps {
+		desc.Set("requiredFeatures", []any{featureTimestampQuery})
+	}
 	v, err := awaitPromise(a.v.Call("requestDevice", desc))
 	if err != nil {
 		// A browser that refuses the raised limits still gives the defaults.
+		stamps = false
 		lim = Limits{MaxBufferSize: MaxBufferSize, MaxStorageBindingSize: MaxStorageBindingSize}
 		if v, err = awaitPromise(a.v.Call("requestDevice")); err != nil {
 			return nil, err
@@ -147,14 +154,15 @@ func (a *Adapter) RequestDevice() (*Device, error) {
 		return nil
 	})
 	v.Call("addEventListener", "uncapturederror", onErr) // intentionally never released
-	return &Device{v: v, limits: lim, mem: &memAccount{}}, nil
+	return &Device{v: v, limits: lim, mem: &memAccount{}, timestamps: stamps && v.Get("features").Call("has", featureTimestampQuery).Bool()}, nil
 }
 
 // Device is a browser GPUDevice.
 type Device struct {
-	v      js.Value
-	limits Limits
-	mem    *memAccount // live buffers' and textures' bytes (AllocatedBytes)
+	v          js.Value
+	limits     Limits
+	timestamps bool        // created with the timestamp-query feature
+	mem        *memAccount // live buffers' and textures' bytes (AllocatedBytes)
 }
 
 // Limits reports the buffer-size limits the device was created with.
@@ -445,7 +453,7 @@ func (d *Device) CreateComparisonSampler() *Sampler {
 // BeginShadowPass starts a depth-only pass writing into a shadow map
 // (cleared to 1, stored for later sampling).
 func (e *CommandEncoder) BeginShadowPass(depth *TextureView) *RenderPass {
-	pass := e.v.Call("beginRenderPass", map[string]any{
+	pass := e.v.Call("beginRenderPass", e.stamp(map[string]any{
 		"colorAttachments": []any{},
 		"depthStencilAttachment": map[string]any{
 			"view":            depth.v,
@@ -453,7 +461,7 @@ func (e *CommandEncoder) BeginShadowPass(depth *TextureView) *RenderPass {
 			"depthStoreOp":    "store",
 			"depthClearValue": 1,
 		},
-	})
+	}))
 	return &RenderPass{pass}
 }
 
@@ -487,7 +495,7 @@ func (r *RenderPass) DrawIndexedBase(indexCount, instanceCount, firstIndex, base
 // BeginRenderPassDepth starts a pass with a color attachment (cleared to
 // clear) and a depth attachment (cleared to 1.0).
 func (e *CommandEncoder) BeginRenderPassDepth(view, depth *TextureView, clear Color) *RenderPass {
-	pass := e.v.Call("beginRenderPass", map[string]any{
+	pass := e.v.Call("beginRenderPass", e.stamp(map[string]any{
 		"colorAttachments": []any{map[string]any{
 			"view":    view.v,
 			"loadOp":  "clear",
@@ -502,7 +510,7 @@ func (e *CommandEncoder) BeginRenderPassDepth(view, depth *TextureView, clear Co
 			"depthStoreOp":    "discard",
 			"depthClearValue": 1,
 		},
-	})
+	}))
 	return &RenderPass{pass}
 }
 
@@ -510,7 +518,7 @@ func (e *CommandEncoder) BeginRenderPassDepth(view, depth *TextureView, clear Co
 // buffer after the pass, for passes that read it (ambient occlusion,
 // volumetric light): the depth texture needs TextureBinding.
 func (e *CommandEncoder) BeginRenderPassDepthStore(view, depth *TextureView, clear Color) *RenderPass {
-	pass := e.v.Call("beginRenderPass", map[string]any{
+	pass := e.v.Call("beginRenderPass", e.stamp(map[string]any{
 		"colorAttachments": []any{map[string]any{
 			"view":    view.v,
 			"loadOp":  "clear",
@@ -525,7 +533,7 @@ func (e *CommandEncoder) BeginRenderPassDepthStore(view, depth *TextureView, cle
 			"depthStoreOp":    "store",
 			"depthClearValue": 1,
 		},
-	})
+	}))
 	return &RenderPass{pass}
 }
 
@@ -534,7 +542,7 @@ func (e *CommandEncoder) BeginRenderPassDepthStore(view, depth *TextureView, cle
 // screen needs, since each pane has its own camera and so its own depth,
 // while the panes already drawn must survive.
 func (e *CommandEncoder) BeginRenderPassDepthKeep(view, depth *TextureView) *RenderPass {
-	pass := e.v.Call("beginRenderPass", map[string]any{
+	pass := e.v.Call("beginRenderPass", e.stamp(map[string]any{
 		"colorAttachments": []any{map[string]any{
 			"view":    view.v,
 			"loadOp":  "load",
@@ -546,14 +554,14 @@ func (e *CommandEncoder) BeginRenderPassDepthKeep(view, depth *TextureView) *Ren
 			"depthStoreOp":    "discard",
 			"depthClearValue": 1,
 		},
-	})
+	}))
 	return &RenderPass{pass}
 }
 
 // BeginRenderPassOver starts a pass over what is already there: the colour
 // and the depth are both kept. See the native backend.
 func (e *CommandEncoder) BeginRenderPassOver(view, depth *TextureView) *RenderPass {
-	pass := e.v.Call("beginRenderPass", map[string]any{
+	pass := e.v.Call("beginRenderPass", e.stamp(map[string]any{
 		"colorAttachments": []any{map[string]any{
 			"view":    view.v,
 			"loadOp":  "load",
@@ -564,7 +572,7 @@ func (e *CommandEncoder) BeginRenderPassOver(view, depth *TextureView) *RenderPa
 			"depthLoadOp":  "load",
 			"depthStoreOp": "store",
 		},
-	})
+	}))
 	return &RenderPass{pass}
 }
 
@@ -573,9 +581,11 @@ type Buffer struct {
 	v    js.Value
 	size int
 	acct *memAccount // counted in its device's AllocatedBytes
+	amap bufferMap   // MapReadAsync's state (timestamps_js.go)
 }
 
 func (b *Buffer) Release() {
+	b.forgetMap()
 	b.acct.sub(int64(b.size))
 	b.acct = nil
 	b.v.Call("destroy")
@@ -603,7 +613,7 @@ func (d *Device) CreateRenderTexture(width, height int, format TextureFormat) *T
 
 func (d *Device) CreateCommandEncoder() *CommandEncoder {
 	openEncoders++
-	return &CommandEncoder{d.v.Call("createCommandEncoder")}
+	return &CommandEncoder{v: d.v.Call("createCommandEncoder")}
 }
 
 type ShaderModule struct{ v js.Value }
@@ -809,17 +819,27 @@ func (c *ComputePass) Dispatch(x, y, z int) { c.v.Call("dispatchWorkgroups", x, 
 // End closes the pass encoder.
 func (c *ComputePass) End() { c.v.Call("end") }
 
-type CommandEncoder struct{ v js.Value }
+type CommandEncoder struct {
+	v js.Value
+	// ts is the ring timing this encoder's passes (timestamps.go), and
+	// tsSlot the results its copy went to, told when the buffer is submitted.
+	ts     *TimestampRing
+	tsGen  uint32
+	tsSlot *tsSlot
+}
 
 // BeginComputePass starts recording compute commands.
 func (e *CommandEncoder) BeginComputePass() *ComputePass {
+	if e.timing() != nil {
+		return &ComputePass{e.v.Call("beginComputePass", e.stamp(map[string]any{}))}
+	}
 	return &ComputePass{e.v.Call("beginComputePass")}
 }
 
 // BeginRenderPass starts a single-target pass that clears view to clear and
 // stores the result.
 func (e *CommandEncoder) BeginRenderPass(view *TextureView, clear Color) *RenderPass {
-	pass := e.v.Call("beginRenderPass", map[string]any{
+	pass := e.v.Call("beginRenderPass", e.stamp(map[string]any{
 		"colorAttachments": []any{map[string]any{
 			"view":    view.v,
 			"loadOp":  "clear",
@@ -828,14 +848,14 @@ func (e *CommandEncoder) BeginRenderPass(view *TextureView, clear Color) *Render
 				"r": clear.R, "g": clear.G, "b": clear.B, "a": clear.A,
 			},
 		}},
-	})
+	}))
 	return &RenderPass{pass}
 }
 
 // BeginRenderPassResolve starts a pass that renders into the multisampled
 // msaaView and resolves the result into view (MSAA anti-aliasing).
 func (e *CommandEncoder) BeginRenderPassResolve(msaaView, view *TextureView, clear Color) *RenderPass {
-	pass := e.v.Call("beginRenderPass", map[string]any{
+	pass := e.v.Call("beginRenderPass", e.stamp(map[string]any{
 		"colorAttachments": []any{map[string]any{
 			"view":          msaaView.v,
 			"resolveTarget": view.v,
@@ -845,7 +865,7 @@ func (e *CommandEncoder) BeginRenderPassResolve(msaaView, view *TextureView, cle
 				"r": clear.R, "g": clear.G, "b": clear.B, "a": clear.A,
 			},
 		}},
-	})
+	}))
 	return &RenderPass{pass}
 }
 
@@ -853,14 +873,14 @@ func (e *CommandEncoder) BeginRenderPassResolve(msaaView, view *TextureView, cle
 // clearing it (see the native version). The browser's MSAA target is only
 // persistent when stored, so this pass stores it.
 func (e *CommandEncoder) BeginRenderPassResolveLoad(msaaView, view *TextureView) *RenderPass {
-	pass := e.v.Call("beginRenderPass", map[string]any{
+	pass := e.v.Call("beginRenderPass", e.stamp(map[string]any{
 		"colorAttachments": []any{map[string]any{
 			"view":          msaaView.v,
 			"resolveTarget": view.v,
 			"loadOp":        "load",
 			"storeOp":       "store",
 		}},
-	})
+	}))
 	return &RenderPass{pass}
 }
 
@@ -868,19 +888,22 @@ func (e *CommandEncoder) BeginRenderPassResolveLoad(msaaView, view *TextureView)
 // contents of view instead of clearing — for compositing a second pass (e.g.
 // UI) over an earlier one (e.g. a 3D scene) in the same frame.
 func (e *CommandEncoder) BeginRenderPassLoad(view *TextureView) *RenderPass {
-	pass := e.v.Call("beginRenderPass", map[string]any{
+	pass := e.v.Call("beginRenderPass", e.stamp(map[string]any{
 		"colorAttachments": []any{map[string]any{
 			"view":    view.v,
 			"loadOp":  "load",
 			"storeOp": "store",
 		}},
-	})
+	}))
 	return &RenderPass{pass}
 }
 
 // Finish ends recording and returns the command buffer.
 func (e *CommandEncoder) Finish() *CommandBuffer {
-	return &CommandBuffer{e.v.Call("finish")}
+	if r := e.timing(); r != nil { // finished inside a timed frame: the frame is not timed
+		r.abandon()
+	}
+	return &CommandBuffer{v: e.v.Call("finish"), tsSlot: e.tsSlot}
 }
 
 type RenderPass struct{ v js.Value }
@@ -918,7 +941,10 @@ func (r *RenderPass) Draw(vertexCount, instanceCount, firstVertex, firstInstance
 
 func (r *RenderPass) End() { r.v.Call("end") }
 
-type CommandBuffer struct{ v js.Value }
+type CommandBuffer struct {
+	v      js.Value
+	tsSlot *tsSlot // timestamps copied by this buffer (timestamps.go)
+}
 
 type Queue struct{ v js.Value }
 
@@ -930,6 +956,10 @@ func (q *Queue) Submit(bufs ...*CommandBuffer) {
 	arr := make([]any, len(bufs))
 	for i, b := range bufs {
 		arr[i] = b.v
+		if b.tsSlot != nil {
+			b.tsSlot.submitted(false)
+			b.tsSlot = nil
+		}
 	}
 	q.v.Call("submit", arr)
 	submits++

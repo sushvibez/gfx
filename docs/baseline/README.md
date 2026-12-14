@@ -1,6 +1,6 @@
 # Baseline reports
 
-`fps-<date>.json` is the report of the FPS example's benchmark route
+`fps-<date>.json` (and `fps-<date>-gpu.json`, with GPU pass times) is the report of the FPS example's benchmark route
 (TODO.md "Now", step 1), written by
 
 ```bash
@@ -57,6 +57,78 @@ warm, p99 4.8 to 15 ms cold and 6.4 to 23 ms warm, the worst frame 7 to
 47 ms, and the working set 355 to 461 MB. The counts were identical in
 all three.
 
+## fps-2026-12-14-gpu.json: GPU time per pass
+
+The same route with each pass timed on the GPU (report version 2:
+`gpuTiming` is `"timestamp-query"`, and each pass of the report has
+`gpuPassesNs`, `gpuFrameNs`, `gpuPassOrder`, `gpuFramesTimed`).
+
+| | |
+| --- | --- |
+| machine | the same: Intel Core Ultra 7 356H, Intel(R) Graphics through D3D12 (**integrated**), Windows 11 Pro build 26300, Go 1.27.4 |
+| commit | 35ea451 (clean tree) |
+| target | offscreen 1920x1080 RGBA8, no window |
+| textures | **not fetched** (`build/textures`): every surface is flat colour, nothing is sampled |
+| animated model | **not fetched** (`build/models/CesiumMan.glb`): no skinned figure on the route |
+| load | the machine was shared with other jobs |
+
+GPU time of the committed run, ms (760 frames a pass, every frame timed,
+none dropped):
+
+| pass | cold p50 | p95 | worst | warm p50 | p95 | worst |
+| --- | --- | --- | --- | --- | --- | --- |
+| `shadow.sun` (the sun's depth pass) | 0.163 | 0.327 | 0.492 | 0.152 | 0.205 | 0.256 |
+| `main` (the lit scene) | 1.106 | 5.332 | 7.891 | 1.029 | 2.187 | 7.086 |
+| `hud` (the 2D pass over it) | 0.023 | 0.044 | 0.059 | 0.021 | 0.031 | 0.134 |
+| all three (`gpuFrameNs`) | 1.313 | 5.701 | 8.427 | 1.229 | 2.366 | 7.263 |
+
+Beside them, in the same run: frame p50 4.28 ms cold and 3.22 ms warm,
+GPU wait p50 3.15 and 2.32 ms.
+
+What a GPU time is:
+
+- **One pass's own time on the GPU**, from the timestamp written at its
+  beginning to the one at its end (WebGPU timestamp queries; D3D12 counts
+  ticks of 52.08 ns here, and the report is in nanoseconds). `p50` is the
+  median over the frames the pass ran in, `max` the worst.
+- **Per pass, not per frame.** `gpuFrameNs` is the sum of a frame's
+  passes: it leaves out what the GPU does between them and after them.
+  There is **no present** in it: the run is offscreen, and a present
+  would not be inside any pass anyway. The scene has one sun and no spot
+  or sky shadows, and does not go through `render.Post`, so there are
+  three labels; a game's report has `shadow.spotN`, `shadow.sky` and the
+  `post.*` passes as well.
+- **Not the wait.** `gpuWait` is how long the CPU waited after the submit
+  for the GPU to be done: queueing, the driver, the other things the GPU
+  was doing, and then the passes. Here the passes are about half of it or
+  less at the median, and the frames that took 10 to 30 ms are waits, not passes:
+  no frame's passes took more than 8.5 ms.
+- **An integrated GPU's.** It shares power and memory with the CPU and
+  changes its clock with load: across the six timed runs made for this
+  report the main pass's median was either about 1.0 to 1.1 ms or about
+  2.0 to 3.1 ms for identical work, whole passes of the report at a time,
+  and its p95 2.2 to 8.3 ms. Compare GPU times only between runs made together, like every
+  other time here.
+- **Of a flat-coloured scene.** With the textures and the skinned figure
+  fetched, the main pass samples and skins and these numbers go up.
+
+Timing changes none of the counts: the digests
+(`fnv64a:db051891a987c628` cold, `fnv64a:353ed1a9b0a8faca` warm at this
+commit) are the same with `-gpu-time=false` and on a device made without
+the feature (`TestFPSReportGPUTimingOff`); the timestamps' resolve and
+their copy are commands in the frame's own encoder, not draws, uploads
+or submits. (The digests differ from the 2026-12-11 report's because the
+renderer's uploads changed in between, not because of the timing.) Its
+cost was below what this machine can show: in three interleaved pairs of
+runs with and without it, twice over, the cold frame p50 was 5.3 to
+5.8 ms with and 4.2 to 5.6 ms without in one session and 2.8 to 5.5 ms
+with and 2.7 to 4.1 ms without in the other, which is the spread between
+runs of the same kind; the encode phase's p50 was 0.13 to 0.14 ms either
+way and the submit phase's 0.44 to 0.51 ms with and 0.42 to 0.55 ms
+without. It does add 64 MB to the working set (416 MB against 352 MB),
+whatever the ring's size: probably one block of wgpu's allocator for
+buffers that are read back, which was not looked into.
+
 ## What the numbers show
 
 - **The counts are exact and repeatable.** Draws, submits, upload calls
@@ -76,10 +148,12 @@ all three.
 
 ## What they do not show
 
-- **GPU pass timings**: none. The `gpu` package has no timestamp
-  queries, so `gpuTiming` is `"unsupported"`. `gpuWait` is the CPU's
-  wait for the GPU after the submit; it includes the driver's queueing
-  and whatever else the GPU was doing.
+- **GPU pass timings in the 2026-12-11 report**: none; it predates
+  timestamp queries and says `"gpuTiming": "unsupported"`, as a report
+  still does on a device without the feature or with `-gpu-time=false`.
+  The 2026-12-14 report has them (above). `gpuWait` is the CPU's wait
+  for the GPU after the submit; it includes the driver's queueing and
+  whatever else the GPU was doing.
 - **Present intervals**: `presentIntervalNs` is null. An offscreen run
   has no swapchain, no vsync and no compositor; `submitIntervalNs` is
   its cadence. A windowed replay is not measured yet.

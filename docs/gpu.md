@@ -261,6 +261,40 @@ pix, err := device.ReadTexture(queue, target, W, H) // tightly packed RGBA, W*H*
 tests, screenshots and tools, not per-frame use. `app.Headless` is the
 matching display-less host for stepping frames and injecting input.
 
+### GPU pass timing
+
+Where the adapter has WebGPU's `timestamp-query` feature, `RequestDevice`
+asks for it (it is never required) and `Device.HasTimestamps()` says
+whether the device got it. `Device.NewTimestampRing(passes, frames)`
+(nil without the feature; every method of a nil ring is a no-op) then
+times the passes of a frame without the frame waiting for anything:
+
+```go
+ring.Begin(enc, frame)       // passes begun on enc are timed from here
+enc.PassLabel("shadow")      // ...under the label current when they begin
+// ... render and compute passes ...
+ring.End(enc)                // one resolve and one buffer copy, no draw, upload or submit
+queue.Submit(enc.Finish())
+ring.Poll(func(frame uint64, label string, ns int64) { ... }) // earlier frames' results
+```
+
+Each pass's begin and end timestamps go to a `QuerySet` through the pass
+descriptor's `timestampWrites`; `End` resolves them and copies them into
+one of a small ring of mappable buffers, and `Poll` asks for the map
+(`Buffer.MapReadAsync`, `MapState`, `ReadMapped`, `Unmap`) and collects it
+some frames later. Nothing blocks: natively the map callback fires inside
+the non-blocking `Device.Tick`, in a browser the promise only sets a
+state that `Poll` reads, so it is safe in a `js.FuncOf` frame callback
+(`Drain`, for the end of a run, does wait and is not). A frame begun
+while every buffer of the ring is still in flight is not timed
+(`Stats().DroppedFrames`). The times are nanoseconds: wgpu-native's
+resolve writes ticks, multiplied by `Device.TimestampPeriod()` (52.08 ns
+on D3D12 here); a browser writes nanoseconds and may round them to 100
+microseconds (`TimestampQuantum`). `GFX_GPU_TIMESTAMPS=off` or
+`gpu.SetTimestampsEnabled(false)` leaves the feature out of new devices.
+`render.PassTimer` is the labelled layer over it that `Renderer3D` and
+`Post` feed, and `render/frametrace` records its results per frame.
+
 ### Statistics
 
 The package counts what a frame hands to the driver, two atomic adds per

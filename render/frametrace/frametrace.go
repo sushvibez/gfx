@@ -23,9 +23,16 @@
 // frame has no present interval, a frame that did not present has none
 // (an offscreen loop's frames never do: their cadence is the separate
 // submit interval),
-// and GPU pass timing is null on every frame with the header saying why
-// ("gpuTiming": "unsupported" — this build's gpu wrapper has no timestamp
-// queries). Zero means measured as zero.
+// and GPU pass timing is null on every frame when the header says
+// "gpuTiming": "unsupported" (the device has no timestamp queries, or
+// nothing timed the passes). Zero means measured as zero.
+//
+// GPU pass times come from timestamp queries (render.PassTimer) and
+// arrive some frames after the frame they belong to, so they are added
+// to a frame already recorded: GPUPass(frame, label, ns), with the index
+// FrameIndex gave when the frame was begun. The header then says
+// "gpuTiming": "timestamp-query"; a frame whose times never arrived (the
+// run ended first, or the timer's ring was full) keeps null.
 package frametrace
 
 import (
@@ -43,8 +50,12 @@ import (
 // Version is the trace format this package writes.
 const Version = 3 // 2: submitIntervalNs; 3: events
 
-// GPUTiming states whether GPU pass timestamps are in the trace.
-const GPUTimingUnsupported = "unsupported"
+// GPUTiming states whether GPU pass timestamps are in the trace:
+// unsupported, or measured with timestamp queries.
+const (
+	GPUTimingUnsupported = "unsupported"
+	GPUTimingTimestamps  = "timestamp-query"
+)
 
 // Options configures a Recorder. The sources default to the real ones;
 // tests replace them.
@@ -52,6 +63,10 @@ type Options struct {
 	Build   string // build ID, recorded in the header
 	Profile string // quality/settings profile name
 	Fixture string // what ran (a replay route)
+	// GPUTiming is the header's gpuTiming: GPUTimingTimestamps when a
+	// pass timer feeds GPUPass, GPUTimingUnsupported (the default) when
+	// none does.
+	GPUTiming string
 
 	Clock    func() time.Duration // monotonic; default: time since New
 	GC       func() GCStats       // default: runtime/metrics
@@ -82,7 +97,9 @@ type Frame struct {
 	Draws            uint64 `json:"draws"`
 	UploadBytes      uint64 `json:"uploadBytes"`
 	Submits          uint64 `json:"submits"`
-	// GPUPasses is per-pass GPU time; null while GPU timing is unsupported.
+	// GPUPasses is per-pass GPU time (label and nanoseconds, in the order
+	// the passes ran); null while GPU timing is unsupported and for a
+	// frame whose times did not arrive.
 	GPUPasses []Phase `json:"gpuPasses"`
 	// Events are notable things that happened in the frame, in order (a
 	// pipeline built on the render path, say); omitted when none.
@@ -102,7 +119,7 @@ type Header struct {
 	Profile   string `json:"profile"`
 	Fixture   string `json:"fixture"`
 	Units     string `json:"units"`     // "ns"
-	GPUTiming string `json:"gpuTiming"` // "unsupported" (see the package doc)
+	GPUTiming string `json:"gpuTiming"` // "unsupported" or "timestamp-query" (see the package doc)
 	Frames    int    `json:"frames"`
 }
 
@@ -135,6 +152,9 @@ func New(o Options) *Recorder {
 	}
 	if o.Counters == nil {
 		o.Counters = gpu.ReadCounters
+	}
+	if o.GPUTiming == "" {
+		o.GPUTiming = GPUTimingUnsupported
 	}
 	return &Recorder{o: o, open: map[string]time.Duration{}}
 }
@@ -234,13 +254,34 @@ func (r *Recorder) EndFrame() {
 	r.cur = nil
 }
 
+// FrameIndex is the index of the frame being recorded (the next one's
+// outside BeginFrame and EndFrame): what GPUPass is to be called with
+// when that frame's GPU times arrive.
+func (r *Recorder) FrameIndex() int {
+	if r.cur != nil {
+		return r.cur.Index
+	}
+	return len(r.frames)
+}
+
+// GPUPass adds a pass's GPU time to the frame with that index, which
+// may have ended many frames ago (the times arrive late). A frame not
+// recorded is ignored. It is the func a render.PassTimer's Collect takes.
+func (r *Recorder) GPUPass(frame int, label string, ns int64) {
+	if frame < 0 || frame >= len(r.frames) {
+		return
+	}
+	f := &r.frames[frame]
+	f.GPUPasses = append(f.GPUPasses, Phase{Name: label, Ns: ns})
+}
+
 // Frames returns the recorded frames.
 func (r *Recorder) Frames() []Frame { return r.frames }
 
 // Header is the header the trace is written with.
 func (r *Recorder) Header() Header {
 	return Header{Version: Version, Build: r.o.Build, Profile: r.o.Profile, Fixture: r.o.Fixture,
-		Units: "ns", GPUTiming: GPUTimingUnsupported, Frames: len(r.frames)}
+		Units: "ns", GPUTiming: r.o.GPUTiming, Frames: len(r.frames)}
 }
 
 // WriteJSONL writes the header line, then one line per frame.
@@ -314,6 +355,57 @@ func Summarize(values []int64) Percentiles {
 		return v[max(0, min(i, len(v)-1))]
 	}
 	return Percentiles{N: len(v), P50: rank(0.50), P95: rank(0.95), P99: rank(0.99), Max: v[len(v)-1]}
+}
+
+// GPUPassLabels is every GPU pass label in the frames, in the order
+// first seen.
+func GPUPassLabels(frames []Frame) []string {
+	var out []string
+	for _, f := range frames {
+		for _, p := range f.GPUPasses {
+			if !slices.Contains(out, p.Name) {
+				out = append(out, p.Name)
+			}
+		}
+	}
+	return out
+}
+
+// GPUPassTimes is one label's GPU time in every frame that has it; a
+// frame where the label ran more than once counts their sum.
+func GPUPassTimes(frames []Frame, label string) []int64 {
+	var out []int64
+	for _, f := range frames {
+		var ns int64
+		found := false
+		for _, p := range f.GPUPasses {
+			if p.Name == label {
+				ns += p.Ns
+				found = true
+			}
+		}
+		if found {
+			out = append(out, ns)
+		}
+	}
+	return out
+}
+
+// GPUFrameTimes is the sum of every pass's GPU time in each frame that
+// has GPU times.
+func GPUFrameTimes(frames []Frame) []int64 {
+	var out []int64
+	for _, f := range frames {
+		if f.GPUPasses == nil {
+			continue
+		}
+		var ns int64
+		for _, p := range f.GPUPasses {
+			ns += p.Ns
+		}
+		out = append(out, ns)
+	}
+	return out
 }
 
 // SubmitIntervals is every recorded submit interval (see PresentIntervals).

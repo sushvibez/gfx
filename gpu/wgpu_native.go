@@ -182,6 +182,7 @@ func Load(libPaths ...string) error {
 		bindGenerated(lib)
 		bindAll(lib)
 		bindResources(lib)
+		bindTimestamps(lib)
 		initLogging(lib)
 	})
 	return loadErr

@@ -91,7 +91,7 @@ respected. The queue is reordered only here, with a line in Notes.
 | G2-01 | approved | 3 | ca1f4b2, 5484dfb, c769ce9 | `scene/scene2d`: Tree (ecs nodes, Affine2 world transforms), Camera with documented units, y axis and DPI mapping |
 | G2-07 | review | 4 | 1ba47e3, ff86401, 6baf659, 48bd2d2 | `physics/p2`: circles, AABBs, handles, masks, overlap and ray queries |
 | UI-06 | review | 2 | 2e2a213, bf4e940 | `testdata/parity/matrix.tsv` + TestParitySupportMatrix + how to add a case; built on UI-01/UI-02 (in review) |
-| G-04 | review | 2 | 4563fac, 1860de7 | `render/frametrace` + `gpu.ReadCounters` + `fps -replay -trace`; GPU pass timing explicitly unsupported; built on G-03 (in review) |
+| G-04 | review | 2 | 4563fac, 1860de7 | `render/frametrace` + `gpu.ReadCounters` + `fps -replay -trace`; GPU pass timing explicitly unsupported where the device has no `timestamp-query`; since 2026-12-14 (branch `task/297-gputime`, 8bb77ef, 320ab7b, e99493f, 35ea451) `gpu.TimestampRing` + `render.PassTimer` put per-pass GPU times on the frames they belong to (`Recorder.GPUPass`, `"gpuTiming": "timestamp-query"`); built on G-03 (in review) |
 | UI-07 | review | 2 | 936e7c6, 22b9db2 | focus by identity across rebuilds, disabled skipped and dropped, Slider is a Tab stop with keys; settings_form now matches Qt; built on UI-01/02/06 (in review) |
 | G-05 | approved | 1 | a016762 | `fps -bench`: generated level, route replay + named checkpoints, telemetry and frames; also fixes the sim not re-posing colliders without rendering (G-03) |
 | G-10 | review | 2 | e33c077, 5113db9 | `scene/scenefile`: IDs, parents, typed components, validation before publish, v1→v2 migration fixture; built on G-07 (in review) |

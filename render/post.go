@@ -729,8 +729,12 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		rp.Draw(3, 1, 0, 0)
 		rp.End()
 	}
+	// The PassLabel calls name the passes that follow for GPU pass timing
+	// (passtimer.go); they do nothing unless a PassTimer is timing enc.
+	enc.PassLabel(PassPostBounce)
 	p.bounceRender(enc) // the light this frame's surfaces bounce, for the next frame
-	p.sheenRender(enc)  // how much of the glow toward the sun they see, for the next frame
+	enc.PassLabel(PassPostSheen)
+	p.sheenRender(enc) // how much of the glow toward the sun they see, for the next frame
 	// The air and the sky, then temporal anti-aliasing, the camera's
 	// motion and the temporal filter: p.lit is what the camera sees.
 	k := p.frame & 1
@@ -747,6 +751,7 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	// With nothing of the air's to add, its combine pass would copy the
 	// scene into p.lit: the camera's passes read the scene target instead.
 	// Only when nothing else writes or filters p.lit this frame.
+	enc.PassLabel(PassPostAtmos)
 	fromScene := !p.atmosRender(enc, lit, !pre && !p.temporalOn() && !postNoSkip)
 	switch {
 	case pre && fromScene:
@@ -754,14 +759,18 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		// the frame goes without anti-aliasing and blur.
 		p.taa.valid = false
 	case p.taa.on:
+		enc.PassLabel(PassPostTAA)
 		p.taaRender(enc, k, blur)
 		if blur {
+			enc.PassLabel(PassPostMotion)
 			p.motionRender(enc, p.taa.hist[k].view)
 		}
 	case blur:
+		enc.PassLabel(PassPostMotion)
 		p.motionRender(enc, p.pre.view)
 	}
 	p.motionRemember()
+	enc.PassLabel(PassPostTemporal)
 	p.temporalRender(enc) // averaged over the frames before, when asked
 	// What this frame's passes need, made if this is the first to need it.
 	if bloom || meter {
@@ -776,8 +785,10 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	}
 	bgDown0, bgComposite := p.cameraBinds(fromScene)
 	if p.AfterLight != nil {
+		enc.PassLabel(PassPostAfter)
 		p.AfterLight(enc, litView, p.depthView)
 	}
+	enc.PassLabel(PassPostBloom)
 	if (bloom || meter) && (!p.UseGraph || p.bloomGraph(enc, litView, bgDown0, bloom) != nil) {
 		for i := range p.down {
 			pl, bg := p.plDown, p.bgDown[i]
@@ -791,6 +802,7 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		}
 	}
 	if p.aoOn() {
+		enc.PassLabel(PassPostAO)
 		white := gpu.Color{R: 1, G: 1, B: 1, A: 1}
 		aoPass := func(view *gpu.TextureView, pl *gpu.RenderPipeline, bg *gpu.BindGroup) {
 			rp := enc.BeginRenderPass(view, white)
@@ -804,11 +816,15 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		aoPass(p.ao[0].view, p.plAOBlurV, p.bgAOBlur[1])
 	}
 	if meter {
+		enc.PassLabel(PassPostExposure)
 		pass(p.adapt[k].view, p.plAdapt, p.bgAdapt[k])
 	}
 	p.adaptGap = !meter
+	enc.PassLabel(PassPostComposite)
 	pass(p.ldr.view, p.plComposite, bgComposite[k])
+	enc.PassLabel(PassPostFinal)
 	pass(dst, p.plFinal, p.bgFinal)
+	enc.PassLabel("")
 	p.frame++
 }
 
