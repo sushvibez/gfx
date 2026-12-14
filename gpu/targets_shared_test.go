@@ -79,7 +79,8 @@ func targetsPass(t *testing.T, dev *Device, q *Queue) {
 		return c, [2]uint16{binary.LittleEndian.Uint16(ppix[i:]), binary.LittleEndian.Uint16(ppix[i+2:])}
 	}
 	// Half floats: -0.25 = 0xB400, 3 = 0x4200, 100 = 0x5640, -2 = 0xC000.
-	if c, p := at(2, h/2); c != [4]byte{255, 128, 0, 255} || p != [2]uint16{0xB400, 0x4200} {
+	// Half of 255 is 127.5, which the adapter may round either way.
+	if c, p := at(2, h/2); c != [4]byte{255, 128, 0, 255} && c != [4]byte{255, 127, 0, 255} || p != [2]uint16{0xB400, 0x4200} {
 		t.Errorf("inside the triangle: colour %v, pair %#x; want [255 128 0 255], [0xb400 0x4200]", c, p)
 	}
 	if c, p := at(w-2, h/2); c != [4]byte{0, 0, 255, 255} || p != [2]uint16{0x5640, 0xC000} {

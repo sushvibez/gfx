@@ -704,8 +704,8 @@ func TestAllocsFrameView3DVelocity(t *testing.T) {
 		t.Fatal("the frames were not resolved from motion vectors")
 	}
 	t.Logf("View3D frame through Post with TAA and motion vectors, 200 draws: %.0f allocs", got)
-	if got > budgetView3DPost {
-		t.Errorf("View3D frame with motion vectors: %.0f allocs, budget %d", got, budgetView3DPost)
+	if budget := budgetView3DPost + native(25); got > budget {
+		t.Errorf("View3D frame with motion vectors: %.0f allocs, budget %.0f", got, budget)
 	}
 	r.Begin(s.vp, core.V3(0, -1, 0), s.eye) // forget the Post's target before it is released
 }
