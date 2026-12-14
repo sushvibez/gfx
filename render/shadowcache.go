@@ -16,7 +16,9 @@ import (
 // is made from, which is the light's view-projection as the pass reads it
 // (after texel snapping), the map's size, and for every draw that passes
 // the pass's culling its mesh (which one, and how often its vertices have
-// been rewritten), its place and length in the instance buffer, the model
+// been rewritten; of a model with levels of detail the mesh of the level
+// its shadow is cast from, so a change of that level redraws the passes it
+// is in, once), its place and length in the instance buffer, the model
 // matrices its vertex stage reads there, and for a masked caster its
 // material's record and its base colour map (a sea is in no pass, and so
 // in no signature). When that equals
@@ -132,7 +134,7 @@ func (r *Renderer3D) shadowSignatures() {
 			sc.out[i] = 1<<shadowPasses - 1
 			continue
 		}
-		h := sigMesh(0x9e3779b97f4a7c15, it.mesh)
+		h := sigMesh(0x9e3779b97f4a7c15, shadowMesh(it.mesh, it.caster))
 		h = sigMix(h, uint64(it.base)<<32|uint64(uint32(it.count)))
 		insts := r.minst[it.base : it.base+it.count]
 		if it.mask {
@@ -165,7 +167,7 @@ func (r *Renderer3D) shadowSignatures() {
 			volatile = true
 			continue
 		}
-		h = sigMesh(h, it.mesh)
+		h = sigMesh(h, shadowMesh(it.mesh, it.caster))
 		h = sigMix(h, uint64(i))
 		h = sigFloats(h, it.model[:])
 	}

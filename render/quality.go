@@ -84,6 +84,10 @@ type QualityBudget struct {
 	// (Clouds.Resolution 1) rather than half.
 	CloudSteps, CloudLight int
 	CloudFull              bool
+	// LODBias is the tier's Renderer3D.LODBias: what the projected size of
+	// a model with levels of detail is multiplied by before its level is
+	// chosen (below 1: coarser levels from nearer).
+	LODBias float32
 }
 
 // Budget is the tier's table row.
@@ -91,18 +95,18 @@ func (t QualityTier) Budget() QualityBudget {
 	switch {
 	case t <= QualityLow:
 		return QualityBudget{Scale: 0.75, MinScale: 0.5, MaxPixels: 1_000_000, ShadowSize: 1024,
-			Rain: 0.4, CloudSteps: 64, CloudLight: 4}
+			Rain: 0.4, CloudSteps: 64, CloudLight: 4, LODBias: 0.5}
 	case t == QualityMedium:
 		return QualityBudget{Scale: 0.85, MinScale: 0.6, MaxPixels: 1_500_000, ShadowSize: 2048,
-			AO: true, Shafts: true, Bloom: true, Lens: true, TAA: true, Rain: 0.7, CloudSteps: 96, CloudLight: 6}
+			AO: true, Shafts: true, Bloom: true, Lens: true, TAA: true, Rain: 0.7, CloudSteps: 96, CloudLight: 6, LODBias: 0.75}
 	case t == QualityHigh:
 		return QualityBudget{Scale: 1, MinScale: 0.6, MaxPixels: 2_300_000, ShadowSize: 2048,
 			AO: true, Shafts: true, Bloom: true, Lens: true, MotionBlur: true, TAA: true, Reflections: true, Rain: 1,
-			CloudSteps: 128, CloudLight: 6}
+			CloudSteps: 128, CloudLight: 6, LODBias: 1}
 	}
 	return QualityBudget{Scale: 1, MinScale: 0.7, MaxPixels: 3_700_000, ShadowSize: 4096,
 		AO: true, Shafts: true, Bloom: true, Lens: true, MotionBlur: true, TAA: true, Reflections: true, Rain: 1,
-		CloudSteps: 160, CloudLight: 8, CloudFull: true}
+		CloudSteps: 160, CloudLight: 8, CloudFull: true, LODBias: 1}
 }
 
 // Apply switches off in s what the budget does not allow; what it allows
