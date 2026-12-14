@@ -4,6 +4,7 @@ package gpu
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -12,12 +13,19 @@ import (
 )
 
 // asyncMaps holds each in-flight async map's status (0 = not yet), keyed
-// by the id carried in the callback's first userdata.
+// by the id carried in the callback's first userdata. The callback receives
+// (status, WGPUStringView message, ud1, ud2): the by-value StringView is
+// one pointer argument on Win64 and two register arguments on SysV, so
+// userdata1 is the third argument on Windows and the fourth elsewhere.
 var (
 	asyncMaps  sync.Map // uintptr -> *atomic.Uint32
 	asyncNext  atomic.Uintptr
 	asyncMapCB = sync.OnceValue(func() uintptr {
-		return ffi.Callback(func(status, _, _, ud1, _ uintptr) uintptr {
+		return ffi.Callback(func(status, _, a, b, _ uintptr) uintptr {
+			ud1 := b
+			if runtime.GOOS == "windows" {
+				ud1 = a
+			}
 			if v, ok := asyncMaps.Load(ud1); ok {
 				v.(*atomic.Uint32).Store(uint32(status) | 0x100) // 0x100: fired
 			}
