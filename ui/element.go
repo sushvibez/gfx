@@ -34,7 +34,8 @@ type Context struct {
 	R    *render.Renderer2D
 	Font *render.Font // default font for Text
 
-	fits fitCache // where overflowing labels were cut (textfit.go)
+	fits  fitCache  // where overflowing labels were cut (textfit.go)
+	wraps wrapCache // how paragraphs were wrapped (parwrap.go)
 
 	// dmg is set while the main tree paints with damage tracking on (see
 	// damage.go); dmgLock > 0 disables culling inside a transformed

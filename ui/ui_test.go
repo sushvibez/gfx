@@ -16,7 +16,7 @@ import (
 	"github.com/sushvibez/gfx/render"
 )
 
-func wgpuLib(t *testing.T) string {
+func wgpuLib(t testing.TB) string {
 	t.Helper()
 	if p := os.Getenv("GFX_WGPU_LIB"); p != "" {
 		return p

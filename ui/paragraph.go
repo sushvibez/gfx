@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/sushvibez/gfx/render"
@@ -186,14 +187,29 @@ func (p *Paragraph) wrapped(ctx *Context, f *render.Font) []string {
 }
 
 // wrappedAt wraps to an explicit width (0 = no wrapping, one line per hard
-// break).
+// break). The lines are remembered (parwrap.go) and not to be written to.
 func (p *Paragraph) wrappedAt(ctx *Context, f *render.Font, w float32) []string {
+	return p.wrapAtWidth(ctx, f, w).lines
+}
+
+func (p *Paragraph) wrapAtWidth(ctx *Context, f *render.Font, w float32) wrappedText {
+	return ctx.wraps.get(wrapKey{f, p.text, max(w, 0), p.maxLn, p.noEll}, func() wrappedText {
+		t := wrappedText{lines: p.wrap(ctx, f, w)}
+		for _, ln := range t.lines {
+			lw, _ := ctx.R.MeasureText(f, ln)
+			t.widest = max(t.widest, lw)
+		}
+		return t
+	})
+}
+
+func (p *Paragraph) wrap(ctx *Context, f *render.Font, w float32) []string {
 	if w <= 0 {
 		return strings.Split(p.text, "\n")
 	}
 	lines := ctx.R.WrapText(f, p.text, w)
 	if p.maxLn > 0 && len(lines) > p.maxLn {
-		lines = lines[:p.maxLn]
+		lines = slices.Clone(lines[:p.maxLn]) // without the rest, to be kept
 		if p.noEll {
 			return lines // clean cut (TextOverflow::Truncate(""))
 		}
@@ -210,15 +226,11 @@ func (p *Paragraph) measure(ctx *Context) (float32, float32) {
 	lines := 1
 	if ctx.R != nil {
 		if f := p.font(ctx); f != nil {
-			ls := p.wrappedAt(ctx, f, w)
-			lines = len(ls)
+			t := p.wrapAtWidth(ctx, f, w)
+			lines = len(t.lines)
 			// The unwrapped content width, which is what markup sizing a
 			// box off this text asks for (QML implicitWidth).
-			p.natW = 0
-			for _, ln := range ls {
-				lw, _ := ctx.R.MeasureText(f, ln)
-				p.natW = max(p.natW, lw)
-			}
+			p.natW = t.widest
 		}
 	}
 	h := float32(lines) * p.lineHeight(ctx)
