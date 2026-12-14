@@ -4,6 +4,7 @@ package render
 
 import (
 	"os"
+	"runtime"
 	"testing"
 
 	"golang.org/x/image/font/gofont/goregular"
@@ -96,8 +97,8 @@ func TestAllocsFrame3D(t *testing.T) {
 		s.render(t)
 	})
 	t.Logf("3D frame, 200 draws: %.0f allocs", got)
-	if got > budget3D {
-		t.Errorf("3D frame: %.0f allocs, budget %d", got, budget3D)
+	if budget := budget3D + native(4); got > budget {
+		t.Errorf("3D frame: %.0f allocs, budget %.0f", got, budget)
 	}
 }
 
@@ -118,8 +119,8 @@ func TestAllocsFrame3DParticles(t *testing.T) {
 		s.render(t)
 	})
 	t.Logf("3D frame, 200 draws and 300 particles: %.0f allocs", got)
-	if got > budget3DParticles {
-		t.Errorf("3D frame with particles: %.0f allocs, budget %d", got, budget3DParticles)
+	if budget := budget3DParticles + native(5); got > budget {
+		t.Errorf("3D frame with particles: %.0f allocs, budget %.0f", got, budget)
 	}
 }
 
@@ -160,8 +161,8 @@ func TestAllocsFrame3DAnimated(t *testing.T) {
 		t.Errorf("the pose changed in %d frames: the measure is not of an animated model", moved)
 	}
 	t.Logf("3D frame, 200 draws and an animated model: %.0f allocs", got)
-	if got > budget3DAnimated {
-		t.Errorf("3D frame with an animated model: %.0f allocs, budget %d", got, budget3DAnimated)
+	if budget := budget3DAnimated + native(5); got > budget {
+		t.Errorf("3D frame with an animated model: %.0f allocs, budget %.0f", got, budget)
 	}
 }
 
@@ -186,8 +187,8 @@ func TestAllocsFrameView3D(t *testing.T) {
 		s.q.Submit(enc.Finish())
 	})
 	t.Logf("View3D frame, 200 draws: %.0f allocs", got)
-	if got > budgetView3D {
-		t.Errorf("View3D frame: %.0f allocs, budget %d", got, budgetView3D)
+	if budget := budgetView3D + native(3); got > budget {
+		t.Errorf("View3D frame: %.0f allocs, budget %.0f", got, budget)
 	}
 }
 
@@ -238,8 +239,8 @@ func TestAllocsFrameView3DPost(t *testing.T) {
 		q.Submit(enc.Finish())
 	})
 	t.Logf("View3D frame through Post, 200 draws: %.0f allocs", got)
-	if got > budgetView3DPost {
-		t.Errorf("View3D frame through Post: %.0f allocs, budget %d", got, budgetView3DPost)
+	if budget := budgetView3DPost + native(16); got > budget {
+		t.Errorf("View3D frame through Post: %.0f allocs, budget %.0f", got, budget)
 	}
 }
 
@@ -310,9 +311,22 @@ func TestAllocsFrame2D(t *testing.T) {
 		q.Submit(enc.Finish())
 	})
 	t.Logf("2D frame: %.0f allocs", got)
-	if got > budget2D {
-		t.Errorf("2D frame: %.0f allocs, budget %d", got, budget2D)
+	if budget := budget2D + native(3); got > budget {
+		t.Errorf("2D frame: %.0f allocs, budget %.0f", got, budget)
 	}
+}
+
+// native is what a frame may allocate on top of its budget outside Windows,
+// n of them: the structs and slices it hands to the WebGPU library. There
+// ffi.Call is go:uintptrescapes, which puts what a pointer argument points
+// at on the heap, so that it stays where it is if a callback into Go grows
+// the stack during the call. They are per pass and per submit, not per draw.
+// On Windows ffi.Call is not marked so, and they stay on the stack.
+func native(n float64) float64 {
+	if runtime.GOOS == "windows" {
+		return 0
+	}
+	return n
 }
 
 // Budgets, in allocations per frame: what was measured after issue #144
