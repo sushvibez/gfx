@@ -1,6 +1,7 @@
 package mdrender
 
 import (
+	"math"
 	"strings"
 	"unicode/utf8"
 )
@@ -160,11 +161,21 @@ func (p *Page) Text(a, b Pos) string {
 // positions: one a run, stretched over the space to the next run on the
 // same line so a selected line reads as one band.
 func (p *Page) Rects(a, b Pos) []Rect {
+	return p.RectsIn(a, b, float32(math.Inf(-1)), float32(math.Inf(1)))
+}
+
+// RectsIn is Rects without those wholly outside the heights between top and
+// bottom, for drawing a page that is partly scrolled out of sight.
+func (p *Page) RectsIn(a, b Pos, top, bottom float32) []Rect {
 	a, b = order(a, b)
 	var out []Rect
 	for i := a.Op; i <= b.Op && i < len(p.Ops); i++ {
 		o := p.Ops[i]
 		if o.Kind != OpText {
+			continue
+		}
+		h := p.lineH(o)
+		if o.Y+h < top || o.Y > bottom {
 			continue
 		}
 		x0, x1 := o.X, o.X+o.W
@@ -179,7 +190,7 @@ func (p *Page) Rects(a, b Pos) []Rect {
 			}
 		}
 		if x1 > x0 {
-			out = append(out, Rect{X: x0, Y: o.Y, W: x1 - x0, H: p.lineH(o)})
+			out = append(out, Rect{X: x0, Y: o.Y, W: x1 - x0, H: h})
 		}
 	}
 	return out
