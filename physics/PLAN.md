@@ -94,7 +94,8 @@ controller; gauntlet scenes in `character_test.go`.*
 *Status (2026-07): DONE (v1) — `p3/dynamics.go` / `contact.go` / `solver.go`.*
 Shipped: semi-implicit Euler + implicit damping; specialized narrowphase
 (sphere-vs-any, box-box SAT with reference-face clipping, box-vs-other by
-corner sampling — no GJK/EPA yet, dynamic capsules deferred); sequential
+corner sampling — no GJK/EPA yet, dynamic capsules deferred:
+`AddDynamicBody` returns `NilBody` for any shape but a sphere or box); sequential
 impulses with positional warm starting; **split-impulse** position pass,
 linear-only (angular position correction makes stacks "walk" sideways);
 island-atomic sleeping via per-step union-find (a lone sleeper mid-pile is

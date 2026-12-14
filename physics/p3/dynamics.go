@@ -41,9 +41,15 @@ type Material struct {
 // DefaultMaterial is a dry, barely-bouncy solid.
 var DefaultMaterial = Material{Restitution: 0.1, Friction: 0.6}
 
-// AddDynamicBody inserts a simulated rigid body (shape must be Sphere or
-// Box in v1). Mass in kg; the inertia tensor derives from the shape.
+// AddDynamicBody inserts a simulated rigid body. The dynamic shapes are
+// Sphere and Box: the narrowphase has no contacts for any other moving
+// shape, which would fall through the world, so for a Capsule, Hull or Mesh
+// it adds nothing and returns NilBody (they remain valid for AddBody and
+// AddTrigger). Mass in kg; the inertia tensor derives from the shape.
 func (w *World) AddDynamicBody(shape Shape, pos core.Vec3, rot core.Quat, mass float32, mat Material, layer Layer) BodyID {
+	if shape.Kind != KindSphere && shape.Kind != KindBox {
+		return NilBody
+	}
 	id := w.add(shape, pos, rot, layer, false)
 	b := w.get(id)
 	d := &dynBody{
@@ -56,7 +62,8 @@ func (w *World) AddDynamicBody(shape Shape, pos core.Vec3, rot core.Quat, mass f
 	return id
 }
 
-// invInertia returns the inverse of the local diagonal inertia tensor.
+// invInertia returns the inverse of the local diagonal inertia tensor of a
+// dynamic shape (sphere or box).
 func invInertia(s Shape, mass float32) core.Vec3 {
 	switch s.Kind {
 	case KindSphere:
@@ -66,21 +73,6 @@ func invInertia(s Shape, mass float32) core.Vec3 {
 		x, y, z := 2*s.Half.X, 2*s.Half.Y, 2*s.Half.Z
 		c := mass / 12
 		return core.V3(1/(c*(y*y+z*z)), 1/(c*(x*x+z*z)), 1/(c*(x*x+y*y)))
-	case KindCapsule:
-		// Approximate as the bounding cylinder.
-		h := 2 * (s.HalfHeight + s.R)
-		r := s.R
-		iy := 0.5 * mass * r * r
-		ix := mass * (3*r*r + h*h) / 12
-		return core.V3(1/ix, 1/iy, 1/ix)
-	case KindHull:
-		// Approximate as the bounding box (dynamic hulls stay approximate
-		// until GJK/EPA narrowphase lands — see PLAN P2 headroom).
-		if s.Hull != nil {
-			e := s.Hull.bmax.Sub(s.Hull.bmin)
-			c := mass / 12
-			return core.V3(1/(c*(e.Y*e.Y+e.Z*e.Z)), 1/(c*(e.X*e.X+e.Z*e.Z)), 1/(c*(e.X*e.X+e.Y*e.Y)))
-		}
 	}
 	return core.V3(1, 1, 1)
 }
