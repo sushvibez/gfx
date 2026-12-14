@@ -188,7 +188,7 @@ What is different or stubbed on js:
   `gfx.captureFrame()` for a running web build.
 - **No threads**: goroutines multiplex on one thread. Anything parallel in
   the framework must degrade to single-threaded as a scheduling policy, not a
-  build variant; `shell` disables present-on-damage skipping on js.
+  build variant.
 - Dual-source blending (subpixel text) is not available on WebGPU, so text
   uses the grayscale path.
 - `NewChild` returns an error; `SetFullscreen` only works from a user
