@@ -142,8 +142,9 @@ func (u *UI) Frame(width, height float32) {
 	u.laidOut = false
 	u.work.Paints++
 	// Damage-driven painting (see damage.go): diff the tree if the caller
-	// did not, then paint with culling on for the main tree only —
-	// overlays and the focus ring below force a full frame anyway.
+	// did not, then paint with culling on for the main tree only. Overlays
+	// force a full frame; the focus ring is drawn every frame, and a partial
+	// one clips it to the damage.
 	if u.dmg != nil && u.dmg.on {
 		if !u.dmg.prepared {
 			u.PrepareDamage()
@@ -178,18 +179,14 @@ func (u *UI) Frame(width, height float32) {
 	for _, o := range u.ctx.overlays {
 		o.paint(&u.ctx)
 	}
-	// Focus ring on top of all — unless the element styles its own focus
-	// (inputs draw their accent; FocusBorder divs paint their border).
-	if el := u.focusedEl(); el != nil {
-		_, isInput := el.(*InputEl)
-		custom, hasCustom := el.(interface{ hasFocusStyle() bool })
-		if !isInput && !(hasCustom && custom.hasFocusStyle()) {
-			b := el.bounds()
-			// Two-tone ring (light halo + blue) so focus reads on any
-			// background — a single blue ring vanishes on blue-ish elements.
-			u.ctx.R.Quad(b.X-4, b.Y-4, b.W+8, b.H+8, RGBA{}, 9, 2, RGBA{R: 1, G: 1, B: 1, A: 0.9})
-			u.ctx.R.Quad(b.X-2, b.Y-2, b.W+4, b.H+4, RGBA{}, 8, 2, RGB(0x4c8dff))
-		}
+	// Focus ring on top of all — unless the element styles its own focus.
+	if el := u.focusedEl(); el != nil && paintsFocusRing(el) {
+		b := el.bounds()
+		// Two-tone ring (light halo + blue) so focus reads on any
+		// background — a single blue ring vanishes on blue-ish elements.
+		// Anything drawn here stays within focusRingOut of b (damage.go).
+		u.ctx.R.Quad(b.X-focusRingOut, b.Y-focusRingOut, b.W+2*focusRingOut, b.H+2*focusRingOut, RGBA{}, 9, 2, RGBA{R: 1, G: 1, B: 1, A: 0.9})
+		u.ctx.R.Quad(b.X-2, b.Y-2, b.W+4, b.H+4, RGBA{}, 8, 2, RGB(0x4c8dff))
 	}
 	// Drag ghost: a translucent snapshot of the source following the cursor.
 	if u.dragging && u.dragGhost != nil {

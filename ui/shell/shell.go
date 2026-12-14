@@ -788,10 +788,14 @@ func Run(o Options, hooks Hooks) error {
 		switch {
 		case partial:
 			pass = enc.BeginRenderPassResolveLoad(msaaView, view)
-			x0 := int(math.Floor(float64(dmgRect.X * scale)))
-			y0 := int(math.Floor(float64(dmgRect.Y * scale)))
-			x1 := int(math.Ceil(float64((dmgRect.X + dmgRect.W) * scale)))
-			y1 := int(math.Ceil(float64((dmgRect.Y + dmgRect.H) * scale)))
+			// The rectangle is on whole device pixels already (UI.Damage):
+			// rounding only undoes the division by the scale. Taking the
+			// floor and ceiling of 116.99999 and 302.00003 would let a
+			// column in that the fill above did not clear.
+			x0 := int(math.Round(float64(dmgRect.X * scale)))
+			y0 := int(math.Round(float64(dmgRect.Y * scale)))
+			x1 := int(math.Round(float64((dmgRect.X + dmgRect.W) * scale)))
+			y1 := int(math.Round(float64((dmgRect.Y + dmgRect.H) * scale)))
 			r.SetDamage(x0, y0, x1-x0, y1-y0)
 			if fpsEvery > 0 {
 				dmgArea += float64((x1 - x0) * (y1 - y0))

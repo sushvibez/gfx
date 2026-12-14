@@ -31,7 +31,7 @@ import (
 //
 // Anything the walk cannot reason about forces a FULL frame: input events
 // (hover and press are read off the mouse at paint time), overlays, a
-// drag, a focus ring, an expose, a resize, the first frame.
+// drag, an expose, a resize, the first frame.
 
 // dmgInfo is what culling needs to know about an element this frame.
 type dmgInfo struct {
@@ -62,6 +62,48 @@ type damageState struct {
 	painted    int // paint calls that ran this frame (stats)
 	lastCulled int
 	lastPaint  int
+	focus      focusMark // what held focus last frame, and where
+	overlays   bool      // last frame painted overlays
+}
+
+// focusMark is what the pixels focus is drawn with depend on: which
+// element has it, where that element is, and who paints it.
+type focusMark struct {
+	idx     int  // into the frame's focusables (DivEl paints its own by it)
+	visible bool // FocusVisibleBorder shows
+	ring    bool // the UI's ring, not the element's own style
+	at      Rect // the element's bounds
+	area    Rect // everything focus paints there
+}
+
+// The ring UI.paintFocusRing draws round an element: how far outside its
+// bounds it reaches.
+const focusRingOut = 4
+
+// paintsFocusRing reports whether the UI draws its generic ring round a
+// focused el: not when el styles its own focus (inputs draw their accent;
+// FocusBorder divs paint their border).
+func paintsFocusRing(el Element) bool {
+	if _, isInput := el.(*InputEl); isInput {
+		return false
+	}
+	custom, ok := el.(interface{ hasFocusStyle() bool })
+	return !ok || !custom.hasFocusStyle()
+}
+
+// focusMark is this frame's focus, zero when nothing holds it.
+func (u *UI) focusMark() focusMark {
+	el := u.focusedEl()
+	if el == nil {
+		return focusMark{}
+	}
+	m := focusMark{idx: u.focusIdx, visible: u.focusVisible, ring: paintsFocusRing(el), at: el.bounds()}
+	m.area = paintBoundsOf(el)
+	if m.ring {
+		// The same pixel of antialiasing paintBoundsOf allows.
+		m.area = unionRect(m.area, inflate(m.at, focusRingOut+1))
+	}
+	return m
 }
 
 // EnableDamage turns damage-driven painting on or off. Off, every frame
@@ -96,7 +138,8 @@ func (u *UI) PrepareDamage() {
 }
 
 // Damage reports this frame's damage rect and whether the whole window is
-// damaged (in which case the rect is meaningless). Before the first
+// damaged (in which case the rect is meaningless). The rect covers whole
+// device pixels at the renderer's scale. Before the first
 // PrepareDamage/Frame, or with damage off, it is full.
 func (u *UI) Damage() (r Rect, full bool) {
 	if u.dmg == nil || !u.dmg.on || !u.dmg.prepared {
@@ -127,13 +170,22 @@ func (u *UI) diffTree() {
 	st.rect = Rect{}
 	clear(st.cur)
 	clear(st.info)
-	full := st.forceFull || st.frames == 0 || len(u.ctx.overlays) > 0 || u.dragging
-	if el := u.focusedEl(); el != nil {
-		// The focus ring is painted after the tree, outside any element's
-		// bounds accounting.
-		if _, isInput := el.(*InputEl); !isInput {
-			full = true
-		}
+	overlays := len(u.ctx.overlays) > 0
+	// The frame after the overlays go is full too: they are painted outside
+	// the tree, so nothing below knows where they were.
+	full := st.forceFull || st.frames == 0 || overlays || st.overlays || u.dragging
+	st.overlays = overlays
+	// Focus shows as a ring painted after the tree, or as a style the
+	// focused element reads from the Context: neither is in any paint
+	// signature. Its pixels change only when focus or the focused element
+	// moves, so that is when they are damage: where it was and where it is.
+	// In between the ring is part of the page like any element: a frame
+	// whose damage touches it clears that rectangle, repaints the tree in
+	// it, and draws the ring over that, clipped to the rectangle.
+	if m := u.focusMark(); m != st.focus {
+		st.addDamage(st.focus.area)
+		st.addDamage(m.area)
+		st.focus = m
 	}
 	st.forceFull = false
 	st.frames++
@@ -146,6 +198,9 @@ func (u *UI) diffTree() {
 		}
 	}
 	st.prev, st.cur = st.cur, st.prev
+	if st.any && u.ctx.R != nil {
+		st.rect = snapOut(st.rect, u.ctx.R.Scale())
+	}
 	st.full = full
 	st.lastCulled, st.lastPaint = st.culled, st.painted
 	st.culled, st.painted = 0, 0
@@ -242,6 +297,16 @@ func unionRect(a, b Rect) Rect {
 	x0, y0 := min(a.X, b.X), min(a.Y, b.Y)
 	x1, y1 := max(a.X+a.W, b.X+b.W), max(a.Y+a.H, b.Y+b.H)
 	return Rect{x0, y0, x1 - x0, y1 - y0}
+}
+
+// snapOut grows r to whole device pixels at a DPI scale. The shell clears
+// the damage and clips to it: a rectangle ending inside a pixel would clear
+// that pixel in part and blend whatever is translucent there a second time.
+func snapOut(r Rect, scale float32) Rect {
+	s := float64(scale)
+	x0, y0 := math.Floor(float64(r.X)*s), math.Floor(float64(r.Y)*s)
+	x1, y1 := math.Ceil(float64(r.X+r.W)*s), math.Ceil(float64(r.Y+r.H)*s)
+	return Rect{float32(x0 / s), float32(y0 / s), float32((x1 - x0) / s), float32((y1 - y0) / s)}
 }
 
 func intersects(a, b Rect) bool {
