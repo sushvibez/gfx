@@ -1,6 +1,8 @@
 package scene
 
 import (
+	"slices"
+
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/ecs"
 )
@@ -8,7 +10,7 @@ import (
 // Tree is the 3D scene graph implemented exactly as DESIGN.md §4.1
 // decided: nodes are ecs entities (handles), their data lives in component
 // columns, and parent→child world transforms propagate in one pass over
-// the transform column's rows taken in depth order — no recursive tree
+// the transform column's rows taken in tree order — no recursive tree
 // walk.
 type Tree struct {
 	World *ecs.World
@@ -16,11 +18,28 @@ type Tree struct {
 	transforms *ecs.Component[Transform]
 	links      *ecs.Component[link]
 
-	// Update's scratch, kept between calls: each transform row's link, the
-	// rows in depth order, and where each depth starts in that order.
-	rowLinks []link
-	order    []int32
-	levels   []int32
+	// The rows in tree order: every node directly before its descendants,
+	// so a subtree is a span. It holds until a node is spawned or despawned
+	// (inOrder).
+	order   []treeRow
+	place   []int32 // where each node is in order, by entity ID
+	built   int     // nodes when the order was made
+	changed bool    // nodes were spawned since
+
+	// Places of the nodes whose transforms may have changed since the last
+	// Update, each once.
+	dirty  []int32
+	marked []bool // by place: it is in dirty
+
+	// makeOrder's scratch, by row: the first child and the next sibling.
+	child, sibling []int32
+}
+
+// treeRow is one node in tree order.
+type treeRow struct {
+	row    int32 // its row in the transform column
+	parent int32 // its parent's row, -1 for a root
+	end    int32 // where its subtree ends in the order
 }
 
 // Transform is a node's local TRS plus its cached world matrix, laid out
@@ -32,10 +51,9 @@ type Transform struct {
 	world core.Mat4
 }
 
-// link is the structural component: parent handle + depth for ordering.
+// link is the structural component.
 type link struct {
 	parent ecs.Entity
-	depth  int32
 }
 
 func NewTree() *Tree {
@@ -55,14 +73,12 @@ type Node = ecs.Entity
 // not spawned here and so has no transform to inherit, makes a root.
 func (t *Tree) Spawn(parent Node) Node {
 	e := t.World.Spawn()
-	depth := int32(0)
-	if l := t.links.Get(parent); l != nil && t.transforms.Has(parent) {
-		depth = l.depth + 1
-	} else {
+	if !t.transforms.Has(parent) {
 		parent = Node{}
 	}
 	t.transforms.Add(e, Transform{Rot: core.QuatIdentity(), Scale: core.V3(1, 1, 1)})
-	t.links.Add(e, link{parent: parent, depth: depth})
+	t.links.Add(e, link{parent: parent})
+	t.changed = true
 	return e
 }
 
@@ -70,13 +86,23 @@ func (t *Tree) Spawn(parent Node) Node {
 func (t *Tree) SetLocal(n Node, pos core.Vec3, rot core.Quat, scale core.Vec3) {
 	if tr := t.transforms.Get(n); tr != nil {
 		tr.Pos, tr.Rot, tr.Scale = pos, rot, scale
+		t.mark(n)
 	}
 }
 
-// Local returns a pointer to the node's transform for in-place mutation.
-func (t *Tree) Local(n Node) *Transform { return t.transforms.Get(n) }
+// Local returns a pointer to the node's transform for in-place mutation. It
+// is good until the next Update, Spawn or Despawn: Update recomputes only
+// the nodes asked for since the last one, so a change made later through a
+// kept pointer may go unseen. Take it again each time.
+func (t *Tree) Local(n Node) *Transform {
+	tr := t.transforms.Get(n)
+	if tr != nil {
+		t.mark(n)
+	}
+	return tr
+}
 
-// World returns the node's world matrix as of the last Update.
+// WorldMatrix returns the node's world matrix as of the last Update.
 func (t *Tree) WorldMatrix(n Node) core.Mat4 {
 	if tr := t.transforms.Get(n); tr != nil {
 		return tr.world
@@ -84,69 +110,115 @@ func (t *Tree) WorldMatrix(n Node) core.Mat4 {
 	return core.Mat4Identity()
 }
 
-// Update recomputes world matrices. Children sort after parents by depth,
-// so a single pass over rows in depth order resolves the whole tree. The
-// order is rebuilt on every call (a counting sort by depth, linear in the
-// node count): rows move when nodes are despawned, so no order survives
-// between calls. A node whose parent is gone, or has lost its transform,
-// takes its local matrix as its world matrix, and from the next call on
-// counts as a root (stored depths are corrected as the pass goes, so the
-// work stays linear in the live nodes after ancestors are despawned).
+// mark notes that a live node's transform may change before the next Update.
+func (t *Tree) mark(n Node) {
+	if !t.inOrder() {
+		return // Update will recompute every node
+	}
+	if p := t.place[n.ID]; !t.marked[p] {
+		t.marked[p] = true
+		t.dirty = append(t.dirty, p)
+	}
+}
+
+// inOrder reports whether order still describes the nodes. World is public,
+// so a node can be despawned without the tree being told; but only Spawn
+// adds nodes, so without one a despawn shows as a smaller count.
+func (t *Tree) inOrder() bool { return !t.changed && t.transforms.Len() == t.built }
+
+// Update brings the world matrices up to date: those of the nodes whose
+// transforms were changed (SetLocal, Local) and of everything below them,
+// or of every node when some were spawned or despawned. A node whose parent
+// is gone takes its local matrix as its world matrix.
 func (t *Tree) Update() {
+	if !t.inOrder() {
+		t.makeOrder()
+		t.resolve(0, int32(len(t.order)))
+	} else if len(t.dirty) > len(t.order)/8 {
+		t.resolve(0, int32(len(t.order))) // cheaper than sorting so many
+	} else {
+		slices.Sort(t.dirty)
+		done := int32(0)
+		for _, p := range t.dirty {
+			if p >= done { // not below one already resolved
+				done = t.order[p].end
+				t.resolve(p, done)
+			}
+		}
+	}
+	for _, p := range t.dirty {
+		t.marked[p] = false
+	}
+	t.dirty = t.dirty[:0]
+}
+
+// resolve recomputes the world matrices of a span of the order. Parents
+// come first in it.
+func (t *Tree) resolve(from, to int32) {
 	col := t.transforms.Column()
-	t.rowLinks = t.rowLinks[:0]
-	t.levels = t.levels[:0]
-	for i := range col {
-		l := link{depth: -1} // a transform without a link is left alone
-		if p := t.links.Get(t.transforms.EntityAt(i)); p != nil {
-			l = *p
-			for int(l.depth)+1 >= len(t.levels) {
-				t.levels = append(t.levels, 0)
-			}
-			t.levels[l.depth+1]++
-		}
-		t.rowLinks = append(t.rowLinks, l)
-	}
-	for d := 1; d < len(t.levels); d++ {
-		t.levels[d] += t.levels[d-1] // levels[d] is where depth d starts
-	}
-	if len(t.levels) == 0 {
-		return
-	}
-	t.order = append(t.order[:0], make([]int32, t.levels[len(t.levels)-1])...)
-	for i, l := range t.rowLinks {
-		if l.depth >= 0 {
-			t.order[t.levels[l.depth]] = int32(i)
-			t.levels[l.depth]++
-		}
-	}
-	for _, i := range t.order {
-		local := trs(&col[i])
-		l := &t.rowLinks[i]
-		parent := t.transforms.Get(l.parent)
-		if l.depth > 0 && parent != nil {
-			col[i].world = parent.world.Mul(local)
+	for _, r := range t.order[from:to] {
+		if r.parent < 0 {
+			col[r.row].world = trs(&col[r.row])
 		} else {
-			col[i].world = local
+			col[r.row].world = col[r.parent].world.Mul(trs(&col[r.row]))
 		}
-		// Keep the stored depth true: a node whose parent is gone is a root
-		// now, and one below it sits one under wherever its parent now is
-		// (parents come first in this order, so theirs is already right).
-		// Without this the last survivor of a deep chain kept its old depth
-		// and every Update walked that many empty levels for it.
-		if l.depth > 0 {
-			want := l.depth
-			if parent == nil {
-				want = 0
-			} else if pl := t.links.Get(l.parent); pl != nil {
-				want = pl.depth + 1
-			}
-			if want != l.depth {
-				if own := t.links.Get(t.transforms.EntityAt(int(i))); own != nil {
-					own.depth = want
-				}
-			}
+	}
+}
+
+// makeOrder lists the rows in tree order, linear in the node count.
+func (t *Tree) makeOrder() {
+	n := t.transforms.Len()
+	t.changed, t.built = false, n
+	t.dirty = t.dirty[:0]
+	t.marked = append(t.marked[:0], make([]bool, n)...)
+	t.child = append(t.child[:0], make([]int32, n)...)
+	t.sibling = append(t.sibling[:0], make([]int32, n)...)
+	for i := range n {
+		id := int(t.transforms.EntityAt(i).ID)
+		if id >= len(t.place) {
+			t.place = append(t.place, make([]int32, id+1-len(t.place))...)
 		}
+		t.place[id] = int32(i) // its row for now
+		t.child[i] = -1
+	}
+	// Hang each row under its parent's; from the last, so that siblings
+	// keep the order of their rows.
+	roots := int32(-1)
+	for i := int32(n) - 1; i >= 0; i-- {
+		first := &roots
+		if p := t.links.Get(t.transforms.EntityAt(int(i))).parent; t.transforms.Has(p) {
+			first = &t.child[t.place[p.ID]]
+		}
+		t.sibling[i] = *first
+		*first = i
+	}
+	// Walk down to first children, along to siblings, and back up.
+	t.order = t.order[:0]
+	above := int32(-1) // the place of the node the walk is under
+	for i := roots; i >= 0; {
+		at := int32(len(t.order))
+		t.order = append(t.order, treeRow{row: i, parent: -1, end: above})
+		if above >= 0 {
+			t.order[at].parent = t.order[above].row
+		}
+		if t.child[i] >= 0 {
+			i, above = t.child[i], at
+			continue
+		}
+		next := t.sibling[i]
+		up := above
+		t.order[at].end = at + 1
+		for next < 0 && up >= 0 {
+			// The subtree of the one above is done; until now its end held
+			// the place above it.
+			next, above = t.sibling[t.order[up].row], t.order[up].end
+			t.order[up].end = int32(len(t.order))
+			up = above
+		}
+		i = next
+	}
+	for p, r := range t.order {
+		t.place[t.transforms.EntityAt(int(r.row)).ID] = int32(p)
 	}
 }
 

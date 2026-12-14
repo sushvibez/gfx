@@ -264,9 +264,8 @@ lines of work; fix them as they are touched.
   `KHR_texture_transform`, emissive strength, Draco); morph targets,
   cameras and lights are not loaded. ASCII FBX is unsupported; FBX
   materials are diffuse + shininess only.
-- **`scene`**: `Tree.Update` recomputes every node in one depth-ordered
-  pass (2026-11-15; it rescanned the column once per depth level) rather
-  than dirty subtrees only.
+- **`scene`**: `Tree.Update` recomputes moved subtrees only, but every node
+  after a spawn or despawn.
 - **`physics/p3`**: dynamic bodies are spheres and boxes only (no GJK/EPA,
   dynamic capsules or hulls); adding or removing a body rebuilds the BVH
   (moving one refits it). Contacts are cached for warm-starting. Measure

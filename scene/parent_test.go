@@ -66,7 +66,7 @@ func TestUpdateDeepChain(t *testing.T) {
 	}
 }
 
-// chainTree is the worst case for a per-depth scan: every node one level
+// chainTree is the deepest shape: every node one level
 // below the last, each one unit along X from its parent.
 func chainTree(n int) (*Tree, Node) {
 	tr := NewTree()
@@ -95,6 +95,7 @@ func BenchmarkUpdateChain2000(b *testing.B) {
 	tr, _ := chainTree(2000)
 	b.ReportAllocs()
 	for b.Loop() {
+		tr.changed = true
 		tr.Update()
 	}
 }
@@ -103,14 +104,14 @@ func BenchmarkUpdateBroad10k(b *testing.B) {
 	tr := broadTree(100, 50) // 100 + 5000 + 5000 nodes, depth 2
 	b.ReportAllocs()
 	for b.Loop() {
+		tr.changed = true
 		tr.Update()
 	}
 }
 
-// After the ancestors of a deep chain are despawned, what is left costs
-// what it is: the survivors' depths are corrected, so Update no longer
-// walks thousands of empty levels for them.
-func TestDepthShrinksAfterAncestorsGo(t *testing.T) {
+// After the ancestors of a deep chain are despawned, the survivors stand on
+// their own, and a node spawned under them is placed from there.
+func TestDeepChainLosesItsAncestors(t *testing.T) {
 	tr := NewTree()
 	var chain []Node
 	parent := Node{}
@@ -120,18 +121,11 @@ func TestDepthShrinksAfterAncestorsGo(t *testing.T) {
 		chain = append(chain, parent)
 	}
 	tr.Update()
-	if len(tr.levels) < 2000 {
-		t.Fatalf("the chain has %d levels", len(tr.levels))
-	}
 	// Everything goes but the last two: a new root and its child.
 	for _, n := range chain[:1998] {
 		tr.World.Despawn(n)
 	}
-	tr.Update() // this one still sees the old depths, and corrects them
 	tr.Update()
-	if len(tr.levels) > 3 {
-		t.Fatalf("two live nodes still take %d levels", len(tr.levels))
-	}
 	if got := tr.WorldMatrix(chain[1998]).MulPoint(core.Vec3{}); !vecNear(got, core.V3(1, 0, 0)) {
 		t.Errorf("the new root is at %v, want its local (1,0,0)", got)
 	}
