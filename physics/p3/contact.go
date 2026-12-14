@@ -473,12 +473,26 @@ func clipFace(ref *body, refAxes [3]core.Vec3, refHalf [3]float32, refN core.Vec
 			}
 		}
 	}
-	// At most 4 points (reduce by keeping extremes; simple truncation is
-	// fine at this count).
-	if len(quad) > 4 {
-		quad = quad[:4]
+	return widestFour(quad)
+}
+
+// widestFour reduces a convex polygon to four corners, dropping the one
+// that takes the least area with it each time. The four must reach all
+// round: the first four of six neighbours leave a side of the box with
+// nothing under it, and it tips over that side.
+func widestFour(poly []core.Vec3) []core.Vec3 {
+	for len(poly) > 4 {
+		n := len(poly)
+		drop, least := 0, float32(math32.MaxFloat32)
+		for i, p := range poly {
+			prev, next := poly[(i+n-1)%n], poly[(i+1)%n]
+			if c := prev.Sub(p).Cross(next.Sub(p)); c.Dot(c) < least {
+				drop, least = i, c.Dot(c)
+			}
+		}
+		poly = append(poly[:drop], poly[drop+1:]...)
 	}
-	return quad
+	return poly
 }
 
 // clipPlane keeps the polygon parts with pn·x <= pd.
