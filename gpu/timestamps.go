@@ -117,7 +117,8 @@ type TimestampRing struct {
 }
 
 // NewTimestampRing makes a ring that times up to passes passes a frame
-// with up to frames frames in flight (0: the defaults). It returns nil
+// with up to frames frames in flight (0: the defaults; a frame's buffer
+// is made when the lag first needs it). It returns nil
 // when the device has no timestamps, and every method of a nil ring is a
 // no-op.
 func (d *Device) NewTimestampRing(passes, frames int) *TimestampRing {
@@ -141,10 +142,9 @@ func (d *Device) NewTimestampRing(passes, frames int) *TimestampRing {
 		labels:  make([]string, 0, passes),
 		scratch: make([]byte, 16*passes),
 	}
-	for i := range r.slots {
-		r.slots[i].buf = d.CreateBuffer(BufferMapRead|BufferCopyDst, 16*passes)
-		r.slots[i].labels = make([]string, 0, passes)
-	}
+	// A slot's buffer and label list are made the first time the slot is
+	// used (Begin), so a ring sized for a GPU far behind costs only what
+	// the lag there really is.
 	return r
 }
 
@@ -157,11 +157,13 @@ func (r *TimestampRing) Release() {
 	r.abandon()
 	for i := range r.slots {
 		s := &r.slots[i]
-		if s.state == slotMapping {
-			s.buf.Unmap()
+		if s.buf != nil {
+			if s.state == slotMapping {
+				s.buf.Unmap()
+			}
+			s.buf.Release()
+			s.buf = nil
 		}
-		s.buf.Release()
-		s.buf = nil
 		s.state = slotFree
 	}
 	r.resolve.Release()
@@ -177,15 +179,22 @@ func (r *TimestampRing) Begin(enc *CommandEncoder, frame uint64) {
 		return
 	}
 	r.abandon() // a frame never ended: forget it
+	// The first free slot that has its buffer, else the first never used.
 	for i := range r.slots {
-		if r.slots[i].state == slotFree {
+		if s := &r.slots[i]; s.state == slotFree && (s.buf != nil || r.cur < 0) {
 			r.cur = i
-			break
+			if s.buf != nil {
+				break
+			}
 		}
 	}
 	if r.cur < 0 {
 		r.dropped++
 		return
+	}
+	if s := &r.slots[r.cur]; s.buf == nil {
+		s.buf = r.dev.CreateBuffer(BufferMapRead|BufferCopyDst, 16*r.maxPasses)
+		s.labels = make([]string, 0, r.maxPasses)
 	}
 	r.active, r.frame, r.n, r.label = true, frame, 0, ""
 	r.labels = r.labels[:0]
