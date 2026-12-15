@@ -157,8 +157,10 @@ recorded here (2026-12-11).
   components (`mesh`, `light`, `collider`, or registered), instances with
   overrides, and `Live` with `Create`/`Ready`/`Destroy` hooks. `scene/play`
   (2026-12-14) runs one: a part for each component, which follows its node;
-  `collider` becomes a body. The gap: meshes and lights have no part yet, no
-  program plays a scene (`examples/sceneeditor` only edits), and
+  `collider` becomes a body, and a `play.Drawing` draws `mesh` and `light`.
+  `examples/sceneeditor` (2026-12-15) draws through it and plays a copy of
+  the open document (Play/Stop, F5). The gap: a played scene has nothing
+  that moves yet (no bodies, scripts or animation components), and
   `scene.Tree` itself has no typed nodes or signals.
 - **`render` post and lighting** (§9): HDR post, camera-reprojected TAA,
   spot shadow maps, quality tiers and optional software-traced lighting

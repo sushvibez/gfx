@@ -137,7 +137,7 @@ func (h *history) canRedo() bool { return h.open == nil && len(h.undone) > 0 }
 // Undo undoes the last command, reporting whether there was one.
 func (e *Editor) Undo() bool {
 	h := &e.hist
-	if !h.canUndo() {
+	if !h.canUndo() || e.refusePlaying() {
 		return false
 	}
 	c := h.done[len(h.done)-1]
@@ -154,7 +154,7 @@ func (e *Editor) Undo() bool {
 // Redo applies the last undone command again.
 func (e *Editor) Redo() bool {
 	h := &e.hist
-	if !h.canRedo() {
+	if !h.canRedo() || e.refusePlaying() {
 		return false
 	}
 	c := h.undone[len(h.undone)-1]
@@ -182,7 +182,7 @@ type dragState struct {
 // transaction.
 func (e *Editor) BeginDrag(viewProj core.Mat4, x, y, w, h float32) bool {
 	o, d, ok := screenRay(viewProj, x, y, w, h)
-	if !ok {
+	if !ok || e.run != nil {
 		return false
 	}
 	id, t, ok := e.Pick(o, d)

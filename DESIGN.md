@@ -287,8 +287,10 @@ handles `mesh` (a model streamed from cooked content, loaded once for all the
 nodes that show it; a magenta cube when it cannot be) and `light` (the point
 and spot lights nearest the camera, and one sun), and draws them in a
 `Renderer3D` frame; `examples/playscene` saves, loads and draws a scene that
-way. `examples/sceneeditor` edits documents and does not play them. The tree's own nodes are still untyped and
-without signals.
+way. `examples/sceneeditor` draws its viewport through `scene/play` and plays a
+copy of the open document: Stop throws the copy away and the document is as it
+was. Nothing in a played scene moves yet (no bodies, scripts or animation
+components). The tree's own nodes are still untyped and without signals.
 
 ## 5. GPU layer — WebGPU and nothing else
 

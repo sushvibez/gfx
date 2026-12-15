@@ -9,9 +9,14 @@
 // The rules:
 //
 //   - The document (scenefile.Doc) is the saved data; the live scene (a
-//     scenefile.Live over a scene.Tree) is the preview. Every edit goes
-//     through Editor.SetPosition, which writes both, so what the viewport
-//     draws and what Save writes are the same value.
+//     scene/play Scene) is the preview, which the viewport draws through
+//     play.Drawing. Every edit goes through Editor.SetPosition, which
+//     writes both, so what the viewport draws and what Save writes are the
+//     same value. A document without a sun is lit by the editor's, which
+//     only the preview has.
+//   - Play (F5) plays a copy of the document (play.go) and the viewport
+//     shows it; Stop throws the copy away. Nothing is written back, and
+//     edits wait for Stop.
 //   - Objects are named by their content IDs everywhere: the outliner's
 //     items, the selection, viewport picking (a ray against each object's
 //     box, so it needs no GPU) and the inspector. A node an instance
@@ -33,6 +38,7 @@
 //	go run ./sceneeditor                       # edit the built-in scene
 //	go run ./sceneeditor -scene in.json -save out.json
 //	go run ./sceneeditor -screenshot out.png
+//	go run ./sceneeditor -play 2 -screenshot out.png   # after 2 s of play
 package main
 
 import (
@@ -46,6 +52,7 @@ import (
 	"github.com/sushvibez/gfx/content"
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/scene"
+	"github.com/sushvibez/gfx/scene/play"
 	"github.com/sushvibez/gfx/scene/scenefile"
 	"github.com/sushvibez/gfx/ui"
 )
@@ -62,15 +69,19 @@ type Editor struct {
 	Outline ui.Outline
 	Status  string // the last refusal or message, for the inspector
 
-	live   *scenefile.Live
-	index  map[content.ID]int     // document node index
-	inst   map[content.ID]instRef // instanced node -> its instance and inner ID
-	order  []content.ID           // every node in display order
-	fields [3]*ui.InputState      // the inspector's x, y, z
-	shown  string                 // the selection the fields were filled for
-	hist   history
-	drag   *dragState
-	keymap *ui.Keymap
+	preview *play.Scene  // what Tree belongs to: the document, as the viewport shows it
+	roots   []content.ID // the preview's roots, to remove them by
+	drawer  Drawer
+	undraw  func() // lets go of what drawer made for the preview
+	run     *running
+	index   map[content.ID]int     // document node index
+	inst    map[content.ID]instRef // instanced node -> its instance and inner ID
+	order   []content.ID           // every node in display order
+	fields  [3]*ui.InputState      // the inspector's x, y, z
+	shown   string                 // the selection the fields were filled for
+	hist    history
+	drag    *dragState
+	keymap  *ui.Keymap
 }
 
 // instRef names a node an instance brought.
@@ -94,24 +105,20 @@ func NewEditor(doc *scenefile.Doc, library map[content.ID]*scenefile.Doc) (*Edit
 	e.keymap = ui.NewKeymap()
 	e.keymap.Bind("undo", "Ctrl+Z")
 	e.keymap.Bind("redo", "Ctrl+Y", "Ctrl+Shift+Z")
+	e.keymap.Bind("play", "F5")
 	return e, nil
 }
 
 // rebuild instantiates the document (and its instances) into a fresh
 // preview and relists the outliner, keeping selection and expansion by ID.
 func (e *Editor) rebuild() error {
-	tree := scene.NewTree()
-	live := scenefile.NewLive(tree, func(id content.ID) (*scenefile.Doc, error) {
-		if d, ok := e.Library[id]; ok {
-			return d, nil
-		}
-		return nil, fmt.Errorf("scene %s is not in the library", id)
-	})
-	if err := live.Add(e.Doc, content.ID{}); err != nil {
+	s, sroots, undraw, err := e.instantiate(e.Doc, e.Library, true)
+	if err != nil {
 		return err
 	}
-	tree.Update()
-	e.Tree, e.live = tree, live
+	e.dropPreview()
+	e.preview, e.roots, e.undraw, e.Tree = s, sroots, undraw, s.Tree
+	live := previewNodes{s}
 	e.index = map[content.ID]int{}
 	e.inst = map[content.ID]instRef{}
 	e.order = e.order[:0]
@@ -187,7 +194,7 @@ func (e *Editor) Selected() content.ID {
 
 // Select selects an object by ID, reporting whether there is one.
 func (e *Editor) Select(id content.ID) bool {
-	if _, _, ok := e.live.Node(id); !ok {
+	if _, _, ok := e.liveNode(id); !ok {
 		return false
 	}
 	e.Outline.Selected = id.String()
@@ -208,13 +215,13 @@ func (e *Editor) Node(id content.ID) (*scenefile.Node, bool) {
 // Object is any live node's data as the preview has it (overrides
 // applied for instanced nodes).
 func (e *Editor) Object(id content.ID) (scenefile.Node, bool) {
-	n, _, ok := e.live.Node(id)
+	n, _, ok := e.liveNode(id)
 	return n, ok
 }
 
 // Position is an object's local position in the preview.
 func (e *Editor) Position(id content.ID) (core.Vec3, bool) {
-	_, nd, ok := e.live.Node(id)
+	_, nd, ok := e.liveNode(id)
 	if !ok {
 		return core.Vec3{}, false
 	}
@@ -223,14 +230,17 @@ func (e *Editor) Position(id content.ID) (core.Vec3, bool) {
 
 // World is the object's world matrix in the preview.
 func (e *Editor) World(id content.ID) core.Mat4 {
-	_, nd, _ := e.live.Node(id)
+	_, nd, _ := e.liveNode(id)
 	return e.Tree.WorldMatrix(nd)
 }
 
 // SetPosition moves an object to a local position, as one undoable step
 // (or part of the open drag).
 func (e *Editor) SetPosition(id content.ID, pos core.Vec3) error {
-	if _, _, ok := e.live.Node(id); !ok {
+	if e.run != nil {
+		return errPlaying
+	}
+	if _, _, ok := e.liveNode(id); !ok {
 		return fmt.Errorf("sceneeditor: no object %s", id)
 	}
 	for _, v := range []float32{pos.X, pos.Y, pos.Z} {
@@ -251,7 +261,7 @@ func (e *Editor) SetPosition(id content.ID, pos core.Vec3) error {
 func (e *Editor) place(id content.ID, pos core.Vec3) error {
 	if n, ok := e.Node(id); ok {
 		n.Pos = pos
-		_, nd, _ := e.live.Node(id)
+		_, nd, _ := e.liveNode(id)
 		e.Tree.SetLocal(nd, n.Pos, n.Rot, n.Scale)
 		e.Tree.Update()
 		e.shown = ""
@@ -325,6 +335,9 @@ func (e *Editor) Save() ([]byte, error) { return e.Doc.Encode() }
 // version; one that names a node the new version lacks refuses the
 // reimport and keeps the old version.
 func (e *Editor) Reimport(sceneID content.ID) error {
+	if e.run != nil {
+		return errPlaying
+	}
 	path, ok := e.Sources[sceneID]
 	if !ok {
 		return fmt.Errorf("sceneeditor: no source for scene %s", sceneID)
@@ -508,13 +521,19 @@ func (e *Editor) View(vp ui.Element) ui.Element {
 		}
 		return b
 	}
+	playing, _ := e.Playing()
+	playLabel := "Play"
+	if playing {
+		playLabel = "Stop"
+	}
 	tools := ui.Div().Row().Gap(6).P(6).Children(
-		button("undo", "Undo", e.hist.canUndo(), func() { e.Undo() }),
-		button("redo", "Redo", e.hist.canRedo(), func() { e.Redo() }),
+		button("play", playLabel, true, func() { e.togglePlay() }),
+		button("undo", "Undo", !playing && e.hist.canUndo(), func() { e.Undo() }),
+		button("redo", "Redo", !playing && e.hist.canRedo(), func() { e.Redo() }),
 	)
 	for _, id := range e.instancedScenes() {
 		id := id
-		button := button("reimport", "Reimport "+e.sceneName(id), e.Sources[id] != "", func() {
+		button := button("reimport", "Reimport "+e.sceneName(id), !playing && e.Sources[id] != "", func() {
 			if err := e.Reimport(id); err != nil {
 				e.Status = err.Error()
 			}
@@ -546,7 +565,7 @@ func (e *Editor) View(vp ui.Element) ui.Element {
 	}
 	out := ui.Div().Col().W(200).P(8).Bg(tm.Surface).Children(ui.Text("Scene", tm.Text).Bold(), ui.Outliner(&e.Outline))
 	return ui.Div().Col().Grow().Bg(tm.Window).
-		Action("undo", e.Undo).Action("redo", e.Redo).
+		Action("undo", e.Undo).Action("redo", e.Redo).Action("play", e.togglePlay).
 		Children(tools, ui.Div().Row().Grow().Gap(8).P(8).Children(out, ui.Div().Grow().Children(vp), insp))
 }
 
@@ -577,11 +596,15 @@ func (e *Editor) sceneName(id content.ID) string {
 
 // defaultScene is the built-in scene: a ground, a crate on a table (the
 // crate a child of the table), a lamp post, and a shelf instanced from a
-// scene of its own, with fixed IDs.
+// scene of its own, lit by a sun, with fixed IDs. Its meshes are the slice
+// example's (content.go).
 func defaultScene() (*scenefile.Doc, map[content.ID]*scenefile.Doc) {
 	id := func(s string) content.ID { return content.PathID("sceneeditor/" + s) }
-	mesh := scenefile.Mesh{Asset: content.PathID("meshes/cube.gltf")}
 	node := func(name string, parent content.ID, pos, scale core.Vec3) scenefile.Node {
+		mesh := crateMesh
+		if name == "lamp" {
+			mesh = lampMesh
+		}
 		return scenefile.Node{ID: id(name), Parent: parent, Name: name, Pos: pos, Rot: core.QuatIdentity(), Scale: scale,
 			Components: []scenefile.Component{mesh}}
 	}
@@ -593,6 +616,9 @@ func defaultScene() (*scenefile.Doc, map[content.ID]*scenefile.Doc) {
 		node("crate", id("table"), core.V3(0, 0.8, 0), core.V3(0.4, 0.6, 0.6)),
 		node("lamp", content.ID{}, core.V3(1.6, 1, -0.8), core.V3(0.3, 2, 0.3)),
 		shelf,
+		{ID: id("sun"), Name: "sun", Rot: core.QuatAxisAngle(core.V3(0, 1, 0), 0.6).Mul(core.QuatAxisAngle(core.V3(1, 0, 0), -0.9)),
+			Scale: core.V3(1, 1, 1), Components: []scenefile.Component{
+				scenefile.Light{Type: "sun", Color: [3]float32{1, 0.95, 0.85}, Intensity: 2.8}}},
 	}}
 	return doc, map[content.ID]*scenefile.Doc{shelfSceneID: shelfScene(0.6)}
 }
@@ -604,10 +630,9 @@ var shelfSceneID = content.PathID("sceneeditor/shelf.scene")
 // board (the box a child of the board).
 func shelfScene(board float32) *scenefile.Doc {
 	id := func(s string) content.ID { return content.PathID("sceneeditor/shelf/" + s) }
-	mesh := scenefile.Mesh{Asset: content.PathID("meshes/cube.gltf")}
 	node := func(name string, parent content.ID, pos, scale core.Vec3) scenefile.Node {
 		return scenefile.Node{ID: id(name), Parent: parent, Name: name, Pos: pos, Rot: core.QuatIdentity(), Scale: scale,
-			Components: []scenefile.Component{mesh}}
+			Components: []scenefile.Component{crateMesh}}
 	}
 	return &scenefile.Doc{Nodes: []scenefile.Node{
 		node("frame", content.ID{}, core.V3(0, 0.8, 0), core.V3(1.2, 1.6, 0.4)),

@@ -9,35 +9,38 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/image/font/gofont/goregular"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/content"
+	"github.com/sushvibez/gfx/content/stream"
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/examples/internal/orbit"
 	"github.com/sushvibez/gfx/gpu"
 	"github.com/sushvibez/gfx/gpu/plat"
 	"github.com/sushvibez/gfx/render"
+	"github.com/sushvibez/gfx/scene/play"
 	"github.com/sushvibez/gfx/scene/scenefile"
 	"github.com/sushvibez/gfx/ui"
 )
 
-var lightDir = core.V3(-0.5, -1, -0.4)
-
 func main() {
 	scenePath := flag.String("scene", "", "scene document to open (default: the built-in scene)")
 	savePath := flag.String("save", "", "where Ctrl+S saves (default: the -scene file)")
+	contentDir := flag.String("content", "", "content folder the scene's meshes are in (default: the slice example's)")
 	shot := flag.String("screenshot", "", "render one frame headlessly and write a PNG")
+	playFor := flag.Float64("play", 0, "with -screenshot: play this many seconds first")
 	frames := flag.Int("frames", 0, "exit after N frames (0 = run until closed)")
 	flag.Parse()
-	if err := mainErr(*scenePath, *savePath, *shot, *frames); err != nil {
+	if err := mainErr(*scenePath, *savePath, *contentDir, *shot, float32(*playFor), *frames); err != nil {
 		fmt.Fprintln(os.Stderr, "sceneeditor:", err)
 		os.Exit(1)
 	}
 }
 
-func mainErr(scenePath, savePath, shot string, frames int) error {
+func mainErr(scenePath, savePath, contentDir, shot string, playFor float32, frames int) error {
 	doc, lib := defaultScene()
 	sources := map[content.ID]string{}
 	if scenePath == "" && shot == "" {
@@ -82,28 +85,36 @@ func mainErr(scenePath, savePath, shot string, frames int) error {
 	if err != nil {
 		return err
 	}
+	defer e.Close()
 	e.Sources = sources
+	pack, done, err := openContent(contentDir)
+	defer done()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sceneeditor:", err, "(meshes show as markers)")
+	}
 	if shot != "" {
 		e.Select(doc.Nodes[2].ID)
-		return headless(e, shot)
+		return headless(e, pack, shot, playFor)
 	}
-	return run(e, savePath, frames)
+	return run(e, pack, savePath, frames)
 }
 
-// session is the GPU side of an editor window: the 3D renderer and the
-// viewport it draws into.
+// session is the GPU side of an editor window: the 3D renderer, the
+// viewport it draws into and what draws the editor's scenes (scene/play).
 type session struct {
-	e    *Editor
-	r3   *render.Renderer3D
-	r2   *render.Renderer2D
-	v3   *render.View3D
-	vp   *ui.Viewport3DEl
-	cam  *orbit.Camera
-	cube *render.Mesh
-	u    *ui.UI
+	e        *Editor
+	r3       *render.Renderer3D
+	r2       *render.Renderer2D
+	v3       *render.View3D
+	vp       *ui.Viewport3DEl
+	cam      *orbit.Camera
+	box      *render.Mesh // the selection's outline: a unit box's edges
+	u        *ui.UI
+	models   *stream.Streamer
+	drawings map[*play.Scene]*play.Drawing
 }
 
-func newSession(e *Editor, dev *gpu.Device, q *gpu.Queue, format gpu.TextureFormat) (*session, error) {
+func newSession(e *Editor, pack *content.Pack, dev *gpu.Device, q *gpu.Queue, format gpu.TextureFormat) (*session, error) {
 	r3, err := render.New3D(dev, q, format)
 	if err != nil {
 		return nil, err
@@ -117,8 +128,26 @@ func newSession(e *Editor, dev *gpu.Device, q *gpu.Queue, format gpu.TextureForm
 	if err != nil {
 		return nil, err
 	}
-	s := &session{e: e, r3: r3, r2: r2, v3: render.NewView3D(dev, r2, format), cube: r3.CubeMesh(),
-		cam: &orbit.Camera{Target: core.V3(0, 0.5, 0), Distance: 7, Yaw: 0.6, Pitch: 0.45}}
+	var models stream.Loader = &play.Models{Pack: pack, R3: r3}
+	if pack == nil {
+		models = &noContent{play.Models{R3: r3}}
+	}
+	s := &session{e: e, r3: r3, r2: r2, v3: render.NewView3D(dev, r2, format), box: r3.NewSegments(boxEdges()),
+		cam:      &orbit.Camera{Target: core.V3(0, 0.5, 0), Distance: 7, Yaw: 0.6, Pitch: 0.45},
+		models:   stream.New(models, stream.Go{}, stream.Limits{}),
+		drawings: map[*play.Scene]*play.Drawing{}}
+	err = e.SetDrawer(func(sc *play.Scene) func() {
+		d := play.NewDrawing(sc, r3, s.models)
+		d.Failed = func(asset content.ID, err error) { e.Status = err.Error() }
+		s.drawings[sc] = d
+		return func() {
+			delete(s.drawings, sc)
+			d.Release()
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
 	// A tap in the viewport picks by stable ID through the editor.
 	s.vp = ui.Viewport3D(s.v3).Grow().OnTap(func(x, y float32) {
 		w, h := s.v3.Size()
@@ -138,13 +167,17 @@ func (s *session) frame(dev *gpu.Device, q *gpu.Queue, target *gpu.TextureView, 
 	s.u.Layout(float32(w), float32(h))
 	vw, vh := s.v3.Size()
 	vp, eye := s.cam.ViewProj(vw, vh)
-	s.r3.Begin(vp, lightDir, eye)
-	for i, d := range s.e.Preview() {
-		col := palette[i%len(palette)]
-		if d.Selected {
-			col = render.RGBA{R: col.R*0.4 + 0.55, G: col.G*0.4 + 0.5, B: col.B*0.4 + 0.25, A: 1}
+	shown := s.e.Shown()
+	if err := shown.Update(); err != nil {
+		s.e.Status = err.Error()
+	}
+	s.drawings[shown].Draw(vp, eye)
+	if playing, _ := s.e.Playing(); !playing {
+		for _, d := range s.e.Preview() {
+			if d.Selected {
+				s.r3.DrawLines(s.box, d.World.Mul(core.Mat4Scale(core.V3(1.02, 1.02, 1.02))), render.RGBA{R: 1, G: 0.75, B: 0.2, A: 1})
+			}
 		}
-		s.r3.DrawPBR(s.cube, d.World, col, 0.1, 0.6, nil)
 	}
 	enc := dev.CreateCommandEncoder()
 	if err := s.v3.Render(enc, s.r3); err != nil {
@@ -161,12 +194,24 @@ func (s *session) frame(dev *gpu.Device, q *gpu.Queue, target *gpu.TextureView, 
 	return nil
 }
 
-var palette = []render.RGBA{
-	{R: 0.3, G: 0.32, B: 0.36, A: 1}, {R: 0.55, G: 0.38, B: 0.22, A: 1},
-	{R: 0.85, G: 0.3, B: 0.2, A: 1}, {R: 0.3, G: 0.5, B: 0.85, A: 1},
+// boxEdges is the twelve edges of the unit box centred on the origin, the
+// box picking uses.
+func boxEdges() []core.Vec3 {
+	var pts []core.Vec3
+	for a := 0; a < 3; a++ { // the axis an edge runs along
+		b, c := (a+1)%3, (a+2)%3
+		for i := 0; i < 4; i++ {
+			var p, q [3]float32
+			p[a], q[a] = -0.5, 0.5
+			p[b], q[b] = float32(i&1)-0.5, float32(i&1)-0.5
+			p[c], q[c] = float32(i>>1)-0.5, float32(i>>1)-0.5
+			pts = append(pts, core.V3(p[0], p[1], p[2]), core.V3(q[0], q[1], q[2]))
+		}
+	}
+	return pts
 }
 
-func run(e *Editor, savePath string, maxFrames int) error {
+func run(e *Editor, pack *content.Pack, savePath string, maxFrames int) error {
 	win, err := app.NewWindow(app.Options{Title: "graphics: sceneeditor", Width: 1100, Height: 680})
 	if err != nil {
 		return err
@@ -192,11 +237,12 @@ func run(e *Editor, savePath string, maxFrames int) error {
 	format := surface.PreferredFormat(adapter)
 	w, h := win.Size()
 	surface.Configure(dev, w, h, format)
-	s, err := newSession(e, dev, q, format)
+	s, err := newSession(e, pack, dev, q, format)
 	if err != nil {
 		return err
 	}
 	rendered := 0
+	last := time.Now()
 	dragging := false
 	win.EachFrame(func() bool {
 		events := win.MouseEvents()
@@ -227,6 +273,11 @@ func run(e *Editor, savePath string, maxFrames int) error {
 			}
 		}
 		s.cam.Handle(cam)
+		now := time.Now()
+		if err := e.Step(min(float32(now.Sub(last).Seconds()), 0.1)); err != nil {
+			e.Status = err.Error()
+		}
+		last = now
 		for _, k := range win.KeyEvents() {
 			if k.Down && k.Ctrl && (k.Rune == 's' || k.Rune == 'S') && savePath != "" {
 				if err := save(e, savePath); err != nil {
@@ -269,7 +320,7 @@ func save(e *Editor, path string) error {
 	return os.WriteFile(path, b, 0o644)
 }
 
-func headless(e *Editor, path string) error {
+func headless(e *Editor, pack *content.Pack, path string, playFor float32) error {
 	const W, H = 1100, 680
 	inst, err := gpu.NewInstance(plat.LibPaths()...)
 	if err != nil {
@@ -286,9 +337,20 @@ func headless(e *Editor, path string) error {
 	q := dev.Queue()
 	target := dev.CreateRenderTexture(W, H, gpu.FormatRGBA8Unorm)
 	view := target.CreateView()
-	s, err := newSession(e, dev, q, gpu.FormatRGBA8Unorm)
+	s, err := newSession(e, pack, dev, q, gpu.FormatRGBA8Unorm)
 	if err != nil {
 		return err
+	}
+	s.models.Settle(10 * time.Second)
+	if playFor > 0 {
+		if err := e.Play(); err != nil {
+			return err
+		}
+		for t := float32(0); t < playFor; t += 1.0 / 60 {
+			if err := e.Step(1.0 / 60); err != nil {
+				return err
+			}
+		}
 	}
 	if err := s.frame(dev, q, view, W, H); err != nil {
 		return err

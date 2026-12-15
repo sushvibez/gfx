@@ -158,6 +158,13 @@ func (s *Scene) Node(id content.ID) (scene.Node, bool) {
 	return n, ok
 }
 
+// Data returns what a node was made from: its document node, or for one of an
+// instanced scene, that scene's node with the instance's overrides applied.
+func (s *Scene) Data(id content.ID) (scenefile.Node, bool) {
+	n, _, ok := s.live.Node(id)
+	return n, ok
+}
+
 // Parts returns the parts of a node, in the order of its components.
 func (s *Scene) Parts(id content.ID) []Part {
 	var out []Part
