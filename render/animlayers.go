@@ -55,6 +55,11 @@ type AnimLayer struct {
 	loop    bool
 	playing bool
 
+	// An action's envelope (PlayAction), counted in Advance calls so it
+	// lands on exact ticks: env multiplies the weight.
+	env                    float32
+	tick, ticks, fin, fout int
+
 	pose   gltf.Pose
 	cursor gltf.KeyCursor
 }
@@ -153,7 +158,7 @@ func (ls *AnimLayers) Add(name string, mask *JointMask) (*AnimLayer, error) {
 			return nil, fmt.Errorf("render: anim layer %q added twice", name)
 		}
 	}
-	l := &AnimLayer{Name: name, p: ls.p, mask: append([]float32(nil), mask.w...), weight: 1, clip: -1, speed: 1,
+	l := &AnimLayer{Name: name, p: ls.p, mask: append([]float32(nil), mask.w...), weight: 1, env: 1, clip: -1, speed: 1,
 		pose: gltf.NewPose(ls.p.model.nodes)}
 	ls.layers = append(ls.layers, l)
 	return l, nil
@@ -169,11 +174,55 @@ func (l *AnimLayer) Play(clip string, opts PlayOpts) error {
 				opts.Speed = 1
 			}
 			l.clip, l.t, l.speed, l.loop, l.playing = i, 0, opts.Speed, opts.Loop, true
+			l.env, l.tick, l.ticks = 1, 0, 0
 			l.p.apply()
 			return nil
 		}
 	}
 	return fmt.Errorf("render: anim layer %q: the player has no clip %q", l.Name, clip)
+}
+
+// PlayAction plays a clip (looping if it is shorter) as an action of exactly
+// ticks Advance calls, fading in over the first fadeIn of them and out over
+// the last fadeOut. Counting the Advance after the call as tick 1, the
+// envelope after tick k is min(1, k/fadeIn, (ticks-k)/fadeOut): it is
+// exactly 0 after tick ticks, when the layer stops, so from that tick on
+// the pose is the layers below alone. The envelope depends only on the
+// count of Advance calls, never on their dt. Effective is weight × envelope.
+func (l *AnimLayer) PlayAction(clip string, ticks, fadeIn, fadeOut int) error {
+	if ticks <= 0 || fadeIn < 0 || fadeOut < 0 {
+		return fmt.Errorf("render: anim layer %q: an action of %d ticks (fades %d, %d)", l.Name, ticks, fadeIn, fadeOut)
+	}
+	if err := l.Play(clip, PlayOpts{Loop: true}); err != nil {
+		return err
+	}
+	l.tick, l.ticks, l.fin, l.fout = 0, ticks, fadeIn, fadeOut
+	l.env = l.envelope()
+	l.p.apply()
+	return nil
+}
+
+func (l *AnimLayer) envelope() float32 {
+	e := float32(1)
+	if l.tick < l.fin {
+		e = float32(l.tick) / float32(l.fin)
+	}
+	if left := l.ticks - l.tick; left < l.fout {
+		e = min(e, float32(left)/float32(l.fout))
+	}
+	if l.tick >= l.ticks {
+		e = 0
+	}
+	return e
+}
+
+// Effective is the layer's share of a fully masked joint now: its weight
+// times its action envelope, 0 when it is not playing.
+func (l *AnimLayer) Effective() float32 {
+	if !l.playing {
+		return 0
+	}
+	return l.weight * l.env
 }
 
 // Stop takes the layer out of the pose.
@@ -204,6 +253,12 @@ func (ls *AnimLayers) advance(dt float32) {
 		if done && !l.loop {
 			l.playing = false
 		}
+		if l.ticks > 0 {
+			l.tick++
+			if l.env = l.envelope(); l.tick >= l.ticks {
+				l.playing, l.ticks = false, 0
+			}
+		}
 	}
 }
 
@@ -212,7 +267,7 @@ func (ls *AnimLayers) advance(dt float32) {
 func (ls *AnimLayers) compose(base, rest gltf.Pose) gltf.Pose {
 	out, n := base, base.Len()
 	for _, l := range ls.layers {
-		if !l.playing || l.clip < 0 || l.weight <= 0 || l.pose.Len() != n {
+		if !l.playing || l.clip < 0 || l.weight*l.env <= 0 || l.pose.Len() != n {
 			continue
 		}
 		if out.T == nil || &out.T[0] == &base.T[0] {
@@ -228,7 +283,7 @@ func (ls *AnimLayers) compose(base, rest gltf.Pose) gltf.Pose {
 		l.pose.Reset(rest)
 		ls.p.clips[l.clip].SampleCursor(l.t, l.pose, &l.cursor)
 		for j := 0; j < n; j++ {
-			w := l.weight * l.mask[j]
+			w := l.weight * l.env * l.mask[j]
 			if w <= 0 || !l.pose.Touched[j] {
 				continue
 			}

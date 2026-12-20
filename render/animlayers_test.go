@@ -215,3 +215,72 @@ func TestAnimLayerNoAllocs(t *testing.T) {
 		t.Errorf("a layered Advance allocates %v times", n)
 	}
 }
+
+// runAction walks for ticks ticks and, if at >= 0, starts a Wave action of
+// n ticks (fades in, out) on the upper body before the Advance of tick at.
+func runAction(t *testing.T, ticks, at, n, in, out int) (poses [][lyCount]trs, eff []float32) {
+	t.Helper()
+	m, clips := layerRig()
+	p := NewAnimationPlayer(m, clips)
+	p.Play("Walk", PlayOpts{Loop: true})
+	mask, _ := NewJointMask(m).AddBelow("Spine", 1)
+	l, err := p.Layers().Add("upper", mask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < ticks; i++ {
+		if i == at {
+			if err := l.PlayAction("Wave", n, in, out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p.Advance(1.0 / 60)
+		poses = append(poses, nodeTRS(m))
+		eff = append(eff, l.Effective())
+	}
+	return
+}
+
+// TestAnimLayerActionBlendsOutOnTick (the G3-26 acceptance): an upper-body
+// action started at tick 20, 30 ticks long with a 6-tick fade in and a
+// 9-tick fade out, leaves the legs bit for bit the base-only walk on every
+// tick, has the documented envelope on every tick, and is exactly gone on
+// tick 49 (its 30th): from there the whole pose is the base-only run's. A
+// replay gives the same poses.
+func TestAnimLayerActionBlendsOutOnTick(t *testing.T) {
+	const ticks, at, n, in, out = 90, 20, 30, 6, 9
+	base, _ := runAction(t, ticks, -1, n, in, out)
+	got, eff := runAction(t, ticks, at, n, in, out)
+	again, eff2 := runAction(t, ticks, at, n, in, out)
+	moved := 0
+	for i := 0; i < ticks; i++ {
+		if got[i] != again[i] || eff[i] != eff2[i] {
+			t.Fatalf("tick %d: the replay differs", i)
+		}
+		want := float32(0)
+		if k := i - at + 1; k >= 1 && k < n {
+			want = min(1, float32(k)/in, float32(n-k)/out)
+		}
+		if eff[i] != want {
+			t.Fatalf("tick %d: layer weight %v, want %v", i, eff[i], want)
+		}
+		for _, j := range []int{lyRoot, lyHips, lyLegL, lyLegR} {
+			if got[i][j] != base[i][j] {
+				t.Fatalf("tick %d joint %d: the action moved the lower body", i, j)
+			}
+		}
+		if i < at || i >= at+n-1 {
+			if got[i] != base[i] {
+				t.Fatalf("tick %d: outside the action the pose is not the base's", i)
+			}
+		} else if got[i][lyArmL] != base[i][lyArmL] {
+			moved++
+		}
+	}
+	if eff[at+n-2] != float32(1)/out || eff[at+n-1] != 0 || eff[at+in-1] != 1 {
+		t.Errorf("envelope ends: last tick %v, after %v, fade-in done %v", eff[at+n-2], eff[at+n-1], eff[at+in-1])
+	}
+	if moved != n-1 {
+		t.Errorf("the action moved the arm on %d ticks, want %d", moved, n-1)
+	}
+}
