@@ -284,3 +284,104 @@ func TestAnimLayerActionBlendsOutOnTick(t *testing.T) {
 		t.Errorf("the action moved the arm on %d ticks, want %d", moved, n-1)
 	}
 }
+
+// TestAnimLayersStackedAndIK: a second layer covers the first on the joint
+// both mask and leaves the first alone elsewhere; an IK goal on a layered
+// joint is solved after the layers (the joint aims at its target) and never
+// writes the node pose, which stays the layered one.
+func TestAnimLayersStackedAndIK(t *testing.T) {
+	build := func(second, ik bool) (*Model, *AnimationPlayer) {
+		m, clips := layerRig()
+		p := NewAnimationPlayer(m, clips)
+		p.Play("Walk", PlayOpts{Loop: true})
+		upper, _ := NewJointMask(m).AddBelow("Spine", 1)
+		l, err := p.Layers().Add("upper", upper)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.Play("Wave", PlayOpts{Loop: true}); err != nil {
+			t.Fatal(err)
+		}
+		if second {
+			arm, _ := NewJointMask(m).Add("ArmL", 1)
+			l2, err := p.Layers().Add("arm", arm)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The same clip at another speed: another pose of the arm.
+			if err := l2.Play("Wave", PlayOpts{Loop: true, Speed: 0.5}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if ik {
+			g, err := m.IK().AddAim("ArmR")
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.Target = core.V3(3, 2, 1)
+		}
+		return m, p
+	}
+	one, pOne := build(false, false)
+	two, pTwo := build(true, false)
+	aim, pAim := build(false, true)
+	base, pBase := layerRig()
+	bp := NewAnimationPlayer(base, pBase)
+	bp.Play("Walk", PlayOpts{Loop: true})
+	for i := 0; i < 90; i++ {
+		pOne.Advance(1.0 / 60)
+		pTwo.Advance(1.0 / 60)
+		pAim.Advance(1.0 / 60)
+		bp.Advance(1.0 / 60)
+		a, b, c, w := nodeTRS(one), nodeTRS(two), nodeTRS(aim), nodeTRS(base)
+		for j := 0; j < lyCount; j++ {
+			if j != lyArmL && a[j] != b[j] {
+				t.Fatalf("tick %d joint %d: the second layer moved a joint outside its mask", i, j)
+			}
+			if j < lySpine && b[j] != w[j] {
+				t.Fatalf("tick %d joint %d: lower body moved under two layers", i, j)
+			}
+		}
+		if i > 0 && a[lyArmL] == b[lyArmL] {
+			t.Fatalf("tick %d: the second layer did not cover the first on ArmL", i)
+		}
+		if c != a {
+			t.Fatalf("tick %d: IK wrote the node pose", i)
+		}
+		at := matPos(aim.worlds[lyArmR])
+		fwd := aim.worlds[lyArmR].MulDir(core.V3(0, 0, 1)).Normalize()
+		if d := fwd.Dot(core.V3(3, 2, 1).Sub(at).Normalize()); d < 0.9999 {
+			t.Fatalf("tick %d: the aimed arm is off its target (cos %v): IK did not run after the layers", i, d)
+		}
+		if aim.worlds[lyLegL] != base.worlds[lyLegL] {
+			t.Fatalf("tick %d: a leg's world matrix moved", i)
+		}
+	}
+}
+
+// One actor's frame on the 60-joint rig with an override layer on the
+// joints from 30 up, against BenchmarkAnimAdvanceRig60.
+func BenchmarkAnimAdvanceRig60Layer(b *testing.B) {
+	m, clips := benchRig(60, 300, false, false, 1)
+	_, other := benchRig(60, 300, false, false, 2)
+	other[0].Name = "other"
+	clips = append(clips, other[0])
+	p := NewAnimationPlayer(m, clips)
+	p.PlayIndex(0, PlayOpts{Loop: true})
+	mask := NewJointMask(m)
+	for j := 30; j < 60; j++ {
+		mask.AddAt(j, 0.5)
+	}
+	l, err := p.Layers().Add("upper", mask)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := l.Play("other", PlayOpts{Loop: true}); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		p.Advance(1.0 / 60)
+	}
+}
