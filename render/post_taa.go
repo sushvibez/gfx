@@ -208,6 +208,21 @@ func halton(i, b int) float32 {
 	return r
 }
 
+// ResetHistory says that nothing Post remembers of the frames before holds
+// for the next one: a camera cut, a teleport of the player, a level
+// swapped under a camera that did not move. The next Render takes nothing
+// from temporal anti-aliasing's history (its picture is the new frame
+// alone, drawn without jitter, as a first frame is), the temporal filter
+// (PostSettings.Temporal) starts its average again, and the previous
+// camera is forgotten as by ResetMotion, so the frame is not blurred. The
+// eye's adaptation is kept: it is the scene's brightness, not its picture.
+// Call it before the frame's Jitter.
+func (p *Post) ResetHistory() {
+	p.ResetMotion()
+	p.taa.valid = false
+	p.histValid = false
+}
+
 // taaPipelines makes sure the two passes are built (on first use), with
 // their uniforms. False: they cannot be.
 func (p *Post) taaPipelines() bool {
