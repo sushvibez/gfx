@@ -1,0 +1,295 @@
+package particles
+
+import "math"
+
+// The seeded emitter (roadmap G3-29): the rules a GPU emitter's compute
+// pass follows, written out on the CPU as the oracle its buffer is checked
+// against. Nothing here touches the GPU.
+//
+// The rules:
+//
+//   - Time is a count of fixed ticks (Tick seconds each). Step s takes the
+//     state at tick s to tick s+1: every live particle is integrated
+//     (gravity, drag toward the wind, the ground), then dies if its age
+//     has reached its life, then this step's spawns are written.
+//   - Spawns are numbered from 0. Step s spawns the indices
+//     [SpawnTotal(s), SpawnTotal(s+1)): Burst in step 0, then Rate a
+//     second. Spawn k goes to slot k mod Capacity, so a slot's work in a
+//     step depends on nothing but the slot, the tick and the seed: no
+//     free list, no atomics, a fixed bound.
+//   - Overflow replaces the oldest: when spawn k arrives and spawn
+//     k-Capacity is still alive in its slot, that one is gone and counted
+//     in Replaced. (Dropping the new one instead needs to know which slots
+//     are free, which on the GPU is a compaction or a readback.) The count
+//     is exact on the CPU without reading the buffer (ReplacedInStep): a
+//     particle's birth and life are functions of its index and the seed.
+//   - Everything a particle draws at birth is EmitRand(Seed, k, channel),
+//     an integer hash, the same in WGSL (EmitterHashWGSL). Restart returns
+//     to tick 0; the same seed and ticks give the same particles.
+
+// EmitterParams describes an emitter. Vectors are x, y, z in metres, y up.
+type EmitterParams struct {
+	Seed     uint32
+	Capacity int     // slots; fixed at creation (zero: 65536)
+	Tick     float32 // seconds a tick (zero: 1/60)
+	Rate     float32 // particles a second
+	Burst    int     // particles spawned in the first step
+
+	Pos    [3]float32 // the emitter's centre
+	Extent [3]float32 // spawns are spread over a box of this size round Pos
+	Dir    [3]float32 // the axis of the velocity cone (zero: up)
+	Cone   float32    // its half angle (rad)
+	Speed  [2]float32 // initial speed range (m/s)
+	Life   [2]float32 // lifetime range (s); at least one tick
+
+	Gravity   [3]float32 // m/s²
+	Wind      [3]float32 // the air's velocity (m/s)
+	Drag      float32    // 1/s toward the wind
+	HasGround bool       // particles are kept above Ground (y)
+	Ground    float32
+	Bounce    float32 // the part of the downward speed returned at the ground
+
+	Size     [2]float32    // radius at birth and at the end (m)
+	Color    [2][4]float32 // colour and opacity at birth and at the end
+	Additive bool          // added to the picture, not blended over it
+	BoundsLo [3]float32    // the box the particles stay in, for culling
+	BoundsHi [3]float32
+}
+
+// EmitterParticle is one slot's state, as the GPU buffer holds it (48 B).
+// Life is zero for a slot that holds no live particle.
+type EmitterParticle struct {
+	Pos   [3]float32
+	Birth uint32 // the tick it was born at
+	Vel   [3]float32
+	Life  uint32 // ticks it lives
+	Index uint32 // its spawn index
+	_     [3]uint32
+}
+
+// Hash32 is the PCG output hash, the one integer hash the emitter uses on
+// the CPU and in WGSL.
+func Hash32(v uint32) uint32 {
+	s := v*747796405 + 2891336453
+	w := ((s >> ((s >> 28) + 4)) ^ s) * 277803737
+	return (w >> 22) ^ w
+}
+
+// EmitRand is spawn k's random word for a channel (emitLife, …).
+func EmitRand(seed, k, channel uint32) uint32 { return Hash32(Hash32(k^seed) + channel) }
+
+// emitUnit is a word as a number in [0, 1), exact in float32.
+func emitUnit(h uint32) float32 { return float32(h>>8) * (1.0 / 16777216) }
+
+// The channels of EmitRand.
+const (
+	emitLife uint32 = iota
+	emitSpeed
+	emitCos
+	emitPhi
+	emitX
+	emitY
+	emitZ
+)
+
+// EmitterHashWGSL is Hash32, EmitRand and emitUnit in WGSL.
+const EmitterHashWGSL = `
+fn emit_hash(v : u32) -> u32 {
+    let s = v * 747796405u + 2891336453u;
+    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+fn emit_rand(seed : u32, k : u32, channel : u32) -> u32 { return emit_hash(emit_hash(k ^ seed) + channel); }
+fn emit_unit(h : u32) -> f32 { return f32(h >> 8u) * (1.0 / 16777216.0); }
+`
+
+func (p *EmitterParams) capacity() int {
+	if p.Capacity <= 0 {
+		return 65536
+	}
+	return p.Capacity
+}
+
+func (p *EmitterParams) tick() float32 {
+	if p.Tick <= 0 {
+		return 1.0 / 60
+	}
+	return p.Tick
+}
+
+// perTick is the spawns a tick the rate asks for.
+func (p *EmitterParams) perTick() float64 {
+	if p.Rate <= 0 {
+		return 0
+	}
+	return float64(p.Rate) * float64(p.tick())
+}
+
+// SpawnTotal is the number of spawns in the steps before step s.
+func (p *EmitterParams) SpawnTotal(s uint32) uint64 {
+	if s == 0 {
+		return 0
+	}
+	return uint64(max(p.Burst, 0)) + uint64(math.Floor(p.perTick()*float64(s)))
+}
+
+// LifeTicks is the range of lifetimes in ticks, each at least one.
+func (p *EmitterParams) LifeTicks() (lo, hi uint32) {
+	t := float64(p.tick())
+	lo = uint32(max(math.Round(float64(p.Life[0])/t), 1))
+	hi = uint32(max(math.Round(float64(p.Life[1])/t), 1))
+	return lo, max(lo, hi)
+}
+
+// lifeOf is spawn k's life in ticks.
+func (p *EmitterParams) lifeOf(k uint64) uint32 {
+	lo, hi := p.LifeTicks()
+	return lo + EmitRand(p.Seed, uint32(k), emitLife)%(hi-lo+1)
+}
+
+// birthOf is the tick spawn k is born at (the step that spawns it, plus one).
+func (p *EmitterParams) birthOf(k uint64) uint32 {
+	n := uint32(1)
+	if b := uint64(max(p.Burst, 0)); k >= b {
+		if r := p.perTick(); r > 0 {
+			n = uint32(max(math.Ceil(float64(k-b+1)/r), 1))
+		}
+	}
+	for n > 1 && p.SpawnTotal(n-1) > k {
+		n--
+	}
+	for p.SpawnTotal(n) <= k {
+		n++
+	}
+	return n
+}
+
+// ReplacedInStep is the number of live particles step s's spawns replace,
+// from the seed alone (no particle state): what a GPU emitter reports.
+func (p *EmitterParams) ReplacedInStep(s uint32) uint64 {
+	k0, k1 := p.SpawnTotal(s), p.SpawnTotal(s+1)
+	n := uint64(p.capacity())
+	var replaced uint64
+	for k := max(k0, n); k < k1; k++ {
+		j := k - n
+		if j >= k0 || (s+1)-p.birthOf(j) < p.lifeOf(j) {
+			replaced++
+		}
+	}
+	return replaced
+}
+
+// Basis is the velocity cone's frame: its axis d and two unit vectors
+// across it (what the compute pass is given).
+func (p *EmitterParams) Basis() (t, b, d [3]float32) {
+	x, y, z := float64(p.Dir[0]), float64(p.Dir[1]), float64(p.Dir[2])
+	l := math.Sqrt(x*x + y*y + z*z)
+	if l == 0 {
+		x, y, z, l = 0, 1, 0, 1
+	}
+	x, y, z = x/l, y/l, z/l
+	// Across the axis: from whichever world axis is least along it.
+	ax, ay, az := 1.0, 0.0, 0.0
+	if math.Abs(x) > 0.9 {
+		ax, ay = 0, 1
+	}
+	tx, ty, tz := ay*z-az*y, az*x-ax*z, ax*y-ay*x
+	tl := math.Sqrt(tx*tx + ty*ty + tz*tz)
+	tx, ty, tz = tx/tl, ty/tl, tz/tl
+	bx, by, bz := y*tz-z*ty, z*tx-x*tz, x*ty-y*tx
+	return [3]float32{float32(tx), float32(ty), float32(tz)}, [3]float32{float32(bx), float32(by), float32(bz)}, [3]float32{float32(x), float32(y), float32(z)}
+}
+
+// Spawn is spawn k as it is born at tick birth.
+func (p *EmitterParams) Spawn(k uint64, birth uint32) EmitterParticle {
+	i := uint32(k)
+	u := func(c uint32) float32 { return emitUnit(EmitRand(p.Seed, i, c)) }
+	speed := p.Speed[0] + (p.Speed[1]-p.Speed[0])*u(emitSpeed)
+	cosMin := float32(math.Cos(float64(p.Cone)))
+	ct := 1 - (1-cosMin)*u(emitCos)
+	st := float32(math.Sqrt(float64(max(1-ct*ct, 0))))
+	phi := float64(u(emitPhi)) * (2 * math.Pi)
+	cp, sp := float32(math.Cos(phi)), float32(math.Sin(phi))
+	t, b, d := p.Basis()
+	var q EmitterParticle
+	for a := 0; a < 3; a++ {
+		q.Vel[a] = (t[a]*cp*st + b[a]*sp*st + d[a]*ct) * speed
+		q.Pos[a] = p.Pos[a] + (u(emitX+uint32(a))-0.5)*p.Extent[a]
+	}
+	q.Birth, q.Life, q.Index = birth, p.lifeOf(k), i
+	return q
+}
+
+// Integrate moves a live particle by one tick.
+func (p *EmitterParams) Integrate(q *EmitterParticle) {
+	dt := p.tick()
+	for a := 0; a < 3; a++ {
+		q.Vel[a] += (p.Gravity[a] + (p.Wind[a]-q.Vel[a])*p.Drag) * dt
+		q.Pos[a] += q.Vel[a] * dt
+	}
+	if p.HasGround && q.Pos[1] < p.Ground {
+		q.Pos[1] = p.Ground
+		if q.Vel[1] < 0 {
+			q.Vel[1] = -q.Vel[1] * p.Bounce
+		}
+	}
+}
+
+// Emitter is the CPU emitter: the oracle of the GPU one, and the fallback
+// where a device has no compute.
+type Emitter struct {
+	P        EmitterParams
+	Parts    []EmitterParticle // one a slot
+	Tick     uint32            // steps taken
+	Spawned  uint64            // spawns so far
+	Replaced uint64            // live particles replaced by a spawn (overflow)
+}
+
+// NewEmitter makes an emitter at tick 0 with every slot empty.
+func NewEmitter(p EmitterParams) *Emitter {
+	return &Emitter{P: p, Parts: make([]EmitterParticle, p.capacity())}
+}
+
+// Restart returns the emitter to tick 0: the same steps replay the same
+// particles.
+func (e *Emitter) Restart() {
+	clear(e.Parts)
+	e.Tick, e.Spawned, e.Replaced = 0, 0, 0
+}
+
+// Live is the number of live particles.
+func (e *Emitter) Live() int {
+	n := 0
+	for i := range e.Parts {
+		if e.Parts[i].Life != 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// Step advances the emitter by one tick.
+func (e *Emitter) Step() {
+	p := &e.P
+	now := e.Tick + 1
+	for i := range e.Parts {
+		q := &e.Parts[i]
+		if q.Life == 0 {
+			continue
+		}
+		p.Integrate(q)
+		if now-q.Birth >= q.Life {
+			*q = EmitterParticle{}
+		}
+	}
+	n := uint64(len(e.Parts))
+	k1 := p.SpawnTotal(now)
+	for k := e.Spawned; k < k1; k++ {
+		q := &e.Parts[k%n]
+		if q.Life != 0 {
+			e.Replaced++
+		}
+		*q = p.Spawn(k, now)
+	}
+	e.Spawned, e.Tick = k1, now
+}
