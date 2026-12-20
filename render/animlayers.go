@@ -241,13 +241,14 @@ func (l *AnimLayer) Weight() float32 { return l.weight }
 // Advance.
 func (l *AnimLayer) SetWeight(w float32) { l.weight = min(max(w, 0), 1) }
 
-// advance moves every playing layer by dt. A non-looping clip that reaches
-// its end leaves the pose.
-func (ls *AnimLayers) advance(dt float32) {
+// advance moves every playing layer by dt and reports whether there was
+// one. A non-looping clip that reaches its end leaves the pose.
+func (ls *AnimLayers) advance(dt float32) (any bool) {
 	for _, l := range ls.layers {
 		if !l.playing || l.clip < 0 {
 			continue
 		}
+		any = true
 		var done bool
 		l.t, done = advanceClip(l.t, dt*l.speed, ls.p.clips[l.clip].Duration, l.loop)
 		if done && !l.loop {
@@ -260,6 +261,7 @@ func (ls *AnimLayers) advance(dt float32) {
 			}
 		}
 	}
+	return any
 }
 
 // compose mixes the layers over base and returns the result (base itself

@@ -385,3 +385,61 @@ func BenchmarkAnimAdvanceRig60Layer(b *testing.B) {
 		p.Advance(1.0 / 60)
 	}
 }
+
+// TestAnimLayerActionAfterBaseFinished: when the base clip does not loop
+// and has ended, an action on a layer still plays over the held end pose
+// and is gone on its tick, leaving that end pose bit for bit.
+func TestAnimLayerActionAfterBaseFinished(t *testing.T) {
+	const ticks, at, n, in, out = 130, 80, 30, 6, 9
+	run := func(action bool) (poses [][lyCount]trs, eff []float32) {
+		m, clips := layerRig()
+		p := NewAnimationPlayer(m, clips)
+		p.Play("Walk", PlayOpts{}) // 1 s, once
+		mask, _ := NewJointMask(m).AddBelow("Spine", 1)
+		l, err := p.Layers().Add("upper", mask)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < ticks; i++ {
+			if action && i == at {
+				if !p.Finished() {
+					t.Fatalf("tick %d: the base clip has not finished", i)
+				}
+				if err := l.PlayAction("Wave", n, in, out); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.Advance(1.0 / 60)
+			poses = append(poses, nodeTRS(m))
+			eff = append(eff, l.Effective())
+		}
+		return
+	}
+	base, _ := run(false)
+	got, eff := run(true)
+	moved := 0
+	for i := 0; i < ticks; i++ {
+		want := float32(0)
+		if k := i - at + 1; k >= 1 && k < n {
+			want = min(1, float32(k)/in, float32(n-k)/out)
+		}
+		if eff[i] != want {
+			t.Fatalf("tick %d: layer weight %v, want %v", i, eff[i], want)
+		}
+		for _, j := range []int{lyRoot, lyHips, lyLegL, lyLegR} {
+			if got[i][j] != base[i][j] {
+				t.Fatalf("tick %d joint %d: the action moved the lower body", i, j)
+			}
+		}
+		if i < at || i >= at+n-1 {
+			if got[i] != base[i] {
+				t.Fatalf("tick %d: outside the action the pose is not the base's", i)
+			}
+		} else if got[i][lyArmL] != base[i][lyArmL] {
+			moved++
+		}
+	}
+	if moved != n-1 {
+		t.Errorf("the action moved the arm on %d ticks after the base ended, want %d", moved, n-1)
+	}
+}

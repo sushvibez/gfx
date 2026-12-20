@@ -267,6 +267,11 @@ func (p *AnimationPlayer) Duration() float32 {
 // outgoing clip too, so the blend mixes two live poses.
 func (p *AnimationPlayer) Advance(dt float32) {
 	if !p.playing || p.current < 0 {
+		// A finished clip holds its end pose, and the layers above it go
+		// on (an action over a held stance); Stop freezes them too.
+		if p.finished && p.current >= 0 && p.layers != nil && p.layers.advance(dt) {
+			p.apply()
+		}
 		return
 	}
 	var done bool
