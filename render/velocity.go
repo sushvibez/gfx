@@ -201,7 +201,17 @@ func (r *Renderer3D) velBegin() {
 	}
 	v.rendered = false
 	v.view, v.owner = nil, nil
+	r.motionCut = false
 }
+
+// Teleported says, while on, that the draws queued from now were put where
+// they are and did not travel there: a respawn, a thing taken from a pool,
+// a door that swaps places. Their place a frame ago is not comparable, so
+// their motion vectors say so (velUnknown) in place of a streak across the
+// screen: temporal anti-aliasing then follows the camera alone on them,
+// clips their history to what is there now and never holds it. Begin
+// turns it off; it changes nothing in a frame that writes no motion.
+func (r *Renderer3D) Teleported(on bool) { r.motionCut = on }
 
 // setVelocity asks this frame's Render to write motion vectors into view
 // (Post.UseVelocity), after Begin.
@@ -315,7 +325,7 @@ func (r *Renderer3D) velPrepare() bool {
 		case hist:
 			j = int(v.match[i])
 		}
-		known := j >= 0 && v.wasItems[j].count == n.count && v.wasItems[j].version == n.version
+		known := j >= 0 && !it.cut && v.wasItems[j].count == n.count && v.wasItems[j].version == n.version
 		var pose uint32 // a skinned draw's pose a frame ago
 		if known && it.spal != nil {
 			if p := it.spal; p.wasStamp == r.pal.prevStamp && p.wasStamp != 0 && !r.pal.own && p.wasBase+len(p.mats) <= len(r.pal.prev) {

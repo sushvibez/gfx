@@ -30,6 +30,9 @@ type moverCfg struct {
 	box      bool    // a rigid box walks in the figure's place
 	still    bool    // nothing walks: a field of posts stands in the figure's place
 	pan      float32 // the camera turns by this much a frame, in radians
+	stand    bool    // the box stands: 1.5 m left of the middle before frame jump, 1.5 m right of it from then on
+	jump     int
+	told     bool // the frame of the jump says so (Renderer3D.Teleported)
 }
 
 const (
@@ -151,6 +154,12 @@ func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 		if d > span {
 			x = span/2 - (d - span)
 		}
+		if cfg.stand {
+			x = 1.5
+			if i < cfg.jump {
+				x = -1.5
+			}
+		}
 		body := core.Mat4Translate(core.V3(x, 0, -7))
 		switch {
 		case cfg.still:
@@ -162,7 +171,9 @@ func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 				r3.DrawMaterial(r3.CubeMesh(), post, limbM)
 			}
 		case cfg.box:
+			r3.Teleported(cfg.stand && cfg.told && i == cfg.jump)
 			r3.DrawMaterial(r3.CubeMesh(), body.Mul(core.Mat4Translate(core.V3(0, 0.8, 0))).Mul(core.Mat4Scale(core.V3(0.5, 1.6, 0.5))), limbM)
+			r3.Teleported(false)
 		default:
 			m.DrawTinted(r3, body.Mul(core.Mat4Scale(core.V3(size, size, size))).Mul(core.Mat4Translate(core.V3(0, -lo.Y, 0))), figC)
 			// Arms and legs: thin boxes swinging from the shoulder and the hip.

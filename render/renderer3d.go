@@ -258,6 +258,7 @@ type Renderer3D struct {
 	// a model, which have no mesh and material pair of their own.
 	vel       velocityState
 	motionKey uint64
+	motionCut bool // the draws queued now were teleported (Teleported)
 }
 
 // matVariants is the number of material pipeline variants: opaque/blended
@@ -319,6 +320,8 @@ type matItem struct {
 	// motion names the draw from frame to frame for the motion vectors
 	// (velocity.go): a model's primitive; 0 = by its mesh and material.
 	motion uint64
+	// cut: the draw's place a frame ago is not comparable (Teleported).
+	cut bool
 }
 
 // Image3D is a texture usable as a 3D base-color map.
@@ -1520,6 +1523,7 @@ func (r *Renderer3D) drawInstanced(mesh *Mesh, models []core.Mat4, m *Material,
 		spal:    spal,
 		caster:  r.caster,
 		motion:  r.motionKey,
+		cut:     r.motionCut,
 		noCast:  spal == nil && int(res.flags)&matSea != 0,
 		mask:    !blend && spal == nil && res.cutoff > 0 && int(res.flags)&(matSea|matWater) == 0 && (res.color.A < 1 || m.Albedo != nil && m.Albedo.holes),
 	}
