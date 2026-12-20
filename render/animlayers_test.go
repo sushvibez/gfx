@@ -1,0 +1,217 @@
+package render
+
+import (
+	"testing"
+
+	"github.com/chewxy/math32"
+
+	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/render/gltf"
+)
+
+// Roadmap G3-26: a walker of two branches, legs under Hips and arms under
+// Spine, with a Walk clip on every joint and a Wave clip on the upper body.
+
+const (
+	lyRoot = iota
+	lyHips
+	lyLegL
+	lyLegR
+	lySpine
+	lyArmL
+	lyArmR
+	lyCount
+)
+
+func layerRig() (*Model, []gltf.Animation) {
+	names := []string{"Root", "Hips", "LegL", "LegR", "Spine", "ArmL", "ArmR"}
+	nodes := make([]gltf.Node, lyCount)
+	for i := range nodes {
+		nodes[i] = gltf.Node{Name: names[i], Mesh: -1, Skin: -1, T: core.V3(0.1*float32(i), 0.5, 0), R: core.QuatIdentity(), S: core.V3(1, 1, 1), HasTRS: true}
+		nodes[i].RecomputeLocal()
+	}
+	nodes[lyRoot].Children = []int{lyHips, lySpine}
+	nodes[lyHips].Children = []int{lyLegL, lyLegR}
+	nodes[lySpine].Children = []int{lyArmL, lyArmR}
+	clip := func(name string, d, phase float32, joints ...int) gltf.Animation {
+		const keys = 13
+		a := gltf.Animation{Name: name, Duration: d}
+		for _, j := range joints {
+			times := make([]float32, keys)
+			tr := gltf.AnimChannel{Node: j, Path: gltf.PathTranslation, Vec: make([]core.Vec3, keys)}
+			ro := gltf.AnimChannel{Node: j, Path: gltf.PathRotation, Rot: make([]core.Quat, keys)}
+			sc := gltf.AnimChannel{Node: j, Path: gltf.PathScale, Vec: make([]core.Vec3, keys)}
+			for k := range times {
+				times[k] = d * float32(k) / (keys - 1)
+				x := phase + float32(j) + 2*math32.Pi*float32(k)/(keys-1)
+				tr.Vec[k] = core.V3(0.2*math32.Sin(x), 0.5+0.1*math32.Cos(x), 0.05*phase)
+				ro.Rot[k] = core.Quat{X: 0.4 * math32.Sin(x), Y: 0.2 * math32.Cos(x), Z: 0.1 * phase, W: 1}.Normalize()
+				sc.Vec[k] = core.V3(1+0.1*math32.Sin(x), 1, 1+0.05*phase)
+			}
+			tr.Times, ro.Times, sc.Times = times, times, times
+			a.Channels = append(a.Channels, tr, ro, sc)
+		}
+		return a
+	}
+	walk := clip("Walk", 1, 0, lyRoot, lyHips, lyLegL, lyLegR, lySpine, lyArmL, lyArmR)
+	wave := clip("Wave", 0.7, 2, lySpine, lyArmL, lyArmR)
+	return &Model{nodes: nodes, roots: []int{lyRoot}}, []gltf.Animation{walk, wave}
+}
+
+type trs struct {
+	T core.Vec3
+	R core.Quat
+	S core.Vec3
+}
+
+func nodeTRS(m *Model) [lyCount]trs {
+	var out [lyCount]trs
+	for i := range out {
+		out[i] = trs{m.nodes[i].T, m.nodes[i].R, m.nodes[i].S}
+	}
+	return out
+}
+
+// runLayered walks for ticks ticks with an upper-body Wave layer at the
+// given weight (no layer at all for weight < 0) and returns the pose and the
+// worlds of every tick, and the layer's clip time.
+func runLayered(t *testing.T, ticks int, weight float32, spine float32) (poses [][lyCount]trs, worlds [][]core.Mat4, waveT []float32) {
+	t.Helper()
+	m, clips := layerRig()
+	p := NewAnimationPlayer(m, clips)
+	p.Play("Walk", PlayOpts{Loop: true})
+	var l *AnimLayer
+	if weight >= 0 {
+		mask, err := NewJointMask(m).AddBelow("Spine", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = mask.Add("Spine", spine); err != nil {
+			t.Fatal(err)
+		}
+		if l, err = p.Layers().Add("upper", mask); err != nil {
+			t.Fatal(err)
+		}
+		l.SetWeight(weight)
+		if err = l.Play("Wave", PlayOpts{Loop: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < ticks; i++ {
+		p.Advance(1.0 / 60)
+		poses = append(poses, nodeTRS(m))
+		worlds = append(worlds, append([]core.Mat4(nil), m.worlds...))
+		if l != nil {
+			waveT = append(waveT, l.Position())
+		}
+	}
+	return
+}
+
+// TestAnimLayerMask: with a Wave layer on the upper body, every tick's
+// lower-body joints are bit for bit the base-only run's, the arms are the
+// Wave clip's own sample at full weight, the spine (mask weight 0.5) is the
+// mix a crossfade would make, and a layer at weight 0 changes nothing.
+func TestAnimLayerMask(t *testing.T) {
+	const ticks = 150
+	base, baseWorlds, _ := runLayered(t, ticks, -1, 0)
+	full, _, waveT := runLayered(t, ticks, 1, 0.5)
+	zero, zeroWorlds, _ := runLayered(t, ticks, 0, 0.5)
+	half, _, _ := runLayered(t, ticks, 0.5, 1)
+
+	m, clips := layerRig()
+	rest, want := gltf.NewPose(m.nodes), gltf.NewPose(m.nodes)
+	differs := false
+	for i := 0; i < ticks; i++ {
+		for _, j := range []int{lyRoot, lyHips, lyLegL, lyLegR} {
+			if full[i][j] != base[i][j] || half[i][j] != base[i][j] {
+				t.Fatalf("tick %d joint %d: lower body moved by the layer: %+v, base %+v", i, j, full[i][j], base[i][j])
+			}
+		}
+		want.Reset(rest)
+		clips[1].SampleInto(waveT[i], want)
+		for _, j := range []int{lyArmL, lyArmR} {
+			if (full[i][j] != trs{want.T[j], want.R[j], want.S[j]}) {
+				t.Fatalf("tick %d joint %d: arm %+v, the Wave clip has %+v", i, j, full[i][j], want.T[j])
+			}
+			mix := trs{base[i][j].T.Lerp(want.T[j], 0.5), base[i][j].R.Slerp(want.R[j], 0.5), base[i][j].S.Lerp(want.S[j], 0.5)}
+			if half[i][j] != mix {
+				t.Fatalf("tick %d joint %d: at weight 0.5 %+v, want %+v", i, j, half[i][j], mix)
+			}
+			if full[i][j] != base[i][j] {
+				differs = true
+			}
+		}
+		// The spine: mask weight 0.5 under layer weight 1.
+		b, j := base[i][lySpine], lySpine
+		mix := trs{b.T.Lerp(want.T[j], 0.5), b.R.Slerp(want.R[j], 0.5), b.S.Lerp(want.S[j], 0.5)}
+		if full[i][j] != mix {
+			t.Fatalf("tick %d: spine %+v, want the half mix %+v", i, full[i][j], mix)
+		}
+		if zero[i] != base[i] {
+			t.Fatalf("tick %d: a layer at weight 0 changed the pose", i)
+		}
+		for n := range baseWorlds[i] {
+			if zeroWorlds[i][n] != baseWorlds[i][n] {
+				t.Fatalf("tick %d node %d: a layer at weight 0 changed a world matrix", i, n)
+			}
+		}
+	}
+	if !differs {
+		t.Fatal("the layer never changed the arms")
+	}
+}
+
+// TestAnimLayerErrors: a mask naming a joint the model does not have, a
+// layer clip the player does not have, a mask of another model and a layer
+// name used twice are errors.
+func TestAnimLayerErrors(t *testing.T) {
+	m, clips := layerRig()
+	p := NewAnimationPlayer(m, clips)
+	if _, err := NewJointMask(m).Add("Tail", 1); err == nil {
+		t.Error("Add of an unknown joint: no error")
+	}
+	if _, err := NewJointMask(m).AddBelow("Tail", 1); err == nil {
+		t.Error("AddBelow of an unknown joint: no error")
+	}
+	if _, err := NewJointMask(m).AddBelowAt(lyCount, 1); err == nil {
+		t.Error("AddBelowAt out of range: no error")
+	}
+	mask, _ := NewJointMask(m).AddBelow("Spine", 1)
+	for j, want := range []float32{0, 0, 0, 0, 1, 1, 1} {
+		if mask.Weight(j) != want {
+			t.Errorf("mask weight of joint %d: %v, want %v", j, mask.Weight(j), want)
+		}
+	}
+	l, err := p.Layers().Add("upper", mask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Play("Dance", PlayOpts{}); err == nil {
+		t.Error("Play of an unknown clip: no error")
+	}
+	if _, err := p.Layers().Add("upper", mask); err == nil {
+		t.Error("a second layer of the same name: no error")
+	}
+	other, _ := benchRig(3, 2, false, false, 1)
+	if _, err := p.Layers().Add("other", NewJointMask(other)); err == nil {
+		t.Error("a mask of another model: no error")
+	}
+}
+
+// TestAnimLayerNoAllocs: a layered Advance allocates nothing once warm.
+func TestAnimLayerNoAllocs(t *testing.T) {
+	m, clips := layerRig()
+	p := NewAnimationPlayer(m, clips)
+	p.Play("Walk", PlayOpts{Loop: true})
+	mask, _ := NewJointMask(m).AddBelow("Spine", 1)
+	l, _ := p.Layers().Add("upper", mask)
+	l.SetWeight(0.5)
+	if err := l.Play("Wave", PlayOpts{Loop: true}); err != nil {
+		t.Fatal(err)
+	}
+	p.Advance(1.0 / 60)
+	if n := testing.AllocsPerRun(200, func() { p.Advance(1.0 / 60) }); n != 0 {
+		t.Errorf("a layered Advance allocates %v times", n)
+	}
+}

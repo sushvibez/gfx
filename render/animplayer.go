@@ -80,6 +80,9 @@ type AnimationPlayer struct {
 	marks   map[int][]ClipMark
 	OnEvent func(e AnimEvent)
 	events  []pendingEvent
+
+	// Layers above the pose (G3-26, animlayers.go); nil until Layers().
+	layers *AnimLayers
 }
 
 // ClipWeight is one clip's share of the pose.
@@ -289,6 +292,9 @@ func (p *AnimationPlayer) Advance(dt float32) {
 	if done && !p.Loop {
 		p.playing, p.finished = false, true
 	}
+	if p.layers != nil {
+		p.layers.advance(dt)
+	}
 	p.apply()
 	if done && !p.Loop && p.OnFinished != nil {
 		p.OnFinished(p.clips[p.current].Name)
@@ -366,7 +372,10 @@ func (p *AnimationPlayer) apply() {
 		gltf.BlendPose(p.poseOut, p.posePrev, p.poseCur, p.fadeT/p.fadeLen)
 		out = p.poseOut
 	}
-	p.lastOut = out
+	p.lastOut = out // the base pose: what an interrupted crossfade freezes
+	if p.layers != nil {
+		out = p.layers.compose(out, p.rest)
+	}
 	out.Write(p.model.nodes)
 	p.model.updateWorlds()
 }
