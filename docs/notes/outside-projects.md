@@ -1,7 +1,9 @@
 # Outside projects — what to take and what to leave
 
-Five outside projects looked at on 2026-12-08, each judged for gfx: what is
-worth taking, and what to ignore. The items to take have rows in
+Outside projects judged for gfx: what is worth taking, and what to ignore.
+Five were looked at on 2026-12-08 and two more (Cloud Lab, Radiance
+Cascades) on 2026-12-20; one (Ashen Engine) waits on its release, at the
+end. The items to take have rows in
 [`TODO.md`](../../TODO.md): mesh cooking and foliage under "Missing
 features" and the deferred ones under "Later". This note holds the
 reasons; the meshoptimizer list below was brought up to date on
@@ -13,6 +15,14 @@ releases. The two GitHub repositories were read on the day (README and a few
 source files), not built or run. Statements about gfx come from a grep of
 this tree on the same day.
 
+The two of 2026-12-20: Cloud Lab's repository was read (the engine's
+README, its three GLSL files and the form recipes), not run, and it
+publishes no frame times. Radiance Cascades was read from the site's index
+and four of the pages it links (Jason McGhee's article, Yaazarai's two for
+GM Shaders, tmpvar's playground) plus the abstract of the holographic
+paper; Sannikov's own paper and the holographic paper's body could not be
+fetched, so nothing here rests on them.
+
 ## Summary
 
 | project | verdict | take | ignore |
@@ -22,6 +32,9 @@ this tree on the same day.
 | [foliage-mass-prototype](https://github.com/koerye/foliage-mass-prototype) | **ideas and assets only** | the leaf-card facing blend, the stylised leaf shading terms, height-masked wind; its exported GLBs | the code (non-commercial licence, GLSL on Three.js) |
 | Deformable Gaussian splats | **ignore for now** | the cage-binding idea, if a splat renderer is ever built | all of it until then: gfx has no splat renderer |
 | [NetWasm.UI](https://github.com/matengo/NetWasm.UI) | **ignore, two ideas noted** | build-once components patched by signals, as a direction for `script/gml` | the framework: it is C# driving the browser DOM |
+| [Cloud Lab](https://github.com/lovisdotio/cloud-lab) | **ideas; the code may be ported (MIT)** | the fade for a camera inside cloud, the inspection passes, a cached light volume once the light march is measured as the cost, single authored clouds later | the engine itself: WebGL 2, one cloud in a box, a tone-mapped picture with its own sky and no depth |
+| [Radiance Cascades](https://radiance-cascades.com/) | **later, in two places** | the 2D form as the way to do roadmap ticket G2-24 (2D lights), with jump flooding built first; the screen-space form as one candidate in G3-25 (the GI prototype) | world-space probe grids in 3D, the holographic variant and the artefact fixes until the plain form is in |
+| [Ashen Engine](https://ashenengine.com/) | **not judged: look once it is out (planned 2026-12-22)** | to be seen | to be seen |
 
 ## meshoptimizer — use
 
@@ -159,3 +172,178 @@ Two ideas are relevant:
 - **One batch per tick across the JS boundary.** Already gfx's rule for the
   web backend; NetWasm.UI's op-buffer encoding is a worked example if the
   `gpu` js path ever needs the same treatment.
+
+## Cloud Lab — ideas; the code may be ported
+
+A browser studio for one volumetric cloud at a time (JavaScript and GLSL on
+WebGL 2, MIT, no dependencies): eight authored kinds (cumulus,
+cumulonimbus, cirrus, lenticular, mammatus, stratocumulus, supercell, a
+cloud sea), each grown from a seed.
+
+How it differs from [`Atmosphere.Clouds`](clouds.md): gfx marches an
+endless layer whose shape comes from a weather map and two noise volumes,
+and asks for the sun at every step with a short march of its own. Cloud Lab
+builds one cloud in a box and bakes its light into a second volume, so the
+camera's march reads the light instead of marching for it.
+
+1. The CPU splats ellipsoids (tens for a cirrus, about 300 for a
+   cumulonimbus) into a 112×80×112 distance field (`forms.mjs`: a recipe per kind, such as a shelf, updrafts
+   of unequal age, an anvil).
+2. A GPU pass carves that into a 160×112×160 density volume with noise
+   that bends its own coordinates (`volume.glsl`).
+3. A second pass fills a 96×72×96 light volume with mips (`bake.glsl`).
+   Each texel holds four things: how much sun arrives (15 steps toward the
+   sun, each 1.3 times the last, read from coarser mips as they lengthen),
+   how open the sky is above (four samples up a widening cone), how open
+   the side and underside are, and how much lit cloud stands there.
+4. The camera's march (`trace.glsl`) takes two near samples toward the sun
+   for the close shadow and one read of the light volume for the rest. It
+   reads the lit-cloud channel at two coarse mips as light arriving from
+   neighbouring cloud.
+
+Take, cheapest first:
+
+1. **The fade for a camera inside cloud.** Within 1.4 km of the eye the
+   density is cut to between 2 and 16% by a slow noise and restored with
+   distance, and the light is varied by the same noise, so the view from
+   inside a dense cloud shows drifting structure and not a flat grey. It is
+   a dozen lines in the march and answers the open row "Flying through the
+   layer" in `clouds.md`.
+2. **Inspection passes with a split screen.** One uniform picks what the
+   cloud pass shows (a section through the density, the sun's visibility,
+   the direct light alone without the scattered and fill terms) and a
+   second sets how much of the screen shows it beside the finished picture.
+   `CLOUD_DUMP` writes whole skies today; this shows which term is wrong.
+   It serves the open row on looking at the history in motion.
+3. **A cached light volume.** The ground shadow map is already this in two
+   dimensions (512², 16 km round the eye, redrawn every fourth frame).
+   Giving it a few slices of height and the two openness channels would
+   replace the light march at each view step (4 to 8 samples by tier) with
+   about two near samples and one read. It would also bring two things the
+   layer lacks: crevices that are darker than crowns, and a longer reach
+   toward a low sun (Cloud Lab's cone runs about 11 km; today's march
+   reaches 1.3 km). It waits on the RTX 3050 measurement in `clouds.md`: build it if
+   the light march is where the time goes.
+4. **Single authored clouds.** The weather-map layer cannot make an anvil,
+   a wall cloud or a lens. The ellipsoid recipes are small and seeded, and
+   such a cloud could be marched as a placed volume beside the layer. Build
+   when a game asks for a storm to fly round (PTG, Drone Pilot).
+
+Ignore:
+
+- **The engine as it stands.** It owns its canvas and returns a
+  tone-mapped, opaque picture with its own sky, haze and lens, so nothing
+  can stand in front of its cloud and nothing behind it shows through.
+- **The march's budget.** Base steps of 23 to 62 m by quality with a bound
+  of 1024 a ray, and a whole-frame blend with the last picture that starts
+  again when the camera moves. gfx marches as little as a sixteenth of the
+  pixels with 64 to 160 steps
+  and carries its history with the camera, which is the better trade for a
+  game.
+- **Its scattering sum and phase function.** Three falling exponentials,
+  and a constant with three lobes; gfx's five octaves and two lobes do the
+  same work.
+- **The box.** Wide layers are made by mirroring tiles into haze. gfx's
+  shell round the planet is the right model for a sky.
+
+The licence is MIT, so shader code may be ported to WGSL with its notice
+kept; add it to the licence audit in `TODO.md` if any is.
+
+## Radiance Cascades — later, in two places
+
+Alexander Sannikov's method for global illumination (he is a graphics
+programmer at Grinding Gear Games), collected with its papers, articles
+and demos at radiance-cascades.com.
+
+The idea: near a light, shadows need many probe positions but few
+directions; far from it, few positions but many directions. So the light
+field is kept in a stack of grids. In 2D each level has half the probes
+along each axis and four times the directions of the one below, and its
+rays cover only a band of distance that starts where the level below
+stopped and is four times as long. Every level therefore costs the same
+number of rays. The levels are merged from the top down, each ray that
+met nothing taking what the level above saw in its direction, and the
+bottom level then holds the light arriving at every pixel. The cost does
+not depend on how many lights there are, any lit surface is a light, and
+there is no noise to filter over frames.
+
+What a 2D frame needs, as the articles build it: the scene drawn to a
+texture as emitters and occluders, a distance field of it by jump
+flooding, then one fragment pass per level (ray march and merge together),
+five to seven levels for a 1080p picture by how far the first level
+reaches. Memory is the thing to watch: Yaazarai puts a 1024² picture with
+four rays a probe at a 4K texture when every ray has its own texel, and
+averaging each four rays before storing cuts that by 75%. The one
+measurement read is from the holographic paper's abstract: 1.85 ms for 512² and 7.67 ms for
+1024² on an RTX 3080 laptop.
+
+Where gfx stands: no 2D lighting and no jump flooding (the latter is an
+idea in [`sdf-ideas.md`](sdf-ideas.md)). In 3D, light that bounces is one
+traced ray a pixel at a quarter of the resolution, steadied over frames
+([`raytracing.md`](raytracing.md), step 5), and lamps are capped at 16.
+
+Take:
+
+1. **The 2D form, as the way to build ticket G2-24** (one bounded 2D light
+   and occluder path, in `docs/roadmap-godot-unreal.md`). It gives lights,
+   soft shadows and glowing shapes in one pass with a fixed cost, where
+   per-light shadow geometry costs more with every light. It is fragment
+   passes over half-float targets, so it runs on the web as it stands. Jump
+   flooding comes first, and that also serves two entries in
+   `sdf-ideas.md` (glows for any path, the selection outline).
+2. **The screen-space form, as one candidate in ticket G3-25** (the wider
+   GI prototype, which already asks for probes and software tracing to be
+   compared). Probes sit on the depth buffer and their rays run through the
+   trace scene; `trace_nearest` already takes a start and an end distance,
+   which is the band a level needs. It would give bounce light without
+   grain, and lamps beyond the 16 (`maxLights`) and glowing surfaces would
+   light the scene. It will cost more rays
+   than today's bounce pass. A rough count, not a measurement: probes
+   every 4 pixels at 1334×750 with 16 rays each is a million rays a level,
+   five levels, against the 150 to 330 million rays a second measured on
+   the Intel machine. So it is for the discrete GPU tier, after G3-25's
+   other candidates are on the table.
+
+Ignore:
+
+- **World-space probe grids in 3D.** Memory grows with the cube of the
+  grid (tmpvar's page gives the formula and no shipped numbers), and
+  nothing read shows it working at a game's scale.
+- **The holographic variant** until the plain 2D form is in and its
+  artefacts have been seen. Its body was not read.
+- **The artefact fixes in advance** (ringing round a small light, leaks
+  between probes). One article puts some of them at twice the frame time.
+  Add one when the artefact shows.
+- **The demos' code as a base.** They are GameMaker, Shadertoy and Unity
+  shaders, and Yaazarai's repository carries no licence. Jason McGhee's
+  page (MIT) and Sannikov's paper repository (MIT) are safe to read
+  closely.
+
+## Ashen Engine — to look at once it is released
+
+Not judged yet: there is nothing to read but the site. Its author plans to
+put "Ashen Core" on GitHub on 22 December 2026, free; the site gives no
+time zone, no licence and no repository address yet, and says the link
+will appear at https://ashenengine.com/#start.
+
+What the site says (read 2026-12-20): a Windows x64 tool for making 3D
+films by having an AI coding assistant write and edit the scene's code in
+a local folder, rendered offline on the PC. The build uses 64-bit Python
+3.14 and desktop OpenGL 3.3 with depth textures and four samples, and one
+of the films was rendered on Intel integrated graphics. It claims nearly
+three minutes of film rendered in 14 minutes. The sets and effects of the
+films are not part of the release.
+
+When it is out, check, in this order:
+
+1. The licence, before reading any code closely.
+2. What the renderer is: its passes and shaders, and how it lights a
+   scene at that speed on integrated graphics. That is the same class of
+   machine as gfx's development laptop, so its cost per frame is a fair
+   comparison for `render.Post`.
+3. How a scene is described for the assistant to edit (files, a scene
+   language, the commands it runs to render a take at a lower quality
+   first). gfx's headless `-screenshot` paths and `.gml` documents serve
+   the same loop; a better shape for it would be worth taking.
+
+Then give it a verdict and rows like the others, or delete this section.

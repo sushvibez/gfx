@@ -17,7 +17,7 @@ Layers big enough to have their own story keep their own list:
 | [`md/TODO.md`](md/TODO.md) | Markdown: parser done, what the renderer and ui element still lack |
 | [`physics/PLAN.md`](physics/PLAN.md) | P0–P2 implemented (2026-08-14); of P3 a ball joint and a sweep for fast bodies, of P4 `physics/p2` (2026-12-11); the rest planned |
 | [`docs/notes/sdf-ideas.md`](docs/notes/sdf-ideas.md) | signed distance fields: the MSDF glyph atlas is done, the rest is an idea list |
-| [`docs/notes/outside-projects.md`](docs/notes/outside-projects.md) | outside projects judged for gfx (meshoptimizer, RTX NTC, foliage, Gaussian splats, NetWasm.UI): what to take, what to leave |
+| [`docs/notes/outside-projects.md`](docs/notes/outside-projects.md) | outside projects judged for gfx (meshoptimizer, RTX NTC, foliage, Gaussian splats, NetWasm.UI, Cloud Lab, Radiance Cascades): what to take, what to leave |
 | [GPUI and QML parity](docs/roadmap-gpui-qml.md) | prioritized UI tickets with dependencies and acceptance checks |
 | [Godot and Unreal parity](docs/roadmap-godot-unreal.md) | prioritized game-engine tickets for shared systems, 2D and 3D |
 | [Roadmap progress](docs/roadmap-progress.md) | the ticket queue and review status of both roadmaps |
@@ -400,6 +400,23 @@ Each waits on a measurement or a request; reasons and what to skip are in
 - **gml, build once and patch by signal**: bind a `Property` straight to
   the element field it feeds instead of rebuilding rows. Waits on the
   memoisation in [`script/TODO.md`](script/TODO.md) running out.
+- **Clouds, from Cloud Lab** (2026-12-20): the fade for a camera inside
+  cloud (with "flying through the layer") and inspection passes with a
+  split screen can go in whenever the clouds are next worked on; a cached
+  light volume waits on the RTX 3050 measurement showing the light march
+  as the cost; single authored clouds (anvil, wall cloud, lens) wait on a
+  game asking.
+  [What to take](docs/notes/outside-projects.md#cloud-lab--ideas-the-code-may-be-ported)
+- **Radiance cascades** (2026-12-20): the 2D form is the way to build
+  roadmap ticket G2-24 (2D lights and occluders) when a level needs it,
+  with jump flooding first; the screen-space form through the trace scene
+  is one candidate in G3-25 (the GI prototype), for the discrete GPU tier.
+  [What to take](docs/notes/outside-projects.md#radiance-cascades--later-in-two-places)
+- **Ashen Engine: look at it once released** (2026-12-20): "Ashen Core"
+  (AI-assisted 3D films on Windows, Python and OpenGL 3.3) is planned for
+  GitHub on 2026-12-22. Read its licence, renderer and scene format then,
+  and give it a verdict in the note or drop this row.
+  [What to check](docs/notes/outside-projects.md#ashen-engine--to-look-at-once-it-is-released)
 
 ## Recently closed
 
