@@ -169,7 +169,8 @@ recorded here (2026-12-11).
   same target, and the main pass's cost while it writes them (+40 to 50%
   on the development machine: only what moved could be drawn into the
   second target). Add
-  environment lighting, and budget shadow updates (a map whose light
+  a specular environment (diffuse indirect light is baked into probes,
+  see the next row), and budget shadow updates (a map whose light
   and casters are unchanged is already left alone; static and moving
   casters still share one map). Evaluate temporal
   filtering for raster AO and volumetrics, planar reflections
@@ -177,6 +178,32 @@ recorded here (2026-12-11).
   particles row below). Lens flare is in
   (`PostSettings.LensFlare`, `LensStreak`, `LensDirt`; `TestPostLens`).
   [Traced lighting status and measurements](docs/notes/raytracing.md)
+- **`render` baked indirect light** (2026-12-22, roadmap G3-16): probe
+  volumes of ambient cubes, baked on the CPU by a path tracer over the
+  trace scene, saved as content, blended by the material shader in place
+  of the ambient term and faded into it at a volume's faces
+  (`render/probes.go`, `probebake.go`, `probefile.go`, `probegpu.go`;
+  `examples/slice` carries a bake of its room; docs/3d.md "Baked indirect
+  light" has the budget, the GPU time and the limitations). Open:
+  - no specular environment (reflection probes or a prefiltered sky);
+  - nothing between a probe and the surface it lights, so thin walls
+    leak (per-probe depth or a validity mask);
+  - the bake is one goroutine on the CPU, about 1.2 to 2.4 M rays a
+    second (a GPU bake on `traceWGSL`, or one goroutine a volume), and
+    it holds the sun and the sky only, not the local lights or emission;
+  - only material draws read probes (not particles, rain, haze or the
+    legacy `Draw*` family), and moving objects give the probes nothing;
+  - the material fragment stage is at WebGPU's default limits: 8 of 8
+    storage buffers and 16 of 16 sampled textures
+    (`TestProbeBindingBudget`). The next thing it reads has to share a
+    buffer: the trace scene's three could be one, or the frame block a
+    uniform;
+  - `PathTracer` keeps its running mean in RGBA16Float and loses light as
+    frames add up: the reference room's floor in shade reads 0.0087 at
+    32 frames, 0.0082 at 256 and 0.0064 at 2048, and a sunlit floor
+    falls to its direct light alone. `TestProbeAgainstPathTracer` stops
+    at 48 frames for that reason. It wants a 32-bit float target (the
+    `gpu` package has no such format yet) or a sum kept beside a count.
 - **`render` clouds** (2026-12-09): volumetric clouds are in `Post`
   (`Atmosphere.Clouds`), with shadows on the ground, the sea, particles
   and in the light shafts. Left, in order: a measurement on an RTX 3050 laptop (the tiers' budgets

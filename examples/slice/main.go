@@ -35,11 +35,14 @@ func main() {
 	at := flag.Int("at", 0, "with -screenshot: the route tick to render")
 	fov := flag.Float64("fov", 0, "field of view in radians (0: the settings')")
 	frames := flag.Int("frames", 0, "window: exit after N frames (0 = run the route until closed)")
+	bake := flag.Bool("bake", false, "bake the level's indirect light into content/ (level.json's light.probes) and exit; needs no GPU")
 	flag.BoolVar(&cullDraws, "cull", false, "leave static draws outside the camera's frustum out of the main pass (render.Renderer3D.Cull)")
 	flag.BoolVar(&nodWalker, "nod", false, "the walker's head nods as it starts to walk: an action on an animation layer, which -check holds against the walker without it")
 	flag.Parse()
 	var err error
 	switch {
+	case *bake:
+		err = runBake()
 	case *check:
 		err = runCheck(*trace, float32(*fov))
 	case *shot != "":
@@ -211,6 +214,9 @@ func runCheck(tracePath string, fov float32) error {
 	if o.r3.Cull {
 		fmt.Printf("culling: %d of %d draws left out of the main pass (%.0f%%; %d tested)\n",
 			o.culled, o.queued, 100*float64(o.culled)/float64(max(o.queued, 1)), o.tested)
+	}
+	if st := o.r3.ProbeStats(); st.Probes > 0 {
+		fmt.Printf("baked light: %d probes in %d volumes, %d bytes on the GPU (%s)\n", st.Probes, st.Volumes, st.Bytes, s.level.Light.Probes)
 	}
 	if n := s.nod; n != nil {
 		if n.err != nil {

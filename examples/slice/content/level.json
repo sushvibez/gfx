@@ -16,6 +16,17 @@
      "props": [{"name": "lamp-1", "mesh": "props/lamp.gltf", "pos": [20, 1.5, 3], "scale": [0.3, 3, 0.3]},
                {"name": "crate-2", "mesh": "props/crate.gltf", "pos": [30, 0.5, -3], "scale": [1, 1, 1]}]}
   ],
+  "light": {
+    "comment": "Baked indirect light (go run ./slice -bake writes light/probes.bin): one volume, the room's inside, a probe every 2 m (1.6 m up and down). Its light fades out over 0.1 m past the walls, the floor and the roof (each 0.2 m thick or more, so none shows on their far sides) and over 3 m past the open east side.",
+    "probes": "light/probes.bin",
+    "rays": 4096,
+    "bounces": 3,
+    "seed": 16,
+    "volumes": [
+      {"name": "room", "min": [-6, 0, -4], "max": [6, 3.2, 4], "counts": [6, 2, 4],
+       "fadeMin": [0.1, 0.1, 0.1], "fadeMax": [3, 0.1, 0.1]}
+    ]
+  },
   "enter": 4,
   "leave": 8,
   "walker": {"mesh": "chars/walker.gltf", "pos": [-2, 0, 1], "near": 4}

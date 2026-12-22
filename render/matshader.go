@@ -46,7 +46,7 @@ struct Frame {
 // CanopyTransmit is unset.
 const canopyTransmitDefault = 0.2
 
-var shaderMaterial = frameWGSL + traceWGSL + wgsl.Hash + wgsl.Noise + wgsl.Light + wgsl.Shadow + wgsl.Wet + `
+var shaderMaterial = frameWGSL + traceWGSL + probeWGSL + wgsl.Hash + wgsl.Noise + wgsl.Light + wgsl.Shadow + wgsl.Wet + `
 // One instance of a material draw: where it stands, and which material
 // constants it is shaded with. 64 bytes; an instanced draw writes one per
 // instance and its material once (matInst, Renderer3D.drawInstanced).
@@ -1204,7 +1204,14 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     if (frame.sky_light.r + frame.sky_light.g + frame.sky_light.b > 0.0 || frame.sheen.x > 0.0) {
         open = sky_open_ring(in.world, n, frame.sky_occl.x, 0.5);
     }
-    var c = albedo * (ambient_light(shaded_n, l) + sky_light(open, shaded_n) * sky_view(in.world, n)) * ao + lo;
+    var amb = ambient_light(shaded_n, l) + sky_light(open, shaded_n) * sky_view(in.world, n);
+    if (probes.head.x > 0u) {
+        // Baked indirect light (Renderer3D.SetProbes): inside a probe volume
+        // it stands in for the frame's ambient term, and fades into it
+        // past the volume's faces.
+        amb = probe_light(in.world, shaded_n, amb);
+    }
+    var c = albedo * amb * ao + lo;
     // GlowSkyLight: a hazy sky is far brighter low round the sun than
     // overhead, so a wall or a hedge turned toward the sun's azimuth takes
     // more of the sky's light than the even half sky_light gives it, in

@@ -55,7 +55,9 @@ type levelDoc struct {
 		Props []propDoc  `json:"props"`
 	} `json:"cells"`
 	Enter, Leave float64
-	Walker       struct {
+	// Light is the level's baked indirect light (light.go).
+	Light  lightDoc `json:"light"`
+	Walker struct {
 		Mesh string     `json:"mesh"`
 		Pos  [3]float32 `json:"pos"`
 		Near float32    `json:"near"`
@@ -262,6 +264,7 @@ type slice struct {
 	x, z     float64
 	yaw      float64
 	boxMat   map[int]*render.Material
+	probes   *render.ProbeSet // the level's baked light, as the renderer holds it (nil: none)
 }
 
 func newSlice(c *cooked, r3 *render.Renderer3D) (*slice, error) {
@@ -278,6 +281,10 @@ func newSlice(c *cooked, r3 *render.Renderer3D) (*slice, error) {
 	}
 	// Warm every material pipeline the cooked meshes declare, before play.
 	if _, err := r3.WarmFromManifest(c.pack.Manifest(), c.readOutput); err != nil {
+		return nil, err
+	}
+	// The level's baked indirect light, if it has one.
+	if err := s.loadProbes(); err != nil {
 		return nil, err
 	}
 	// The walker is always present: built now, animated by its machine.

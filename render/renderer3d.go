@@ -237,6 +237,8 @@ type Renderer3D struct {
 	lightBytes   []byte // uploadLights' scratch
 	clusterBuf   *gpu.Buffer
 	lightStats   LightStats
+	// The baked indirect light (probes.go, probegpu.go).
+	probes probeState
 	// order is the material draw list as it is drawn (orderDraws): the
 	// first opaque entries are the opaque items, the rest the blended ones.
 	order  []int
@@ -796,6 +798,10 @@ func (r *Renderer3D) initMaterialPass(format gpu.TextureFormat) error {
 		r.spotFrames[i] = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, int(unsafe.Sizeof(frameUniforms{})))
 	}
 	r.SetTraceScene(nil) // the empty scene: the buffers the shader binds
+	// No probes: the buffer the shader binds.
+	if err := r.SetProbes(nil); err != nil {
+		return err
+	}
 	r.skyMap = r.device.CreateShadowMap(skyMapSize)
 	r.skyView = r.skyMap.CreateView()
 	r.skyFrame = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, int(unsafe.Sizeof(frameUniforms{})))
@@ -891,6 +897,7 @@ func (r *Renderer3D) matFrameEntries(variant int) []gpu.BindGroupEntry {
 		{Binding: 3, TextureView: r.shadowView},
 		{Binding: 4, Buffer: r.lightBuf},
 		{Binding: 19, Buffer: r.clusterBuf},
+		{Binding: 20, Buffer: r.probes.buf},
 	}
 	for i, v := range r.spotViews {
 		e = append(e, gpu.BindGroupEntry{Binding: 5 + i, TextureView: v})
@@ -990,6 +997,7 @@ func (r *Renderer3D) Release() {
 	rel(r.frame)
 	rel(r.lightBuf)
 	rel(r.clusterBuf)
+	rel(r.probes.buf)
 	rel(r.minstBuf)
 	rel(r.mmatBuf)
 	rel(r.matShadowBind)

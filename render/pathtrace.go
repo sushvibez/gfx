@@ -190,7 +190,8 @@ func (p *PathTracer) Render(enc *gpu.CommandEncoder, r *Renderer3D, target *gpu.
 	if p.acc[0].w != aw || p.acc[0].h != ah {
 		for i := range p.acc {
 			p.acc[i].release()
-			t := p.device.CreateTexture2D(aw, ah, gpu.FormatRGBA16Float, gpu.TextureRenderAttachment|gpu.TextureBinding)
+			// (CopySrc: a test reads the mean itself, before the tone curve.)
+			t := p.device.CreateTexture2D(aw, ah, gpu.FormatRGBA16Float, gpu.TextureRenderAttachment|gpu.TextureBinding|gpu.TextureCopySrc)
 			p.acc[i] = postTex{tex: t, view: t.CreateView(), w: aw, h: ah}
 		}
 		rebind = true

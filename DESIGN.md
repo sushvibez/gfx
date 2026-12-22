@@ -1111,6 +1111,18 @@ particles, rain and the haze still read the first 16. The material pass writes H
 for `render.Post` (`TonemapHDR`). The scene format is `scene/scenefile`
 (§4.1).
 
+*Status (2026-12-22):* indirect light can be baked (`render/probes.go`,
+roadmap G3-16): `BakeProbes` path-traces the trace scene on the CPU into
+volumes of ambient-cube probes (six colours a probe, 8 volumes and 4096
+probes a set), `ProbeSet.Encode`/`DecodeProbeSet` carry them as content, and
+`Renderer3D.SetProbes` gives them to the material shader, which blends
+the eight round a pixel in place of the ambient term and fades a volume
+into that term past its faces. It is diffuse, static and leaks through
+thin walls; there is still no specular environment (no IBL or reflection
+probe). The probes took the last storage buffer the material fragment
+stage may read under WebGPU's default limits (8 of 8, and 16 of 16
+sampled textures): see docs/3d.md, "Baked indirect light".
+
 *Status (2026-12-06)*: `Vertex3D` also carries `Color`, a per-vertex tint
 the material pipelines multiply into the base colour (`render.Tint`; zero
 is untinted; stored as square roots in four bytes, location 6 so the
