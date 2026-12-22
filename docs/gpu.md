@@ -364,9 +364,15 @@ own stack switch and scheduler hand-off. `ffi/call_test.go` has
 `BenchmarkCall` with the three variants side by side and `gpu/ffi_bench_test.go`
 times a real wgpu pair.
 
-Pointers passed through `Call` must stay alive and unmoved for the call:
-convert `unsafe.Pointer(&x)` to `uintptr` in the call expression itself
-(the `uintptrescapes` rule) or hold the value with `runtime.KeepAlive`.
+Pointers passed through `Call` must stay alive for the call: a `uintptr`
+does not hold its object, so keep the value with `runtime.KeepAlive` (or
+use it afterwards). `Call` does not make its arguments escape (on Windows
+and on the platforms with a trampoline it is not `go:uintptrescapes`), so
+a descriptor on the caller's stack is passed from the stack and costs no
+allocation. That is safe because the runtime does not move the stack of a
+goroutine inside a native call; a Go callback that grows the stack from
+inside the call is the one thing that does, and it is an open item
+(TODO.md, with what was measured).
 
 ```go
 strlen, _ := lib.Sym("strlen")

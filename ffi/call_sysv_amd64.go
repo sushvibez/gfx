@@ -21,7 +21,8 @@ func cgocall(fn uintptr, arg unsafe.Pointer) int32
 // call6ABI0 holds the address of the assembly trampoline (call_amd64.s).
 var call6ABI0 uintptr
 
-//go:uintptrescapes
+// Call, CallStack and CallF are not go:uintptrescapes, on purpose: see the
+// note on pointers in call.go.
 func Call(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {
 	c := callArgs{fn: fn, a: [6]uintptr{a1, a2, a3, a4, a5, a6}}
 	cgocall(call6ABI0, unsafe.Pointer(&c))
@@ -35,8 +36,6 @@ func Call(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {
 // struct is NOT the same on the two: amd64 copies one larger than two
 // words onto the stack as these words, arm64 passes a pointer to it in
 // the next integer register — see gpu's request calls.)
-//
-//go:uintptrescapes
 func CallStack(fn, a1, a2, a3, a4, a5, a6 uintptr, stack []uintptr) uintptr {
 	c := callArgs{fn: fn, a: [6]uintptr{a1, a2, a3, a4, a5, a6}}
 	copy(c.stack[:], stack)
@@ -48,8 +47,6 @@ func CallStack(fn, a1, a2, a3, a4, a5, a6 uintptr, stack []uintptr) uintptr {
 // registers (XMM0–7 / D0–7), given as F32 / F64 words, in the order the
 // signature lists its float parameters — the SysV convention counts
 // integer and float arguments separately.
-//
-//go:uintptrescapes
 func CallF(fn, a1, a2, a3, a4, a5, a6 uintptr, floats []uint64) uintptr {
 	c := callArgs{fn: fn, a: [6]uintptr{a1, a2, a3, a4, a5, a6}}
 	copy(c.f[:], floats)

@@ -104,6 +104,35 @@ a CC0/CC-BY rigged FBX and add it to `scripts/fetch-assets.sh`.
 
 ## Next
 
+### ffi: a Go callback that grows the stack inside a native call (2026-12-22)
+`ffi.Call` passes addresses of things on the calling goroutine's stack:
+the descriptors `gpu` builds, and on the SysV platforms (Linux, Android,
+macOS) its own argument block, which the assembly trampoline writes the
+result back into. The runtime does not move a stack while its goroutine
+is inside a native call, with one exception: a Go callback (wgpu's error,
+log and buffer-map callbacks) runs on that goroutine, inside the call,
+and when it needs more stack than is left the stack is copied and the
+native side keeps the old addresses. Shown with libc `bsearch` and a
+comparator through `ffi.Callback`, on a goroutine with a fresh stack:
+on linux/amd64 `Call` returned 0 instead of the element (the trampoline
+wrote the result into the old stack) even with an empty comparator,
+because purego's callback path alone outgrows a fresh stack; on Windows
+the result arrives (the runtime keeps its call block off the stack) and
+a comparator that recurses gets `bsearch` returning an address in the old
+stack. In gfx the callbacks mostly arrive inside `wgpuDevicePoll`, on
+goroutines whose stacks have long since grown, which is why this has not
+been seen. Open: find the block again after the call as cgo's wrappers do
+(from the stack's top), or keep the block off the stack without an
+allocation, and give `ffi.Callback` a trampoline of its own, which also
+removes the three allocations purego makes a callback (`render`'s
+`callbackAllocs`: a frame that collects GPU pass times allocates three
+times on Linux and never on Windows). Since 2026-12-22 `Call` is not `go:uintptrescapes` on SysV
+either: the directive put every top-level descriptor on the heap (4
+allocations in a warm 3D frame, 18 through Post, where Windows makes 0
+and 2: `render/allocs_test.go` failed on Linux from the day it was
+written), while the nested blocks and the argument block were on the
+stack regardless, so it did not close this.
+
 ### Android: recreate the surface when the window comes back (2026-10-15)
 A locked screen destroys the activity's window; the GPU surface belongs
 to it and nothing recreates one, so the backend exits the process on

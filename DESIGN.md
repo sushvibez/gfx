@@ -387,6 +387,15 @@ any more; Windows keeps `SetViewport` there. A by-value struct differs per
 architecture — amd64 copies it onto the stack, arm64 passes a pointer —
 which `gpu` handles per arch. Verified on an Adreno 740 phone and the
 x86_64 emulator (2026-10-15).
+*Status (2026-12-22):* `Call`, `CallStack` and `CallF` are no longer
+`go:uintptrescapes` on SysV. The directive made every pointer argument's
+object escape, so each call that took a descriptor allocated it: the
+frame guards in `render/allocs_test.go`, budgeted on Windows, measured 4
+allocations in a warm 3D frame on Linux and 18 through Post (0 and 2
+now, as on Windows). Arguments are kept alive by the caller
+(`runtime.KeepAlive`), as they always were on Windows. What it leaves
+open, on every platform, is a Go callback that grows the stack inside a
+native call (TODO.md, "ffi: a Go callback that grows the stack").
 This is the same shape as Rust's FFI — a static stub per symbol with the
 calling convention fixed at compile time — minus what Go's runtime must
 still do on every crossing (stack switch to g0, scheduler hand-off), which

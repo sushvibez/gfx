@@ -13,9 +13,21 @@ import (
 // path for anything else — floats, by-value structs, more arguments — stays
 // purego.RegisterFunc via Bind.
 //
-// Pointers passed through Call must stay alive and unmoved for the call:
-// callers pass unsafe.Pointer(&x) converted to uintptr in the call
-// expression itself (the uintptrescapes rule), or runtime.KeepAlive.
+// Pointers passed through Call must stay alive for the call: a uintptr
+// does not hold its object, so the caller keeps the value with
+// runtime.KeepAlive (or simply uses it afterwards). Call does not make its
+// arguments escape: on Windows and on the platforms with a trampoline it
+// is not go:uintptrescapes (the purego fallback in call_slow.go is), so a
+// descriptor built on the caller's stack is passed from the stack, and a
+// warm frame allocates nothing in the calls it makes (the guards in
+// render/allocs_test.go hold that on Linux as on Windows; with the
+// directive every call that took a pointer put its descriptor on the
+// heap). A stack object is safe to pass because the runtime does not move
+// the stack of a goroutine that is inside a native call. The exception is
+// a Go callback run on that goroutine from inside the call: if it grows
+// the stack, the stack moves, and the native side is left holding the old
+// addresses (the argument block below among them, so the result is lost).
+// That is an open item, described in TODO.md.
 //
 // callArgs is the block the trampoline reads; its layout is shared with the
 // assembly, so the offsets are asserted below.
