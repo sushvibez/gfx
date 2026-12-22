@@ -286,6 +286,9 @@ type RenderPipelineDesc struct {
 	// ExtraFormats are the colour targets after the first, unblended: see
 	// the native backend.
 	ExtraFormats []TextureFormat
+	// ExtraKeep leaves the extra targets as they are (a write mask of
+	// none): see the native backend.
+	ExtraKeep bool
 }
 
 // BlendFactor is a GPUBlendFactor: what a colour-target blend multiplies
@@ -392,7 +395,11 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 		}
 		targets := []any{target}
 		for i := 0; i < len(rp.ExtraFormats) && i < MaxPassColors-1; i++ {
-			targets = append(targets, map[string]any{"format": string(rp.ExtraFormats[i])})
+			extra := map[string]any{"format": string(rp.ExtraFormats[i])}
+			if rp.ExtraKeep {
+				extra["writeMask"] = 0
+			}
+			targets = append(targets, extra)
 		}
 		if rp.NoColorTarget {
 			targets = []any{}
