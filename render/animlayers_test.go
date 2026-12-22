@@ -840,59 +840,71 @@ func TestAnimLayerReplay(t *testing.T) {
 // TestAnimLayerStates: a state machine on a layer at full weight gives
 // the masked joints exactly the pose the same machine gives a model of its
 // own, crossfades and an interruption included, and leaves the lower body
-// to the base.
+// to the base. The same when the layer is at weight 0 (and so not sampled)
+// while its machine's crossfade is interrupted, and is turned on later.
 func TestAnimLayerStates(t *testing.T) {
 	states := []AnimState{{Name: "wave", Clip: "Wave", Loop: true}, {Name: "point", Clip: "Point", Loop: true, Speed: 1.5}}
 	trans := []AnimTransition{
 		{From: "wave", To: "point", Fade: 0.25, When: func(a AnimParams) bool { return a["point"] > 0 }},
 		{From: "point", To: "wave", Fade: 0.25, When: func(a AnimParams) bool { return a["point"] == 0 }},
 	}
-	m, clips := layerRig()
-	p := NewAnimationPlayer(m, clips)
-	p.Play("Stride", PlayOpts{Loop: true})
-	l := mustLayer(t, p, "upper", upperMask(t, m))
-	layered, err := l.NewStates("wave", states, trans)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if l.States() != layered {
-		t.Fatal("States")
-	}
-	m2, _ := layerRig()
-	alone, err := NewAnimStates(NewAnimationPlayer(m2, clips), "wave", states, trans)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m3, _ := layerRig()
-	lower := NewAnimationPlayer(m3, clips)
-	lower.Play("Stride", PlayOpts{Loop: true})
-	fades := 0
-	for tick := 0; tick < 120; tick++ {
-		point := float32(0)
-		if tick >= 20 && tick < 27 || tick >= 60 && tick < 100 {
-			point = 1
+	for _, on := range []int{0, 30} { // the tick the layer's weight goes from 0 to 1
+		m, clips := layerRig()
+		p := NewAnimationPlayer(m, clips)
+		p.Play("Stride", PlayOpts{Loop: true})
+		l := mustLayer(t, p, "upper", upperMask(t, m))
+		if on > 0 {
+			l.SetWeight(0)
 		}
-		layered.Set("point", point)
-		alone.Set("point", point)
-		p.Advance(lyDT)
-		alone.Step(lyDT)
-		lower.Advance(lyDT)
-		got, want, legs := nodeTRS(m), nodeTRS(m2), nodeTRS(m3)
-		sameLower(t, tick, got, legs)
-		for _, j := range lyUpper {
-			if got[j] != want[j] {
-				t.Fatalf("tick %d joint %d: %+v under the layer's machine, %+v under the same machine alone", tick, j, got[j], want[j])
+		layered, err := l.NewStates("wave", states, trans)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l.States() != layered {
+			t.Fatal("States")
+		}
+		m2, _ := layerRig()
+		alone, err := NewAnimStates(NewAnimationPlayer(m2, clips), "wave", states, trans)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m3, _ := layerRig()
+		lower := NewAnimationPlayer(m3, clips)
+		lower.Play("Stride", PlayOpts{Loop: true})
+		fades := 0
+		for tick := 0; tick < 120; tick++ {
+			point := float32(0)
+			if tick >= 20 && tick < 27 || tick >= 60 && tick < 100 { // tick 27 interrupts the fade
+				point = 1
+			}
+			if on > 0 && tick == on {
+				l.SetWeight(1)
+			}
+			layered.Set("point", point)
+			alone.Set("point", point)
+			p.Advance(lyDT)
+			alone.Step(lyDT)
+			lower.Advance(lyDT)
+			got, want, legs := nodeTRS(m), nodeTRS(m2), nodeTRS(m3)
+			sameLower(t, tick, got, legs)
+			if tick < on {
+				want = legs // the layer is off: the base alone
+			}
+			for _, j := range lyUpper {
+				if got[j] != want[j] {
+					t.Fatalf("layer on from tick %d, tick %d joint %d: %+v under the layer's machine, %+v under the same machine alone", on, tick, j, got[j], want[j])
+				}
+			}
+			if layered.State() != alone.State() {
+				t.Fatalf("tick %d: states %s and %s", tick, layered.State(), alone.State())
+			}
+			if f, _ := l.Player().Fading(); f {
+				fades++
 			}
 		}
-		if layered.State() != alone.State() {
-			t.Fatalf("tick %d: states %s and %s", tick, layered.State(), alone.State())
+		if fades < 30 {
+			t.Errorf("the layer's machine was in a crossfade on %d ticks", fades)
 		}
-		if f, _ := l.Player().Fading(); f {
-			fades++
-		}
-	}
-	if fades < 30 {
-		t.Errorf("the layer's machine was in a crossfade on %d ticks", fades)
 	}
 }
 
