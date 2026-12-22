@@ -187,7 +187,14 @@ type Post struct {
 	queue  *gpu.Queue
 	format gpu.TextureFormat
 
-	w, h int
+	// The two sizes. w×h is the scene's (Resize): what is rendered, jittered
+	// and lit, and every pass up to anti-aliasing. outW×outH is the output
+	// size asked for (SetOutputSize; 0: none, the scene's), and ow×oh the
+	// size the targets after anti-aliasing have now: the output size while
+	// temporal anti-aliasing reconstructs it, else the scene's.
+	w, h       int
+	outW, outH int
+	ow, oh     int
 
 	scene, depth         *gpu.Texture
 	sceneView, depthView *gpu.TextureView
@@ -307,6 +314,8 @@ type Post struct {
 	motion postMotion // camera motion blur (post_motion.go)
 	taa    postTAA    // temporal anti-aliasing (post_taa.go)
 	pre    postTex    // the scene with the air, before anti-aliasing and blur (allocated on first use)
+
+	outDepth postOutputDepth // the depth at the output size, for AfterLight (post_output.go)
 }
 
 type postTex struct {
@@ -408,6 +417,10 @@ func (p *Post) Warm(s PostSettings, a Atmosphere) error {
 	}
 	if s.TAA {
 		p.taaPipelines()
+		if p.outW > 0 {
+			p.taaUpPipeline()       // the resolve that reconstructs an output size
+			p.outputDepthPipeline() // and the depth at that size, for AfterLight
+		}
 	}
 	if a.Shafts > 0 {
 		p.shaftPipelines(false)
@@ -498,8 +511,63 @@ func (p *Post) aoPipelines() bool {
 	return p.plAO != nil && p.plAOBlurH != nil && p.plAOBlurV != nil
 }
 
-// Size is the scene target's size in pixels (0, 0 before Resize).
+// Size is the scene target's size in pixels (0, 0 before Resize): the
+// internal size, at which the scene is rendered.
 func (p *Post) Size() (int, int) { return p.w, p.h }
+
+// SetOutputSize sets the size of the picture after anti-aliasing, apart
+// from the size the scene is rendered at (Resize): temporal anti-aliasing
+// then reconstructs it (post_taa.go). The scene, its depth, its motion
+// vectors and every pass before anti-aliasing stay at the scene's size,
+// with the jitter a fraction of a scene pixel; the history, and motion
+// blur, the temporal filter, the bloom, the tone curve and the last pass
+// after it, are at w×h. Over frames each output pixel gathers the scene
+// samples that fall nearest it, so a scene rendered at half the size each
+// way gains detail a stretched picture never has.
+//
+// It takes effect while PostSettings.TAA is on and the camera is known
+// (Projection): without anti-aliasing nothing reconstructs, the passes run
+// at the scene's size and the last pass stretches the picture over its
+// target, as it does with no output size. (0, 0), the default, is that
+// too: one size, the scene's. Call it before the frame's Jitter; a View3D
+// does, from its Reconstruct.
+//
+// The output size is meant to be larger than the scene's. A smaller one
+// is taken as given (the targets are that size, and the picture is one of
+// the scene), but it is worse than not asking: the resolve reduces the
+// picture where the last pass would have, with fewer samples to each
+// pixel (8.98 against 6.87 of 255 from the supersampled picture, a
+// 480×320 scene shown at 240×160).
+//
+// The output size and the history are kept when the scene's size changes
+// (a render scale that follows the frame time): the history is in output
+// pixels and needs neither resetting nor resampling, the next frame's
+// samples simply land in it at their new spacing. A change of the output
+// size itself, and any change of size without one, starts the history
+// again, as a cut does.
+func (p *Post) SetOutputSize(w, h int) {
+	if w <= 0 || h <= 0 {
+		w, h = 0, 0
+	}
+	p.outW, p.outH = w, h
+}
+
+// OutputSize is the size of the picture after anti-aliasing this frame:
+// the size set with SetOutputSize while temporal anti-aliasing
+// reconstructs it, else the scene's (Size).
+func (p *Post) OutputSize() (int, int) {
+	if p.reconstructs() {
+		return p.outW, p.outH
+	}
+	return p.w, p.h
+}
+
+// reconstructs reports whether temporal anti-aliasing resolves into an
+// output size of its own: one is set that is not the scene's, and the
+// pass can run.
+func (p *Post) reconstructs() bool {
+	return p.outW > 0 && (p.outW != p.w || p.outH != p.h) && p.w > 0 && p.Settings.TAA && p.Projection[0] != 0 && p.taaPipelines() && p.taaUpPipeline()
+}
 
 // SceneView is the HDR colour target the Renderer3D draws into.
 func (p *Post) SceneView() *gpu.TextureView { return p.sceneView }
@@ -507,18 +575,20 @@ func (p *Post) SceneView() *gpu.TextureView { return p.sceneView }
 // DepthView is the depth target that goes with SceneView.
 func (p *Post) DepthView() *gpu.TextureView { return p.depthView }
 
-// Resize sets the picture's size, w×h pixels; a no-op at the same size. It
-// allocates what every frame needs (the scene and depth targets, the
-// display-space picture); the targets of the effects are made the first
-// time a frame uses them at this size (bloomTargets, aoTargets, litTarget
-// and the like), so a look pays only for what it has had on since the last
-// Resize. Turning an effect off frees nothing until the next Resize.
+// Resize sets the scene's size, w×h pixels (the picture's too, unless
+// SetOutputSize says otherwise); a no-op at the same size. It allocates
+// what every frame needs (the scene and depth targets, the display-space
+// picture); the targets of the effects are made the first time a frame
+// uses them at this size (bloomTargets, aoTargets, litTarget and the
+// like), so a look pays only for what it has had on since the last Resize.
+// Turning an effect off frees nothing until the next Resize. What is at
+// the output size (SetOutputSize) is kept while that size stays.
 func (p *Post) Resize(w, h int) {
 	w, h = max(w, 1), max(h, 1)
 	if w == p.w && h == p.h && p.scene != nil {
 		return
 	}
-	p.releaseTargets()
+	p.releaseScene()
 	p.w, p.h = w, h
 	d := p.device
 	hdr := gpu.FormatRGBA16Float
@@ -533,10 +603,8 @@ func (p *Post) Resize(w, h int) {
 		p.adapt[0], p.adapt[1] = p.target(1, 1, hdr), p.target(1, 1, hdr)
 		p.frame = 0 // no history yet: the first frames adapt at once
 	}
-	p.ldr = p.target(w, h, gpu.FormatRGBA8Unorm)
 	p.atmosSetup()
-	p.bgFinal = p.group(p.plFinal, gpu.BindGroupEntry{Binding: 0, Sampler: p.linear},
-		gpu.BindGroupEntry{Binding: 1, TextureView: p.ldr.view}, gpu.BindGroupEntry{Binding: 2, Buffer: p.uni})
+	p.syncOutput()
 	p.cameraDirty = true
 	if postEager {
 		p.WarmAll() // the targets' bind groups name the passes
@@ -549,6 +617,23 @@ func (p *Post) Resize(w, h int) {
 		p.bounceTarget()
 		p.sheenTarget()
 	}
+}
+
+// syncOutput makes sure the targets after anti-aliasing are at the size
+// this frame has them (OutputSize): when it changed, they are released
+// (and with them the histories kept there) and the display-space picture
+// made again; the others are made on first use.
+func (p *Post) syncOutput() {
+	ow, oh := p.OutputSize()
+	if ow == p.ow && oh == p.oh && p.ldr.tex != nil {
+		return
+	}
+	p.releaseOutput()
+	p.ow, p.oh = ow, oh
+	p.ldr = p.target(ow, oh, gpu.FormatRGBA8Unorm)
+	p.bgFinal = p.group(p.plFinal, gpu.BindGroupEntry{Binding: 0, Sampler: p.linear},
+		gpu.BindGroupEntry{Binding: 1, TextureView: p.ldr.view}, gpu.BindGroupEntry{Binding: 2, Buffer: p.uni})
+	p.cameraDirty = true
 }
 
 // target makes a render target of Post's that later passes sample.
@@ -576,7 +661,7 @@ func (p *Post) bloomTargets(up bool) {
 	samp := gpu.BindGroupEntry{Binding: 0, Sampler: p.linear}
 	uni := func(b int) gpu.BindGroupEntry { return gpu.BindGroupEntry{Binding: b, Buffer: p.uni} }
 	if len(p.down) == 0 {
-		mw, mh := p.w, p.h
+		mw, mh := p.ow, p.oh
 		for i := 0; i < postBloomMips; i++ {
 			mw, mh = max(mw/2, 1), max(mh/2, 1)
 			p.down = append(p.down, p.target(mw, mh, hdr))
@@ -634,7 +719,7 @@ func (p *Post) aoTargets() {
 // it the camera's passes read the scene target itself.)
 func (p *Post) litTarget() *gpu.TextureView {
 	if p.lit.tex == nil {
-		p.lit = p.target(p.w, p.h, gpu.FormatRGBA16Float)
+		p.lit = p.target(p.ow, p.oh, gpu.FormatRGBA16Float)
 		p.cameraDirty = true
 	}
 	return p.lit.view
@@ -709,6 +794,7 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		return
 	}
 	p.time += 1.0 / 60
+	p.syncOutput()
 	cam := p.camera()
 	p.taaSetup(cam)
 	p.chainOff = false
@@ -786,10 +872,19 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 	bgDown0, bgComposite := p.cameraBinds(fromScene)
 	if p.AfterLight != nil {
 		enc.PassLabel(PassPostAfter)
-		p.AfterLight(enc, litView, p.depthView)
+		// What it draws is tested against the depth: at the lit picture's
+		// size, which is not the scene's while the output size is
+		// reconstructed.
+		depth := p.depthView
+		if !fromScene && (p.ow != p.w || p.oh != p.h) {
+			depth = p.outputDepth(enc)
+		}
+		if depth != nil {
+			p.AfterLight(enc, litView, depth)
+		}
 	}
 	enc.PassLabel(PassPostBloom)
-	if (bloom || meter) && (!p.UseGraph || p.bloomGraph(enc, litView, bgDown0, bloom) != nil) {
+	if (bloom || meter) && (!p.UseGraph || p.bloomGraph(enc, litView, fromScene, bgDown0, bloom) != nil) {
 		for i := range p.down {
 			pl, bg := p.plDown, p.bgDown[i]
 			if i == 0 {
@@ -844,14 +939,18 @@ func (p *Post) meterOn() bool { return p.Settings.AutoExposure != 0 }
 // bloomGraph records the bloom chain through the graph: the lit picture
 // (lit, read by first) and the chain's targets imported, each pass
 // declaring what it reads; without up, the downsamples alone.
-func (p *Post) bloomGraph(enc *gpu.CommandEncoder, lit *gpu.TextureView, first *gpu.BindGroup, upsample bool) error {
+func (p *Post) bloomGraph(enc *gpu.CommandEncoder, lit *gpu.TextureView, fromScene bool, first *gpu.BindGroup, upsample bool) error {
 	if p.graph == nil {
 		p.graph = NewGraph(p.device, p.queue)
 	}
 	g, k := p.graph, &p.bloomVia
 	k.size(len(p.down), len(p.up))
 	hdr := gpu.FormatRGBA16Float
-	src := g.Import("lit", lit, p.w, p.h, hdr)
+	lw, lh := p.ow, p.oh
+	if fromScene {
+		lw, lh = p.w, p.h
+	}
+	src := g.Import("lit", lit, lw, lh, hdr)
 	down, up := k.down, k.up
 	for i, d := range p.down {
 		down[i] = g.Import(k.downName[i], d.view, d.w, d.h, hdr)
@@ -980,7 +1079,17 @@ func (p *Post) uniforms() []float32 {
 	}
 }
 
+// releaseTargets frees every target and the bind groups that name them.
 func (p *Post) releaseTargets() {
+	p.releaseOutput()
+	p.releaseScene()
+}
+
+// releaseOutput frees the targets after anti-aliasing (those at ow×oh: the
+// anti-aliasing's and the temporal filter's histories, the lit picture,
+// the bloom chain, the display-space picture) and the bind groups that
+// name them.
+func (p *Post) releaseOutput() {
 	rel := func(gs ...*gpu.BindGroup) {
 		for _, g := range gs {
 			if g != nil {
@@ -991,8 +1100,7 @@ func (p *Post) releaseTargets() {
 	p.cameraReleaseBinds()
 	rel(p.bgDown...)
 	rel(p.bgUp...)
-	rel(p.bgAdapt[0], p.bgAdapt[1], p.bgFinal, p.bgAO, p.bgAOBlur[0], p.bgAOBlur[1])
-	p.bgAO, p.bgAOBlur = nil, [2]*gpu.BindGroup{}
+	rel(p.bgAdapt[0], p.bgAdapt[1], p.bgFinal)
 	p.bgDown, p.bgUp, p.bgFinal = nil, nil, nil
 	p.bgAdapt = [2]*gpu.BindGroup{}
 	for i := range p.down {
@@ -1003,15 +1111,44 @@ func (p *Post) releaseTargets() {
 	}
 	p.down, p.up = nil, nil
 	p.ldr.release()
+	p.lit.release()
+	p.temporalReleaseTargets()
+	p.motionReleaseTargets()
+	p.taaReleaseOutput()
+	p.outputDepthRelease()
+	p.cameraDirty = true
+	p.ow, p.oh = 0, 0
+}
+
+// releaseScene frees the targets at the scene's size (the scene and its
+// depth, and those of the passes before anti-aliasing) and the bind groups
+// that name them, those of the passes after it too: their targets, and
+// the histories in them, stay.
+func (p *Post) releaseScene() {
+	rel := func(gs ...*gpu.BindGroup) {
+		for _, g := range gs {
+			if g != nil {
+				g.Release()
+			}
+		}
+	}
+	p.cameraReleaseBinds()
+	p.cameraDirty = true
+	rel(p.bgAO, p.bgAOBlur[0], p.bgAOBlur[1])
+	p.bgAO, p.bgAOBlur = nil, [2]*gpu.BindGroup{}
 	p.ao[0].release()
 	p.ao[1].release()
 	p.atmosReleaseTargets()
-	p.temporalReleaseTargets()
 	p.bounceReleaseTargets()
 	p.sheenReleaseTargets()
 	p.reflectReleaseTargets()
 	p.motionReleaseTargets()
-	p.taaReleaseTargets()
+	p.taaReleaseScene()
+	p.outputDepthUnbind()
+	// The temporal filter reads the depth: its groups are made again, its
+	// history kept.
+	p.temporalReleaseBinds()
+	p.temporalDirty = p.hist[0].tex != nil
 	p.pre.release()
 	if p.sceneView != nil {
 		p.sceneView.Release()
@@ -1047,6 +1184,7 @@ func (p *Post) Release() {
 	p.atmosRelease()
 	p.motionRelease()
 	p.taaRelease()
+	p.outputDepthFree()
 	for _, pl := range []**gpu.RenderPipeline{&p.plDownFirst, &p.plDown, &p.plUp, &p.plAdapt, &p.plComposite, &p.plFinal, &p.plAO, &p.plAOBlurH, &p.plAOBlurV} {
 		if *pl != nil {
 			(*pl).Release()

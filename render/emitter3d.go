@@ -459,6 +459,20 @@ func (r *Renderer3D) emitterPipelines(added int) bool {
 	return true
 }
 
+// emittersMayDraw reports whether an emitter could be in this frame's
+// picture, asked before Render has stepped them (drawsAfterLight, for a
+// View3D deciding whether anything is drawn after the lit picture): one
+// that is shown and has been stepped or has steps pending. It may say yes
+// for an emitter the frame then culls, never no for one it draws.
+func (r *Renderer3D) emittersMayDraw() bool {
+	for _, e := range r.em.list {
+		if !e.Hidden && (e.tick > 0 || e.pending > 0) {
+			return true
+		}
+	}
+	return false
+}
+
 // prepareEmitters decides which emitters this frame draws and writes
 // their draw blocks (prepareParticles, after the camera block).
 func (r *Renderer3D) prepareEmitters() {

@@ -268,6 +268,17 @@ func (r *Renderer3D) drawRain(pass *gpu.RenderPass) {
 // precipOn reports whether rain or snow falls this frame.
 func (r *Renderer3D) precipOn() bool { return r.settings.Rain > 0 || r.settings.Snow > 0 }
 
+// drawsAfterLight reports whether RenderRain has anything to draw in the
+// frame about to be rendered: the one place that says what is drawn over
+// the finished picture (Post.AfterLight), so whatever else comes to be
+// drawn there is added here. It is asked before Render, so it answers from
+// what the frame was given (the particles SetParticles holds, the
+// settings), never from what the frame before prepared (pt.n is last
+// frame's count until Render has run).
+func (r *Renderer3D) drawsAfterLight() bool {
+	return len(r.pt.items) > 0 || r.precipOn() || r.emittersMayDraw()
+}
+
 func (r *Renderer3D) releaseRain() {
 	rel(r.rainBind)
 	rel(r.rainPL)

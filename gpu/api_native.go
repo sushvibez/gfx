@@ -722,6 +722,11 @@ type RenderPipelineDesc struct {
 	// BeginRenderPassTargets: each is written whole, never blended,
 	// whatever the first target's blend is.
 	ExtraFormats []TextureFormat
+	// ExtraKeep leaves the extra targets as they are (a write mask of
+	// none): for a pipeline whose draws share a pass with draws that write
+	// them, and have nothing of their own to put there (a blended surface
+	// in a pass that writes motion vectors keeps what is behind it).
+	ExtraKeep bool
 }
 
 func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, error) {
@@ -741,6 +746,9 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 	extra := min(len(rp.ExtraFormats), MaxPassColors-1)
 	for i := 0; i < extra; i++ {
 		targets[1+i] = colorTargetState{format: uint32(rp.ExtraFormats[i]), writeMask: colorWriteMaskAll}
+		if rp.ExtraKeep {
+			targets[1+i].writeMask = 0
+		}
 	}
 	var blend *blendState
 	switch {

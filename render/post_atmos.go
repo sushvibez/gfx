@@ -642,7 +642,6 @@ func (p *Post) atmosReleaseTargets() {
 	p.cloudReleaseTargets()
 	p.vol[0].release()
 	p.vol[1].release()
-	p.lit.release()
 }
 
 func (p *Post) atmosRelease() {

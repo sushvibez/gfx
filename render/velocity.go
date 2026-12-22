@@ -26,8 +26,18 @@ package render
 // landed: the sky, the plain Draw* path, particles; and velUnknown where a
 // material draw landed whose place a frame ago is not known. The resolve
 // follows the camera alone in both, and in the second never lets the pixel
-// hold its history unclipped (the mover rectangles' rule, per pixel). A
-// frame with no frame before it (the first, the one after a frame that
+// hold its history unclipped (the mover rectangles' rule, per pixel).
+// A blended material draw (Material.Alpha below 1: glass, water) writes
+// nothing there: its pixel shows what is behind it too, one history cannot
+// follow both, and it is what is behind that has the detail to keep (a
+// pane sliding across a wall would drag the wall's history with it, and
+// smear it). So the target keeps the motion of what the blended surface
+// was drawn over, as it does under the particles and the rain, and what
+// the surface itself adds is held to the colours round the pixel (the
+// clip). A window that moves with what is seen through it (a car's)
+// follows it either way.
+//
+// A frame with no frame before it (the first, the one after a frame that
 // wrote no motion or wrote it for another Post), or on a device that
 // refused the pipelines, is not read at all (velocityFor): its resolve is
 // the camera's and the rectangles', as without motion vectors.
@@ -201,7 +211,17 @@ func (r *Renderer3D) velBegin() {
 	}
 	v.rendered = false
 	v.view, v.owner = nil, nil
+	r.motionCut = false
 }
+
+// Teleported says, while on, that the draws queued from now were put where
+// they are and did not travel there: a respawn, a thing taken from a pool,
+// a door that swaps places. Their place a frame ago is not comparable, so
+// their motion vectors say so (velUnknown) in place of a streak across the
+// screen: temporal anti-aliasing then follows the camera alone on them,
+// clips their history to what is there now and never holds it. Begin
+// turns it off; it changes nothing in a frame that writes no motion.
+func (r *Renderer3D) Teleported(on bool) { r.motionCut = on }
 
 // setVelocity asks this frame's Render to write motion vectors into view
 // (Post.UseVelocity), after Begin.
@@ -315,7 +335,7 @@ func (r *Renderer3D) velPrepare() bool {
 		case hist:
 			j = int(v.match[i])
 		}
-		known := j >= 0 && v.wasItems[j].count == n.count && v.wasItems[j].version == n.version
+		known := j >= 0 && !it.cut && v.wasItems[j].count == n.count && v.wasItems[j].version == n.version
 		var pose uint32 // a skinned draw's pose a frame ago
 		if known && it.spal != nil {
 			if p := it.spal; p.wasStamp == r.pal.prevStamp && p.wasStamp != 0 && !r.pal.own && p.wasBase+len(p.mats) <= len(r.pal.prev) {

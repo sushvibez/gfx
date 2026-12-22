@@ -88,7 +88,7 @@ func reviewReach(l clusterLight, p core.Vec3, rangeMargin, angleMargin float64) 
 	return true
 }
 
-type reviewView struct {
+type reviewG312View struct {
 	name string
 	vp   core.Mat4
 	eye  core.Vec3
@@ -97,13 +97,13 @@ type reviewView struct {
 // reviewViews is cameras in awkward places round the point at: rolled,
 // narrow, nearly a half-space wide, off its axis, mirrored, looking
 // straight down, orthographic with its eye anywhere.
-func reviewViews(at core.Vec3) []reviewView {
+func reviewViews(at core.Vec3) []reviewG312View {
 	look := func(eye, to core.Vec3) core.Mat4 { return core.Mat4LookAt(eye.Add(at), to.Add(at), core.V3(0, 1, 0)) }
-	v := func(name string, proj core.Mat4, eye, to core.Vec3) reviewView {
-		return reviewView{name, proj.Mul(look(eye, to)), eye.Add(at)}
+	v := func(name string, proj core.Mat4, eye, to core.Vec3) reviewG312View {
+		return reviewG312View{name, proj.Mul(look(eye, to)), eye.Add(at)}
 	}
 	e := core.V3(0, 2, 6)
-	out := []reviewView{
+	out := []reviewG312View{
 		v("plain", core.Mat4Perspective(1, 16.0/9, 0.1, 200), e, core.V3(0, 1, 0)),
 		v("rolled 37°", core.Mat4Perspective(1, 16.0/9, 0.1, 200).Mul(core.Mat4RotateZ(0.65)), e, core.V3(0, 1, 0)),
 		v("upside down, portrait", core.Mat4Perspective(1.3, 9.0/16, 0.05, 500).Mul(core.Mat4RotateZ(math32.Pi)), e, core.V3(1, 0, 0)),
@@ -118,8 +118,8 @@ func reviewViews(at core.Vec3) []reviewView {
 	// (a caller with no camera position to give).
 	down := core.Mat4LookAt(core.V3(0.3, 25, 0.2).Add(at), core.V3(0.3, 0, 0.2).Add(at), core.V3(0, 0, -1))
 	out = append(out,
-		reviewView{"straight down", core.Mat4Perspective(1.1, 1.3, 0.1, 100).Mul(down), core.V3(0.3, 25, 0.2).Add(at)},
-		reviewView{"orthographic, eye at the origin", core.Mat4Ortho(-20, 20, -15, 15, 0.1, 100).Mul(down), core.Vec3{}},
+		reviewG312View{"straight down", core.Mat4Perspective(1.1, 1.3, 0.1, 100).Mul(down), core.V3(0.3, 25, 0.2).Add(at)},
+		reviewG312View{"orthographic, eye at the origin", core.Mat4Ortho(-20, 20, -15, 15, 0.1, 100).Mul(down), core.Vec3{}},
 	)
 	return out
 }
@@ -163,7 +163,7 @@ func reviewLights(rng *rand.Rand, n int, eye, at core.Vec3) []clusterLight {
 // reviewMisses counts the points a light reaches whose cluster (as the
 // shader names it) does not list the light. Points are drawn inside every
 // light's volume and kept when they are on screen.
-func reviewMisses(t *testing.T, cfg LightClusterConfig, v reviewView, lights []clusterLight, rng *rand.Rand, perLight int, rangeMargin, angleMargin float64) (lit, missed int, first string) {
+func reviewMisses(t *testing.T, cfg LightClusterConfig, v reviewG312View, lights []clusterLight, rng *rand.Rand, perLight int, rangeMargin, angleMargin float64) (lit, missed int, first string) {
 	t.Helper()
 	var g lightClusters
 	g.assign(cfg, v.vp, v.eye, lights)

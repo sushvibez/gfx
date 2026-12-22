@@ -699,6 +699,9 @@ func (r *Renderer3D) ensureMatVariant(variant int) bool {
 	if variant&matVelBit != 0 {
 		label, src = "renderer3d-material-velocity", shaderMaterialVelocity()
 		desc.ExtraFormats = []gpu.TextureFormat{velFormat}
+		// A blended surface (glass, water) shows what is behind it too:
+		// it leaves that surface's motion in the target (velocity.go).
+		desc.ExtraKeep = variant&2 != 0
 		r.velBuffers() // its group 0 binds them
 	}
 	mod, err := shaderModule(r.device, label, src)

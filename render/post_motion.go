@@ -236,10 +236,12 @@ struct MotionU { reproj : mat4x4f, m : vec4f, ride : mat4x4f };
 @fragment fn fs(in : VOut) -> @location(0) vec4f {
     let c = vec2i(in.pos.xy);
     let col0 = textureLoad(src, c, 0).rgb;
-    let d = textureLoad(depth, c, 0);
-    if (d >= 0.99999) { return vec4f(col0, 1.0); }   // the sky
+    // The depth is the scene's, which may be smaller than the picture
+    // (Post.SetOutputSize).
     let dims = vec2f(textureDimensions(depth));
     let uv = in.uv;
+    let d = textureLoad(depth, min(vec2i(uv * dims), vec2i(dims) - 1), 0);
+    if (d >= 0.99999) { return vec4f(col0, 1.0); }   // the sky
     let vd = view_dist(d);
     var rp = M.reproj;
     if (vd < M.m.w) { rp = M.ride; }                  // it rides with the eye: the turn alone
