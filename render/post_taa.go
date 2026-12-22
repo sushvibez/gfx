@@ -61,12 +61,18 @@ package render
 // vectors or without; it leaves out a pixel that was flickering (a
 // needle's, whose depth comes and goes by itself), and the pixels just
 // outside a still thing, which the jitter takes it out of in some frames
-// (it still stands two pixels off, and its motion says it stands; where
-// no motion is written, the history says so: a thing that stands was
-// never on the pixel's far side, two pixels the other way, and one that
-// moved on by more than that was). A thing that moves by less, with no
-// motion written and not named with Renderer3D.Mover, leaves its last
-// two pixels to the clip. And
+// (it still stands two pixels off, and its motion says it stands). Where
+// no motion says otherwise (none is bound, or the thing is a plain Draw*
+// one and writes none) a thing two pixels off always counts as standing,
+// so the band one to three scene pixels behind a mover is left to the
+// clip unless the thing is named with Renderer3D.Mover: behind a dark box
+// crossing a striped wall, mean and worst frame of 255 from a frame
+// without history, 1.07 and 17.35 at one size, 9.75 and 35.95 at half
+// size reconstructed, 16.90 and 41.74 at 0.4 (the band is in scene
+// pixels, so it grows with the output). Reconstruction wants motion
+// vectors, or the mover named. Telling the two apart from the history
+// was tried and taken out: it dropped the history in still gaps of 2.5
+// to 4 pixels between two things at one distance (a fence's pickets). And
 // the rim of a solid thing is no needle: where a nearer surface comes into
 // the pixels round one and reaches three pixels beyond, the pixel's count
 // of flickers starts again, so it does not hold what the thing leaves
@@ -847,19 +853,6 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
                     if (T.r.z > 0.5) {
                         let mv = textureLoad(motion, q, 0).xy;
                         moves = mv.x > 150.0 || (mv.x < 50.0 && length((mv - cvel) * dims) > 0.25);
-                    } else {
-                        // No motion is written. A thing that stands has
-                        // never been on the far side of this pixel, two
-                        // pixels the other way; one that has moved on by
-                        // more than that covered it a frame ago, and the
-                        // history kept it there as it did here: the same
-                        // surface, and as much nearer than what is round
-                        // the pixel now (not the floor it stands on, which
-                        // is as near two pixels along).
-                        let ho = clamp((huv - 2.0 * vec2f(taa_ring[i]) / dims) * hdims, vec2f(0.0), hdims - 1.0);
-                        let ko = textureLoad(hist, vec2i(ho), 0).a;
-                        let kk = ko - clamp(floor(ko / 32.0), 0.0, 3.0) * 32.0;
-                        moves = abs(kk - hk) < 0.12 && kk < expect - min(T.r.w, 0.06 + spread);
                     }
                     if (!moves) { left = 0.0; }
                 }
