@@ -134,20 +134,27 @@ a CC0/CC-BY rigged FBX and add it to `scripts/fetch-assets.sh`.
 ## Next
 
 ### ffi: what is left of "a Go callback moves the stack inside a native call" (2026-12-22)
-Closed on 2026-12-22: nothing native code reads or writes is on a
-goroutine's stack (docs/gpu.md, "Stacks, callbacks and what a call may
-be given", has the evidence, the wgpu entry points that call back and
-the rule; `ffi/callback_stack_test.go`, `ffi/escape_test.go` and `gpu`'s
-`TestNativePointersGoThroughFFI` hold it). The stack moves inside a
-callback by growth and by a collector's shrink, so no amount of room
-left on it was ever a fix. Left open:
+Closed on 2026-12-22, and without an exception since 2026-12-23: nothing
+native code reads or writes is on a goroutine's stack (docs/gpu.md,
+"Stacks, callbacks and what a call may be given", has the evidence, the
+wgpu entry points that call back and the rule; `ffi/callback_stack_test.go`,
+`ffi/escape_test.go`, `gpu/writeblock_test.go` and `gpu`'s
+`TestNativePointersGoThroughFFI` hold it). A stack moves at any Go
+function's prologue, by growth and by a collector's shrink: inside a
+callback, and also on the way into a call, before the native function
+has run. So no amount of room left on it was ever a fix, and neither is
+knowing that the native function is done with some memory early (the
+first version left upload bytes on the caller's stack on that ground;
+they now escape, and small per-frame blocks go through
+`gpu.Queue.WriteBlock`, which copies them). Left open:
 - **arm64 has not been run.** The block pool is one Go file for amd64
   and arm64 and the arm64 trampoline is untouched, but the tests that
   move the stack under a call have only run on linux/amd64 and
   windows/amd64. Run `go test ./ffi` on an Android or other arm64
   device (the tests need only libc).
-- **A call costs about 20 ns more on the SysV platforms** (31 to 52 ns
-  for libc `labs` on linux/amd64; Windows is unchanged): two atomic
+- **A call costs about 20 to 25 ns more on the SysV platforms** (31 to
+  52 ns for libc `labs` on linux/amd64, and about 3 ns more since the
+  block is returned with a `defer`; Windows is unchanged): two atomic
   operations to borrow and return the block the trampoline writes the
   result into. cgo's way has no such cost: the block stays on the stack
   and the trampoline finds it again after the call from the top of the
@@ -164,15 +171,35 @@ left on it was ever a fix. Left open:
   that makes bind groups every frame pays two more allocations for
   each. `gpu.Device.CreateBindGroup` could borrow its entries from an
   `ffi.Pool` if that shows up.
-- **`app` and `audio` were read, not converted.** Their calls that run
-  the window procedure inside them go through `Lib.Bind` function
-  values or `LazyProc.Call`, which make top-level pointers escape, and
-  no nested address of a stack object was found; but they have 34 plain
-  `uintptr(unsafe.Pointer(...))` conversions and no test like `gpu`'s.
-- **The source test sees syntax.** A pointer that becomes a `uintptr`
-  by some other route (reflect, a helper in another package) is not
-  caught; nor is a block a native library keeps after the call returns
-  (wgpu keeps none).
+- **`WriteBuffer` of a local allocates it.** The framework's own
+  per-frame writers of small blocks use `Queue.WriteBlock`; code outside
+  this repository that builds a uniform block in a local and calls
+  `WriteBuffer` every frame now pays one allocation a write until it
+  does the same. The setup-time writes in `render` that still do so
+  (the clip mask's identity block, the cloud noise bake, placeholder
+  images) were left as they are.
+- **`app` and `audio` were read, not converted.** On Windows the calls
+  that run the window procedure inside them are given their pointers
+  either as typed pointer parameters of `Lib.Bind` function values (an
+  indirect call: the argument escapes, and purego keeps it alive) or in
+  `LazyProc.Call`'s argument list (`go:uintptrescapes`), and no nested
+  address of a stack object was found. That does not hold for a
+  `uintptr` parameter of a bound function: a pointer converted for one
+  neither escapes nor is kept alive, and purego's reflection path lies
+  between the conversion and the native code. The X11 layer's
+  `xChangeProperty` calls are written that way, with stack locals
+  (`app/x11_linux.go`, `app/clipboard_x11_linux.go`,
+  `app/icon_x11_linux.go`): open, a ticket of its own. Xlib is given no
+  Go callback there, but none is needed for a stack to move before the
+  call. The two packages have 34 plain `uintptr(unsafe.Pointer(...))`
+  conversions and no test like `gpu`'s.
+- **The source test sees spelling**, not types: `gpu`'s
+  `TestNativePointersGoThroughFFI` lists what it misses in its comment
+  (a pointer reaching the conversion through a field or a call result,
+  a punned word, the elements of `CallStack`'s and `CallF`'s slices,
+  a missing `KeepAlive`). A check on types (`go/types`, per platform)
+  would close the first; nor is a block a native library keeps after
+  the call returns covered (wgpu keeps none).
 
 ### Android: recreate the surface when the window comes back (2026-10-15)
 A locked screen destroys the activity's window; the GPU surface belongs

@@ -16,46 +16,61 @@ import (
 // # What a native call may be given
 //
 // Nothing that native code reads or writes may live on a goroutine's
-// stack. The runtime does not move the stack of a goroutine that is inside
-// a native call (runtime.copystack throws on a goroutine in a system call,
-// and isShrinkStackSafe says no to one), with one exception: a Go callback
-// runs on that goroutine, inside the call, after cgocallbackg has taken it
-// out of the system-call state, and from then until the callback returns
-// the stack moves like any other. It moves when the callback needs more
-// than is left (runtime.newstack), and it moves when a garbage collection
-// finds less than a quarter of it in use and halves it (runtime.shrinkstack:
-// a collection that scans the goroutine while the callback is parked or
-// preempted, or one that scanned it earlier, in the call, and left the
-// shrink for its next preemption point, which the way into the callback
-// can already be). Neither can be prevented from here, so room left on the
-// stack before the call is no protection. The native side goes on using
-// the addresses it was given, which are now in memory the runtime has
-// freed; docs/gpu.md ("Stacks, callbacks and what a call may be given")
-// has the evidence and the wgpu entry points this reaches.
+// stack. The runtime moves a goroutine's stack and does not tell native
+// code, nor does it correct an address that has been turned into a
+// uintptr: such a word still names the place the stack used to be, which
+// the runtime has freed. A stack moves in the prologue of a Go function,
+// when the function needs more than is left (runtime.newstack to
+// copystack) and when a preemption is taken there with a shrink pending
+// (a garbage collection that found less than a quarter of the stack in
+// use: runtime.shrinkstack). It does not move while the goroutine is in
+// the native code itself (copystack throws on a goroutine in a system
+// call, and isShrinkStackSafe says no to one). So a word made from a
+// stack address goes stale in two places:
 //
-// So:
+//   - before the native function runs: between the conversion and the
+//     native code lie Call's own prologue (Call is an ordinary function;
+//     the directive below forbids inlining it) and, on the platforms with
+//     a trampoline, borrowBlock's. No callback is needed for this;
+//   - inside the call, when the native side runs a Go callback: the
+//     callback is ordinary Go code on the calling goroutine
+//     (cgocallbackg has taken it out of the system-call state), every
+//     function it enters has a prologue, and a shrink a collection left
+//     pending during the call can be taken at the very first of them.
 //
-//   - Call, CallStack and CallF make their pointer arguments escape
-//     (go:uintptrescapes, on every platform): an object whose address is
-//     converted in the call's argument list is put on the heap by the
-//     compiler, and kept alive for the call. A generated stub converts its
-//     pointer parameters there, so whatever is passed to a stub escapes.
-//   - An address stored inside such an object (the array a descriptor
-//     points to, a chained struct) is made with Ptr, which does the same
-//     for what the compiler cannot see.
+// Neither can be prevented from here, so room left on the stack before
+// the call is no protection. docs/gpu.md ("Stacks, callbacks and what a
+// call may be given") has the evidence and the wgpu entry points that
+// call back.
+//
+// So no address of a stack object ever becomes a word:
+//
+//   - Call, CallStack and CallF make the pointers among their six word
+//     arguments escape (go:uintptrescapes, on every platform): an object
+//     whose address is converted in the call's argument list is put on
+//     the heap by the compiler, and kept alive for the call. A generated
+//     stub converts its pointer parameters there, so whatever is passed
+//     to a stub escapes. The directive does not reach the elements of
+//     CallStack's stack and CallF's floats: an address put in one of
+//     those slices needs Ptr and a KeepAlive like any other nested one.
+//   - An address stored inside a block (the array a descriptor points
+//     to, a chained struct) is made with Ptr, which does the same for
+//     what the compiler cannot see.
 //   - A path that must not allocate keeps its blocks in a long-lived
 //     object or borrows them from a Pool: an object already off the stack
 //     is passed as it is.
 //   - The block Call itself hands to the trampoline, where the result is
 //     written, is borrowed from package memory (call_sysv.go). On Windows
 //     the runtime keeps its own block in the thread's structure.
-//   - Borrowed is the exception, for bulk data the caller owns; its
-//     conditions are on it.
+//
+// There is no exception for memory the native function is known to be
+// done with early (an upload's bytes, say): the word can be stale before
+// the function has started.
 //
 // What this does not cover: memory the native side keeps after the call
-// returns, and addresses nested in a block that were made by a plain
-// conversion instead of Ptr (gpu holds its own sources to the rule with a
-// test, TestNativePointersGoThroughFFI).
+// returns, and addresses that were made by a plain conversion outside a
+// call's argument list instead of Ptr (gpu holds its own sources to the
+// rule with a test, TestNativePointersGoThroughFFI).
 //
 // callArgs is the block the trampoline reads; its layout is shared with the
 // assembly, so the offsets are asserted below.

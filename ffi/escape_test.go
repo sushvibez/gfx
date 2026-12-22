@@ -60,6 +60,71 @@ func TestCallMovesItsPointerArgumentsOffTheStack(t *testing.T) {
 	}
 }
 
+// copyOwnAddress has memcpy copy the first word of a local of this frame
+// into seen. That word is the local's own address, which the runtime
+// rewrites when it moves the stack, so memcpy read the local where the
+// caller has it exactly when what it copied is the local's address after
+// the call.
+//
+//go:noinline
+func copyOwnAddress(memcpy uintptr, seen *uintptr) bool {
+	var block struct {
+		self unsafe.Pointer
+		pad  [56]byte
+	}
+	block.self = unsafe.Pointer(&block)
+	Call(memcpy, uintptr(unsafe.Pointer(seen)), uintptr(unsafe.Pointer(&block)), unsafe.Sizeof(block.self), 0, 0, 0)
+	ok := *seen == uintptr(unsafe.Pointer(&block))
+	block.pad[0]++
+	return ok
+}
+
+//go:noinline
+func descend(n int, f func() bool) bool {
+	if n == 0 {
+		return f()
+	}
+	return descend(n-1, f) && n > 0
+}
+
+// No callback is needed for a stack to move under a word: Call is an
+// ordinary function, and its prologue (and borrowBlock's under it) grows
+// the stack when the caller happens to have left too little. The call is
+// made at every depth of a small recursion on a new goroutine, so at some
+// depths that is where the stack runs out; memcpy, which calls nothing
+// back, has to have read the caller's local where the caller has it. It
+// does because the local is not on the stack. With a word made from a
+// stack address (the first version of this fix had a function for that,
+// for upload bytes) 17 of these 4096 calls read the stack the goroutine
+// had left on Windows and 68 on Linux.
+func TestCallArgumentIsReadWhereTheCallerHasItAtEveryDepth(t *testing.T) {
+	lib := openLibc(t)
+	if runtime.GOOS == "windows" {
+		var err error
+		if lib, err = Open("msvcrt.dll"); err != nil {
+			t.Skip(err)
+		}
+	}
+	memcpy, err := lib.Sym("memcpy")
+	if err != nil {
+		t.Skip(err)
+	}
+	seen := new(uintptr)
+	stale, first := 0, -1
+	for d := 0; d < 4096; d++ {
+		done := make(chan bool)
+		go func() { done <- descend(d, func() bool { return copyOwnAddress(memcpy, seen) }) }()
+		if !<-done {
+			if stale++; first < 0 {
+				first = d
+			}
+		}
+	}
+	if stale != 0 {
+		t.Errorf("%d of 4096 calls (the first at depth %d): memcpy read the caller's local from where the stack had been", stale, first)
+	}
+}
+
 // staysPut makes the calling goroutine's stack move (burn needs far more
 // than a new goroutine has) and reports whether the object that was at p
 // is still there.
@@ -71,39 +136,34 @@ func staysPut(p uintptr, at func() uintptr) bool {
 }
 
 // Ptr makes its object escape: it is not on the stack, so it does not move
-// when the stack does. Borrowed does not: its object is where the caller
-// declared it. The pair is checked by moving the stack, which is the only
-// thing that tells the two apart from outside the runtime; if a compiler
-// change stopped Ptr's escape (it rests on the compiler having to assume a
-// package variable may be true, as cgo's generated code does), the first
-// half fails.
-func TestPtrEscapesAndBorrowedDoesNot(t *testing.T) {
+// when the stack does, and a plain conversion leaves its object where the
+// caller declared it. The pair is checked by moving the stack, which is
+// the only thing that tells the two apart from outside the runtime; if a
+// compiler change stopped Ptr's escape (it rests on the compiler having
+// to assume a package variable may be true, as cgo's generated code does),
+// the first half fails. The second half is the control: it shows the
+// stack did move, and what a word made without Ptr is worth afterwards.
+func TestPtrEscapes(t *testing.T) {
 	type block struct{ a, b uint64 }
 	var wg sync.WaitGroup
 	wg.Add(1)
-	var ptrStayed, borrowedStayed, markStayed bool
+	var ptrStayed, plainStayed bool
 	go func() {
 		defer wg.Done()
-		var viaPtr, viaBorrowed, mark block
+		var viaPtr, plain block
 		p := Ptr(unsafe.Pointer(&viaPtr))
-		b := Borrowed(unsafe.Pointer(&viaBorrowed))
-		m := uintptr(unsafe.Pointer(&mark))
+		m := uintptr(unsafe.Pointer(&plain))
 		ptrStayed = staysPut(p, func() uintptr { return uintptr(unsafe.Pointer(&viaPtr)) })
-		borrowedStayed = uintptr(unsafe.Pointer(&viaBorrowed)) == b
-		markStayed = uintptr(unsafe.Pointer(&mark)) == m
+		plainStayed = uintptr(unsafe.Pointer(&plain)) == m
 		runtime.KeepAlive(&viaPtr)
-		runtime.KeepAlive(&viaBorrowed)
-		runtime.KeepAlive(&mark)
+		runtime.KeepAlive(&plain)
 	}()
 	wg.Wait()
-	if markStayed {
+	if plainStayed {
 		t.Fatal("the stack did not move: the test did not test anything")
 	}
 	if !ptrStayed {
 		t.Error("an object passed to Ptr moved with the stack: Ptr no longer makes its object escape")
-	}
-	if borrowedStayed {
-		t.Error("an object passed to Borrowed did not move with the stack: it escaped, so Borrowed costs what Ptr costs")
 	}
 }
 

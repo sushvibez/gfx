@@ -82,13 +82,13 @@ const compareLessEqual = 0x4
 // BeginShadowPass starts a depth-only pass writing into a shadow map
 // (cleared to 1, stored for later sampling).
 func (e *CommandEncoder) BeginShadowPass(depth *TextureView) *RenderPass {
-	e.blocks().depth = renderPassDepthStencilAttachment{
+	depthAtt := renderPassDepthStencilAttachment{
 		view:            depth.h,
 		depthLoadOp:     loadOpClear,
 		depthStoreOp:    storeOpStore,
 		depthClearValue: 1,
 	}
-	return e.beginPass(0, true)
+	return e.beginPass(nil, &depthAtt)
 }
 
 // BeginRenderPassDepth starts a pass with a color attachment (cleared to
@@ -126,21 +126,20 @@ func beginDepthPassStore(e *CommandEncoder, view, depth *TextureView, clear Colo
 	if clearColor {
 		load = loadOpClear
 	}
-	pb := e.blocks()
-	pb.color[0] = renderPassColorAttachment{
+	att := [1]renderPassColorAttachment{{
 		view:       view.h,
 		depthSlice: depthSliceUndefined,
 		loadOp:     load,
 		storeOp:    storeOpStore,
 		clearValue: wgpuColor{clear.R, clear.G, clear.B, clear.A},
-	}
-	pb.depth = renderPassDepthStencilAttachment{
+	}}
+	depthAtt := renderPassDepthStencilAttachment{
 		view:            depth.h,
 		depthLoadOp:     loadOpClear,
 		depthStoreOp:    depthStore,
 		depthClearValue: 1,
 	}
-	return e.beginPass(1, true)
+	return e.beginPass(att[:], &depthAtt)
 }
 
 // SetIndexBuffer binds a uint32 index buffer.
@@ -180,17 +179,16 @@ func (r *RenderPass) DrawIndexedBase(indexCount, instanceCount, firstIndex, base
 // by it: particles added after the scene's own passes, an overlay that the
 // geometry occludes.
 func (e *CommandEncoder) BeginRenderPassOver(view, depth *TextureView) *RenderPass {
-	pb := e.blocks()
-	pb.color[0] = renderPassColorAttachment{
+	att := [1]renderPassColorAttachment{{
 		view:       view.h,
 		depthSlice: depthSliceUndefined,
 		loadOp:     loadOpLoad,
 		storeOp:    storeOpStore,
-	}
-	pb.depth = renderPassDepthStencilAttachment{
+	}}
+	depthAtt := renderPassDepthStencilAttachment{
 		view:         depth.h,
 		depthLoadOp:  loadOpLoad,
 		depthStoreOp: storeOpStore,
 	}
-	return e.beginPass(1, true)
+	return e.beginPass(att[:], &depthAtt)
 }

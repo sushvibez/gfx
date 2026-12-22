@@ -387,11 +387,14 @@ any more; Windows keeps `SetViewport` there. A by-value struct differs per
 architecture — amd64 copies it onto the stack, arm64 passes a pointer —
 which `gpu` handles per arch. Verified on an Adreno 740 phone and the
 x86_64 emulator (2026-10-15).
-*Status (2026-12-22):* nothing native code reads or writes is on a
-goroutine's stack any more. A Go callback that runs inside a native call
-(wgpu's error, log and buffer-map callbacks) is ordinary Go code on the
-calling goroutine, and while it runs the runtime moves that stack, by
-growth or by a collector's shrink; the native side kept the old
+*Status (2026-12-22, the exception for upload bytes removed
+2026-12-23):* nothing native code reads or writes is on a goroutine's
+stack any more. The runtime moves a stack at any Go function's prologue,
+by growth or by a collector's shrink, and a pointer that has become a
+`uintptr` does not follow. That happens on the way into a native call
+(`Call` is an ordinary function) and, inside one, while a Go callback
+runs (wgpu's error, log and buffer-map callbacks are ordinary Go code on
+the calling goroutine); the native side kept the old
 addresses, and on SysV the trampoline wrote the call's result into the
 stack the goroutine had left (`Call` returned 0 on linux/amd64 in the
 experiment that is now `ffi/callback_stack_test.go`). So the argument
@@ -403,7 +406,9 @@ unchanged). `Call`, `CallStack` and `CallF` are `go:uintptrescapes` on
 every platform, Windows included, so a pointer argument's object is on
 the heap by construction; addresses nested in a descriptor go through
 `ffi.Ptr`, and `gpu` keeps the blocks of its per-frame calls in
-long-lived objects or an `ffi.Pool`, so the frame guards in
+long-lived objects or an `ffi.Pool` (a small upload built in a local
+goes through `Queue.WriteBlock`, which copies it there), so the frame
+guards in
 `render/allocs_test.go` hold with one set of budgets on Windows and
 Linux (0 allocations in a warm 3D frame, 2 through Post). That
 supersedes the note of the same day that removed the directive on SysV

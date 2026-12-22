@@ -1085,10 +1085,6 @@ type CommandEncoder struct {
 	rp  RenderPass
 	cp  ComputePass
 	buf CommandBuffer
-	// pb is the descriptor of the pass being begun, borrowed for the
-	// length of a Begin… method (passBlocks, below).
-	pb     *passBlocks
-	pbSlot int
 	// note is where the buffer's Submit stores noteVal (NoteSubmit).
 	note    *uint64
 	noteVal uint64
@@ -1105,15 +1101,13 @@ func (e *CommandEncoder) pass(h uintptr) *RenderPass {
 	return &e.rp
 }
 
-// passBlocks is a pass descriptor and the blocks it points to. They are
-// not locals of the function that begins the pass, because wgpu reads
-// them from inside the call and nothing a native call reads may be on a
-// goroutine's stack (ffi/call.go says why). They are not the encoder's
-// either: an encoder that does not escape lives on its caller's stack,
-// which is what lets a frame record without allocating one. So they are
-// borrowed for the length of the call: blocks() takes them, beginPass (or
-// BeginComputePass) gives them back, and wgpu has copied what it needs by
-// then.
+// passBlocks is a pass descriptor and the blocks it points to, as wgpu
+// reads them. They are not locals of the function that begins the pass:
+// nothing a native call reads may be on a goroutine's stack (ffi/call.go
+// says why). They are not the encoder's either: an encoder that does not
+// escape lives on its caller's stack, which is what lets a frame record
+// without allocating one. So beginPass borrows them for the length of the
+// one call, and wgpu has copied what it needs by the time it returns.
 type passBlocks struct {
 	desc    renderPassDescriptor
 	color   [MaxPassColors]renderPassColorAttachment
@@ -1123,28 +1117,28 @@ type passBlocks struct {
 
 var passBlockPool ffi.Pool[passBlocks]
 
-// blocks borrows the blocks of the pass about to begin on e.
-func (e *CommandEncoder) blocks() *passBlocks {
-	e.pb, e.pbSlot = passBlockPool.Get()
-	return e.pb
-}
-
-// beginPass begins the render pass whose first colors colour attachments
-// the caller put in blocks().color and whose depth attachment, when
-// withDepth, in blocks().depth.
-func (e *CommandEncoder) beginPass(colors int, withDepth bool) *RenderPass {
-	pb := e.pb
-	pb.desc = renderPassDescriptor{colorAttachmentCount: uintptr(colors)}
-	if colors > 0 {
+// beginPass begins a render pass with the colour attachments and the
+// depth attachment (nil: none) its caller made. The caller's are ordinary
+// locals, which only this function reads: it copies them into borrowed
+// blocks, and those are what wgpu is given. The loan is taken here and
+// nowhere earlier, so that nothing a caller does while it fills an
+// attachment in (a nil view) can lose it, and it is returned on every way
+// out, a panic out of a callback included.
+func (e *CommandEncoder) beginPass(colors []renderPassColorAttachment, depth *renderPassDepthStencilAttachment) *RenderPass {
+	pb, slot := passBlockPool.Get()
+	defer passBlockPool.Put(slot)
+	n := copy(pb.color[:], colors)
+	pb.desc = renderPassDescriptor{colorAttachmentCount: uintptr(n)}
+	if n > 0 {
 		pb.desc.colorAttachments = ffi.Ptr(unsafe.Pointer(&pb.color[0]))
 	}
-	if withDepth {
+	if depth != nil {
+		pb.depth = *depth
 		pb.desc.depthStencilAttachment = ffi.Ptr(unsafe.Pointer(&pb.depth))
 	}
 	pb.desc.timestampWrites = e.stamp() // GPU pass timing (timestamps.go)
 	h := wgpuCommandEncoderBeginRenderPass(e.h, &pb.desc)
-	passBlockPool.Put(e.pbSlot)
-	e.pb = nil
+	runtime.KeepAlive(pb)
 	return e.pass(h)
 }
 
@@ -1152,14 +1146,14 @@ func (e *CommandEncoder) beginPass(colors int, withDepth bool) *RenderPass {
 // stores the result.
 func (e *CommandEncoder) BeginRenderPass(view *TextureView, clear Color) *RenderPass {
 	callPasses.Add(1)
-	e.blocks().color[0] = renderPassColorAttachment{
+	att := [1]renderPassColorAttachment{{
 		view:       view.h,
 		depthSlice: depthSliceUndefined,
 		loadOp:     loadOpClear,
 		storeOp:    storeOpStore,
 		clearValue: wgpuColor{clear.R, clear.G, clear.B, clear.A},
-	}
-	return e.beginPass(1, false)
+	}}
+	return e.beginPass(att[:], nil)
 }
 
 // BeginRenderPassLoad starts a single-target pass that LOADS the existing
@@ -1167,13 +1161,13 @@ func (e *CommandEncoder) BeginRenderPass(view *TextureView, clear Color) *Render
 // UI) over an earlier one (e.g. a 3D scene) in the same frame.
 func (e *CommandEncoder) BeginRenderPassLoad(view *TextureView) *RenderPass {
 	callPasses.Add(1)
-	e.blocks().color[0] = renderPassColorAttachment{
+	att := [1]renderPassColorAttachment{{
 		view:       view.h,
 		depthSlice: depthSliceUndefined,
 		loadOp:     loadOpLoad,
 		storeOp:    storeOpStore,
-	}
-	return e.beginPass(1, false)
+	}}
+	return e.beginPass(att[:], nil)
 }
 
 // BeginRenderPassResolve renders into a multisampled color view and resolves
@@ -1181,15 +1175,15 @@ func (e *CommandEncoder) BeginRenderPassLoad(view *TextureView) *RenderPass {
 // swapchain frame). Use with pipelines built at the same sample count.
 func (e *CommandEncoder) BeginRenderPassResolve(msaa, resolve *TextureView, clear Color) *RenderPass {
 	callPasses.Add(1)
-	e.blocks().color[0] = renderPassColorAttachment{
+	att := [1]renderPassColorAttachment{{
 		view:          msaa.h,
 		resolveTarget: resolve.h,
 		depthSlice:    depthSliceUndefined,
 		loadOp:        loadOpClear,
 		storeOp:       storeOpStore,
 		clearValue:    wgpuColor{clear.R, clear.G, clear.B, clear.A},
-	}
-	return e.beginPass(1, false)
+	}}
+	return e.beginPass(att[:], nil)
 }
 
 // BeginRenderPassResolveLoad is BeginRenderPassResolve that LOADS the
@@ -1198,14 +1192,14 @@ func (e *CommandEncoder) BeginRenderPassResolve(msaa, resolve *TextureView, clea
 // and the resolve still writes the whole frame into resolve.
 func (e *CommandEncoder) BeginRenderPassResolveLoad(msaa, resolve *TextureView) *RenderPass {
 	callPasses.Add(1)
-	e.blocks().color[0] = renderPassColorAttachment{
+	att := [1]renderPassColorAttachment{{
 		view:          msaa.h,
 		resolveTarget: resolve.h,
 		depthSlice:    depthSliceUndefined,
 		loadOp:        loadOpLoad,
 		storeOp:       storeOpStore,
-	}
-	return e.beginPass(1, false)
+	}}
+	return e.beginPass(att[:], nil)
 }
 
 // msaaCount clamps a requested sample count to a valid pipeline value.
@@ -1280,6 +1274,7 @@ func (q *Queue) Submit(bufs ...*CommandBuffer) {
 	// encoder that may be on one: it is borrowed (up to len(*batch)
 	// buffers, which is more than a frame submits) or, past that, made.
 	batch, slot := submitBatches.Get()
+	defer submitBatches.Put(slot) // on every way out: a nil buffer below panics
 	handles := batch[:0]
 	for _, b := range bufs {
 		if b.note != nil {
@@ -1303,7 +1298,6 @@ func (q *Queue) Submit(bufs ...*CommandBuffer) {
 		wgpuQueueSubmit(q.h, uintptr(len(handles)), &handles[0])
 	}
 	runtime.KeepAlive(handles)
-	submitBatches.Put(slot)
 	noteSubmitTrace()
 	for _, b := range bufs {
 		wgpuCommandBufferRelease(b.h)

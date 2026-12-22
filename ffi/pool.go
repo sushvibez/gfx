@@ -18,7 +18,10 @@ import (
 //
 // Declare a Pool as a package variable. Get never blocks: when all of its
 // values are lent it allocates one, which is correct and only costs the
-// allocation. A value comes back as its last borrower left it.
+// allocation. A value comes back as its last borrower left it. Give a
+// loan back with a defer (defer p.Put(slot), right after Get) whenever a
+// native call or anything else that can panic lies between the two: a
+// panic that unwinds past a plain Put leaves the value lent for good.
 type Pool[T any] struct {
 	busy  atomic.Uint64 // bit i set: items[i] is lent
 	items [poolItems]T

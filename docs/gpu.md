@@ -169,7 +169,13 @@ upload row stride; `MipLevels(w, h)` the length of a full mip chain.
 Uploads go through the queue: `WriteBuffer(buf, offset, data)`,
 `WriteTexture(tex, w, h, data)`, `WriteTextureRows(tex, w, y, h, data)`,
 `WriteTextureMip(tex, mip, w, h, data)`, `WriteTextureLayer` and
-`WriteTextureRegion` for arrays. `WriteBuffer` splits writes into 1 MiB
+`WriteTextureRegion` for arrays. The bytes of an upload are handed to
+wgpu where they are, so natively they are never on a goroutine's stack:
+a block built in a local and given to `WriteBuffer` is allocated on each
+write. `WriteBlock(buf, offset, data)` is for those (a uniform struct, a
+few parameters, up to `WriteBlockMax` = 1024 bytes): it copies the block
+into memory of `gpu`'s own first, the local stays a local, and a
+per-frame write allocates nothing. `WriteBuffer` splits writes into 1 MiB
 chunks (wgpu-native serves those from its staging belt; larger writes get
 a dedicated allocation and cost 25–200 ms) and the queue flushes itself
 with an empty submit once 16 MiB have been staged since the last one.
@@ -371,8 +377,12 @@ every platform, and `gpu/ffi_bench_test.go` times a real wgpu pair.
 
 A pointer passed through `Call` needs nothing from its caller: `Call`,
 `CallStack` and `CallF` are `go:uintptrescapes` on every platform, so
-the object whose address is converted in the argument list is kept alive
-for the call and is not on the caller's stack.
+the object whose address is converted among the six word arguments is
+kept alive for the call and is not on the caller's stack. The directive
+does not reach the elements of `CallStack`'s `stack` and `CallF`'s
+`floats`: an address put in one of those slices is a word already, and
+needs `ffi.Ptr` and a `runtime.KeepAlive` (nothing in `gpu` puts one
+there).
 
 ```go
 strlen, _ := lib.Sym("strlen")
@@ -399,52 +409,70 @@ v29.0.0.0 over wgpu-core 29.0.1; the experiments ran on Go 1.27.4 on
 Windows and 1.27.3 on Linux), and the rule `ffi` and `gpu` follow
 because of it.
 
-**When the stack of a goroutine inside a native call can move.**
+**When a stack moves, seen from a native call.** A stack moves in the
+prologue of a Go function: `newstack` (`stack.go`) runs there when the
+function needs more than is left, and copies the stack to a larger one;
+it also runs there when a preemption was requested, and then takes up a
+shrink a collection left pending (`gp.preemptShrink`). A collection
+shrinks a goroutine it scans while that goroutine is parked or stopped
+at such a point and less than a quarter of its stack is in use
+(`scanstack`, `mgcmark.go`, to `shrinkstack`, which halves it). A word
+that was made from a stack address (a `uintptr`) is not corrected by
+either; the runtime says so of its own code (`shrinkstack`: pointers
+into the stack disguised as uintptrs, on code paths that should all be
+`nosplit`). For a call made through `ffi` that gives three intervals:
 
-1. *Not while the goroutine is in the native code itself.* `Call` enters
-   through `runtime.cgocall` (`cgocall.go`), which calls `entersyscall`;
-   from then on `gp.syscallsp` is set. `copystack` (`stack.go`) throws
-   "stack growth not allowed in system call" on such a goroutine, and
-   `isShrinkStackSafe` (`stack.go`) returns false for it ("we can't copy
-   the stack if we're in a syscall"), so a collection that scans it
-   (`scanstack`, `mgcmark.go`) does not shrink it; it sets
-   `gp.preemptShrink` instead, to shrink at the goroutine's next
-   synchronous preemption point. The same holds on Windows, where
-   `syscall.SyscallN` reaches `cgocall` through `syscall_syscalln`
-   (`syscall_windows.go`).
-2. *While a Go callback runs inside the call, as freely as anywhere
+1. *From making the word to entering the native code: it can move.*
+   `Call` is an ordinary Go function with a prologue (the directive that
+   makes its arguments escape also forbids inlining it), and on the
+   platforms with a trampoline `borrowBlock` under it is another. If the
+   stack runs out there, or a preemption with a shrink pending is taken
+   there, whatever was converted in the caller's frame before the call
+   has moved and the word has not. No callback is involved. (Calling
+   `syscall.SyscallN` or `runtime.cgocall` directly with the conversion
+   in the argument list has no such prologue: both are `nosplit`. That
+   is what `Call` was while it could be inlined, and why this interval
+   only became real when it could not.)
+2. *While the goroutine is in the native code itself: it cannot.* `Call`
+   enters through `runtime.cgocall` (`cgocall.go`), which calls
+   `entersyscall`; from then on `gp.syscallsp` is set. `copystack`
+   (`stack.go`) throws "stack growth not allowed in system call" on such
+   a goroutine, and `isShrinkStackSafe` (`stack.go`) returns false for
+   it ("we can't copy the stack if we're in a syscall"), so a collection
+   that scans it does not shrink it; it sets `gp.preemptShrink` instead.
+   The same holds on Windows, where `syscall.SyscallN` reaches `cgocall`
+   through `syscall_syscalln` (`syscall_windows.go`).
+3. *While a Go callback runs inside the call: as freely as anywhere
    else.* The native side calls a function made by `ffi.Callback`; the
    runtime enters `cgocallbackg` (`cgocall.go`) on the goroutine that
    made the call, which calls `exitsyscall` (`proc.go`: `gp.syscallsp =
    0`, `gp.throwsplit = false`) and then `cgocallbackg1`, the callback
    and everything it calls, as ordinary Go code on that goroutine's
-   stack. Until `reentersyscall` on the way back the stack can move:
-   - by **growth**, when a function prologue finds too little left
-     (`newstack` to `copystack`, `stack.go`);
-   - by **shrinking**, when a collection scans the goroutine while the
-     callback is parked or stopped at a synchronous preemption point and
-     less than a quarter of the stack is in use (`scanstack` to
-     `shrinkstack`, which halves it), or when the shrink was left
-     pending by a collection that scanned the goroutine *earlier*,
-     during the native call (`preemptShrink`, taken up in `newstack` at
-     the next prologue that sees a preemption request; `cgocallbackg1`
-     is not `nosplit`, so its own prologue can be that point, before
-     any of the callback's code has run).
-3. So room left on the stack before the call is no protection, and
-   growing the stack in advance makes a shrink more likely, not less.
-   Nothing short of the process-wide `GODEBUG=gcshrinkstackoff=1` stops
-   it from user code.
-4. Real cgo has the same exposure and answers it in two ways the
-   generated code shows: a Go pointer passed to C is made to escape
-   (`if _Cgo_always_false { _Cgo_use(p) }`; `runtime.cgoUse`, `cgo.go`),
-   and the C wrapper finds its argument frame again after the call from
-   the top of the stack (`_cgo_topofstack`, `asm_amd64.s` and
-   `asm_arm64.s`: `copystack` keeps every frame at the same distance
-   from `stack.hi`). The Windows runtime keeps its own call block in the
-   thread's structure for the same reason (`syscall_syscalln`: "stored
-   in m instead of in the stack because the stack can move during fn if
-   it calls back into Go"). purego's own `SyscallN` takes its block from
-   a `sync.Pool` and is `go:uintptrescapes`.
+   stack. Until `reentersyscall` on the way back every prologue is a
+   place the stack can grow or take a pending shrink; `cgocallbackg1`
+   is not `nosplit`, so its own prologue can be the first, before any
+   of the callback's code has run.
+
+Then:
+
+- Room left on the stack before the call is no protection, and
+  growing the stack in advance makes a shrink more likely, not less.
+  Nothing short of the process-wide `GODEBUG=gcshrinkstackoff=1` stops
+  a shrink from user code.
+- Being sure the native function has finished with some memory before
+  it can call back is no protection either, because of the first
+  interval: the word can be stale before the function starts.
+- Real cgo has the same exposure and answers it in two ways the
+  generated code shows: a Go pointer passed to C is made to escape
+  (`if _Cgo_always_false { _Cgo_use(p) }`; `runtime.cgoUse`, `cgo.go`),
+  and the C wrapper finds its argument frame again after the call from
+  the top of the stack (`_cgo_topofstack`, `asm_amd64.s` and
+  `asm_arm64.s`: `copystack` keeps every frame at the same distance
+  from `stack.hi`). The Windows runtime keeps its own call block in the
+  thread's structure for the same reason (`syscall_syscalln`: "stored
+  in m instead of in the stack because the stack can move during fn if
+  it calls back into Go"). purego's own `SyscallN` takes its block from
+  a `sync.Pool` and is `go:uintptrescapes`.
 
 *Experiments* (kept as tests in `ffi/callback_stack_test.go` and
 `ffi/escape_test.go`; libc `bsearch`, `msvcrt.dll`'s on Windows, with a
@@ -456,7 +484,15 @@ grown beforehand (the shrink: the stack was seen to move), and in 516 of
 1200 calls with a collector running alongside. On Windows the result
 always arrived, the stack moved as often (451 of 1200), and an array the
 caller had as a local came back from `bsearch` as an address in the old
-stack. Both pass now on both platforms.
+stack. Both pass now on both platforms. The first interval was shown by
+a review of the first version of this fix, which had left upload bytes
+where the caller had them on the grounds that wgpu copies them before
+anything calls back: `memcpy`, which calls nothing back, given a word
+made from a local at each of 4096 depths of a small recursion on a new
+goroutine, read the stack the goroutine had left in 17 of them on
+Windows and 68 on Linux. That exception is gone, and the experiment is
+kept with the plain conversion in `Call`'s argument list (`ffi`'s
+`TestCallArgumentIsReadWhereTheCallerHasItAtEveryDepth`).
 
 *Not established.* arm64 (Android, macOS) was built and vetted, not run:
 the trampoline is unchanged and the Go file is shared with amd64, but
@@ -494,11 +530,16 @@ result, after every call.
 The window layer has callbacks too: on Windows the window procedure and
 the monitor enumeration (`app`), which run inside `PeekMessageW`,
 `DispatchMessageW`, `CreateWindowExW` and the like. `app` reaches those
-through `Lib.Bind` function values and `LazyProc.Call`, and a pointer
-passed to either escapes (an indirect call; `go:uintptrescapes`), so
-the message struct `PeekMessageW` fills in after it has run the window
-procedure is on the heap. `app` and `audio` were read for this, not
-converted or put under a test as `gpu` is.
+through `Lib.Bind` function values with typed pointer parameters, whose
+arguments escape (an indirect call), and through `LazyProc.Call`, which
+is `go:uintptrescapes`; so the message struct `PeekMessageW` fills in
+after it has run the window procedure is on the heap. A pointer
+converted for a `uintptr` parameter of a bound function gets neither
+the escape nor the keep-alive, and between that conversion and the
+native code lies purego's reflection path: the X11 layer's
+`xChangeProperty` calls are written so (TODO.md; they register no Go
+callback, but the first interval above needs none). `app` and `audio`
+were read for this, not converted or put under a test as `gpu` is.
 
 **The rule: nothing native code reads or writes is on a goroutine's
 stack.** It holds by construction in four places:
@@ -512,42 +553,48 @@ stack.** It holds by construction in four places:
   runtime's block is already off the stack.
 - *Top-level pointer arguments*: `Call`, `CallStack` and `CallF` are
   `go:uintptrescapes` on every platform, so the compiler puts on the
-  heap any object whose address is converted in their argument list,
-  which is where the generated stubs convert their pointer parameters.
-  This costs nothing at run time; it costs an allocation where the
-  object would have been a local.
+  heap any object whose address is converted among their six word
+  arguments, which is where the generated stubs convert their pointer
+  parameters. This costs nothing at run time; it costs an allocation
+  where the object would have been a local. (It does not cover an
+  address inside `CallStack`'s or `CallF`'s slice; see above.)
 - *Addresses stored inside a block* (the array a descriptor points to,
   a chained struct): written with `ffi.Ptr(unsafe.Pointer(&x))`, which
   makes `x` escape the way cgo's generated code does. `gpu` has no
   other conversion: `TestNativePointersGoThroughFFI` parses the
   package's sources, for every platform, and fails on a pointer turned
   into a `uintptr` anywhere but in an `ffi` call's arguments or through
-  `ffi.Ptr`. It sees syntax (a conversion of something spelled as an
-  `unsafe.Pointer`), not data flow.
+  `ffi.Ptr`. It sees spelling, in every function body and literal (a
+  conversion of `unsafe.Pointer(...)`, `unsafe.Add(...)`, or a name
+  declared or assigned as one), not types or data flow; its comment
+  lists what it misses (a pointer through a field or a call result, a
+  punned word, a missing `KeepAlive`).
 - *Paths that may not allocate* keep their blocks where they already
   are off the stack: in a long-lived object (`Surface` holds the struct
   `wgpuSurfaceGetCurrentTexture` fills in; a `Buffer` the callback info
   of its asynchronous map) or borrowed from an `ffi.Pool`, a fixed
   array of 16 values with a heap fallback (the render pass descriptor
   with its attachments, the compute pass descriptor, the command
-  buffers of a submit, the three blocks of a texture write). A warm
-  frame therefore allocates what it did: `render/allocs_test.go`'s
-  budgets are unchanged and hold on Windows and on Linux.
+  buffers of a submit, the three blocks of a texture write, the bytes
+  of a `WriteBlock`). Every loan is returned with a `defer`, so a panic
+  that unwinds through the call (out of a callback, or a nil view) does
+  not leave it lent; `Call`'s own block likewise. A warm frame
+  therefore allocates what it did: `render/allocs_test.go`'s budgets
+  are unchanged and hold on Windows and on Linux.
 
-One exception is written down where it is made: the bytes of a buffer
-or texture upload are passed where the caller has them
-(`ffi.Borrowed`, in `gpu`'s `writePayload` only, which the test above
-also holds to one use), because a uniform block built in a local would
-otherwise be allocated on every write. `wgpuQueueWriteBuffer` and
-`wgpuQueueWriteTexture` copy the bytes into staging memory before
-anything can call back and read nothing of the caller's afterwards;
-with `GFX_WGPU_LOG` on, when the log callback could run earlier, the
-two callers upload a copy instead.
+There is no exception. Upload bytes are passed to wgpu where they are,
+through the stubs like any other pointer, so they escape: a caller that
+builds a block in a local and gives it to `WriteBuffer` gets it on the
+heap, one allocation a write. The per-frame writers of such blocks
+(`render`'s uniform and parameter writes) use `Queue.WriteBlock`, which
+copies up to 1024 bytes into a borrowed block and hands wgpu that; the
+caller's bytes are only ever read by Go.
 
 What the rule does not reach: memory the native side keeps after the
 call has returned (wgpu keeps none of a descriptor); and a setup call
 now allocates its descriptor (one or two small objects per created
-resource, pipeline or bind group; none in a warm frame). There is no
+resource, pipeline or bind group; none in a warm frame), as does a
+`WriteBuffer` or texture write of bytes that were a local. There is no
 check at run time that a word handed to `Call` is not an address in the
 caller's stack: that needs the goroutine's stack bounds, which only the
 runtime has. The compiler (for arguments) and the source test (for
@@ -564,7 +611,10 @@ allocations before and after, 2026-12-22, one 16-thread laptop):
 | windows/amd64, 16 goroutines at once, per call | 7.9 ns | 8.8 ns |
 
 The 20 ns on Linux is the two atomic operations that lend and return
-the block. The way to have the block for nothing is cgo's: leave it on
+the block; returning it with a `defer` (so a panic through the call
+gives it back) costs about 3 ns more, measured the next day (39.7 ns
+before any of this, 61.3 ns without the `defer`, 64.4 ns with it, in
+one session). The way to have the block for nothing is cgo's: leave it on
 the stack and have the trampoline find it again after the call from the
 top of the stack, which means calling the runtime's `_cgo_topofstack`
 from both trampolines; it was not done because it ties the assembly to

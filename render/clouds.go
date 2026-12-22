@@ -388,7 +388,7 @@ func (p *Post) cloudRender(enc *gpu.CommandEncoder) *gpu.BindGroup {
 		c.shadowMap.Strength, c.shadowMap.Sun, c.shadowMap.Ground = strength, sd, s.Ground
 		u.Shadow = core.V4(c.shadowMap.Origin[0], c.shadowMap.Origin[1], cloudShadowSpan, 0)
 	}
-	p.queue.WriteBuffer(c.uni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+	p.queue.WriteBlock(c.uni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 
 	pass := func(view *gpu.TextureView, pl *gpu.RenderPipeline, bg *gpu.BindGroup) {
 		rp := enc.BeginRenderPass(view, gpu.Color{A: 1})

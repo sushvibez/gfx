@@ -36,7 +36,11 @@ var call6ABI0 uintptr
 // mostly work in different groups, on different cache lines. A call made
 // from inside a callback, or while other calls of the group are still in
 // native code, takes the next free block; when every block is lent (that
-// many calls in flight at once) the call allocates one.
+// many calls in flight at once) the call allocates one. The block goes
+// back on every way out of the call (a defer): a panic in a Go callback
+// that somebody above recovers, or runtime.Goexit, unwinds through the
+// native frames and through Call, and would otherwise leave the block
+// lent for good.
 const (
 	blockShards    = 16 // a power of two
 	shardBits      = 4  // its logarithm
@@ -99,11 +103,10 @@ func returnBlock(shard, slot int) {
 //go:uintptrescapes
 func Call(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {
 	c, shard, slot := borrowBlock(uintptr(unsafe.Pointer(&fn)))
+	defer returnBlock(shard, slot)
 	*c = callArgs{fn: fn, a: [6]uintptr{a1, a2, a3, a4, a5, a6}}
 	cgocall(call6ABI0, unsafe.Pointer(c))
-	r := c.r1
-	returnBlock(shard, slot)
-	return r
+	return c.r1
 }
 
 // CallStack is Call with up to eight further integer arguments — the
@@ -118,12 +121,11 @@ func Call(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {
 //go:uintptrescapes
 func CallStack(fn, a1, a2, a3, a4, a5, a6 uintptr, stack []uintptr) uintptr {
 	c, shard, slot := borrowBlock(uintptr(unsafe.Pointer(&fn)))
+	defer returnBlock(shard, slot)
 	*c = callArgs{fn: fn, a: [6]uintptr{a1, a2, a3, a4, a5, a6}}
 	copy(c.stack[:], stack)
 	cgocall(call6ABI0, unsafe.Pointer(c))
-	r := c.r1
-	returnBlock(shard, slot)
-	return r
+	return c.r1
 }
 
 // CallF is Call with up to eight floating-point arguments in the vector
@@ -134,10 +136,9 @@ func CallStack(fn, a1, a2, a3, a4, a5, a6 uintptr, stack []uintptr) uintptr {
 //go:uintptrescapes
 func CallF(fn, a1, a2, a3, a4, a5, a6 uintptr, floats []uint64) uintptr {
 	c, shard, slot := borrowBlock(uintptr(unsafe.Pointer(&fn)))
+	defer returnBlock(shard, slot)
 	*c = callArgs{fn: fn, a: [6]uintptr{a1, a2, a3, a4, a5, a6}}
 	copy(c.f[:], floats)
 	cgocall(call6ABI0, unsafe.Pointer(c))
-	r := c.r1
-	returnBlock(shard, slot)
-	return r
+	return c.r1
 }

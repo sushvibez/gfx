@@ -233,7 +233,7 @@ func (p *Post) sheenRender(enc *gpu.CommandEncoder) {
 		P:       core.V4(p.sheenReach, float32(p.sframe), p.sheenBias, perMetre),
 		LightVP: p.lightVP,
 	}
-	p.queue.WriteBuffer(p.sheenUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+	p.queue.WriteBlock(p.sheenUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 	rp := enc.BeginRenderPass(p.sheen.view, gpu.Color{R: 1, G: 1, B: 1, A: 1})
 	rp.SetPipeline(p.plSheen)
 	rp.SetBindGroup(0, p.bgSheen)

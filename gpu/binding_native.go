@@ -132,6 +132,7 @@ func (q *Queue) writeTextureBands(t *Texture, mip, x, y, z, width, height, rowBy
 	// native call reads may be on the goroutine's stack (ffi/call.go), and
 	// an upload should not allocate them either.
 	w, slot := textureWrites.Get()
+	defer textureWrites.Put(slot)
 	for r := 0; r < height; r += rowsPer {
 		n := min(rowsPer, height-r)
 		band := data[r*rowBytes:]
@@ -141,16 +142,9 @@ func (q *Queue) writeTextureBands(t *Texture, mip, x, y, z, width, height, rowBy
 		w.dst = imageCopyTexture{texture: t.h, mipLevel: uint32(mip), aspect: aspectAll, origin: origin3D{uint32(x), uint32(y + r), uint32(z)}}
 		w.layout = textureDataLayout{bytesPerRow: uint32(rowBytes), rowsPerImage: uint32(n)}
 		w.ext = extent3D{uint32(width), uint32(n), 1}
-		if debugLog {
-			copied := append([]byte(nil), band...) // see writePayload
-			wgpuQueueWriteTexture(q.h, &w.dst, unsafe.Pointer(&copied[0]), uintptr(len(copied)), &w.layout, &w.ext)
-		} else {
-			ffi.Call(addr_wgpuQueueWriteTexture, q.h, uintptr(unsafe.Pointer(&w.dst)), writePayload(band), uintptr(len(band)),
-				uintptr(unsafe.Pointer(&w.layout)), uintptr(unsafe.Pointer(&w.ext)))
-		}
+		wgpuQueueWriteTexture(q.h, &w.dst, unsafe.Pointer(&band[0]), uintptr(len(band)), &w.layout, &w.ext)
 		q.noteStaging(len(band))
 	}
-	textureWrites.Put(slot)
 	runtime.KeepAlive(data)
 }
 

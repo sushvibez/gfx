@@ -257,7 +257,13 @@ func (d *Device) CreateBuffer(usage BufferUsage, size int) *Buffer {
 	return &Buffer{h: wgpuDeviceCreateBuffer(d.h, &desc), size: size, acct: d.mem.add(int64(size))}
 }
 
-// WriteBuffer schedules a copy of data into b at offset.
+// WriteBuffer schedules a copy of data into b at offset. The bytes are
+// handed to wgpu where they are, and like everything a native call reads
+// they may not be on a goroutine's stack (ffi/call.go), so the compiler
+// puts them on the heap: a caller that builds a small block in a local
+// (`var u [64]byte`) pays an allocation on every write. A caller on a
+// per-frame path keeps the block in a long-lived object instead, as
+// render's do.
 func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
 	countUpload(len(data))
 	if len(data) == 0 {
@@ -275,12 +281,7 @@ func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
 		if traceUploads {
 			t0 = time.Now()
 		}
-		if debugLog {
-			copied := append([]byte(nil), data[off:end]...) // see writePayload
-			wgpuQueueWriteBuffer(q.h, b.h, uint64(offset+off), unsafe.Pointer(&copied[0]), uintptr(len(copied)))
-		} else {
-			ffi.Call(addr_wgpuQueueWriteBuffer, q.h, b.h, uintptr(offset+off), writePayload(data[off:end]), uintptr(end-off), 0)
-		}
+		wgpuQueueWriteBuffer(q.h, b.h, uint64(offset+off), unsafe.Pointer(&data[off]), uintptr(end-off))
 		q.noteStaging(end - off)
 		if traceUploads {
 			if d := time.Since(t0); d > 2*time.Millisecond {
@@ -291,20 +292,28 @@ func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
 	runtime.KeepAlive(data)
 }
 
-// writePayload is the bytes of a buffer or texture upload as the word wgpu
-// takes, left where the caller has them (ffi.Borrowed): the one kind of
-// memory gpu hands to a native call without moving it off the stack.
-// Making it escape, as every other pointer does, would allocate on each
-// write of a uniform block a caller builds in a local, in every frame of
-// every program. It is sound because wgpuQueueWriteBuffer and
-// wgpuQueueWriteTexture copy the bytes into wgpu's staging memory before
-// anything can call back into Go: neither fires user closures (in
-// wgpu-core 29 only poll, submit, surface configure and the queue's drop
-// do), and wgpu-native reports their errors after the copy, on its way
-// out, reading nothing of the caller's afterwards (v29.0.0.0, lib.rs).
-// The one callback that can run earlier is wgpu's log, when GFX_WGPU_LOG
-// routes it to Go; the two callers test debugLog and upload a copy then.
-func writePayload(b []byte) uintptr { return ffi.Borrowed(unsafe.Pointer(&b[0])) }
+// WriteBlock is WriteBuffer for a small block its caller builds on the
+// spot: a uniform struct, a few parameters in a local array. data is
+// copied into a block of gpu's own before wgpu is given it, so data does
+// not escape: the caller's local stays a local, and writing it every
+// frame allocates nothing. A block larger than WriteBlockMax is copied to
+// the heap instead; use WriteBuffer for those, from memory that is
+// already there.
+func (q *Queue) WriteBlock(b *Buffer, offset int, data []byte) {
+	if len(data) > WriteBlockMax {
+		q.WriteBuffer(b, offset, append([]byte(nil), data...))
+		return
+	}
+	blk, slot := writeBlocks.Get()
+	defer writeBlocks.Put(slot)
+	q.WriteBuffer(b, offset, blk[:copy(blk[:], data)])
+}
+
+// WriteBlockMax is the largest block WriteBlock passes on without
+// allocating.
+const WriteBlockMax = 1024
+
+var writeBlocks ffi.Pool[[WriteBlockMax]byte]
 
 // writeChunk is the largest single staging write we issue (buffer or
 // texture band).

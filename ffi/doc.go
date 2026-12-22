@@ -18,10 +18,11 @@
 // package's Bind declarations, so hand-written code never spells Call out;
 // see gpu/zffi_gen.go for what it produces.
 //
-// Nothing native code reads or writes may be on a goroutine's stack: a Go
-// callback that runs inside a native call lets the runtime move it. Call
-// makes its pointer arguments escape, Ptr does the same for an address
-// stored inside a block, Pool lends blocks that stay put to paths that
-// must not allocate, and Borrowed is the documented exception. call.go
-// has the rule and the reasons.
+// Nothing native code reads or writes may be on a goroutine's stack: the
+// runtime moves a stack at any Go function's prologue, on the way into a
+// native call and in a Go callback that runs inside one, and a pointer
+// that has become a uintptr does not follow. Call makes its pointer
+// arguments escape, Ptr does the same for an address stored inside a
+// block, and Pool lends blocks that stay put to paths that must not
+// allocate. call.go has the rule and the reasons.
 package ffi

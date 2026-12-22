@@ -163,7 +163,7 @@ func (p *Post) bounceRender(enc *gpu.CommandEncoder) {
 		Amb:    core.V4(a.Ambient[0], a.Ambient[1], a.Ambient[2], 0),
 		P:      core.V4(float32(p.bframe), 0, 0, 0),
 	}
-	p.queue.WriteBuffer(p.bounceUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+	p.queue.WriteBlock(p.bounceUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 	rp := enc.BeginRenderPass(p.bounce.view, gpu.Color{})
 	rp.SetPipeline(pl)
 	rp.SetBindGroup(0, p.bgBounce)

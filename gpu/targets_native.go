@@ -31,7 +31,7 @@ const MaxPassColors = 4
 // same formats: RenderPipelineDesc.Format, then ExtraFormats.
 func (e *CommandEncoder) BeginRenderPassTargets(colors []PassColor, depth *PassDepth) *RenderPass {
 	callPasses.Add(1)
-	pb := e.blocks()
+	var atts [MaxPassColors]renderPassColorAttachment
 	n := min(len(colors), MaxPassColors)
 	for i := 0; i < n; i++ {
 		c := &colors[i]
@@ -39,7 +39,7 @@ func (e *CommandEncoder) BeginRenderPassTargets(colors []PassColor, depth *PassD
 		if c.Load {
 			load = loadOpLoad
 		}
-		pb.color[i] = renderPassColorAttachment{
+		atts[i] = renderPassColorAttachment{
 			view:       c.View.h,
 			depthSlice: depthSliceUndefined,
 			loadOp:     load,
@@ -47,19 +47,20 @@ func (e *CommandEncoder) BeginRenderPassTargets(colors []PassColor, depth *PassD
 			clearValue: wgpuColor{c.Clear.R, c.Clear.G, c.Clear.B, c.Clear.A},
 		}
 	}
-	if depth != nil {
-		pb.depth = renderPassDepthStencilAttachment{
-			view:            depth.View.h,
-			depthLoadOp:     loadOpClear,
-			depthStoreOp:    storeOpDiscard,
-			depthClearValue: 1,
-		}
-		if depth.Load {
-			pb.depth.depthLoadOp = loadOpLoad
-		}
-		if depth.Store {
-			pb.depth.depthStoreOp = storeOpStore
-		}
+	if depth == nil {
+		return e.beginPass(atts[:n], nil)
 	}
-	return e.beginPass(n, depth != nil)
+	depthAtt := renderPassDepthStencilAttachment{
+		view:            depth.View.h,
+		depthLoadOp:     loadOpClear,
+		depthStoreOp:    storeOpDiscard,
+		depthClearValue: 1,
+	}
+	if depth.Load {
+		depthAtt.depthLoadOp = loadOpLoad
+	}
+	if depth.Store {
+		depthAtt.depthStoreOp = storeOpStore
+	}
+	return e.beginPass(atts[:n], &depthAtt)
 }

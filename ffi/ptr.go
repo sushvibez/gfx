@@ -10,8 +10,11 @@ import "unsafe"
 // chained struct): the top-level pointer arguments of Call escape by
 // themselves, but the compiler cannot see an address that was turned into
 // a uintptr and stored in a field, and would leave its object on the
-// stack, where a Go callback that runs inside the call can move it (see
-// the note in call.go).
+// stack, which the runtime can move before the native function has read
+// it, at any Go function's prologue on the way into the call, and while
+// it is being read, when a Go callback runs inside the call (see the note
+// in call.go). There is no variant of Ptr that leaves the object where it
+// is: a word made from a stack address is not safe to hand to a call.
 //
 // It costs nothing at run time beyond what the escape costs: an object
 // that is already on the heap or in a package variable (a field of a
@@ -34,15 +37,3 @@ var (
 	alwaysFalse bool
 	escapeSink  unsafe.Pointer
 )
-
-// Borrowed is p as the word a native call takes, WITHOUT making its object
-// escape: the object stays where the caller has it, and that may be the
-// caller's stack. It is the exception to the rule in call.go, for a bulk
-// payload the caller owns (the bytes of a buffer or texture upload), where
-// making it escape would allocate on every call of every caller. It is
-// sound only when the native function has finished with the memory before
-// any Go callback can run inside the call, which has to be established
-// from the callee's source and written down where Borrowed is used; a
-// package's uses of it should be few enough to list (gpu's are held to a
-// list by its TestNativePointersGoThroughFFI).
-func Borrowed(p unsafe.Pointer) uintptr { return uintptr(p) }

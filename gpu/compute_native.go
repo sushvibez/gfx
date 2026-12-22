@@ -63,15 +63,21 @@ type ComputePass struct{ h uintptr }
 // nothing: an encoder has one pass open at a time.
 func (e *CommandEncoder) BeginComputePass() *ComputePass {
 	if tw := e.stamp(); tw != 0 {
-		pb := e.blocks() // borrowed, not a local: see passBlocks
-		pb.compute = computePassDescriptor{timestampWrites: tw}
-		e.cp.h = wgpuCommandEncoderBeginComputePass(e.h, unsafe.Pointer(&pb.compute))
-		passBlockPool.Put(e.pbSlot)
-		e.pb = nil
+		e.cp.h = beginTimedComputePass(e.h, tw)
 	} else {
 		e.cp.h = wgpuCommandEncoderBeginComputePass(e.h, nil)
 	}
 	return &e.cp
+}
+
+// beginTimedComputePass begins a compute pass that writes timestamps. Its
+// descriptor is borrowed, not a local (see passBlocks), and given back on
+// every way out.
+func beginTimedComputePass(encoder, timestampWrites uintptr) uintptr {
+	pb, slot := passBlockPool.Get()
+	defer passBlockPool.Put(slot)
+	pb.compute = computePassDescriptor{timestampWrites: timestampWrites}
+	return wgpuCommandEncoderBeginComputePass(encoder, unsafe.Pointer(&pb.compute))
 }
 
 func (c *ComputePass) SetPipeline(p *ComputePipeline) { wgpuComputePassEncoderSetPipeline(c.h, p.h) }

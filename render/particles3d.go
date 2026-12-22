@@ -276,7 +276,7 @@ func (r *Renderer3D) prepareParticles() {
 		Depth: [4]float32{a, b, 0, 0},
 		Cam:   [4]float32{cam.X, cam.Y, cam.Z, 0},
 	}
-	r.queue.WriteBuffer(st.camBuf, 0, unsafe.Slice((*byte)(unsafe.Pointer(&c)), unsafe.Sizeof(c)))
+	r.queue.WriteBlock(st.camBuf, 0, unsafe.Slice((*byte)(unsafe.Pointer(&c)), unsafe.Sizeof(c)))
 	r.prepareEmitters() // the GPU emitters read the same camera block (emitter3d.go)
 	along := func(p particles.Vec3) float64 {
 		return float64(fwd.X)*(p.X-float64(cam.X)) + float64(fwd.Y)*(p.Y-float64(cam.Y)) + float64(fwd.Z)*(p.Z-float64(cam.Z))
