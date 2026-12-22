@@ -532,6 +532,13 @@ func (p *Post) Size() (int, int) { return p.w, p.h }
 // too: one size, the scene's. Call it before the frame's Jitter; a View3D
 // does, from its Reconstruct.
 //
+// The output size is meant to be larger than the scene's. A smaller one
+// is taken as given (the targets are that size, and the picture is one of
+// the scene), but it is worse than not asking: the resolve reduces the
+// picture where the last pass would have, with fewer samples to each
+// pixel (8.98 against 6.87 of 255 from the supersampled picture, a
+// 480×320 scene shown at 240×160).
+//
 // The output size and the history are kept when the scene's size changes
 // (a render scale that follows the frame time): the history is in output
 // pixels and needs neither resetting nor resampling, the next frame's

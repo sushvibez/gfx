@@ -47,7 +47,11 @@ type View3D struct {
 	// detail of its own size from a scene rendered at fewer pixels, and the
 	// passes after anti-aliasing (motion blur, the bloom, the tone curve)
 	// run at the full size, which is their share of what the scale saved.
-	// A change of RenderScale then keeps the history.
+	// A change of RenderScale then keeps the history. The particles and
+	// the rain, drawn after the resolve and in no history, move with the
+	// scene's jitter (a scene pixel at most, as they do stretched); since
+	// the jitter does not stop for a moving camera while reconstructing,
+	// they do so then too.
 	Reconstruct bool
 	// Reference, when set, draws the renderer's trace scene with the
 	// reference path tracer in place of everything else (the draws and
@@ -175,10 +179,10 @@ func (v *View3D) Render(enc *gpu.CommandEncoder, r3 *Renderer3D) error {
 			v.rainOf, v.rain = r3, r3.RenderRain
 		}
 		v.Post.AfterLight = v.rain
-		if v.Reconstruct && r3.pt.n == 0 && !r3.precipOn() {
-			// Nothing for RenderRain to draw (its own conditions): while an
-			// output size is reconstructed the hook costs a pass that
-			// brings the depth to that size, so it is not set for nothing.
+		if v.Post.reconstructs() && !r3.drawsAfterLight() {
+			// Nothing for RenderRain to draw this frame: while an output
+			// size is reconstructed the hook costs a pass that brings the
+			// depth to that size, so it is not set for nothing.
 			v.Post.AfterLight = nil
 		}
 		defer func() { r3.DeferRain, v.Post.AfterLight = false, nil }()

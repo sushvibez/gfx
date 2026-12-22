@@ -61,7 +61,12 @@ package render
 // vectors or without; it leaves out a pixel that was flickering (a
 // needle's, whose depth comes and goes by itself), and the pixels just
 // outside a still thing, which the jitter takes it out of in some frames
-// (it still stands two pixels off, and its motion says it stands). And
+// (it still stands two pixels off, and its motion says it stands; where
+// no motion is written, the history says so: a thing that stands was
+// never on the pixel's far side, two pixels the other way, and one that
+// moved on by more than that was). A thing that moves by less, with no
+// motion written and not named with Renderer3D.Mover, leaves its last
+// two pixels to the clip. And
 // the rim of a solid thing is no needle: where a nearer surface comes into
 // the pixels round one and reaches three pixels beyond, the pixel's count
 // of flickers starts again, so it does not hold what the thing leaves
@@ -300,11 +305,16 @@ func halton(i, b int) float32 {
 // for the next one: a camera cut, a teleport of the player, a level
 // swapped under a camera that did not move. The next Render takes nothing
 // from temporal anti-aliasing's history (its picture is the new frame
-// alone, drawn without jitter, as a first frame is), the temporal filter
+// alone, as a first frame is: drawn without jitter, unless an output size
+// is reconstructed, where the jitter never stops and the frame is one
+// jittered sample of the scene enlarged), the temporal filter
 // (PostSettings.Temporal) starts its average again, and the previous
 // camera is forgotten as by ResetMotion, so the frame is not blurred. The
 // eye's adaptation is kept: it is the scene's brightness, not its picture.
-// Call it before the frame's Jitter.
+// So are the traced bounce and the sky's sheen a Renderer3D reads from the
+// frame before (BounceView, SheenView): they are one frame late by design,
+// and carry one frame of the scene before a cut. Call it before the
+// frame's Jitter.
 func (p *Post) ResetHistory() {
 	p.ResetMotion()
 	p.taa.valid = false
@@ -837,6 +847,19 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
                     if (T.r.z > 0.5) {
                         let mv = textureLoad(motion, q, 0).xy;
                         moves = mv.x > 150.0 || (mv.x < 50.0 && length((mv - cvel) * dims) > 0.25);
+                    } else {
+                        // No motion is written. A thing that stands has
+                        // never been on the far side of this pixel, two
+                        // pixels the other way; one that has moved on by
+                        // more than that covered it a frame ago, and the
+                        // history kept it there as it did here: the same
+                        // surface, and as much nearer than what is round
+                        // the pixel now (not the floor it stands on, which
+                        // is as near two pixels along).
+                        let ho = clamp((huv - 2.0 * vec2f(taa_ring[i]) / dims) * hdims, vec2f(0.0), hdims - 1.0);
+                        let ko = textureLoad(hist, vec2i(ho), 0).a;
+                        let kk = ko - clamp(floor(ko / 32.0), 0.0, 3.0) * 32.0;
+                        moves = abs(kk - hk) < 0.12 && kk < expect - min(T.r.w, 0.06 + spread);
                     }
                     if (!moves) { left = 0.0; }
                 }
