@@ -2,73 +2,137 @@ package render
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/render/gltf"
 )
 
 // Animation layers (roadmap G3-26): ordered layers above an
-// AnimationPlayer's pose, each playing a clip of its own on the joints its
-// mask names.
+// AnimationPlayer's pose, each with a player of its own (a clip, a
+// crossfade, a state machine), a weight and a joint mask.
 //
 //	upper, _ := render.NewJointMask(model).AddBelow("Spine", 1)
 //	wave, _ := player.Layers().Add("wave", upper)
-//	wave.Play("Wave", render.PlayOpts{})
+//	// an action: 48 ticks, 6 in, 9 out, gone exactly on the 49th
+//	wave.PlayAction("Wave", 48, 6, 9)
+//	// or something held, faded by hand:
+//	wave.Play("Aim", render.PlayOpts{Loop: true})
+//	wave.SetWeight(0)
+//	wave.FadeTo(1, 12)
 //	// each tick, as before:
-//	player.Advance(dt) // or AnimStates.Step(dt): the layers advance with it
+//	player.Advance(dt) // or AnimStates.Step(dt) of the base machine
 //
 // The rules:
 //
 //   - The base is the player's own pose (clip, crossfade, state machine),
-//     computed exactly as without layers. The layers are then mixed over a
-//     copy of it in the order they were added, so a later layer covers an
-//     earlier one.
-//   - Blending is override: on joint j the layer's share is
-//     w = layer weight × mask weight of j. Translation and scale lerp and
-//     the rotation slerps along the short arc, as a crossfade does
-//     (gltf.BlendPose). w = 1 copies the layer's value, and w = 0 leaves the
-//     joint alone: a joint outside the mask is bit for bit the base's.
-//   - A layer only speaks for the joints its clip drives; a masked joint the
-//     clip has no channel for keeps what is below it.
-//   - A layer that is not playing, or whose weight is 0, is skipped: its
-//     clip is not sampled.
+//     computed exactly as without layers. The layers are mixed over a copy
+//     of it in the order they were added, so a later layer covers an
+//     earlier one, and the result is what is written to the model; IK
+//     goals are solved after that, as after any pose.
+//   - One clock: the base player's Advance (or its machine's Step) moves
+//     every layer too, after the base and in layer order: the layer's
+//     player or machine first, then its weight. Nothing else may advance a
+//     layer's player or step its machine. A player that Stop holds stands
+//     still with its layers; one whose clip has ended, or that never
+//     played, still carries them.
+//   - A layer's share of joint j is w = Effective() × the mask's weight of
+//     j, where Effective is the layer's weight times its action envelope.
+//     Override (the default): translation and scale lerp and the rotation
+//     slerps along the short arc from what is below to the layer's value,
+//     as a crossfade does (gltf.BlendPose); w = 1 is the layer's value.
+//     Additive: the layer's difference from its reference pose, scaled by
+//     w, goes on top of what is below.
+//   - w = 0 leaves a joint alone: a joint outside the mask is bit for bit
+//     the base's, and a layer whose Effective is 0 is not sampled at all
+//     (its time still runs).
+//   - A layer speaks only for the joints its clip drives; a masked joint
+//     the clip has no channel for keeps what is below it. A layer holds
+//     its pose like a player does (a clip that ended, a Stop): only its
+//     weight takes it out.
+//   - Weights move on ticks, an Advance being a tick: FadeTo and
+//     PlayAction count Advance calls and never look at dt, so a fade ends
+//     on the same tick in every run.
 //
-// Buffers are made when a layer is added, so a layered Advance allocates
-// nothing.
+// A layer samples only the channels of its masked joints (the mask cuts
+// the clips once and layers made from one mask share the cut), and mixes
+// only those joints. Buffers are made when a layer is added: a layered
+// Advance allocates nothing.
+//
+// A joint the base's clip has no channel for stands as the base player
+// last left it (it never writes such a joint). A layer that drives one
+// mixes from that standing value and, when it leaves, the node is put back
+// exactly so, a node authored as a matrix included (while the layer is on
+// it, its matrix counts as the identity pose, as in a crossfade). So with
+// every layer out the model is bit for bit what the base alone makes it.
+//
+// Limits: layers are not removed, only faded out; a state machine on a
+// layer and PlayAction do not go together; nothing but the base player and
+// its layers should write the nodes of a model while layers are on it.
 type AnimLayers struct {
 	p      *AnimationPlayer
 	layers []*AnimLayer
 	out    gltf.Pose
+
+	// covered marks the joints whose node holds a pose with a layer in
+	// it, and keep holds each as the base alone would have left it: what a
+	// layer mixes from on a joint the base does not drive, and what the
+	// node is put back to. at is the pose (stamp) a layer last mixed the
+	// joint in. mixed is whether the last pose had a layer in it.
+	covered    []bool
+	keep       []heldNode
+	at         []uint32
+	stamp      uint32
+	anyCovered bool
+	mixed      bool
+	advancing  bool
 }
 
-// AnimLayer is one layer: a clip, a weight and a joint mask.
+// heldNode is a node as the base player left it: a pose it wrote (posed),
+// or the node as it stood before any layer wrote it.
+type heldNode struct {
+	T      core.Vec3
+	R      core.Quat
+	S      core.Vec3
+	Local  core.Mat4
+	HasTRS bool
+	posed  bool
+}
+
+// AnimLayer is one layer. Its exported fields may be changed between ticks.
 type AnimLayer struct {
 	Name string
+	// Additive adds the layer's difference from its reference pose (the
+	// rest pose, or SetReference's) instead of overriding what is below.
+	Additive bool
 
-	p      *AnimationPlayer
-	mask   []float32
-	weight float32
+	ls     *AnimLayers
+	player *AnimationPlayer
+	states *AnimStates
+	joints []int32   // the masked nodes
+	jw     []float32 // and their mask weights
 
-	clip    int
-	t       float32
-	speed   float32
-	loop    bool
-	playing bool
+	weight       float32
+	from, to     float32 // FadeTo: the ramp's ends
+	rampK, rampN int     // and its tick count; rampN 0: none
 
-	// An action's envelope (PlayAction), counted in Advance calls so it
-	// lands on exact ticks: env multiplies the weight.
-	env                    float32
-	tick, ticks, fin, fout int
+	env             float32 // the action's envelope (1 outside an action)
+	k, n, fin, fout int     // the action's tick, length and fades; n 0: none
 
-	pose   gltf.Pose
-	cursor gltf.KeyCursor
+	ref gltf.Pose // additive reference; empty: the rest pose
 }
 
 // JointMask is a weight 0…1 for each node of a model; the zero weight (the
-// default) leaves a joint out.
+// default) leaves a joint out. One mask serves every instance of its model
+// and any number of layers.
 type JointMask struct {
 	m *Model
 	w []float32
+
+	// The clips of one list cut down to the channels of the masked joints.
+	cutFrom *gltf.Animation
+	cutLen  int
+	cut     []gltf.Animation
 }
 
 // NewJointMask makes an empty mask for the model's hierarchy.
@@ -91,7 +155,7 @@ func (k *JointMask) AddAt(node int, weight float32) (*JointMask, error) {
 	if node < 0 || node >= len(k.w) {
 		return k, fmt.Errorf("render: joint mask: node %d out of range (%d nodes)", node, len(k.w))
 	}
-	k.w[node] = min(max(weight, 0), 1)
+	k.w[node], k.cut = min(max(weight, 0), 1), nil
 	return k, nil
 }
 
@@ -111,7 +175,7 @@ func (k *JointMask) AddBelowAt(node int, weight float32) (*JointMask, error) {
 	if node < 0 || node >= len(k.w) {
 		return k, fmt.Errorf("render: joint mask: node %d out of range (%d nodes)", node, len(k.w))
 	}
-	weight = min(max(weight, 0), 1)
+	weight, k.cut = min(max(weight, 0), 1), nil
 	seen := make([]bool, len(k.w)) // a malformed hierarchy must not loop
 	var walk func(i int)
 	walk = func(i int) {
@@ -136,6 +200,30 @@ func (k *JointMask) Weight(node int) float32 {
 	return k.w[node]
 }
 
+// clipsFor is clips with only the channels of masked joints: the same
+// names, lengths and key data (the keys are shared, not copied). The cut
+// of the last list asked for is kept, so the layers of every instance
+// that use this mask share it.
+func (k *JointMask) clipsFor(clips []gltf.Animation) []gltf.Animation {
+	if len(clips) == 0 {
+		return nil
+	}
+	if k.cut != nil && k.cutFrom == &clips[0] && k.cutLen == len(clips) {
+		return k.cut
+	}
+	cut := make([]gltf.Animation, len(clips))
+	for i := range clips {
+		cut[i] = gltf.Animation{Name: clips[i].Name, Duration: clips[i].Duration}
+		for _, c := range clips[i].Channels {
+			if c.Node >= 0 && c.Node < len(k.w) && k.w[c.Node] > 0 {
+				cut[i].Channels = append(cut[i].Channels, c)
+			}
+		}
+	}
+	k.cutFrom, k.cutLen, k.cut = &clips[0], len(clips), cut
+	return cut
+}
+
 // Layers returns the player's layers, making the (empty) set on first use.
 func (p *AnimationPlayer) Layers() *AnimLayers {
 	if p.layers == nil {
@@ -144,160 +232,376 @@ func (p *AnimationPlayer) Layers() *AnimLayers {
 	return p.layers
 }
 
-// Add puts a new layer on top, at weight 1 and playing nothing. The mask is
-// copied, and must have been made for the player's model.
-func (ls *AnimLayers) Add(name string, mask *JointMask) (*AnimLayer, error) {
-	if ls.p.model == nil {
-		return nil, fmt.Errorf("render: anim layer %q: the player has no model", name)
-	}
-	if mask == nil || len(mask.w) != len(ls.p.model.nodes) {
-		return nil, fmt.Errorf("render: anim layer %q: the mask is not of the player's model", name)
-	}
-	for _, l := range ls.layers {
-		if l.Name == name {
-			return nil, fmt.Errorf("render: anim layer %q added twice", name)
+// ClipTicks is how many Advance calls of dt seconds play the named clip
+// through once at speed 1 (at least 1; 0 for a clip the player does not
+// have): the length to give PlayAction for the whole clip.
+func (p *AnimationPlayer) ClipTicks(clip string, dt float32) int {
+	for i := range p.clips {
+		if p.clips[i].Name == clip {
+			if dt <= 0 {
+				return 0
+			}
+			return max(int(math.Ceil(float64(p.clips[i].Duration)/float64(dt)-1e-4)), 1)
 		}
 	}
-	l := &AnimLayer{Name: name, p: ls.p, mask: append([]float32(nil), mask.w...), weight: 1, env: 1, clip: -1, speed: 1,
-		pose: gltf.NewPose(ls.p.model.nodes)}
+	return 0
+}
+
+// Add puts a new layer on top, at weight 1 and with no clip. The mask is
+// read now (later changes to it do not reach the layer) and must have been
+// made for the player's model or one of its instances.
+func (ls *AnimLayers) Add(name string, mask *JointMask) (*AnimLayer, error) {
+	base := ls.p
+	switch {
+	case base.layer != nil:
+		return nil, fmt.Errorf("render: anim layer %q: a layer's player has no layers of its own", name)
+	case base.model == nil:
+		return nil, fmt.Errorf("render: anim layer %q: the player has no model", name)
+	case mask == nil || len(mask.w) != len(base.model.nodes):
+		return nil, fmt.Errorf("render: anim layer %q: the mask is not of the player's model", name)
+	case ls.Layer(name) != nil:
+		return nil, fmt.Errorf("render: anim layer %q added twice", name)
+	}
+	base.fit()
+	l := &AnimLayer{Name: name, ls: ls, weight: 1, env: 1}
+	for j, w := range mask.w {
+		if w > 0 {
+			l.joints, l.jw = append(l.joints, int32(j)), append(l.jw, w)
+		}
+	}
+	l.player = &AnimationPlayer{Loop: true, model: base.model, clips: mask.clipsFor(base.clips),
+		current: -1, prev: -1, speed: 1, layer: l, rest: base.rest}
+	l.player.poseCur = gltf.NewPose(base.model.nodes)
+	l.player.posePrev = gltf.NewPose(base.model.nodes)
+	l.player.poseOut = gltf.NewPose(base.model.nodes)
+	if n := len(base.model.nodes); len(ls.covered) != n {
+		ls.covered = make([]bool, n)
+		ls.keep = make([]heldNode, n)
+		ls.at = make([]uint32, n)
+		ls.out = gltf.NewPose(base.model.nodes)
+	}
 	ls.layers = append(ls.layers, l)
 	return l, nil
 }
 
-// Play starts a clip of the player's on the layer from t=0 and re-poses the
-// model. opts.Fade is not used yet. A clip the player does not have is an
-// error.
+// Layer is the layer of that name, nil if there is none.
+func (ls *AnimLayers) Layer(name string) *AnimLayer {
+	for _, l := range ls.layers {
+		if l.Name == name {
+			return l
+		}
+	}
+	return nil
+}
+
+// Len is the number of layers.
+func (ls *AnimLayers) Len() int { return len(ls.layers) }
+
+// Player is the layer's own player: the base player's clips (cut to the
+// masked joints), with its own time, crossfades, clip events and
+// callbacks. Play, Seek, Stop and the rest work as on any player and
+// re-pose the model through the base; Advance belongs to the base player.
+func (l *AnimLayer) Player() *AnimationPlayer { return l.player }
+
+// Play starts a clip on the layer's player (opts as AnimationPlayer.Play:
+// a Fade crossfades from the layer's previous clip, in seconds) and ends
+// any action. The weight is left as it is. A clip the player does not have
+// is an error.
 func (l *AnimLayer) Play(clip string, opts PlayOpts) error {
-	for i := range l.p.clips {
-		if l.p.clips[i].Name == clip {
-			if opts.Speed == 0 {
-				opts.Speed = 1
+	if !l.has(clip) {
+		return fmt.Errorf("render: anim layer %q: the player has no clip %q", l.Name, clip)
+	}
+	l.n, l.env = 0, 1
+	l.player.Play(clip, opts)
+	return nil
+}
+
+func (l *AnimLayer) has(clip string) bool {
+	for i := range l.player.clips {
+		if l.player.clips[i].Name == clip {
+			return true
+		}
+	}
+	return false
+}
+
+// PlayAction plays a clip once as an action of exactly ticks ticks (the
+// clip holds its end if it is shorter; ClipTicks gives its own length),
+// fading in over the first fadeIn of them and out over the last fadeOut.
+//
+// With the call made before the Advance of tick T, the envelope on tick
+// T+i is min(1, (i+1)/fadeIn, (ticks-i)/fadeOut) for 0 ≤ i < ticks: it
+// reaches 1 on the fadeIn-th tick, is 1/fadeOut on the action's last tick
+// T+ticks-1, and is exactly 0 from tick T+ticks on, where the layer's
+// player stops and the pose is that of the layers below alone. A fade of 0
+// is a cut. The envelope is a ratio of tick counts and never reads dt.
+// Effective is weight × envelope.
+func (l *AnimLayer) PlayAction(clip string, ticks, fadeIn, fadeOut int) error {
+	switch {
+	case ticks <= 0 || fadeIn < 0 || fadeOut < 0:
+		return fmt.Errorf("render: anim layer %q: an action of %d ticks with fades of %d and %d", l.Name, ticks, fadeIn, fadeOut)
+	case l.states != nil:
+		return fmt.Errorf("render: anim layer %q: its state machine plays its clips; an action needs a layer of its own", l.Name)
+	case !l.has(clip):
+		return fmt.Errorf("render: anim layer %q: the player has no clip %q", l.Name, clip)
+	}
+	l.k, l.n, l.fin, l.fout = 0, ticks, fadeIn, fadeOut
+	l.env = l.envelope()
+	l.player.Play(clip, PlayOpts{})
+	return nil
+}
+
+// envelope is the action's envelope after its k-th Advance.
+func (l *AnimLayer) envelope() float32 {
+	if l.k > l.n {
+		return 0
+	}
+	e := float32(1)
+	if l.k < l.fin {
+		e = float32(l.k) / float32(l.fin)
+	}
+	if left := l.n + 1 - l.k; left < l.fout {
+		e = min(e, float32(left)/float32(l.fout))
+	}
+	return e
+}
+
+// Acting reports whether an action is running.
+func (l *AnimLayer) Acting() bool { return l.n > 0 }
+
+// NewStates builds a state machine on the layer's player and makes it the
+// layer's source: the base player's Advance steps it each tick (do not
+// call its Step). Set its parameters before the base advances.
+func (l *AnimLayer) NewStates(start string, states []AnimState, transitions []AnimTransition) (*AnimStates, error) {
+	if l.n > 0 {
+		return nil, fmt.Errorf("render: anim layer %q: an action is running", l.Name)
+	}
+	m, err := NewAnimStates(l.player, start, states, transitions)
+	if err != nil {
+		return nil, err
+	}
+	l.states, l.env = m, 1
+	return m, nil
+}
+
+// States is the layer's state machine, nil without one.
+func (l *AnimLayer) States() *AnimStates { return l.states }
+
+// Weight is the layer's weight, without the action envelope.
+func (l *AnimLayer) Weight() float32 { return l.weight }
+
+// SetWeight sets the layer's weight (clamped to 0…1), ending a FadeTo.
+// Like every change to a weight it shows in the pose of the next tick.
+func (l *AnimLayer) SetWeight(w float32) {
+	l.weight, l.rampN = min(max(w, 0), 1), 0
+}
+
+// FadeTo moves the weight in a straight line from what it is now to w over
+// the next ticks Advance calls: after the k-th it is from + (w-from)·k/ticks,
+// and exactly w after the last. ticks ≤ 0 is SetWeight. A new FadeTo starts
+// from the weight as it stands.
+func (l *AnimLayer) FadeTo(w float32, ticks int) {
+	if ticks <= 0 {
+		l.SetWeight(w)
+		return
+	}
+	l.from, l.to = l.weight, min(max(w, 0), 1)
+	l.rampK, l.rampN = 0, ticks
+}
+
+// Effective is the layer's share of a fully masked joint now: its weight
+// times its action envelope, 0 while its player has no clip.
+func (l *AnimLayer) Effective() float32 {
+	if l.player.current < 0 {
+		return 0
+	}
+	return l.weight * l.env
+}
+
+// SetReference makes the named clip's pose at time t the reference an
+// additive layer's pose is measured from (the usual choice is the clip
+// the layer plays, at 0). An empty clip name goes back to the rest pose.
+func (l *AnimLayer) SetReference(clip string, t float32) error {
+	if clip == "" {
+		l.ref = gltf.Pose{}
+		return nil
+	}
+	for i := range l.player.clips {
+		if l.player.clips[i].Name == clip {
+			if l.ref.Len() != len(l.player.model.nodes) {
+				l.ref = gltf.NewPose(l.player.model.nodes)
 			}
-			l.clip, l.t, l.speed, l.loop, l.playing = i, 0, opts.Speed, opts.Loop, true
-			l.env, l.tick, l.ticks = 1, 0, 0
-			l.p.apply()
+			l.ref.Reset(l.player.rest)
+			l.player.clips[i].SampleInto(t, l.ref)
 			return nil
 		}
 	}
 	return fmt.Errorf("render: anim layer %q: the player has no clip %q", l.Name, clip)
 }
 
-// PlayAction plays a clip (looping if it is shorter) as an action of exactly
-// ticks Advance calls, fading in over the first fadeIn of them and out over
-// the last fadeOut. Counting the Advance after the call as tick 1, the
-// envelope after tick k is min(1, k/fadeIn, (ticks-k)/fadeOut): it is
-// exactly 0 after tick ticks, when the layer stops, so from that tick on
-// the pose is the layers below alone. The envelope depends only on the
-// count of Advance calls, never on their dt. Effective is weight × envelope.
-func (l *AnimLayer) PlayAction(clip string, ticks, fadeIn, fadeOut int) error {
-	if ticks <= 0 || fadeIn < 0 || fadeOut < 0 {
-		return fmt.Errorf("render: anim layer %q: an action of %d ticks (fades %d, %d)", l.Name, ticks, fadeIn, fadeOut)
+// changed re-poses the model after the layer's player was moved between
+// ticks (a Play, a Seek), as the base player's own Play and Seek do.
+func (l *AnimLayer) changed() {
+	if !l.ls.advancing {
+		l.ls.p.apply()
 	}
-	if err := l.Play(clip, PlayOpts{Loop: true}); err != nil {
-		return err
-	}
-	l.tick, l.ticks, l.fin, l.fout = 0, ticks, fadeIn, fadeOut
-	l.env = l.envelope()
-	l.p.apply()
-	return nil
 }
 
-func (l *AnimLayer) envelope() float32 {
-	e := float32(1)
-	if l.tick < l.fin {
-		e = float32(l.tick) / float32(l.fin)
-	}
-	if left := l.ticks - l.tick; left < l.fout {
-		e = min(e, float32(left)/float32(l.fout))
-	}
-	if l.tick >= l.ticks {
-		e = 0
-	}
-	return e
-}
-
-// Effective is the layer's share of a fully masked joint now: its weight
-// times its action envelope, 0 when it is not playing.
-func (l *AnimLayer) Effective() float32 {
-	if !l.playing {
-		return 0
-	}
-	return l.weight * l.env
-}
-
-// Stop takes the layer out of the pose.
-func (l *AnimLayer) Stop() { l.playing = false; l.p.apply() }
-
-// Playing reports whether the layer has a clip in the pose.
-func (l *AnimLayer) Playing() bool { return l.playing }
-
-// Position is the layer's clip time in seconds.
-func (l *AnimLayer) Position() float32 { return l.t }
-
-// Weight is the layer's weight.
-func (l *AnimLayer) Weight() float32 { return l.weight }
-
-// SetWeight sets the layer's weight (clamped to 0…1); it shows at the next
-// Advance.
-func (l *AnimLayer) SetWeight(w float32) { l.weight = min(max(w, 0), 1) }
-
-// advance moves every playing layer by dt and reports whether there was
-// one. A non-looping clip that reaches its end leaves the pose.
-func (ls *AnimLayers) advance(dt float32) (any bool) {
+// advance is one tick of every layer: an action's count, the layer's
+// machine or player, the weight ramp. It reports whether the model has to
+// be posed again when the base player itself stands still.
+func (ls *AnimLayers) advance(dt float32) (repose bool) {
+	repose = ls.mixed
+	ls.advancing = true
 	for _, l := range ls.layers {
-		if !l.playing || l.clip < 0 {
-			continue
-		}
-		any = true
-		var done bool
-		l.t, done = advanceClip(l.t, dt*l.speed, ls.p.clips[l.clip].Duration, l.loop)
-		if done && !l.loop {
-			l.playing = false
-		}
-		if l.ticks > 0 {
-			l.tick++
-			if l.env = l.envelope(); l.tick >= l.ticks {
-				l.playing, l.ticks = false, 0
+		if l.n > 0 {
+			if l.k++; l.k > l.n {
+				l.n, l.env = 0, 0
+				l.player.Stop()
+			} else {
+				l.env = l.envelope()
 			}
 		}
+		if l.states != nil {
+			l.states.Step(dt)
+		} else {
+			l.player.Advance(dt)
+		}
+		if l.rampN > 0 {
+			if l.rampK++; l.rampK >= l.rampN {
+				l.weight, l.rampN = l.to, 0
+			} else {
+				l.weight = l.from + (l.to-l.from)*float32(l.rampK)/float32(l.rampN)
+			}
+		}
+		if l.Effective() > 0 {
+			repose = true
+		}
 	}
-	return any
+	ls.advancing = false
+	return repose
 }
 
-// compose mixes the layers over base and returns the result (base itself
-// when no layer contributes). base is not written.
+// under prepares joint j of out for a layer to mix into, and keeps what
+// the base alone leaves in its node. A joint the base drives is already in
+// out. One it does not drive stands as the base last left it: as its node
+// has it, if no layer has written the node since, else as kept.
+func (ls *AnimLayers) under(j int32, base, out gltf.Pose) {
+	k := &ls.keep[j]
+	first := ls.at[j] != ls.stamp // the first layer on the joint in this pose
+	switch {
+	case base.Touched[j]:
+		if first {
+			*k = heldNode{T: base.T[j], R: base.R[j], S: base.S[j], HasTRS: true, posed: true}
+		}
+	default:
+		if !ls.covered[j] {
+			nd := &ls.p.model.nodes[j]
+			*k = heldNode{T: nd.T, R: nd.R, S: nd.S, Local: nd.Local, HasTRS: nd.HasTRS}
+		}
+		if first && k.HasTRS {
+			out.T[j], out.R[j], out.S[j] = k.T, k.R, k.S
+		}
+		out.Touched[j] = true
+	}
+	ls.at[j], ls.covered[j], ls.anyCovered = ls.stamp, true, true
+}
+
+// compose mixes the layers over base and returns the result: base itself
+// when no layer has a share. base is not written. rest is the reference
+// of an additive layer that has none of its own.
 func (ls *AnimLayers) compose(base, rest gltf.Pose) gltf.Pose {
 	out, n := base, base.Len()
+	if ls.out.Len() != n || len(ls.p.model.nodes) != n {
+		return base // the model changed under the layers
+	}
+	mixed := false
 	for _, l := range ls.layers {
-		if !l.playing || l.clip < 0 || l.weight*l.env <= 0 || l.pose.Len() != n {
+		eff := l.Effective()
+		if eff <= 0 {
 			continue
 		}
-		if out.T == nil || &out.T[0] == &base.T[0] {
-			if ls.out.Len() != n {
-				ls.out = gltf.Pose{T: make([]core.Vec3, n), R: make([]core.Quat, n), S: make([]core.Vec3, n), Touched: make([]bool, n)}
-			}
-			copy(ls.out.T, base.T)
-			copy(ls.out.R, base.R)
-			copy(ls.out.S, base.S)
-			copy(ls.out.Touched, base.Touched)
-			out = ls.out
+		src := l.player.currentOutput()
+		if src.Len() != n {
+			continue
 		}
-		l.pose.Reset(rest)
-		ls.p.clips[l.clip].SampleCursor(l.t, l.pose, &l.cursor)
-		for j := 0; j < n; j++ {
-			w := l.weight * l.env * l.mask[j]
-			if w <= 0 || !l.pose.Touched[j] {
+		if !mixed {
+			out, mixed = ls.out, true
+			copy(out.T, base.T)
+			copy(out.R, base.R)
+			copy(out.S, base.S)
+			copy(out.Touched, base.Touched)
+			if ls.stamp++; ls.stamp == 0 {
+				for j := range ls.at {
+					ls.at[j] = 0
+				}
+				ls.stamp = 1
+			}
+		}
+		ref := rest
+		if l.ref.Len() == n {
+			ref = l.ref
+		}
+		for i, j := range l.joints {
+			if !src.Touched[j] {
 				continue
 			}
-			if w >= 1 {
-				out.T[j], out.R[j], out.S[j] = l.pose.T[j], l.pose.R[j], l.pose.S[j]
-			} else {
-				out.T[j] = out.T[j].Lerp(l.pose.T[j], w)
-				out.S[j] = out.S[j].Lerp(l.pose.S[j], w)
-				out.R[j] = out.R[j].Slerp(l.pose.R[j], w)
+			ls.under(j, base, out)
+			w := eff * l.jw[i]
+			switch {
+			case l.Additive:
+				out.T[j] = out.T[j].Add(src.T[j].Sub(ref.T[j]).Scale(w))
+				d := src.R[j].Mul(ref.R[j].Conjugate())
+				out.R[j] = core.QuatIdentity().Slerp(d, w).Mul(out.R[j]).Normalize()
+				out.S[j] = core.V3(out.S[j].X*mix(1, ratio(src.S[j].X, ref.S[j].X), w),
+					out.S[j].Y*mix(1, ratio(src.S[j].Y, ref.S[j].Y), w),
+					out.S[j].Z*mix(1, ratio(src.S[j].Z, ref.S[j].Z), w))
+			case w >= 1:
+				out.T[j], out.R[j], out.S[j] = src.T[j], src.R[j], src.S[j]
+			default:
+				out.T[j] = out.T[j].Lerp(src.T[j], w)
+				out.S[j] = out.S[j].Lerp(src.S[j], w)
+				out.R[j] = out.R[j].Slerp(src.R[j], w)
 			}
-			out.Touched[j] = true
 		}
 	}
+	if ls.anyCovered {
+		// The joints whose node has a layer in it: one a layer is on in
+		// this pose stays so; one the base drives gets the base's value
+		// from the write that follows; any other is put back as the base
+		// left it.
+		still := false
+		nodes := ls.p.model.nodes
+		for j, c := range ls.covered {
+			switch {
+			case !c:
+				continue
+			case mixed && ls.at[j] == ls.stamp:
+				still = true
+				continue
+			case !base.Touched[j]:
+				k, nd := &ls.keep[j], &nodes[j]
+				nd.T, nd.R, nd.S, nd.HasTRS = k.T, k.R, k.S, k.HasTRS
+				if k.posed {
+					nd.RecomputeLocal()
+				} else {
+					nd.Local = k.Local
+				}
+			}
+			ls.covered[j] = false
+		}
+		ls.anyCovered = still
+	}
+	ls.mixed = mixed
 	return out
+}
+
+func mix(a, b, t float32) float32 { return a + (b-a)*t }
+
+// ratio is a/b, 1 where b is 0 (a reference scale of nothing).
+func ratio(a, b float32) float32 {
+	if b == 0 {
+		return 1
+	}
+	return a / b
 }

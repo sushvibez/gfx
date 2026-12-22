@@ -83,6 +83,12 @@ type AnimationPlayer struct {
 
 	// Layers above the pose (G3-26, animlayers.go); nil until Layers().
 	layers *AnimLayers
+	// A layer's own player has layer set: it samples into its buffers and
+	// never writes the model, which the base player does after mixing the
+	// layers. stale says its buffers are behind its state (it samples only
+	// when its pose is asked for, so a layer at weight 0 samples nothing).
+	layer *AnimLayer
+	stale bool
 }
 
 // ClipWeight is one clip's share of the pose.
@@ -267,9 +273,11 @@ func (p *AnimationPlayer) Duration() float32 {
 // outgoing clip too, so the blend mixes two live poses.
 func (p *AnimationPlayer) Advance(dt float32) {
 	if !p.playing || p.current < 0 {
-		// A finished clip holds its end pose, and the layers above it go
-		// on (an action over a held stance); Stop freezes them too.
-		if p.finished && p.current >= 0 && p.layers != nil && p.layers.advance(dt) {
+		// A clip that has ended holds its end pose and a player that never
+		// played holds the rest pose; the layers above either go on (an
+		// action over a held stance). Stop holds everything: the layers
+		// stand still with the player until Resume.
+		if p.layers != nil && (p.finished || p.current < 0) && p.layers.advance(dt) {
 			p.apply()
 		}
 		return
@@ -349,35 +357,22 @@ func (p *AnimationPlayer) Seek(t float32) {
 	p.apply()
 }
 
-// apply samples the clip(s) and writes the resulting pose into the model.
+// apply re-poses the model: the player's own pose, the layers mixed over
+// it, written into the nodes, and the world matrices. A layer's player
+// writes nothing; it marks its pose stale and has the base player re-pose.
 func (p *AnimationPlayer) apply() {
-	if p.current < 0 || p.model == nil {
+	if p.model == nil {
 		return
 	}
-	if p.poseCur.Len() != len(p.model.nodes) {
-		// The model was built after the player (or swapped): (re)snapshot.
-		p.rest = gltf.NewPose(p.model.nodes)
-		p.poseCur = gltf.NewPose(p.model.nodes)
-		p.posePrev = gltf.NewPose(p.model.nodes)
-		p.poseOut = gltf.NewPose(p.model.nodes)
+	if p.layer != nil {
+		p.stale = true
+		p.layer.changed()
+		return
 	}
-	p.poseCur.Reset(p.rest)
-	if len(p.cursors) != len(p.clips) {
-		p.cursors = make([]gltf.KeyCursor, len(p.clips))
+	if p.current < 0 && p.layers == nil {
+		return
 	}
-	p.clips[p.current].SampleCursor(p.t, p.poseCur, &p.cursors[p.current])
-	out := p.poseCur
-	switch {
-	case p.fading && p.frozen && p.fadeLen > 0 && p.poseFrom.Len() == p.poseOut.Len():
-		gltf.BlendPose(p.poseOut, p.poseFrom, p.poseCur, p.fadeT/p.fadeLen)
-		out = p.poseOut
-	case p.fading && p.prev >= 0 && p.prev < len(p.clips) && p.fadeLen > 0:
-		p.posePrev.Reset(p.rest)
-		p.clips[p.prev].SampleCursor(p.prevT, p.posePrev, &p.cursors[p.prev])
-		gltf.BlendPose(p.poseOut, p.posePrev, p.poseCur, p.fadeT/p.fadeLen)
-		out = p.poseOut
-	}
-	p.lastOut = out // the base pose: what an interrupted crossfade freezes
+	out := p.evaluate()
 	if p.layers != nil {
 		out = p.layers.compose(out, p.rest)
 	}
@@ -385,8 +380,55 @@ func (p *AnimationPlayer) apply() {
 	p.model.updateWorlds()
 }
 
-// currentOutput is the pose the last apply wrote.
+// fit sizes the buffers to the model (built after the player, or swapped).
+func (p *AnimationPlayer) fit() {
+	if p.poseCur.Len() == len(p.model.nodes) {
+		return
+	}
+	p.rest = gltf.NewPose(p.model.nodes)
+	if p.layer != nil && p.layer.ls.p.rest.Len() == len(p.model.nodes) {
+		p.rest = p.layer.ls.p.rest // a layer blends against the base's rest pose
+	}
+	p.poseCur = gltf.NewPose(p.model.nodes)
+	p.posePrev = gltf.NewPose(p.model.nodes)
+	p.poseOut = gltf.NewPose(p.model.nodes)
+}
+
+// evaluate samples the clip(s) into the player's buffers and returns the
+// pose (the rest pose, nothing touched, when no clip is loaded). It is the
+// player's own pose, below any layers: what an interrupted crossfade
+// freezes.
+func (p *AnimationPlayer) evaluate() gltf.Pose {
+	p.stale = false
+	p.fit()
+	p.poseCur.Reset(p.rest)
+	out := p.poseCur
+	if p.current >= 0 {
+		if len(p.cursors) != len(p.clips) {
+			p.cursors = make([]gltf.KeyCursor, len(p.clips))
+		}
+		p.clips[p.current].SampleCursor(p.t, p.poseCur, &p.cursors[p.current])
+		switch {
+		case p.fading && p.frozen && p.fadeLen > 0 && p.poseFrom.Len() == p.poseOut.Len():
+			gltf.BlendPose(p.poseOut, p.poseFrom, p.poseCur, p.fadeT/p.fadeLen)
+			out = p.poseOut
+		case p.fading && p.prev >= 0 && p.prev < len(p.clips) && p.fadeLen > 0:
+			p.posePrev.Reset(p.rest)
+			p.clips[p.prev].SampleCursor(p.prevT, p.posePrev, &p.cursors[p.prev])
+			gltf.BlendPose(p.poseOut, p.posePrev, p.poseCur, p.fadeT/p.fadeLen)
+			out = p.poseOut
+		}
+	}
+	p.lastOut = out
+	return out
+}
+
+// currentOutput is the player's pose as its state stands: what the last
+// apply wrote, or for a layer's player what it would sample now.
 func (p *AnimationPlayer) currentOutput() gltf.Pose {
+	if p.stale && p.model != nil {
+		p.evaluate()
+	}
 	if p.lastOut.Len() == 0 {
 		return p.rest
 	}
