@@ -1056,9 +1056,9 @@ func TestAnimLayerAdditive(t *testing.T) {
 
 // The cost of layers on the 60-joint rig, against BenchmarkAnimAdvanceRig60
 // (the base alone) and BenchmarkAnimAdvanceRig60Fade (two whole clips).
-func benchLayers(b *testing.B, masks [][2]int, weight float32) {
-	m, clips := benchRig(60, 300, false, false, 1)
-	_, other := benchRig(60, 300, false, false, 2)
+func benchLayers(b *testing.B, masks [][2]int, weight float32, smooth bool) {
+	m, clips := benchRig(60, 300, false, smooth, 1)
+	_, other := benchRig(60, 300, false, smooth, 2)
 	other[0].Name = "other"
 	clips = append(clips, other[0])
 	p := NewAnimationPlayer(m, clips)
@@ -1088,18 +1088,24 @@ func benchLayers(b *testing.B, masks [][2]int, weight float32) {
 
 // One override layer on half the joints, at half weight (every masked
 // joint is a slerp).
-func BenchmarkAnimAdvanceRig60Layer(b *testing.B) { benchLayers(b, [][2]int{{30, 60}}, 0.5) }
+func BenchmarkAnimAdvanceRig60Layer(b *testing.B) { benchLayers(b, [][2]int{{30, 60}}, 0.5, false) }
+
+// The same on the slow motion of a capture, against
+// BenchmarkAnimAdvanceRig60Smooth.
+func BenchmarkAnimAdvanceRig60SmoothLayer(b *testing.B) {
+	benchLayers(b, [][2]int{{30, 60}}, 0.5, true)
+}
 
 // The same at full weight (a copy per joint).
-func BenchmarkAnimAdvanceRig60LayerFull(b *testing.B) { benchLayers(b, [][2]int{{30, 60}}, 1) }
+func BenchmarkAnimAdvanceRig60LayerFull(b *testing.B) { benchLayers(b, [][2]int{{30, 60}}, 1, false) }
 
 // One layer on ten joints: an arm.
-func BenchmarkAnimAdvanceRig60Layer10(b *testing.B) { benchLayers(b, [][2]int{{50, 60}}, 0.5) }
+func BenchmarkAnimAdvanceRig60Layer10(b *testing.B) { benchLayers(b, [][2]int{{50, 60}}, 0.5, false) }
 
 // Two layers: half the joints, and ten of those again.
 func BenchmarkAnimAdvanceRig60TwoLayers(b *testing.B) {
-	benchLayers(b, [][2]int{{30, 60}, {50, 60}}, 0.5)
+	benchLayers(b, [][2]int{{30, 60}, {50, 60}}, 0.5, false)
 }
 
 // A layer at weight 0: its time runs, nothing is sampled.
-func BenchmarkAnimAdvanceRig60LayerOff(b *testing.B) { benchLayers(b, [][2]int{{30, 60}}, 0) }
+func BenchmarkAnimAdvanceRig60LayerOff(b *testing.B) { benchLayers(b, [][2]int{{30, 60}}, 0, false) }
