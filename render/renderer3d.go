@@ -202,8 +202,10 @@ type Renderer3D struct {
 	rainPL     *gpu.RenderPipeline
 	rainBind   *gpu.BindGroup
 	rainFailed bool
-	// The particles (particles3d.go), built the first time there are any.
+	// The particles (particles3d.go), built the first time there are any,
+	// and the GPU emitters (emitter3d.go).
 	pt         particlePass
+	em         emitterPass
 	sunDir     core.Vec3 // toward the sun, this frame
 	lastRainVP core.Mat4
 	// The material draws' two storage buffers: an instance record per
@@ -980,6 +982,7 @@ func (r *Renderer3D) Release() {
 	rel(r.matMaskTex)
 	rel(r.matMaskPL)
 	r.releaseRain()
+	r.releaseEmitters()
 	r.releaseParticles()
 	rel(r.traceNodes)
 	rel(r.traceInsts)
@@ -1249,6 +1252,7 @@ func (r *Renderer3D) SetShadowArea(center core.Vec3, radius float32) {
 
 // Begin starts a frame with the camera and light setup.
 func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
+	r.beginEmitters()
 	ld := lightDir.Normalize()
 	up := core.V3(0, 1, 0)
 	if ld.Y > 0.99 || ld.Y < -0.99 {
@@ -1693,6 +1697,7 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 	// Motion vectors, when a Post asked for them: the instance records are
 	// marked before they are written below.
 	vel := r.velPrepare()
+	r.simulateEmitters(enc)
 	if len(r.items) == 0 && len(r.mitems) == 0 {
 		if vel {
 			r.velPasses(enc, color, depth, clear) // nothing moves: the target says so

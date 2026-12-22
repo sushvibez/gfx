@@ -79,4 +79,41 @@ fn main(@builtin(global_invocation_id) id : vec3u) {
 			t.Fatalf("values[%d] = %v, want %v", i, got, float32(i)*2)
 		}
 	}
+
+	// Two compute passes on one encoder, one after the other: the encoder
+	// hands back its own wrapper both times (nothing allocated), each pass
+	// does its work, and the encoder notes its submission where asked.
+	enc = device.CreateCommandEncoder()
+	var noted uint64
+	enc.NoteSubmit(&noted, 7)
+	first := enc.BeginComputePass()
+	first.SetPipeline(pipeline)
+	first.SetBindGroup(0, bind)
+	first.Dispatch((n+63)/64, 1, 1)
+	first.End()
+	second := enc.BeginComputePass()
+	second.SetPipeline(pipeline)
+	second.SetBindGroup(0, bind)
+	second.Dispatch((n+63)/64, 1, 1)
+	second.End()
+	if first != second {
+		t.Error("the second compute pass on an encoder is a new wrapper: BeginComputePass allocated")
+	}
+	cb := enc.Finish()
+	if noted != 0 {
+		t.Fatalf("the submission was noted before Submit: %d", noted)
+	}
+	queue.Submit(cb)
+	if noted != 7 {
+		t.Fatalf("after Submit the note is %d, want 7", noted)
+	}
+	if out, err = device.ReadBuffer(queue, buf, len(data)); err != nil {
+		t.Fatalf("ReadBuffer: %v", err)
+	}
+	for i := range n {
+		got := math.Float32frombits(binary.LittleEndian.Uint32(out[i*4:]))
+		if got != float32(i)*8 {
+			t.Fatalf("after two more passes values[%d] = %v, want %v", i, got, float32(i)*8)
+		}
+	}
 }

@@ -406,7 +406,7 @@ func (r *Renderer3D) velPasses(enc *gpu.CommandEncoder, color, depth *gpu.Textur
 	plain := len(r.items) > 0
 	// (A frame with no draws at all draws no particles either, as without
 	// motion: Render has not prepared them.)
-	after := !r.DeferRain && (r.pt.n > 0 || r.precipOn()) && (plain || len(r.mitems) > 0)
+	after := !r.DeferRain && (r.pt.n > 0 || r.em.draws > 0 || r.precipOn()) && (plain || len(r.mitems) > 0)
 	enc.PassLabel(PassMain) // GPU pass timing: the passes add up to the main pass
 	defer enc.PassLabel("")
 	if plain {

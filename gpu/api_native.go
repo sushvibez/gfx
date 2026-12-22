@@ -1062,7 +1062,11 @@ func (v *TextureView) Release() { wgpuTextureViewRelease(v.h) }
 type CommandEncoder struct {
 	h   uintptr
 	rp  RenderPass
+	cp  ComputePass
 	buf CommandBuffer
+	// note is where the buffer's Submit stores noteVal (NoteSubmit).
+	note    *uint64
+	noteVal uint64
 	// ts is the ring timing this encoder's passes (timestamps.go), and
 	// tsSlot the results its copy went to, told when the buffer is submitted.
 	ts     *TimestampRing
@@ -1180,7 +1184,7 @@ func (e *CommandEncoder) Finish() *CommandBuffer {
 	// An encoding that failed (an invalid buffer or bind group in it,
 	// after an allocation was refused) is reported here, synchronously;
 	// Submit then drops the buffer instead of letting wgpu abort.
-	e.buf = CommandBuffer{h: h, failed: atomic.LoadUint64(&finishErrors) != before, tsSlot: e.tsSlot}
+	e.buf = CommandBuffer{h: h, failed: atomic.LoadUint64(&finishErrors) != before, tsSlot: e.tsSlot, note: e.note, noteVal: e.noteVal}
 	if r := e.timing(); r != nil { // finished inside a timed frame: the frame is not timed
 		r.abandon()
 	}
@@ -1207,10 +1211,19 @@ func (r *RenderPass) End() {
 }
 
 type CommandBuffer struct {
-	h      uintptr
-	failed bool    // its encoding reported an error: never submitted
-	tsSlot *tsSlot // timestamps copied by this buffer (timestamps.go)
+	h       uintptr
+	failed  bool    // its encoding reported an error: never submitted
+	tsSlot  *tsSlot // timestamps copied by this buffer (timestamps.go)
+	note    *uint64 // where its Submit stores noteVal (CommandEncoder.NoteSubmit)
+	noteVal uint64
 }
+
+// NoteSubmit makes the Submit of the buffer this encoder finishes store v
+// in *dst (nil: nothing), so whoever recorded into the encoder can tell
+// later that its commands are on their way to the GPU and that a queue
+// write can no longer reach them. An encoder has one such note: a second
+// call replaces the first. *dst is written by the goroutine that submits.
+func (e *CommandEncoder) NoteSubmit(dst *uint64, v uint64) { e.note, e.noteVal = dst, v }
 
 type Queue struct {
 	h       uintptr
@@ -1224,6 +1237,10 @@ func (q *Queue) Submit(bufs ...*CommandBuffer) {
 	countSubmit()
 	handles := make([]uintptr, 0, len(bufs))
 	for _, b := range bufs {
+		if b.note != nil {
+			*b.note = b.noteVal
+			b.note = nil
+		}
 		if b.tsSlot != nil {
 			b.tsSlot.submitted(b.failed)
 			b.tsSlot = nil
