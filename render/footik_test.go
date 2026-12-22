@@ -1,0 +1,1218 @@
+package render
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/chewxy/math32"
+
+	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/render/gltf"
+)
+
+// Roadmap G3-28: foot placement on the legged fixture (biped.glb), walked
+// by an idle/walk machine over a course of flat ground, staircases and
+// slopes. The tests here need no device; footik_gpu_test.go has the
+// picture and the camera cut.
+
+const (
+	fkDT    = float32(1) / 60
+	fkTread = float32(bipedSpeed / 2) // the feet fall this far apart: one tread each
+	fkRise  = float32(0.15)
+)
+
+// fkCourse is the ground along the walker's way, the same to both sides:
+// risers (the ground jumps by dy at z) and slopes (it gains rise between
+// z0 and z1). charY is where the character's transform stands: on the
+// slopes, and over a staircase on the ramp through the middle of its
+// treads, as a character controller has it.
+type fkCourse struct {
+	risers []fkRiser
+	slopes []fkSlope
+}
+
+type fkRiser struct{ z, dy float32 }
+
+type fkSlope struct{ z0, z1, rise float32 }
+
+func (c *fkCourse) ground(z float32) (y float32, n core.Vec3) {
+	n = core.V3(0, 1, 0)
+	for _, r := range c.risers {
+		if z >= r.z {
+			y += r.dy
+		}
+	}
+	for _, s := range c.slopes {
+		y += s.rise * min(max((z-s.z0)/(s.z1-s.z0), 0), 1)
+		if z > s.z0 && z < s.z1 {
+			n = core.V3(0, s.z1-s.z0, -s.rise).Normalize()
+		}
+	}
+	return y, n
+}
+
+func (c *fkCourse) charY(z float32) (y float32) {
+	for _, r := range c.risers {
+		y += r.dy * min(max((z-(r.z-fkTread/2))/fkTread, 0), 1)
+	}
+	for _, s := range c.slopes {
+		y += s.rise * min(max((z-s.z0)/(s.z1-s.z0), 0), 1)
+	}
+	return y
+}
+
+// nearRiser is the distance from z to the nearest riser.
+func (c *fkCourse) nearRiser(z float32) float32 {
+	d := float32(math32.MaxFloat32)
+	for _, r := range c.risers {
+		d = min(d, math32.Abs(z-r.z))
+	}
+	return d
+}
+
+// fkScript is the walker's input: the ticks at which it starts to walk
+// and stops.
+type fkScript []struct {
+	tick  int
+	speed float32
+}
+
+func (s fkScript) speed(tick int) (v float32) {
+	for _, e := range s {
+		if tick >= e.tick {
+			v = e.speed
+		}
+	}
+	return v
+}
+
+// fkRun is one walker on a course: the fixture's skeleton, its idle/walk
+// machine, and with ik its foot placement. The body moves forward at the
+// walking speed times the Walk clip's share of the pose, so a planted foot
+// stands still on the ground. The course can lie anywhere in the world:
+// from origin along the direction yaw turns +Z to, and scaled with the
+// character.
+type fkRun struct {
+	m      *Model
+	p      *AnimationPlayer
+	st     *AnimStates
+	feet   *FootIK
+	legs   [2]*FootLeg
+	c      *fkCourse
+	z      float32 // how far along the course the body is, in model units
+	origin core.Vec3
+	yaw    float32
+	scale  float32
+	tick   int
+	place  core.Mat4
+	asked  int // ground queries answered
+}
+
+var (
+	fkFeet     = [2]int{bpFootL, bpFootR}
+	fkLegNames = [2][3]string{{"LeftUpLeg", "LeftLeg", "LeftFoot"}, {"RightUpLeg", "RightLeg", "RightFoot"}}
+)
+
+// fkStates is the walker's idle/walk machine on a player.
+func fkStates(t testing.TB, p *AnimationPlayer) *AnimStates {
+	t.Helper()
+	st, err := NewAnimStates(p, "idle",
+		[]AnimState{{Name: "idle", Clip: "Idle", Loop: true}, {Name: "walk", Clip: "Walk", Loop: true}},
+		[]AnimTransition{
+			{From: "idle", To: "walk", Fade: 0.25, When: func(a AnimParams) bool { return a["speed"] > 0.2 }},
+			{From: "walk", To: "idle", Fade: 0.3, When: func(a AnimParams) bool { return a["speed"] < 0.1 }},
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func newFkRun(t testing.TB, doc *gltf.Document, c *fkCourse, ik bool) *fkRun {
+	t.Helper()
+	return newFkRunOn(t, bipedBare(doc), doc, c, ik)
+}
+
+// newFkRunOn is a run on a model the caller made (a built one, for the
+// tests that draw).
+func newFkRunOn(t testing.TB, m *Model, doc *gltf.Document, c *fkCourse, ik bool) *fkRun {
+	t.Helper()
+	r := &fkRun{m: m, c: c, scale: 1}
+	r.p = NewAnimationPlayer(r.m, doc.Animations)
+	r.st = fkStates(t, r.p)
+	if ik {
+		var err error
+		if r.feet, err = NewFootIK(r.m, "Hips", r.query); err != nil {
+			t.Fatal(err)
+		}
+		for i, names := range fkLegNames {
+			if r.legs[i], err = r.feet.AddLeg(names[0], names[1], names[2]); err != nil {
+				t.Fatal(err)
+			}
+			// The model is in the machine's first pose, not its bind
+			// pose: there too the fixture's feet stand on the ground.
+			if h := r.legs[i].Height; math32.Abs(h-bipedAnkle) > 1e-5 {
+				t.Fatalf("AddLeg measured a foot height of %v, the fixture's is %v", h, bipedAnkle)
+			}
+			r.legs[i].Height = bipedAnkle
+		}
+	}
+	r.setPlace()
+	return r
+}
+
+func (r *fkRun) turn() core.Mat4 { return core.Mat4RotateY(r.yaw) }
+
+// along is how far along the course a world point is, in model units.
+func (r *fkRun) along(p core.Vec3) float32 {
+	dir := r.turn().MulDir(core.V3(0, 0, 1))
+	return p.Sub(r.origin).Dot(dir) / r.scale
+}
+
+// query is the course as the placer's GroundQuery.
+func (r *fkRun) query(p core.Vec3, down float32) (float32, core.Vec3, bool) {
+	r.asked++
+	y, n := r.c.ground(r.along(p))
+	return r.origin.Y + r.scale*y, r.turn().MulDir(n), true
+}
+
+func (r *fkRun) setPlace() {
+	at := r.origin.Add(r.turn().MulDir(core.V3(0, r.c.charY(r.z), r.z)).Scale(r.scale))
+	r.place = core.Mat4Translate(at)
+	if r.yaw != 0 || r.scale != 1 {
+		r.place = r.place.Mul(r.turn()).Mul(core.Mat4Scale(core.V3(r.scale, r.scale, r.scale)))
+	}
+	r.m.IK().SetTransform(r.place)
+}
+
+// step is one tick: the body moves as far as the pose it is in walks, the
+// feet's tick, then the machine's, which poses the model with its feet
+// placed.
+func (r *fkRun) step(speed float32) {
+	r.st.Set("speed", speed)
+	r.z += bipedSpeed * weightOf(r.p, "Walk") * fkDT
+	r.setPlace()
+	if r.feet != nil {
+		r.feet.Step(fkDT)
+	}
+	r.st.Step(fkDT)
+	r.tick++
+}
+
+// hold is a tick in which the clip stands still: the feet's tick and the
+// same pose again.
+func (r *fkRun) hold() {
+	r.feet.Step(fkDT)
+	r.m.IK().Solve()
+}
+
+// sole is the middle of a foot's sole in the world: the ankle's height
+// below the foot joint along the foot's own up.
+func (r *fkRun) sole(leg int) core.Vec3 {
+	w := r.place.Mul(r.m.worlds[fkFeet[leg]])
+	return matPos(w).Sub(r.footUp(leg).Scale(bipedAnkle * r.scale))
+}
+
+func (r *fkRun) footUp(leg int) core.Vec3 {
+	w := r.place.Mul(r.m.worlds[fkFeet[leg]])
+	return core.Vec3{X: w[4], Y: w[5], Z: w[6]}.Normalize()
+}
+
+// off is how far a foot's sole is above the course's ground under it, in
+// model units.
+func (r *fkRun) off(leg int) float32 {
+	s := r.sole(leg)
+	y, _ := r.c.ground(r.along(s))
+	return (s.Y-r.origin.Y)/r.scale - y
+}
+
+// clipSole is the height of a foot's sole over the clip's own ground: in
+// a run without foot placement, what the clip alone does.
+func (r *fkRun) clipSole(leg int) float32 { return r.m.at(fkFeet[leg]).Y - bipedAnkle }
+
+func sameWorlds(a, b *Model) bool {
+	for i := range a.worlds {
+		if a.worlds[i] != b.worlds[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// worldsApart is the largest distance between two models' joints.
+func worldsApart(a, b *Model) (d float32) {
+	for j := bpHips; j < bpNodes; j++ {
+		d = max(d, dist(a.at(j), b.at(j)))
+	}
+	return d
+}
+
+// The acceptance course: idle, a walk over five steps up to a landing, a
+// stop there, a walk down five steps and up a 15 degree slope, a stop on
+// the slope, a walk over its top and down a 10 degree slope, a stop.
+var fkWalk = fkScript{{30, 1}, {450, 0}, {540, 1}, {960, 0}, {1050, 1}, {1500, 0}}
+
+const fkWalkTicks = 1590
+
+// fkAcceptCourse lays the staircases to the walker's stride, as stairs are
+// built to the step: a riser half a tread before a footfall, so every foot
+// comes down in the middle of a tread. TestFootIKRiserPhase moves the
+// risers through the stride.
+func fkAcceptCourse(t testing.TB, doc *gltf.Document) *fkCourse {
+	// Where the feet come down: the script run without foot placement, on
+	// no course (the ground has no say in how the body moves).
+	r := newFkRun(t, doc, &fkCourse{}, false)
+	type fall struct {
+		tick int
+		z    float32
+	}
+	var falls []fall
+	var zAt []float32
+	was := [2]bool{true, true}
+	for tick := 0; tick < fkWalkTicks; tick++ {
+		r.step(fkWalk.speed(tick))
+		zAt = append(zAt, r.z)
+		for leg := 0; leg < 2; leg++ {
+			in := r.clipSole(leg) <= 1e-4
+			if in && !was[leg] {
+				falls = append(falls, fall{tick, r.sole(leg).Z})
+			}
+			was[leg] = in
+		}
+	}
+	first := func(afterTick int, z float32) float32 {
+		for _, f := range falls {
+			if f.tick > afterTick && f.z >= z {
+				return f.z
+			}
+		}
+		t.Fatalf("no footfall after tick %d beyond z %.2f", afterTick, z)
+		return 0
+	}
+	c := &fkCourse{}
+	up := first(30, 1.0)
+	for i := 0; i < 5; i++ {
+		c.risers = append(c.risers, fkRiser{up - fkTread/2 + fkTread*float32(i), fkRise})
+	}
+	down := first(540, zAt[540]+0.5)
+	for i := 0; i < 5; i++ {
+		c.risers = append(c.risers, fkRiser{down - fkTread/2 + fkTread*float32(i), -fkRise})
+	}
+	z := down + 4.5*fkTread + 0.8
+	c.slopes = append(c.slopes, fkSlope{z, z + 2, 2 * math32.Tan(15*math32.Pi/180)})
+	c.slopes = append(c.slopes, fkSlope{z + 2.8, z + 4.8, -2 * math32.Tan(10*math32.Pi/180)})
+	return c
+}
+
+// fkWorst is what a run with foot placement measured against its twin
+// without.
+type fkWorst struct {
+	contacts  int      // foot ticks in contact
+	off       float32  // a contact foot's sole from the ground, at worst
+	track     float32  // the same less the height the clip itself had the sole at
+	clipOff   float32  // a contact foot's sole from the ground without foot placement
+	foot      float32  // a foot joint's correction changed this much in a tick, at worst
+	up, down  float32  // the pelvis' (and the spine's, head's and hip joints'), rising and falling
+	knee      float32  // a knee's
+	late      []string // contact foot ticks over the tolerance, away from a riser
+	edge      int      // and those within fkEdge of a riser
+	edgeOff   float32  // the worst of them
+	flips     int      // ticks at which the pelvis' correction turned round at over a centimetre a tick
+	lastDY    float32
+	lowPelvis float32
+	hiPelvis  float32
+}
+
+// fkEdge is how near a riser a foot stands on its edge: where the ground
+// under the foot is one height or the other within the reach of the
+// foot's corrections (rise/FootSpeed seconds of the foot's last motion).
+const fkEdge = 0.03
+
+// measure steps both runs one tick and adds to the tally. prev holds the
+// corrections of the tick before.
+func (w *fkWorst) measure(a, b *fkRun, speed float32, prev *[bpNodes]core.Vec3) {
+	a.step(speed)
+	b.step(speed)
+	for leg := 0; leg < 2; leg++ {
+		if a.legs[leg].Contact() < 1 {
+			continue
+		}
+		w.contacts++
+		off := a.off(leg)
+		w.clipOff = max(w.clipOff, math32.Abs(b.off(leg)))
+		z := a.along(a.sole(leg))
+		if a.c.nearRiser(z) <= fkEdge {
+			if math32.Abs(off) > FootTolerance {
+				w.edge++
+				w.edgeOff = max(w.edgeOff, math32.Abs(off))
+			}
+			continue
+		}
+		w.off = max(w.off, math32.Abs(off))
+		w.track = max(w.track, math32.Abs(off-b.clipSole(leg)))
+		if math32.Abs(off) > FootTolerance {
+			w.late = append(w.late, fmt.Sprintf("tick %d leg %d at z %.3f (%.3f from a riser): %.4f from the ground",
+				a.tick-1, leg, z, a.c.nearRiser(z), off))
+		}
+	}
+	w.lowPelvis, w.hiPelvis = min(w.lowPelvis, a.feet.PelvisOffset()), max(w.hiPelvis, a.feet.PelvisOffset())
+	for j := bpHips; j < bpNodes; j++ {
+		cor := a.m.at(j).Sub(b.m.at(j))
+		if a.tick > 1 { // the first pose snaps
+			d := cor.Sub(prev[j]).Length()
+			switch j {
+			case bpFootL, bpFootR:
+				w.foot = max(w.foot, d)
+			case bpShinL, bpShinR:
+				w.knee = max(w.knee, d)
+			default:
+				if cor.Y < prev[j].Y {
+					w.down = max(w.down, d)
+				} else {
+					w.up = max(w.up, d)
+				}
+			}
+			if j == bpHips {
+				dy := cor.Y - prev[j].Y
+				if dy*w.lastDY < 0 && math32.Abs(dy) > 0.01 && math32.Abs(w.lastDY) > 0.01 {
+					w.flips++
+				}
+				w.lastDY = dy
+			}
+		}
+		prev[j] = cor
+	}
+}
+
+// The no-pop bounds, per tick, in model units: a foot joint's correction
+// moves at most FootSpeed·dt; the pelvis' (and all that hangs from it but
+// the legs) at most PelvisSpeed·dt rising and FootSpeed·dt falling; and a
+// knee, which the two-bone solve puts between its hip and its foot, at
+// most the foot's and the pelvis' together (twice FootSpeed·dt) on legs
+// bent as this walk bends them. The pelvis' correction never turns round
+// from one tick to the next (no flicker).
+func (w *fkWorst) checkPops(t *testing.T, f *FootIK) {
+	t.Helper()
+	const slack = 1e-4
+	foot, pelvis := f.FootSpeed*fkDT, f.PelvisSpeed*fkDT
+	if w.foot > foot+slack {
+		t.Errorf("a foot's correction changed %.4f in a tick, the bound is FootSpeed·dt = %.4f", w.foot, foot)
+	}
+	if w.up > pelvis+slack {
+		t.Errorf("the pelvis' correction rose %.4f in a tick, the bound is PelvisSpeed·dt = %.4f", w.up, pelvis)
+	}
+	if w.down > foot+slack {
+		t.Errorf("the pelvis' correction fell %.4f in a tick, the bound is FootSpeed·dt = %.4f", w.down, foot)
+	}
+	if w.knee > 2*foot+slack {
+		t.Errorf("a knee's correction changed %.4f in a tick, the bound is %.4f", w.knee, 2*foot)
+	}
+	if w.flips != 0 {
+		t.Errorf("the pelvis' correction turned round %d times from one tick to the next", w.flips)
+	}
+}
+
+// TestFootIKStepsAndSlope is the acceptance run: over the staircases and
+// the slopes, through idle, walk and stop, on every tick a foot is in
+// contact its sole is within FootTolerance of the ground under it, and no
+// joint's correction changes by more than its bound from one tick to the
+// next. The same walk without foot placement leaves contact feet 10 cm
+// from the ground.
+func TestFootIKStepsAndSlope(t *testing.T) {
+	doc := bipedDoc(t)
+	c := fkAcceptCourse(t, doc)
+	a, b := newFkRun(t, doc, c, true), newFkRun(t, doc, c, false)
+	var w fkWorst
+	var prev [bpNodes]core.Vec3
+	var onStairs, onSlope, tilted int
+	var straight float32
+	states := map[string]int{}
+	for tick := 0; tick < fkWalkTicks; tick++ {
+		w.measure(a, b, fkWalk.speed(tick), &prev)
+		states[a.st.State()]++
+		for leg := 0; leg < 2; leg++ {
+			if a.legs[leg].Contact() < 1 {
+				continue
+			}
+			z := a.along(a.sole(leg))
+			if z > c.risers[0].z && z < c.risers[9].z {
+				onStairs++
+			}
+			_, n := c.ground(z)
+			if n.Y < 1 {
+				onSlope++
+				// A planted foot on the slope lies along it, once its
+				// tilt has had time to follow (TiltSpeed).
+				if ang := angleBetween(a.footUp(leg), n); ang < 0.01 {
+					tilted++
+				}
+			} else if c.nearRiser(z) < 1 {
+				straight = max(straight, angleBetween(a.footUp(leg), n))
+			}
+		}
+		// Where the stops are.
+		switch tick {
+		case 539:
+			if y, _ := c.ground(a.z); a.z < c.risers[4].z+0.3 || a.z > c.risers[5].z-0.3 || y != 5*fkRise {
+				t.Fatalf("the first stop is at z %.2f, not on the landing", a.z)
+			}
+		case 1049:
+			if s := c.slopes[0]; a.z < s.z0+0.3 || a.z > s.z1-0.3 {
+				t.Fatalf("the second stop is at z %.2f, not on the slope %v", a.z, s)
+			}
+			for leg := 0; leg < 2; leg++ {
+				_, n := c.ground(a.along(a.sole(leg)))
+				if ang := angleBetween(a.footUp(leg), n); a.legs[leg].Contact() < 1 || ang > 0.01 {
+					t.Errorf("standing on the slope: leg %d contact %v, its sole %.3f rad from the slope", leg, a.legs[leg].Contact(), ang)
+				}
+			}
+		}
+	}
+	t.Logf("%d foot ticks in contact (%d on the stairs, %d on the slopes); sole from the ground at worst %.4f (tolerance %.2f), %.5f beyond the clip's own height; without foot placement %.4f",
+		w.contacts, onStairs, onSlope, w.off, FootTolerance, w.track, w.clipOff)
+	t.Logf("correction change per tick at worst: foot %.4f, pelvis %.4f up and %.4f down, knee %.4f; pelvis offset from %.3f to %.3f",
+		w.foot, w.up, w.down, w.knee, w.lowPelvis, w.hiPelvis)
+	for _, l := range w.late {
+		t.Error(l)
+	}
+	if w.edge != 0 {
+		t.Errorf("%d contact foot ticks on a riser's edge: the stairs are not laid to the stride", w.edge)
+	}
+	// A foot in contact that a crossfade slides keeps the ground of where
+	// it came down for GroundHold (1 cm), which on the 15 degree slope is
+	// 2.7 mm of height; everywhere else the foot is where the clip holds
+	// it over the ground.
+	if w.track > 3e-3 {
+		t.Errorf("a contact foot was %.5f from where the clip holds it over the ground", w.track)
+	}
+	w.checkPops(t, a.feet)
+	// What the run must have been for the figures to mean anything.
+	if states["idle"] < 300 || states["walk"] < 1000 {
+		t.Errorf("states %v", states)
+	}
+	if w.contacts < 1900 || onStairs < 250 || onSlope < 500 {
+		t.Errorf("%d contact ticks, %d on the stairs, %d on the slopes", w.contacts, onStairs, onSlope)
+	}
+	if tilted < onSlope*8/10 {
+		t.Errorf("of %d contact ticks on the slopes the sole lay along the slope on %d", onSlope, tilted)
+	}
+	if straight > 1e-4 {
+		t.Errorf("a foot on a tread was turned by %.4f rad", straight)
+	}
+	if w.clipOff < 0.08 {
+		t.Errorf("without foot placement the worst contact foot is only %.3f from the ground: the course asks nothing", w.clipOff)
+	}
+	if w.lowPelvis > -0.08 || w.hiPelvis < 0.01 {
+		t.Errorf("the pelvis offset stayed within %.3f..%.3f", w.lowPelvis, w.hiPelvis)
+	}
+}
+
+// TestFootIKRiserPhase moves the staircases through the stride, a twentieth
+// of a tread at a time, so the feet come down anywhere on a tread. At
+// every phase the corrections keep their per-tick bounds, the pelvis does
+// not flicker, and a contact foot is within the tolerance wherever it
+// stands more than fkEdge (3 cm) from a riser. A foot that comes down on
+// a riser's edge is the stated exception, its ground having jumped less
+// than rise/FootSpeed seconds before: it is at most a rise out, for the
+// few ticks its correction takes, or for its stance where the edge is
+// exactly under it and the two heights are both its ground.
+func TestFootIKRiserPhase(t *testing.T) {
+	doc := bipedDoc(t)
+	base := fkAcceptCourse(t, doc)
+	clean := 0
+	const phases = 20
+	for ph := 0; ph < phases; ph++ {
+		shift := fkTread * float32(ph) / phases
+		c := &fkCourse{slopes: base.slopes}
+		for _, r := range base.risers {
+			c.risers = append(c.risers, fkRiser{r.z + shift, r.dy})
+		}
+		a, b := newFkRun(t, doc, c, true), newFkRun(t, doc, c, false)
+		var w fkWorst
+		var prev [bpNodes]core.Vec3
+		for tick := 0; tick < 960; tick++ {
+			w.measure(a, b, fkWalk.speed(tick), &prev)
+		}
+		t.Logf("risers %.3f later: %d contact foot ticks, away from an edge at worst %.4f from the ground, on an edge %d over the tolerance (worst %.4f); per tick foot %.4f, pelvis %.4f up %.4f down, knee %.4f",
+			shift, w.contacts, w.off, w.edge, w.edgeOff, w.foot, w.up, w.down, w.knee)
+		w.checkPops(t, a.feet)
+		for _, l := range w.late {
+			t.Errorf("risers %.3f later: %s", shift, l)
+		}
+		if w.edgeOff > fkRise+FootTolerance {
+			t.Errorf("risers %.3f later: a contact foot on an edge was %.4f from the ground, more than a rise", shift, w.edgeOff)
+		}
+		if w.edge == 0 {
+			clean++
+		}
+	}
+	if clean < phases*8/10 {
+		t.Errorf("no foot was out on an edge at only %d of %d phases", clean, phases)
+	}
+}
+
+// TestFootIKFlatGroundIsTheClip: on flat ground at the clip's own plane
+// foot placement changes nothing. Every correction is exactly zero, the
+// goals are skipped and the pose is the clip's bit for bit, through idle,
+// walk and both crossfades, also for a character that stands turned,
+// scaled and away from the origin. On ground a tenth of a millimetre
+// uneven the pose stays within a few times that of the clip's.
+func TestFootIKFlatGroundIsTheClip(t *testing.T) {
+	doc := bipedDoc(t)
+	flat := &fkCourse{}
+	script := fkScript{{20, 1}, {200, 0}, {260, 1}}
+	for _, placed := range []bool{false, true} {
+		a, b := newFkRun(t, doc, flat, true), newFkRun(t, doc, flat, false)
+		if placed {
+			for _, r := range []*fkRun{a, b} {
+				r.origin, r.yaw, r.scale = core.V3(3.3, 1.7, -2.1), 0.7, 1.25
+				r.setPlace()
+			}
+		}
+		for tick := 0; tick < 400; tick++ {
+			a.step(script.speed(tick))
+			b.step(script.speed(tick))
+			if !sameWorlds(a.m, b.m) {
+				t.Fatalf("placed %v, tick %d (%s): the pose differs from the clip's by %.2g", placed, tick, a.st.State(), worldsApart(a.m, b.m))
+			}
+			for leg, l := range a.legs {
+				if l.Goal().Weight != 0 || l.Offset() != 0 || !l.Grounded() {
+					t.Fatalf("placed %v, tick %d leg %d: goal weight %v, offset %v, grounded %v", placed, tick, leg, l.Goal().Weight, l.Offset(), l.Grounded())
+				}
+			}
+		}
+		// The ground is asked once per leg per pose: one pose a tick, the
+		// one the first Step makes for itself, and one more at each of the
+		// script's three transitions, where the machine's Play poses the
+		// model before its Advance does.
+		if a.asked != 2*(400+1+3) {
+			t.Fatalf("the ground was asked %d times in 400 ticks of two legs", a.asked)
+		}
+	}
+	// Uneven by 0.1 mm, with a normal that leans with it.
+	a, b := newFkRun(t, doc, flat, true), newFkRun(t, doc, flat, false)
+	a.feet.Ground = func(p core.Vec3, down float32) (float32, core.Vec3, bool) {
+		return 1e-4 * math32.Sin(40*p.Z), core.V3(0, 1, -4e-3*math32.Cos(40*p.Z)), true
+	}
+	var worst float32
+	for tick := 0; tick < 400; tick++ {
+		a.step(script.speed(tick))
+		b.step(script.speed(tick))
+		worst = max(worst, worldsApart(a.m, b.m))
+	}
+	t.Logf("on ground uneven by 1e-4 the pose is at most %.2g from the clip's", worst)
+	if worst > 5e-4 || worst == 0 {
+		t.Errorf("on ground uneven by 1e-4 the pose is %.2g from the clip's", worst)
+	}
+}
+
+// TestFootIKTransformed: the solve is the same wherever the character
+// stands. The acceptance course turned, moved and scaled by 1.5 with the
+// character gives the model-space pose of the plain run, and the feet are
+// on that ground within the tolerance, which scales with the character.
+func TestFootIKTransformed(t *testing.T) {
+	doc := bipedDoc(t)
+	c := fkAcceptCourse(t, doc)
+	plain, moved := newFkRun(t, doc, c, true), newFkRun(t, doc, c, true)
+	moved.origin, moved.yaw, moved.scale = core.V3(-4, 2.5, 7), 2.2, 1.5
+	moved.setPlace()
+	var apart, off float32
+	for tick := 0; tick < 960; tick++ {
+		plain.step(fkWalk.speed(tick))
+		moved.step(fkWalk.speed(tick))
+		apart = max(apart, worldsApart(plain.m, moved.m))
+		for leg := 0; leg < 2; leg++ {
+			if d := math32.Abs(moved.legs[leg].Contact() - plain.legs[leg].Contact()); d > 1e-3 {
+				t.Fatalf("tick %d leg %d: contact %v moved, %v plain", tick, leg, moved.legs[leg].Contact(), plain.legs[leg].Contact())
+			}
+			if moved.legs[leg].Contact() == 1 {
+				off = max(off, math32.Abs(moved.off(leg)))
+			}
+		}
+	}
+	t.Logf("turned, moved and scaled: the pose is at most %.2g from the plain run's, a contact foot %.4f model units from the ground", apart, off)
+	if apart > 2e-4 {
+		t.Errorf("the pose of the moved run is %.2g from the plain run's", apart)
+	}
+	if off > FootTolerance {
+		t.Errorf("a contact foot of the moved run is %.4f model units from the ground", off)
+	}
+}
+
+// fkSnapshot is every world matrix of a run, tick by tick, with the
+// placer's state.
+type fkSnapshot struct {
+	worlds []core.Mat4
+	state  []float32
+}
+
+func (s *fkSnapshot) add(r *fkRun) {
+	s.worlds = append(s.worlds, r.m.worlds...)
+	s.state = append(s.state, r.feet.PelvisOffset())
+	for _, l := range r.legs {
+		s.state = append(s.state, l.Offset(), l.Contact())
+	}
+}
+
+// same reports whether two runs are the same bit for bit, and if not the
+// first tick at which they differ.
+func (s *fkSnapshot) same(o *fkSnapshot, nodes int) (int, bool) {
+	if len(s.worlds) != len(o.worlds) || len(s.state) != len(o.state) {
+		return 0, false
+	}
+	for i := range s.worlds {
+		if s.worlds[i] != o.worlds[i] {
+			return i / nodes, false
+		}
+	}
+	for i := range s.state {
+		if s.state[i] != o.state[i] {
+			return i / 5, false
+		}
+	}
+	return 0, true
+}
+
+// TestFootIKReplayDeterministic: a replay of the ticks gives the same
+// poses and the same state, bit for bit. A tick moves the corrections
+// once however often the model is posed in it: a run that poses the model
+// again between its ticks (IKRig.Solve, as a second reader of the joints
+// would, and a Seek to where the clip already is) has the same poses too.
+func TestFootIKReplayDeterministic(t *testing.T) {
+	doc := bipedDoc(t)
+	c := fkAcceptCourse(t, doc)
+	run := func(extra bool) *fkSnapshot {
+		r := newFkRun(t, doc, c, true)
+		s := &fkSnapshot{}
+		for tick := 0; tick < fkWalkTicks; tick++ {
+			r.step(fkWalk.speed(tick))
+			if extra {
+				r.m.IK().Solve()
+				r.p.Seek(r.p.Position())
+				r.m.IK().Solve()
+			}
+			s.add(r)
+		}
+		return s
+	}
+	a, b, x := run(false), run(false), run(true)
+	if tick, ok := a.same(b, bpNodes); !ok {
+		t.Fatalf("two runs of the same ticks differ at tick %d", tick)
+	}
+	if tick, ok := a.same(x, bpNodes); !ok {
+		t.Fatalf("posing the model again between ticks changed the run at tick %d", tick)
+	}
+}
+
+// TestFootIKTeleportReset: after a teleport with Reset the first pose is
+// the solved one. The walker is taken from the middle of the staircase to
+// the slope: with Reset its feet are on the slope at once, as high above
+// it as the clip holds them above its own ground and lying along it, and
+// further Steps of the same pose move nothing; it is also the pose of a
+// placer that starts there. Without Reset the corrections travel there at
+// their bounded rates, which is the settle Reset is for.
+func TestFootIKTeleportReset(t *testing.T) {
+	doc := bipedDoc(t)
+	c := fkAcceptCourse(t, doc)
+	slope := c.slopes[0]
+	const at = 160 // ticks: on the stairs, mid stride
+	walkTo := func(ik bool) *fkRun {
+		r := newFkRun(t, doc, c, ik)
+		for tick := 0; tick < at; tick++ {
+			r.step(fkWalk.speed(tick))
+		}
+		return r
+	}
+	arrive := func(reset bool) (*fkRun, float32) {
+		r := walkTo(true)
+		if r.z < c.risers[0].z || r.z > c.risers[4].z || r.feet.PelvisOffset() == 0 {
+			t.Fatalf("before the teleport: z %.2f, pelvis offset %v", r.z, r.feet.PelvisOffset())
+		}
+		before := r.feet.PelvisOffset()
+		r.z = slope.z0 + 1.1
+		r.setPlace()
+		if reset {
+			r.feet.Reset()
+		} else {
+			r.m.IK().Solve()
+		}
+		return r, before
+	}
+	r, before := arrive(true)
+	twin := walkTo(false) // the clip's pose at that tick
+	for leg := 0; leg < 2; leg++ {
+		want := twin.clipSole(leg)
+		if got := r.off(leg); math32.Abs(got-want) > 1e-3 {
+			t.Errorf("after Reset leg %d's sole is %.4f above the slope, the clip holds it %.4f above its ground", leg, got, want)
+		}
+		_, n := c.ground(r.along(r.sole(leg)))
+		if ang := angleBetween(r.footUp(leg), n); ang > 1e-3 {
+			t.Errorf("after Reset leg %d's sole is %.4f rad from the slope", leg, ang)
+		}
+	}
+	// Nothing left to settle: more ticks of the held pose change nothing.
+	first := append([]core.Mat4(nil), r.m.worlds...)
+	for i := 0; i < 60; i++ {
+		r.hold()
+		for j := range first {
+			if r.m.worlds[j] != first[j] {
+				t.Fatalf("step %d after Reset moved %s", i, doc.Nodes[j].Name)
+			}
+		}
+	}
+	// A placer that starts there has the same pose.
+	fresh := walkTo(false)
+	fresh.z = r.z
+	feet, err := NewFootIK(fresh.m, "Hips", fresh.query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, names := range fkLegNames {
+		l, err := feet.AddLeg(names[0], names[1], names[2])
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.Height = bipedAnkle // added mid stride, where a foot is in the air
+	}
+	fresh.setPlace()
+	fresh.m.IK().Solve()
+	if d := worldsApart(fresh.m, r.m); d > 1e-6 {
+		t.Errorf("the pose after Reset is %.2g from the pose of a placer that starts there", d)
+	}
+
+	// Without Reset: the same teleport leaves the feet off the slope and
+	// the corrections arrive over the following ticks.
+	slow, _ := arrive(false)
+	if d := worldsApart(slow.m, r.m); d < 0.02 {
+		t.Fatalf("without Reset the pose is already within %.4f of the solved one: the teleport asks nothing", d)
+	}
+	settle := 0
+	for ; settle < 120 && worldsApart(slow.m, r.m) > 1e-5; settle++ {
+		was := append([]core.Mat4(nil), slow.m.worlds...)
+		slow.hold()
+		for _, j := range fkFeet {
+			if d := dist(matPos(was[j]), slow.m.at(j)); d > slow.feet.FootSpeed*fkDT+1e-4 {
+				t.Fatalf("settling: a foot moved %.4f in a tick", d)
+			}
+		}
+	}
+	t.Logf("teleport from a pelvis offset of %.3f to the slope: solved at once with Reset, in %d ticks without", before, settle)
+	if settle < 2 || settle >= 120 {
+		t.Errorf("without Reset the pose settled in %d ticks", settle)
+	}
+}
+
+// TestFootIKUnreachable: ground a foot cannot have. All of it is bounded
+// and finite, and each case has its stated fallback.
+func TestFootIKUnreachable(t *testing.T) {
+	doc := bipedDoc(t)
+	flat := &fkCourse{}
+	up := core.V3(0, 1, 0)
+	// The walker stands; the ground under its left foot (x > 0) is what
+	// the case says, under its right foot the flat ground.
+	stand := func(left GroundQuery, tune func(*FootIK)) (*fkRun, *fkRun) {
+		a, b := newFkRun(t, doc, flat, true), newFkRun(t, doc, flat, false)
+		a.feet.Ground = func(p core.Vec3, down float32) (float32, core.Vec3, bool) {
+			if p.X > 0 {
+				return left(p, down)
+			}
+			return 0, up, true
+		}
+		if tune != nil {
+			tune(a.feet)
+		}
+		var prev [bpNodes]core.Vec3
+		for tick := 0; tick < 240; tick++ {
+			a.step(0)
+			b.step(0)
+			finite(t, a.m)
+			for j := bpHips; j < bpNodes; j++ {
+				cor := a.m.at(j).Sub(b.m.at(j))
+				if tick > 0 { // the first pose snaps
+					if d := cor.Sub(prev[j]).Length(); d > 2*a.feet.FootSpeed*fkDT+1e-4 {
+						t.Fatalf("tick %d: %s's correction changed %.4f", tick, doc.Nodes[j].Name, d)
+					}
+				}
+				prev[j] = cor
+			}
+		}
+		return a, b
+	}
+	legLen := float32(bipedThigh + bipedShin)
+
+	// A drop of two metres under one foot, within StepDown: deeper than
+	// the leg. The pelvis goes down by PelvisDrop and no further, the
+	// right foot stays planted, the left leg is stretched straight
+	// towards its ground and ends short of it.
+	a, b := stand(func(core.Vec3, float32) (float32, core.Vec3, bool) { return -2, up, true },
+		func(f *FootIK) { f.StepDown = 3 })
+	if got := a.feet.PelvisOffset(); math32.Abs(got+a.feet.PelvisDrop) > 1e-6 {
+		t.Errorf("a 2 m drop under one foot: pelvis offset %.4f, want -PelvisDrop = %.2f", got, -a.feet.PelvisDrop)
+	}
+	if a.legs[1].Contact() != 1 || math32.Abs(a.off(1)) > FootTolerance {
+		t.Errorf("the foot on the ground: contact %v, %.4f from the ground", a.legs[1].Contact(), a.off(1))
+	}
+	hip, foot := a.m.at(bpThighL), a.m.at(bpFootL)
+	if d := dist(hip, foot); d > legLen+1e-4 || d < legLen-1e-3 {
+		t.Errorf("the leg over the drop is %.4f long, the bones make %.2f", d, legLen)
+	}
+	if foot.Y > b.m.at(bpFootL).Y-0.3 || foot.Y < -2+bipedAnkle {
+		t.Errorf("the foot over the drop is at y %.3f", foot.Y)
+	}
+	if d := core.V2(foot.X-hip.X, foot.Z-hip.Z).Length(); d > 1e-3 {
+		t.Errorf("the leg over the drop points %.4f off straight down", d)
+	}
+	t.Logf("a 2 m drop under one foot: pelvis %.3f, that foot hangs at y %.3f on a straight leg, the other is %.4f from its ground",
+		a.feet.PelvisOffset(), foot.Y, a.off(1))
+
+	// No ground at all under one foot (the query says so), ground below
+	// StepDown, ground above StepUp, and answers that are not numbers:
+	// that foot keeps the clip's pose and the pelvis ignores it. A normal
+	// that is no direction, or too flat to stand on, counts as straight
+	// up. With the other foot on flat ground the pose is then the clip's,
+	// bit for bit.
+	nan := math32.NaN()
+	for _, tc := range []struct {
+		name     string
+		grounded bool
+		left     GroundQuery
+	}{
+		{"none", false, func(core.Vec3, float32) (float32, core.Vec3, bool) { return 0, up, false }},
+		{"below StepDown", false, func(core.Vec3, float32) (float32, core.Vec3, bool) { return -0.41, up, true }},
+		{"above StepUp", false, func(core.Vec3, float32) (float32, core.Vec3, bool) { return 0.41, up, true }},
+		{"NaN", false, func(core.Vec3, float32) (float32, core.Vec3, bool) { return nan, up, true }},
+		{"infinite", false, func(core.Vec3, float32) (float32, core.Vec3, bool) { return math32.Inf(-1), up, true }},
+		{"NaN normal", true, func(core.Vec3, float32) (float32, core.Vec3, bool) { return 0, core.V3(nan, nan, nan), true }},
+		{"no normal", true, func(core.Vec3, float32) (float32, core.Vec3, bool) { return 0, core.Vec3{}, true }},
+		{"a wall", true, func(core.Vec3, float32) (float32, core.Vec3, bool) { return 0, core.V3(1, 0.1, 0), true }},
+		{"a ceiling", true, func(core.Vec3, float32) (float32, core.Vec3, bool) { return 0, core.V3(0, -1, 0), true }},
+	} {
+		a, b := stand(tc.left, nil)
+		if !sameWorlds(a.m, b.m) {
+			t.Errorf("%s under one foot: the pose is %.2g from the clip's", tc.name, worldsApart(a.m, b.m))
+		}
+		if a.legs[0].Grounded() != tc.grounded || !a.legs[1].Grounded() {
+			t.Errorf("%s under one foot: grounded %v and %v", tc.name, a.legs[0].Grounded(), a.legs[1].Grounded())
+		}
+	}
+
+	// From the drop back to no ground: the corrections go back to the
+	// clip at their rates and end on it exactly.
+	a, b = stand(func(core.Vec3, float32) (float32, core.Vec3, bool) { return -2, up, true },
+		func(f *FootIK) { f.StepDown = 3 })
+	a.feet.StepDown = 0.4
+	for tick := 0; tick < 60; tick++ {
+		was := a.feet.PelvisOffset()
+		a.step(0)
+		b.step(0)
+		finite(t, a.m)
+		if d := a.feet.PelvisOffset() - was; d > a.feet.PelvisSpeed*fkDT+1e-6 || d < 0 {
+			t.Fatalf("back from the drop: the pelvis moved %.4f in a tick", d)
+		}
+	}
+	if !sameWorlds(a.m, b.m) {
+		t.Errorf("back from the drop the pose is %.2g from the clip's", worldsApart(a.m, b.m))
+	}
+
+	// A slope steeper than MaxTilt: the foot is turned by MaxTilt, no
+	// more, and its sole's middle is still on the ground.
+	steep := core.V3(0, 1, -1).Normalize() // 45 degrees
+	a, _ = stand(func(p core.Vec3, _ float32) (float32, core.Vec3, bool) { return p.Z, steep, true }, nil)
+	if ang := angleBetween(a.footUp(0), up); math32.Abs(ang-a.feet.MaxTilt) > 1e-3 {
+		t.Errorf("on a 45 degree slope the foot is turned %.4f rad, MaxTilt is %.2f", ang, a.feet.MaxTilt)
+	}
+	if s := a.sole(0); math32.Abs(s.Y-s.Z) > 2e-3 {
+		t.Errorf("on a 45 degree slope the sole's middle is at height %.4f where the ground is at %.4f", s.Y, s.Z)
+	}
+
+	// A transform that cannot be inverted, and one that is not a number:
+	// the clip's pose.
+	for name, place := range map[string]core.Mat4{
+		"flattened": core.Mat4Scale(core.V3(1, 0, 1)),
+		"NaN":       core.Mat4Translate(core.V3(nan, 0, 0)),
+	} {
+		a, b := newFkRun(t, doc, flat, true), newFkRun(t, doc, flat, false)
+		a.feet.Ground = func(core.Vec3, float32) (float32, core.Vec3, bool) { return -0.2, up, true }
+		for tick := 0; tick < 30; tick++ {
+			a.m.IK().SetTransform(place)
+			a.feet.Step(fkDT)
+			a.st.Step(fkDT)
+			b.st.Step(fkDT)
+			finite(t, a.m)
+		}
+		if !sameWorlds(a.m, b.m) {
+			t.Errorf("a %s transform: the pose is %.2g from the clip's", name, worldsApart(a.m, b.m))
+		}
+	}
+}
+
+// TestFootIKWeight: Weight 0 takes the corrections back to the clip at
+// their rates and leaves its pose bit for bit; Weight 1 brings them back.
+// A nil Ground does the same.
+func TestFootIKWeight(t *testing.T) {
+	doc := bipedDoc(t)
+	c := fkAcceptCourse(t, doc)
+	a, b := newFkRun(t, doc, c, true), newFkRun(t, doc, c, false)
+	var prev [bpNodes]core.Vec3
+	var w fkWorst
+	script := fkScript{{30, 1}, {160, 0}} // stops on the stairs
+	tick := 0
+	run := func(n int) {
+		for end := tick + n; tick < end; tick++ {
+			w.measure(a, b, script.speed(tick), &prev)
+		}
+	}
+	run(260)
+	if a.feet.PelvisOffset() == 0 || sameWorlds(a.m, b.m) {
+		t.Fatalf("standing on the stairs the pelvis offset is %v", a.feet.PelvisOffset())
+	}
+	a.feet.Weight = 0
+	run(40)
+	if !sameWorlds(a.m, b.m) {
+		t.Errorf("at Weight 0 the pose is %.2g from the clip's", worldsApart(a.m, b.m))
+	}
+	a.feet.Weight = 1
+	run(40)
+	a.feet.Ground = nil
+	run(40)
+	if !sameWorlds(a.m, b.m) {
+		t.Errorf("with no Ground the pose is %.2g from the clip's", worldsApart(a.m, b.m))
+	}
+	a.feet.Ground = a.query
+	run(60)
+	back := newFkRun(t, doc, c, true)
+	for i := 0; i < tick; i++ {
+		back.step(script.speed(i))
+	}
+	if d := worldsApart(a.m, back.m); d > 1e-6 {
+		t.Errorf("back at Weight 1 the pose is %.2g from that of a run that never left it", d)
+	}
+	w.checkPops(t, a.feet)
+}
+
+// TestFootIKSetup: the joints a placer is given are checked, the first
+// pose takes the targets at once (Step makes one if there was none), and
+// Remove takes the placer off the rig.
+func TestFootIKSetup(t *testing.T) {
+	doc := bipedDoc(t)
+	m := bipedBare(doc)
+	if _, err := NewFootIK(m, "Pelvis", nil); err == nil {
+		t.Error("a pelvis the model does not have was accepted")
+	}
+	onSpine, err := NewFootIK(m, "Spine", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := onSpine.AddLeg("LeftUpLeg", "LeftLeg", "LeftFoot"); err == nil {
+		t.Error("a leg that does not hang from the pelvis was accepted")
+	}
+	onSpine.Remove()
+	feet, err := NewFootIK(m, "Hips", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := feet.AddLeg("LeftUpLeg", "LeftLeg", "Toe"); err == nil {
+		t.Error("a foot the model does not have was accepted")
+	}
+	if _, err := feet.AddLeg("LeftUpLeg", "LeftFoot", "LeftLeg"); err == nil {
+		t.Error("a leg whose joints are out of order was accepted")
+	}
+	leg, err := feet.AddLeg("LeftUpLeg", "LeftLeg", "LeftFoot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math32.Abs(leg.Height-bipedAnkle) > 1e-6 {
+		t.Errorf("in the bind pose AddLeg measured a foot height of %v, the fixture's is %v", leg.Height, bipedAnkle)
+	}
+	if got := len(m.IK().Goals()); got != 2 || len(feet.Legs()) != 1 || feet.Legs()[0] != leg {
+		t.Fatalf("%d goals on the rig, %d legs", got, len(feet.Legs()))
+	}
+	clip := append([]core.Mat4(nil), m.worlds...)
+	feet.Ground = func(core.Vec3, float32) (float32, core.Vec3, bool) { return -0.1, core.Vec3{}, true }
+	feet.Step(fkDT)
+	if feet.PelvisOffset() != -0.1 || math32.Abs(m.at(bpHips).Y-(clip[bpHips][13]-0.1)) > 1e-6 {
+		t.Fatalf("the first Step: pelvis offset %v, hips at %v", feet.PelvisOffset(), m.at(bpHips).Y)
+	}
+	feet.Remove()
+	if got := len(m.IK().Goals()); got != 0 {
+		t.Errorf("%d goals on the rig after Remove", got)
+	}
+	for i := range clip {
+		if m.worlds[i] != clip[i] {
+			t.Fatalf("after Remove %s is not where the clip has it", doc.Nodes[i].Name)
+		}
+	}
+}
+
+// TestFootIKContact: contact is the clip's foot low and still. In a steady
+// walk each foot is in contact for its stance, 60% of the cycle, and not
+// while it swings; walking on the spot nothing is still, and with
+// ContactSpeed 0 the height alone decides.
+func TestFootIKContact(t *testing.T) {
+	doc := bipedDoc(t)
+	r := newFkRun(t, doc, &fkCourse{}, true)
+	for tick := 0; tick < 120; tick++ {
+		r.step(1)
+	}
+	in := 0
+	for tick := 0; tick < 120; tick++ {
+		r.step(1)
+		ph := r.p.Position() // the left foot lands at 0
+		for leg := 0; leg < 2; leg++ {
+			p := ph + 0.5*float32(leg)
+			p -= math32.Floor(p)
+			c := r.legs[leg].Contact()
+			switch {
+			case p > 0.03 && p < bipedStance-0.01:
+				if c != 1 {
+					t.Fatalf("leg %d at phase %.3f of its cycle (stance): contact %v", leg, p, c)
+				}
+			case p > bipedStance+0.02 && p < 0.99:
+				if c != 0 {
+					t.Fatalf("leg %d at phase %.3f of its cycle (swing): contact %v", leg, p, c)
+				}
+			}
+			if c == 1 {
+				in++
+			}
+		}
+	}
+	if in < 136 || in > 148 {
+		t.Errorf("%d foot ticks in contact over two cycles of two feet, the stance is %d", in, int(2*2*60*bipedStance))
+	}
+	// On the spot: the feet slide under the body.
+	spot := func(speed float32) (in int) {
+		r := newFkRun(t, doc, &fkCourse{}, true)
+		r.feet.ContactSpeed = speed
+		r.p.Play("Walk", PlayOpts{Loop: true})
+		for tick := 0; tick < 180; tick++ {
+			r.feet.Step(fkDT)
+			r.p.Advance(fkDT)
+			if tick >= 60 && r.legs[0].Contact() == 1 {
+				in++
+			}
+		}
+		return in
+	}
+	// By height and speed only the end of a swing counts, where the foot
+	// is low and for a moment still under the body.
+	if still, low := spot(0.3), spot(0); still > 6 || low < 70 || low > 82 {
+		t.Errorf("walking on the spot: %d ticks in contact by height and speed, %d by height alone (the stance is 72, the band a little more)", still, low)
+	}
+}
+
+// TestFootIKNoAllocs: a tick of the machine and the feet allocates
+// nothing once warm, on the stairs with every correction at work.
+func TestFootIKNoAllocs(t *testing.T) {
+	doc := bipedDoc(t)
+	c := fkAcceptCourse(t, doc)
+	r := newFkRun(t, doc, c, true)
+	for tick := 0; tick < 120; tick++ {
+		r.step(fkWalk.speed(tick))
+	}
+	if r.feet.PelvisOffset() == 0 || r.legs[0].Goal().Weight != 1 {
+		t.Fatalf("not on the stairs: z %.2f", r.z)
+	}
+	r.st.Set("speed", 1)
+	allocs := testing.AllocsPerRun(200, func() {
+		r.z += bipedSpeed * fkDT
+		r.setPlace()
+		r.feet.Step(fkDT)
+		r.st.Step(fkDT)
+	})
+	if allocs != 0 {
+		t.Errorf("a tick with foot placement allocates %v times", allocs)
+	}
+	if reset := testing.AllocsPerRun(50, func() { r.feet.Reset() }); reset != 0 {
+		t.Errorf("Reset allocates %v times", reset)
+	}
+}
+
+// BenchmarkFootIK is the cost of a character's tick on the acceptance
+// course: the clip alone (the machine's Step: sample, write, worlds), and
+// with the feet placed (the same with FootIK.Step before it: two ground
+// queries, the corrections, the pelvis' subtree shifted and two two-bone
+// solves, inside the pose's one hierarchy pass). The difference is what
+// foot placement costs per character per tick.
+func BenchmarkFootIK(b *testing.B) {
+	doc := bipedDoc(b)
+	c := fkAcceptCourse(b, doc)
+	lap := func(b *testing.B, ik bool) {
+		r := newFkRun(b, doc, c, ik)
+		r.st.Set("speed", 1)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if r.z += bipedSpeed * fkDT; r.z > 12 {
+				r.z = 0 // back to the start of the course, in step
+			}
+			r.setPlace()
+			if ik {
+				r.feet.Step(fkDT)
+			}
+			r.st.Step(fkDT)
+		}
+	}
+	b.Run("clip", func(b *testing.B) { lap(b, false) })
+	b.Run("feet", func(b *testing.B) { lap(b, true) })
+	// The 60-joint rig of the animation benchmarks, with a pelvis and two
+	// legs picked from its joints: the cost does not grow with the rig,
+	// only with what hangs from the pelvis (the shift).
+	rig := func(b *testing.B, ik bool) {
+		m, clips := benchRig(60, 300, false, true, 1)
+		p := NewAnimationPlayer(m, clips)
+		p.PlayIndex(0, PlayOpts{Loop: true})
+		var feet *FootIK
+		if ik {
+			var err error
+			if feet, err = NewFootIKAt(m, 1, func(p core.Vec3, _ float32) (float32, core.Vec3, bool) {
+				return 0.05 * math32.Sin(p.X+p.Z), core.V3(0, 1, 0.1), true
+			}); err != nil {
+				b.Fatal(err)
+			}
+			legs := benchLegs(m, 1)
+			if len(legs) < 2 {
+				b.Fatalf("the rig has %d legs under joint 1", len(legs))
+			}
+			for _, l := range legs[:2] {
+				leg, err := feet.AddLegAt(l[0], l[1], l[2])
+				if err != nil {
+					b.Fatal(err)
+				}
+				leg.Height = 0
+			}
+			feet.StepUp, feet.StepDown = 1e3, 1e3
+			k := m.IK()
+			b.Logf("under the pelvis %d of the rig's %d joints, under the two legs %d and %d", k.end[1]-k.at[1], len(m.nodes),
+				k.end[legs[0][0]]-k.at[legs[0][0]], k.end[legs[1][0]]-k.at[legs[1][0]])
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if ik {
+				feet.Step(fkDT)
+			}
+			p.Advance(fkDT)
+		}
+	}
+	b.Run("rig60 clip", func(b *testing.B) { rig(b, false) })
+	b.Run("rig60 feet", func(b *testing.B) { rig(b, true) })
+}
+
+// benchLegs finds chains of three joints below a joint of a bare model,
+// each under a different child.
+func benchLegs(m *Model, pelvis int) (legs [][3]int) {
+	var walk func(n int)
+	walk = func(n int) {
+		for _, c := range m.nodes[n].Children {
+			if len(m.nodes[c].Children) > 0 && len(m.nodes[m.nodes[c].Children[0]].Children) > 0 {
+				mid := m.nodes[c].Children[0]
+				legs = append(legs, [3]int{c, mid, m.nodes[mid].Children[0]})
+				continue
+			}
+			walk(c)
+		}
+	}
+	walk(pelvis)
+	return legs
+}

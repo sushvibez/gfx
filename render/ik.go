@@ -97,6 +97,7 @@ const (
 	ikTwoBone ikKind = iota
 	ikChain
 	ikAim
+	ikFeet // a FootIK's place in the solve order, on its pelvis (footik.go)
 )
 
 // IKGoal is one goal of a rig. The exported fields are the goal's inputs,
@@ -148,6 +149,7 @@ type IKGoal struct {
 	orig    []core.Vec3 // chain: sampled positions
 	lens    []float32   // chain: bone lengths
 	sampled core.Vec3
+	feet    *FootIK // ikFeet: the placer this goal stands for
 }
 
 // Sampled is where the clip had the goal's end joint (the aimed joint for
@@ -353,7 +355,9 @@ func (k *IKRig) Remove(g *IKGoal) {
 	}
 }
 
-// Goals returns the goals in the order they are solved.
+// Goals returns the goals in the order they are solved. A FootIK's goals
+// are among them: one on its pelvis, which has no inputs of its own, and
+// the two-bone goal of each leg.
 func (k *IKRig) Goals() []*IKGoal { return append([]*IKGoal(nil), k.goals...) }
 
 // SetTransform gives the rig the transform the model is drawn with, which
@@ -385,6 +389,14 @@ func (k *IKRig) solve() bool {
 	any := false
 	for _, g := range k.goals {
 		g.sampled = matPos(k.m.worlds[g.joints[len(g.joints)-1]])
+		if g.kind == ikFeet {
+			// A foot placer: it shifts the pelvis and gives the leg
+			// goals, which come after it, their targets.
+			if g.feet != nil && g.feet.pose() {
+				any = true
+			}
+			continue
+		}
 		w := g.Weight
 		if !(w > 0) {
 			continue
