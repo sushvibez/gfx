@@ -24,6 +24,11 @@ struct V { @builtin(position) pos : vec4f, @location(0) world : vec3f };
     return V(clip, p);
 }
 @fragment fn fs(in : V) -> @location(0) vec4f {
+    if (u.c.y > 2.5) {   // a fine checker: u.c.y squares a metre
+        let k = floor(in.world * u.c.y + 0.001);
+        let g = select(0.05, 0.7, (i32(k.x + k.y + k.z) & 1) == 0);
+        return vec4f(g, g, g, 1.0);
+    }
     if (u.c.y > 1.5) {   // what stands on the floor bright, the floor dark
         let g = select(0.03, 0.8, in.world.y > 0.002);
         return vec4f(g, g, g, 1.0);
@@ -108,11 +113,20 @@ func gridQuad(v *[]float32, n int) func(a, b, c, d core.Vec3) {
 }
 
 // postFrames draws the triangles v (shaded by mode: 0 grey, 1 a checker,
-// 2 bright on a dark floor) once from each view in turn, with logarithmic
-// or perspective depth, through one Post, calling setup before the first
-// frame and frame (when set) before each, and returns the last frame. The
-// projection carries Post.Jitter, as a renderer feeding TAA does.
+// 2 bright on a dark floor, 3 and more a checker of that many squares a
+// metre) once from each view in turn, with logarithmic or perspective
+// depth, through one Post, calling setup before the first frame and frame
+// (when set) before each, and returns the last frame. The projection
+// carries Post.Jitter, as a renderer feeding TAA does.
 func postFrames(t *testing.T, w, h int, logDepth bool, mode float32, v []float32, setup func(*Post), views []core.Mat4, frame ...func(*Post, int)) []byte {
+	t.Helper()
+	return postFramesSized(t, w, h, w, h, logDepth, mode, v, setup, views, frame...)
+}
+
+// postFramesSized is postFrames with the scene rendered at sw×sh and the
+// picture read at w×h: stretched by Post's last pass, or reconstructed
+// when setup gives Post that output size.
+func postFramesSized(t *testing.T, sw, sh, w, h int, logDepth bool, mode float32, v []float32, setup func(*Post), views []core.Mat4, frame ...func(*Post, int)) []byte {
 	t.Helper()
 	dev, q := headlessDevice(t)
 	mod, err := dev.CreateShaderModuleWGSL("logdepth", logDepthWGSL)
@@ -140,7 +154,7 @@ func postFrames(t *testing.T, w, h int, logDepth bool, mode float32, v []float32
 	s.FXAA = false
 	s.AO, s.AORadius = 0, 1.5
 	setup(post)
-	post.Resize(w, h)
+	post.Resize(sw, sh)
 
 	const far = 100.0
 	proj := core.Mat4Perspective(0.9, float32(w)/float32(h), 0.1, far)

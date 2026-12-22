@@ -96,6 +96,7 @@ type taaUniforms struct {
 	M      core.Vec4                // x 1 = the history holds, y the eye's travel in pixels at distance 1, z the new frame's weight, w how much of the clip a still picture lets go
 	Ride   core.Mat4                // Reproj for a point that rides with the eye (Post.RideRadius)
 	R      core.Vec4                // x the ride radius, y how many of Mv are set, z 1 = the motion target holds this frame's motion vectors, w how much nearer the history's surface was, at most, where a pixel counts as uncovered (taaGone; 0: none does)
+	S      core.Vec4                // x 1 = the history is not at the scene's size (reconstruction), y the chance a frame that a flickering pixel's count falls
 	Mv     [2 * maxMovers]core.Vec4 // where things move by themselves, this frame and the last: uv rectangles
 }
 
@@ -104,8 +105,17 @@ type taaUniforms struct {
 const (
 	taaSamples = 8
 	taaBlend   = 0.1
-	taaSharpen = 0.1
-	taaHold    = 1
+	// taaBlendUp is the new frame's share while an output size is
+	// reconstructed, for a sample that falls on the output pixel's centre;
+	// one that falls beside it counts for less (the resolve's weight), so
+	// on average a frame gives about a third of this. taaSamplesMost caps
+	// the jitter's cycle, which grows with the output pixels a scene pixel
+	// covers.
+	taaBlendUp     = 0.2
+	taaSamplesMost = 64
+	taaDecay       = 0.15 // the chance a frame that a flickering pixel's count falls, over a cycle of taaSamples
+	taaSharpen     = 0.1
+	taaHold        = 1
 	// taaMoverPad widens a mover's rectangle, in pixels: the resolve reads
 	// the nearest depth of the pixels round each one, and the scene is
 	// drawn up to half a pixel off (the jitter).
@@ -196,16 +206,34 @@ func (p *Post) Jitter() (dx, dy float32) {
 		return 0, 0
 	}
 	// Use this frame's camera before the scene is rasterised. Using the
-	// last frame's verdict offsets edges on the first frame of a pan.
-	if p.Projection[0] != 0 && p.taaCameraMoving(p.camera()) {
+	// last frame's verdict offsets edges on the first frame of a pan. While
+	// an output size is reconstructed the jitter never stops: the resolve
+	// puts every sample where it was taken, so a moving picture does not
+	// shake with it, and without it no output pixel would ever get a
+	// sample of its own.
+	n := taaSamples
+	if p.reconstructs() {
+		n = p.taaCycle()
+	} else if p.Projection[0] != 0 && p.taaCameraMoving(p.camera()) {
 		p.taa.next, p.taa.asked = [2]float32{}, true
 		return 0, 0
 	}
-	i := p.frame%taaSamples + 1
+	i := p.frame%n + 1
 	dx = (halton(i, 2) - 0.5) * 2 / float32(p.w)
 	dy = (halton(i, 3) - 0.5) * 2 / float32(p.h)
 	p.taa.next, p.taa.asked = [2]float32{dx, dy}, true
 	return dx, dy
+}
+
+// taaCycle is the length of the jitter's cycle: eight samples for each
+// scene pixel, and as many more as it has output pixels to fill while an
+// output size is reconstructed (32 at half the size each way).
+func (p *Post) taaCycle() int {
+	if !p.reconstructs() {
+		return taaSamples
+	}
+	n := int(math.Ceil(taaSamples * float64(p.outW) * float64(p.outH) / (float64(p.w) * float64(p.h))))
+	return min(max(n, taaSamples), taaSamplesMost)
 }
 
 // JitterProjection offsets a projection (or view-projection) matrix by
@@ -301,11 +329,13 @@ func (p *Post) taaSetup(cam postCamera) {
 		return
 	}
 	t.velUsed = vel
+	p.preTarget()
 	if t.hist[0].tex == nil {
-		p.preTarget()
+		// The history is at the output size: the scene's, unless another
+		// is reconstructed (SetOutputSize).
 		for i := range t.hist {
-			tx := p.device.CreateTexture2D(p.w, p.h, gpu.FormatRGBA16Float, gpu.TextureRenderAttachment|gpu.TextureBinding)
-			t.hist[i] = postTex{tex: tx, view: tx.CreateView(), w: p.w, h: p.h}
+			tx := p.device.CreateTexture2D(p.ow, p.oh, gpu.FormatRGBA16Float, gpu.TextureRenderAttachment|gpu.TextureBinding)
+			t.hist[i] = postTex{tex: tx, view: tx.CreateView(), w: p.ow, h: p.oh}
 		}
 		lc := t.plCopy.BindGroupLayout(0)
 		for k := range t.bgCopy {
@@ -346,7 +376,13 @@ func (p *Post) taaSetup(cam postCamera) {
 		hold = 0
 	}
 	u := taaUniforms{Reproj: cam.reproj, M: core.V4(0, cam.travel*p.Projection[5]*float32(p.h)*0.5, taaBlend, hold),
-		Ride: cam.ride, R: core.V4(max(p.RideRadius, 0), 0, 0, taaGone)}
+		Ride: cam.ride, R: core.V4(max(p.RideRadius, 0), 0, 0, taaGone), S: core.V4(0, taaDecay, 0, 0)}
+	if p.ow != p.w || p.oh != p.h {
+		// Reconstruction: a longer cycle, in which a needle is missed for
+		// as many more frames.
+		u.S = core.V4(1, taaDecay*taaSamples/float32(p.taaCycle()), 0, 0)
+		u.M.Z = taaBlendUp
+	}
 	if taaNoGone {
 		u.R.W = 0
 	}
@@ -396,7 +432,9 @@ func (p *Post) taaRender(enc *gpu.CommandEncoder, k int, blur bool) {
 	t.valid = true
 }
 
-func (p *Post) taaReleaseTargets() {
+// taaReleaseOutput frees the history (at the output size) and the groups
+// that name it: the next frame starts afresh.
+func (p *Post) taaReleaseOutput() {
 	t := &p.taa
 	for k := range t.bg {
 		for _, bg := range []**gpu.BindGroup{&t.bg[k], &t.bgCopy[k]} {
@@ -407,9 +445,22 @@ func (p *Post) taaReleaseTargets() {
 		}
 		t.hist[k].release()
 	}
+	t.valid = false
+}
+
+// taaReleaseScene frees what is at the scene's size, the motion target,
+// and the resolve's groups, which name the scene's targets. The history
+// stays, and holds: it is in output pixels.
+func (p *Post) taaReleaseScene() {
+	t := &p.taa
+	for k := range t.bg {
+		if t.bg[k] != nil {
+			t.bg[k].Release()
+			t.bg[k] = nil
+		}
+	}
 	t.vel.release()
 	t.velOf, t.velUsed, t.bgVel = nil, false, nil
-	t.valid = false
 }
 
 // UseVelocity asks r, after its Begin and before its Render into SceneView,
@@ -434,7 +485,8 @@ func (p *Post) UseVelocity(r *Renderer3D) {
 }
 
 func (p *Post) taaRelease() {
-	p.taaReleaseTargets()
+	p.taaReleaseOutput()
+	p.taaReleaseScene()
 	for _, pl := range []**gpu.RenderPipeline{&p.taa.pl, &p.taa.plCopy} {
 		if *pl != nil {
 			(*pl).Release()
@@ -468,7 +520,7 @@ const postTAAWGSL = `
 @group(0) @binding(2) var hist : texture_2d<f32>;
 @group(0) @binding(3) var depth : texture_depth_2d;
 @group(0) @binding(4) var<uniform> U : PostU;
-struct TaaU { reproj : mat4x4f, m : vec4f, ride : mat4x4f, r : vec4f, mv : array<vec4f, ` + taaMoverSlots + `> };
+struct TaaU { reproj : mat4x4f, m : vec4f, ride : mat4x4f, r : vec4f, s : vec4f, mv : array<vec4f, ` + taaMoverSlots + `> };
 @group(0) @binding(5) var<uniform> T : TaaU;
 @group(0) @binding(6) var adapt : texture_2d<f32>;
 @group(0) @binding(7) var motion : texture_2d<f32>;
@@ -524,25 +576,58 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
     return h;
 }
 @fragment fn fs(in : VOut) -> @location(0) vec4f {
-    let c = vec2i(in.pos.xy);
+    // dims is the scene's size (its picture, depth and motion), hdims the
+    // history's, which is this pass's target: the same, unless an output
+    // size is reconstructed (T.s.x). Then c is the scene pixel whose sample
+    // lies nearest this output pixel's centre (the scene pixel at uv saw
+    // the point at uv less the jitter), and off how far beside the centre
+    // it lies, in output pixels.
     let dims = vec2f(textureDimensions(src));
+    let hdims = vec2f(textureDimensions(hist));
     let cmax = vec2i(dims) - 1;
+    let up = T.s.x > 0.5;
+    var c = vec2i(in.pos.xy);
+    var off = vec2f(0.0);
+    if (up) {
+        let jit = vec2f(U.jit.x, -U.jit.y) * 0.5;
+        c = clamp(vec2i(floor((in.uv + jit) * dims)), vec2i(0), cmax);
+        off = ((vec2f(c) + 0.5) / dims - jit - in.uv) * hdims;
+    }
     let e = max(exposure(), 1e-4);
-    let raw = max(textureLoad(src, c, 0).rgb, vec3f(0.0));
+    var raw = max(textureLoad(src, c, 0).rgb, vec3f(0.0));
     // The 3×3 neighbourhood's colour statistics, and its nearest surface.
+    // Reconstructing, also the picture at this output pixel from the nine
+    // samples, each by how near it lies: narrowly (sharp: the nearest sample,
+    // unless two lie as near) for a pixel with a history to add it to, and
+    // widely (wide: smooth, half a scene pixel) for one without.
     var m1 = vec3f(0.0); var m2 = vec3f(0.0);
     var lo = vec3f(1e9); var hi = vec3f(-1e9);
     var dn = 2.0; var cn = c; var df = 0.0;
+    var sharp = vec4f(0.0); var wide = vec4f(0.0);
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = clamp(c + vec2i(x, y), vec2i(0), cmax);
-            let s = ycocg(compress(max(textureLoad(src, q, 0).rgb, vec3f(0.0)) * e));
+            let t = compress(max(textureLoad(src, q, 0).rgb, vec3f(0.0)) * e);
+            let s = ycocg(t);
             m1 += s; m2 += s * s;
             lo = min(lo, s); hi = max(hi, s);
             let d = textureLoad(depth, q, 0);
             if (d < dn) { dn = d; cn = q; }
             df = max(df, d);
+            if (up) {
+                let os = off * dims / hdims + vec2f(f32(x), f32(y));   // in scene pixels
+                let oo = os * hdims / dims;                            // in output pixels
+                sharp += vec4f(t, 1.0) * exp(-2.0 * dot(oo, oo));
+                wide += vec4f(t, 1.0) * exp(-2.0 * dot(os, os));
+            }
         }
+    }
+    // How much this frame's sample counts for the pixel: all, where it
+    // falls on the centre; a seventh, a whole output pixel beside it.
+    var weight = 1.0;
+    if (up) {
+        weight = exp(-2.0 * dot(off, off));
+        raw = expand(clamp(wide.rgb / max(wide.a, 1e-6), vec3f(0.0), vec3f(0.999))) / e;
     }
     let sky = dn >= 0.99999;
     var keep = taaSky;
@@ -582,7 +667,7 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
     if (any(huv < vec2f(0.0)) || any(huv > vec2f(1.0))) { return vec4f(raw, keep); }
     // What the history kept there: the nearest distance, and how much the
     // pixel has been flickering (0…3).
-    let ha = textureLoad(hist, vec2i(clamp(huv * dims, vec2f(0.0), dims - 1.0)), 0).a;
+    let ha = textureLoad(hist, vec2i(clamp(huv * hdims, vec2f(0.0), hdims - 1.0)), 0).a;
     let hf = clamp(floor(ha / 32.0), 0.0, 3.0);
     let hk = ha - hf * 32.0;
     var expect = taaSky;
@@ -615,7 +700,7 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
             }
             if (solid) { f = 0.0; }
         }
-    } else if (ign(in.pos.xy + vec2f(U.p3.x * 3593.0, U.p3.x * 1931.0)) < 0.15) {
+    } else if (ign(in.pos.xy + vec2f(U.p3.x * 3593.0, U.p3.x * 1931.0)) < T.s.y) {
         f = max(hf - 1.0, 0.0);
     }
     // What moves by itself is no needle: its count starts again, so the
@@ -633,7 +718,7 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
     // some of the jitter's frames would be wiped from the history each time.
     let mu = m1 / 9.0;
     let sd = sqrt(max(m2 / 9.0 - mu * mu, vec3f(0.0)));
-    let hraw = ycocg(compress(history(huv, dims) * e));
+    let hraw = ycocg(compress(history(huv, hdims) * e));
     let px = length(vel * dims);
     // Only a still picture holds: any reprojection at all (a turning or
     // moving camera, a fraction of a pixel up) clips the history again, or
@@ -678,10 +763,16 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
         }
     }
     let h = mix(clip_box(max(lo, mu - 1.25 * sd), min(hi, mu + 1.25 * sd), hraw), hraw, hold);
-    let cur = ycocg(compress(raw * e));
+    var cur = ycocg(compress(raw * e));
     // More of the new frame while moving, where the resampling blurs.
-    let a = max(mix(T.m.z, T.m.z * 2.0, clamp(px / 8.0, 0.0, 1.0)), max(fresh, left));
-    let out = expand(clamp(rgb(mix(h, cur, a)), vec3f(0.0), vec3f(0.999))) / e;
+    var a = mix(T.m.z, T.m.z * 2.0, clamp(px / 8.0, 0.0, 1.0));
+    var mixed = mix(h, cur, max(a, max(fresh, left)));
+    if (up) {
+        // The history takes the sharp picture, by how near the sample fell;
+        // a pixel whose history is dropped takes the smooth one.
+        mixed = mix(mix(h, ycocg(sharp.rgb / max(sharp.a, 1e-6)), a * weight), cur, max(fresh, left));
+    }
+    let out = expand(clamp(rgb(mixed), vec3f(0.0), vec3f(0.999))) / e;
     let alpha = keep + 32.0 * f;
     if (any(out != out) || any(out > vec3f(6e4))) { return vec4f(raw, alpha); }
     return vec4f(out, alpha);

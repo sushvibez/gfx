@@ -50,8 +50,10 @@ struct TempU { reproj : mat4x4f, p : vec4f }
             hi = max(hi, n);
         }
     }
-    // Where this surface was on screen last frame.
-    let d = textureLoad(depth, px, 0);
+    // Where this surface was on screen last frame (the depth is the
+    // scene's, which may be smaller than the picture: SetOutputSize).
+    let ddims = vec2f(textureDimensions(depth));
+    let d = textureLoad(depth, min(vec2i(in.uv * ddims), vec2i(ddims) - 1), 0);
     let prev = T.reproj * vec4f(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0, d, 1.0);
     let puv = vec2f(prev.x, -prev.y) / prev.w * 0.5 + 0.5;
     if (prev.w <= 0.0 || any(puv < vec2f(0.0)) || any(puv > vec2f(1.0))) {
@@ -86,7 +88,7 @@ func (p *Post) temporalTargets() {
 	if p.hist[0].tex != nil {
 		return
 	}
-	p.hist[0], p.hist[1] = p.target(p.w, p.h, gpu.FormatRGBA16Float), p.target(p.w, p.h, gpu.FormatRGBA16Float)
+	p.hist[0], p.hist[1] = p.target(p.ow, p.oh, gpu.FormatRGBA16Float), p.target(p.ow, p.oh, gpu.FormatRGBA16Float)
 	if p.temporalUni == nil {
 		p.temporalUni = p.device.CreateBuffer(gpu.BufferUniform|gpu.BufferCopyDst, int(unsafe.Sizeof(temporalUniforms{})))
 	}

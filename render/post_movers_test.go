@@ -40,6 +40,7 @@ type moverCfg struct {
 	take    func(frame int, label string, ns int64) // what the timer found
 	unread  bool                                    // the frames are not read back (nil pictures)
 	noPosts bool                                    // with still: no posts either, the wall and the floor alone
+	recon   bool                                    // the picture's size is reconstructed from the scale's (Post.SetOutputSize)
 	before  func(i int, p *Post, r3 *Renderer3D)    // called before each frame is sized
 	draw    func(i int, r3 *Renderer3D)             // more draws, after the scene's
 }
@@ -156,6 +157,9 @@ func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 			cfg.before(i, post, r3)
 		}
 		// As View3D.Render connects a Renderer3D and its Post.
+		if cfg.recon {
+			post.SetOutputSize(moverW, moverH)
+		}
 		post.Resize(rw, rh)
 		r3.SetRenderSize(rw, rh)
 		r3.setPostViews(nil, post.SheenView())

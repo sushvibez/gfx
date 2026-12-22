@@ -55,7 +55,7 @@ func TestTAAMeasure(t *testing.T) {
 				a.post += ns
 			}
 		}
-		measureRecon(&cfg, recon)
+		cfg.recon = recon
 		moverFrames(t, cfg)
 		var taas, posts, sums []float64
 		for _, a := range got {
@@ -80,9 +80,6 @@ func TestTAAMeasure(t *testing.T) {
 	all := make([][]result, len(cases))
 	for round := 0; round < rounds; round++ {
 		for c, k := range cases {
-			if k.recon && !measureHasRecon {
-				continue
-			}
 			r := block(k.scale, k.recon)
 			all[c] = append(all[c], r)
 			t.Logf("round %d  %-38s resolve %.3f ms, Post's passes %.3f ms, every pass %.3f ms", round, k.name, r.taa, r.post, r.sum)
@@ -107,8 +104,3 @@ func TestTAAMeasure(t *testing.T) {
 			k.name, am, al, ah, bm, bl, bh, cm, cl, ch)
 	}
 }
-
-// measureHasRecon and measureRecon: the reconstruction, once Post has it.
-const measureHasRecon = false
-
-func measureRecon(cfg *moverCfg, on bool) {}
