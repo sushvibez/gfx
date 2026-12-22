@@ -23,6 +23,9 @@ import "math"
 //     are free, which on the GPU is a compaction or a readback.) The count
 //     is exact on the CPU without reading the buffer (ReplacedInStep): a
 //     particle's birth and life are functions of its index and the seed.
+//   - The tick is a uint32 and is not meant to wrap: 2.3 years of ticks at
+//     60 Hz (50 days at a 1 ms Tick). At the wrap the spawn count starts
+//     again from zero and every slot respawns at once; Restart before it.
 //   - Everything a particle draws at birth is EmitRand(Seed, k, channel),
 //     an integer hash, the same in WGSL (EmitterState). Restart returns
 //     to tick 0; the same seed and ticks give the same particles.
@@ -42,10 +45,14 @@ type EmitterParams struct {
 	Speed  [2]float32 // initial speed range (m/s)
 	Life   [2]float32 // lifetime range (s); at least one tick
 
-	Gravity   [3]float32 // m/s²
-	Wind      [3]float32 // the air's velocity (m/s)
-	Drag      float32    // 1/s toward the wind
-	HasGround bool       // particles are kept above Ground (y)
+	Gravity [3]float32 // m/s²
+	Wind    [3]float32 // the air's velocity (m/s)
+	// Drag pulls the velocity toward the wind's, 1/s. The step is explicit
+	// (the shader's and the oracle's alike): keep Drag·Tick under 1, 60 a
+	// second at the default tick. Over 1 the velocity overshoots the wind
+	// and swings round it every tick; over 2 it grows without bound.
+	Drag      float32
+	HasGround bool // particles are kept above Ground (y)
 	Ground    float32
 	Bounce    float32 // the part of the downward speed returned at the ground
 
@@ -136,12 +143,27 @@ func (p *EmitterParams) SpawnTotal(s uint32) uint64 {
 	return uint64(max(p.Burst, 0)) + uint64(math.Floor(p.perTick()*float64(s)))
 }
 
-// LifeTicks is the range of lifetimes in ticks, each at least one.
+// LifeTicks is the range of lifetimes in ticks, each at least one and at
+// most math.MaxUint32 (a Life of +Inf, or of more seconds than the tick
+// counter holds, is that: as long as an emitter can run; a NaN is one
+// tick).
 func (p *EmitterParams) LifeTicks() (lo, hi uint32) {
 	t := float64(p.tick())
-	lo = uint32(max(math.Round(float64(p.Life[0])/t), 1))
-	hi = uint32(max(math.Round(float64(p.Life[1])/t), 1))
+	lo, hi = lifeTicks(float64(p.Life[0])/t), lifeTicks(float64(p.Life[1])/t)
 	return lo, max(lo, hi)
+}
+
+// lifeTicks is a lifetime in ticks as a count: rounded, and clamped
+// before the conversion, which Go leaves to the platform out of range.
+func lifeTicks(ticks float64) uint32 {
+	ticks = math.Round(ticks)
+	switch {
+	case !(ticks >= 1): // NaN too
+		return 1
+	case ticks >= math.MaxUint32:
+		return math.MaxUint32
+	}
+	return uint32(ticks)
 }
 
 // lifeOf is spawn k's life in ticks.

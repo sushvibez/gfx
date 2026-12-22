@@ -328,6 +328,41 @@ func TestEmitter3DStepTimeAndParams(t *testing.T) {
 	}
 }
 
+// The backlog is bounded: a Render takes eight of the steps asked for,
+// keeps up to EmitterMaxPending and drops the rest, counted; a Flush
+// after the frame's Submit takes what was kept; and after all of it the
+// buffer is still the oracle's at the tick the emitter reports.
+func TestEmitter3DBacklog(t *testing.T) {
+	s := newEmitScene(t)
+	e := gpuEmitter(t, s.r3, fountain(17, 128))
+	e.Step(200)
+	s.frame(emitHard, false, emitEye, emitAt)
+	if st := e.Stats(); st.Tick != 8 || st.Pending != EmitterMaxPending || st.Dropped != 200-8-EmitterMaxPending {
+		t.Fatalf("200 steps and a frame: %+v", st)
+	}
+	e.Flush() // the frame is submitted
+	st := e.Stats()
+	if st.Tick != 8+EmitterMaxPending || st.Pending != 0 || st.Dropped != 128 {
+		t.Fatalf("a Flush after the frame: %+v", st)
+	}
+	o := particles.NewEmitter(e.Params())
+	for o.Tick < st.Tick {
+		o.Step()
+	}
+	for slot, g := range readState(t, e) {
+		if w := o.Parts[slot]; g.Index != w.Index || g.Birth != w.Birth || g.Life != w.Life {
+			t.Fatalf("slot %d: spawn %d born %d, the oracle's %d born %d", slot, g.Index, g.Birth, w.Index, w.Birth)
+		}
+	}
+	if st.Spawned != o.Spawned || st.Replaced != o.Replaced || e.Live() != o.Live() {
+		t.Fatalf("counts %+v (%d live), the oracle spawned %d, replaced %d, %d live", st, e.Live(), o.Spawned, o.Replaced, o.Live())
+	}
+	e.Restart()
+	if st := e.Stats(); st.Dropped != 0 {
+		t.Fatalf("after Restart: %+v", st)
+	}
+}
+
 // The emitter's WGSL (render/particles) compiles for a renderer other
 // than Renderer3D: the compute pass on its own, the draw once the
 // renderer supplies Shade's hooks.
@@ -648,10 +683,10 @@ func TestEmitter3DFallback(t *testing.T) {
 				}
 				t.Fatalf("without compute the emitter reports GPU %v", e.Stats().GPU)
 			}
-			e.Step(8)
-			s.frame(emitSoft, false, emitEye, emitAt)
+			// Sixty ticks at once and eight taken by the frame.
 			e.Step(60)
 			e.Flush()
+			e.Step(8)
 			pics[i] = s.frame(emitSoft, false, emitEye, emitAt)
 			if noCompute {
 				o := particles.NewEmitter(p)
@@ -788,9 +823,9 @@ func TestEmitter3DRelease(t *testing.T) {
 				e.Step(20)
 				es = append(es, e)
 			}
+			es[0].Flush()
 			frame(false)
 			frame(true)
-			es[0].Flush()
 		}
 		held = dev.AllocatedBytes() - base
 		for _, e := range es {

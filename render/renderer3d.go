@@ -1252,6 +1252,7 @@ func (r *Renderer3D) SetShadowArea(center core.Vec3, radius float32) {
 
 // Begin starts a frame with the camera and light setup.
 func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
+	r.beginEmitters()
 	ld := lightDir.Normalize()
 	up := core.V3(0, 1, 0)
 	if ld.Y > 0.99 || ld.Y < -0.99 {

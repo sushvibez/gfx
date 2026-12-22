@@ -123,6 +123,35 @@ func TestAllocsFrame3DParticles(t *testing.T) {
 	}
 }
 
+// The same frame with a GPU emitter stepped a tick and drawn: the compute
+// pass is the encoder's own wrapper, the blocks are written from the stack.
+func TestAllocsFrame3DEmitter(t *testing.T) {
+	s := newAllocScene(t)
+	e, err := s.r.NewEmitter(particles.EmitterParams{
+		Seed: 5, Capacity: 4096, Rate: 1500, Burst: 20,
+		Pos: [3]float32{0, 1, 0}, Extent: [3]float32{0.5, 0, 0.5}, Cone: 0.4, Speed: [2]float32{2, 5}, Life: [2]float32{1, 2},
+		Gravity: [3]float32{0, -9.8, 0}, Drag: 0.3, HasGround: true,
+		Kind: particles.Glow, Size: [2]float32{0.05, 0.1}, Emit: [2]float32{1, 1},
+		Color:    [2][4]float32{{1, 0.6, 0.2, 1}, {1, 0.1, 0, 0}},
+		BoundsLo: [3]float32{-6, 0, -6}, BoundsHi: [3]float32{6, 8, 6},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Step(120)
+	e.Flush()
+	got := frameAllocs(func() {
+		e.Step(1)
+		s.begin()
+		s.draws()
+		s.render(t)
+	})
+	t.Logf("3D frame, 200 draws and an emitter of 4096 slots stepped a tick (GPU %v): %.0f allocs", e.Stats().GPU, got)
+	if got > budget3DEmitter {
+		t.Errorf("3D frame with an emitter: %.0f allocs, budget %d", got, budget3DEmitter)
+	}
+}
+
 // The same frame with one skinned model that an animation player moves
 // every frame (the G3-02 chain fixture).
 func TestAllocsFrame3DAnimated(t *testing.T) {
@@ -323,6 +352,7 @@ const (
 	// escape, as these frames do not.
 	budget3D          = 0
 	budget3DParticles = 0
+	budget3DEmitter   = 0
 	budget3DAnimated  = 0
 	budget2D          = 0
 	// The command encoder, which escapes through View3D.Render.

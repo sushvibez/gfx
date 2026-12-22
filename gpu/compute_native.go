@@ -54,16 +54,21 @@ func (d *Device) CreateComputePipeline(m *ShaderModule, entry string) (*ComputeP
 	return &ComputePipeline{h}, nil
 }
 
-// ComputePass records compute work.
+// ComputePass records compute work. Like a RenderPass it is a wrapper the
+// encoder carries: valid until its End, and the next BeginComputePass on
+// the same encoder hands the same one back.
 type ComputePass struct{ h uintptr }
 
-// BeginComputePass starts recording compute commands.
+// BeginComputePass starts recording compute commands. It allocates
+// nothing: an encoder has one pass open at a time.
 func (e *CommandEncoder) BeginComputePass() *ComputePass {
 	if tw := e.stamp(); tw != 0 {
 		desc := computePassDescriptor{timestampWrites: tw}
-		return &ComputePass{wgpuCommandEncoderBeginComputePass(e.h, unsafe.Pointer(&desc))}
+		e.cp.h = wgpuCommandEncoderBeginComputePass(e.h, unsafe.Pointer(&desc))
+	} else {
+		e.cp.h = wgpuCommandEncoderBeginComputePass(e.h, nil)
 	}
-	return &ComputePass{wgpuCommandEncoderBeginComputePass(e.h, nil)}
+	return &e.cp
 }
 
 func (c *ComputePass) SetPipeline(p *ComputePipeline) { wgpuComputePassEncoderSetPipeline(c.h, p.h) }

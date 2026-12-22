@@ -827,6 +827,9 @@ func (c *ComputePass) End() { c.v.Call("end") }
 
 type CommandEncoder struct {
 	v js.Value
+	// note is where the buffer's Submit stores noteVal (NoteSubmit).
+	note    *uint64
+	noteVal uint64
 	// ts is the ring timing this encoder's passes (timestamps.go), and
 	// tsSlot the results its copy went to, told when the buffer is submitted.
 	ts     *TimestampRing
@@ -909,7 +912,7 @@ func (e *CommandEncoder) Finish() *CommandBuffer {
 	if r := e.timing(); r != nil { // finished inside a timed frame: the frame is not timed
 		r.abandon()
 	}
-	return &CommandBuffer{v: e.v.Call("finish"), tsSlot: e.tsSlot}
+	return &CommandBuffer{v: e.v.Call("finish"), tsSlot: e.tsSlot, note: e.note, noteVal: e.noteVal}
 }
 
 type RenderPass struct{ v js.Value }
@@ -948,9 +951,18 @@ func (r *RenderPass) Draw(vertexCount, instanceCount, firstVertex, firstInstance
 func (r *RenderPass) End() { r.v.Call("end") }
 
 type CommandBuffer struct {
-	v      js.Value
-	tsSlot *tsSlot // timestamps copied by this buffer (timestamps.go)
+	v       js.Value
+	tsSlot  *tsSlot // timestamps copied by this buffer (timestamps.go)
+	note    *uint64 // where its Submit stores noteVal (CommandEncoder.NoteSubmit)
+	noteVal uint64
 }
+
+// NoteSubmit makes the Submit of the buffer this encoder finishes store v
+// in *dst (nil: nothing), so whoever recorded into the encoder can tell
+// later that its commands are on their way to the GPU and that a queue
+// write can no longer reach them. An encoder has one such note: a second
+// call replaces the first. *dst is written by the goroutine that submits.
+func (e *CommandEncoder) NoteSubmit(dst *uint64, v uint64) { e.note, e.noteVal = dst, v }
 
 type Queue struct{ v js.Value }
 
@@ -962,6 +974,10 @@ func (q *Queue) Submit(bufs ...*CommandBuffer) {
 	arr := make([]any, len(bufs))
 	for i, b := range bufs {
 		arr[i] = b.v
+		if b.note != nil {
+			*b.note = b.noteVal
+			b.note = nil
+		}
 		if b.tsSlot != nil {
 			b.tsSlot.submitted(false)
 			b.tsSlot = nil

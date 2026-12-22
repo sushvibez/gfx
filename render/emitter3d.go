@@ -43,6 +43,15 @@ const PassParticleSim = "particles.sim"
 // of 64-slot workgroups, and 48 MB of state).
 const EmitterMaxCapacity = 1 << 20
 
+// EmitterMaxPending is the most steps an emitter carries from one Render
+// to the next: Render takes particles.EmitterMaxTicks of those asked for,
+// keeps up to this many for the frames that follow and drops the rest
+// (EmitterStats.Dropped), so an emitter asked for more ticks than its
+// frames can take (a Tick under an eighth of the frame time, or StepTime
+// called while its renderer drew nothing) falls behind by about a second
+// at 60 Hz and no further.
+const EmitterMaxPending = 64
+
 // emitterNoCompute makes a renderer behave as on a device without compute
 // pipelines (tests).
 var emitterNoCompute bool
@@ -52,6 +61,7 @@ var emitterNoCompute bool
 type EmitterStats struct {
 	Tick     uint32 // steps simulated
 	Pending  int    // steps asked for and not yet simulated
+	Dropped  uint64 // steps asked for and never simulated: the backlog was over EmitterMaxPending at a Render
 	Spawned  uint64 // particles born
 	Replaced uint64 // live particles a spawn replaced, the emitter being full (overflow)
 	Capacity int    // slots
@@ -71,9 +81,15 @@ type Emitter3D struct {
 	tick     uint32
 	pending  int
 	replaced uint64
-	clear    bool          // the slots hold an earlier run: the next step empties them first
-	acc      time.Duration // StepTime's time not yet a tick
-	cpu      *particles.Emitter
+	dropped  uint64
+	// Which of the renderer's stepping frames (em.recorded) last recorded
+	// steps for this emitter, and the Begin (em.frame) it was in: until
+	// that frame's encoder is submitted (em.submitted is then its number),
+	// or the renderer begins another frame, Flush waits.
+	held, heldFrame uint64
+	clear           bool          // the slots hold an earlier run: the next step empties them first
+	acc             time.Duration // StepTime's time not yet a tick
+	cpu             *particles.Emitter
 
 	state, sim, draw *gpu.Buffer
 	simBind          *gpu.BindGroup
@@ -100,6 +116,12 @@ type emitterPass struct {
 	shadow, cloud, atlas *gpu.TextureView
 	cam                  *gpu.Buffer
 	draws                int // emitters drawn this frame
+	// frame counts the renderer's Begins; recorded numbers the Renders
+	// that recorded an emitter's steps into their encoder, and submitted
+	// is the number of the last of those encoders to be submitted
+	// (gpu.CommandEncoder.NoteSubmit). An encoder may never be submitted,
+	// which is why a new Begin also lets an emitter go (Emitter3D.held).
+	frame, recorded, submitted uint64
 }
 
 // NewEmitter makes an emitter of p.Capacity slots (zero:
@@ -185,8 +207,11 @@ func (e *Emitter3D) SetParams(p particles.EmitterParams) {
 func (e *Emitter3D) SetOrigin(o particles.Vec3) { e.origin = o }
 
 // Step asks for n more ticks. They are simulated at the head of the
-// renderer's next Render, at most particles.EmitterMaxTicks a frame (the
-// rest stay pending), or at once by Flush.
+// renderer's next Render, at most particles.EmitterMaxTicks a frame, or
+// at once by Flush. What a Render leaves stays pending for the next, up
+// to EmitterMaxPending steps; more than that is dropped and counted
+// (Stats().Dropped): the run is then that many ticks shorter, and still
+// the particles of its seed at the tick it has reached.
 func (e *Emitter3D) Step(n int) {
 	if e.r != nil && n > 0 {
 		e.pending += n
@@ -216,7 +241,7 @@ func (e *Emitter3D) Restart() {
 	if e.r == nil {
 		return
 	}
-	e.tick, e.pending, e.replaced, e.acc = 0, 0, 0, 0
+	e.tick, e.pending, e.replaced, e.dropped, e.acc = 0, 0, 0, 0, 0
 	e.clear = true
 	if e.cpu != nil {
 		e.cpu.Restart()
@@ -226,7 +251,7 @@ func (e *Emitter3D) Restart() {
 // Stats is the emitter's counts. It reads nothing from the GPU.
 func (e *Emitter3D) Stats() EmitterStats {
 	return EmitterStats{
-		Tick: e.tick, Pending: e.pending, Spawned: e.p.SpawnTotal(e.tick), Replaced: e.replaced,
+		Tick: e.tick, Pending: e.pending, Dropped: e.dropped, Spawned: e.p.SpawnTotal(e.tick), Replaced: e.replaced,
 		Capacity: e.p.Capacity, GPU: e.cpu == nil && e.r != nil, Culled: e.culled,
 	}
 }
@@ -270,13 +295,22 @@ func (e *Emitter3D) simulate(enc *gpu.CommandEncoder) int {
 }
 
 // Flush simulates every pending step now, in submissions of its own
-// (particles.EmitterMaxTicks steps each): to warm an emitter up before
-// its first frame, or to step one that is not being drawn. It does not
-// wait for the GPU. Do not call it between a Render that stepped this
-// emitter and that frame's Submit: the two would share one block of
-// parameters.
+// (particles.EmitterMaxTicks steps each, however many are pending): to
+// warm an emitter up before its first frame, or to step one that is not
+// being drawn. It does not wait for the GPU.
+//
+// Between a Render that recorded steps for this emitter and the Submit of
+// the encoder it recorded them into, Flush does nothing and the steps
+// stay pending for the next Render or Flush: that frame's dispatch reads
+// the emitter's one block of parameters when it is submitted, and a Flush
+// before then would run first and overwrite the block. (An encoder that
+// is never submitted stops holding the emitter at the renderer's next
+// Begin.)
 func (e *Emitter3D) Flush() {
 	if e.r == nil {
+		return
+	}
+	if em := &e.r.em; e.held != 0 && e.held != em.submitted && e.heldFrame == em.frame {
 		return
 	}
 	for e.pending > 0 {
@@ -340,11 +374,29 @@ func (e *Emitter3D) releaseBinds() {
 // simulateEmitters records the pending steps of every emitter (Render,
 // before any pass that draws).
 func (r *Renderer3D) simulateEmitters(enc *gpu.CommandEncoder) {
-	r.em.draws = 0 // until prepareEmitters says otherwise (a frame with no draws never asks)
-	for _, e := range r.em.list {
-		e.simulate(enc)
+	em := &r.em
+	em.draws = 0 // until prepareEmitters says otherwise (a frame with no draws never asks)
+	counted := false
+	for _, e := range em.list {
+		e.drawn, e.culled = false, false
+		if e.simulate(enc) > 0 {
+			if !counted {
+				counted = true
+				em.recorded++
+				enc.NoteSubmit(&em.submitted, em.recorded)
+			}
+			e.held, e.heldFrame = em.recorded, em.frame
+		}
+		if e.pending > EmitterMaxPending {
+			e.dropped += uint64(e.pending - EmitterMaxPending)
+			e.pending = EmitterMaxPending
+		}
 	}
 }
+
+// beginEmitters starts a frame (Begin): whatever the frame before
+// recorded, its emitters may be flushed again.
+func (r *Renderer3D) beginEmitters() { r.em.frame++ }
 
 // emittersLive reports whether any emitter could have something to draw.
 func (r *Renderer3D) emittersLive() bool {
