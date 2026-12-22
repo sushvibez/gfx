@@ -805,6 +805,19 @@ the camera alone; a sea's waves and other vertex animation are not in the
 motion; a transparent surface writes its own motion over what shows
 through it.
 
+*Status (2026-12-22):* the resolve now uses its history with more care
+and can make a larger picture than the scene (roadmap G3-15, G3-14).
+`Post.ResetHistory` drops the history on a camera cut and
+`Renderer3D.Teleported` marks a thing that jumped; the resolve drops
+history by depth where a thing left or a solid thing arrived, so the
+paths without vectors are covered too, apart from a band of one to three
+scene pixels behind a mover. A blended draw no longer writes its motion
+over what shows through it (`gpu.RenderPipelineDesc.ExtraKeep`).
+`Post.SetOutputSize` (`View3D.Reconstruct`) keeps the scene, depth and
+motion at the scene's size and the history and every later pass at the
+output size (`render/post_output.go`); the history is in output pixels,
+so it survives a change of the scene's size.
+
 *Status (2026-12-09):* volumetric clouds (`render/clouds.go`,
 `Atmosphere.Clouds`): a layer between two altitudes marched through noise
 volumes built on the GPU, lit by the atmosphere's sun and sky, a quarter
