@@ -394,8 +394,9 @@ nothing of that, so an address into a goroutine's stack that native code
 still holds after the stack has moved points into memory the runtime
 has freed and may already have given to another goroutine. This section
 is what was established about when that can happen during a call made
-through `ffi` (Go 1.27.3 and 1.27.4 runtime sources; wgpu-native
-v29.0.0.0 over wgpu-core 29.0.1), and the rule `ffi` and `gpu` follow
+through `ffi` (read in the Go 1.27.4 runtime source and in wgpu-native
+v29.0.0.0 over wgpu-core 29.0.1; the experiments ran on Go 1.27.4 on
+Windows and 1.27.3 on Linux), and the rule `ffi` and `gpu` follow
 because of it.
 
 **When the stack of a goroutine inside a native call can move.**
@@ -546,7 +547,11 @@ two callers upload a copy instead.
 What the rule does not reach: memory the native side keeps after the
 call has returned (wgpu keeps none of a descriptor); and a setup call
 now allocates its descriptor (one or two small objects per created
-resource, pipeline or bind group; none in a warm frame).
+resource, pipeline or bind group; none in a warm frame). There is no
+check at run time that a word handed to `Call` is not an address in the
+caller's stack: that needs the goroutine's stack bounds, which only the
+runtime has. The compiler (for arguments) and the source test (for
+everything else in `gpu`) stand in for it.
 
 **What a call costs now** (`BenchmarkCallCost`, libc/msvcrt `labs`, 0
 allocations before and after, 2026-12-22, one 16-thread laptop):

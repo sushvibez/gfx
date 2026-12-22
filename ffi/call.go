@@ -27,7 +27,7 @@ import (
 // a collection that scans the goroutine while the callback is parked or
 // preempted, or one that scanned it earlier, in the call, and left the
 // shrink for its next preemption point, which the way into the callback
-// already is). Neither can be prevented from here, so room left on the
+// can already be). Neither can be prevented from here, so room left on the
 // stack before the call is no protection. The native side goes on using
 // the addresses it was given, which are now in memory the runtime has
 // freed; docs/gpu.md ("Stacks, callbacks and what a call may be given")
