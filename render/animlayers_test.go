@@ -267,8 +267,10 @@ func TestAnimLayerErrors(t *testing.T) {
 	if err := l.PlayAction("Wave", 10, 0, 0); err == nil {
 		t.Error("PlayAction on a layer with a state machine: no error")
 	}
-	if got := [3]int{p.ClipTicks("Wave", lyDT), p.ClipTicks("Walk", lyDT), p.ClipTicks("Dance", lyDT)}; got != [3]int{42, 60, 0} {
-		t.Errorf("ClipTicks of Wave, Walk and an unknown clip: %v", got)
+	// Walk is 1 s: sixty float32 additions of 1/60 stand at 0.99999994, so
+	// the clip ends on the 61st tick.
+	if got := [4]int{p.ClipTicks("Wave", lyDT), p.ClipTicks("Walk", lyDT), p.ClipTicks("Dance", lyDT), p.ClipTicks("Walk", 0)}; got != [4]int{42, 61, 0, 0} {
+		t.Errorf("ClipTicks of Wave, Walk, an unknown clip and no dt: %v", got)
 	}
 }
 
@@ -584,6 +586,81 @@ func TestAnimLayerStopHoldsLayers(t *testing.T) {
 		}
 		if held[i] != free[src] || heldEff[i] != freeEff[src] {
 			t.Fatalf("tick %d: the stopped run is not the free run's tick %d (weight %v, want %v)", i, src, heldEff[i], freeEff[src])
+		}
+	}
+}
+
+// TestAnimLayerStopHoldsLayersOfAHeldBase: Stop also holds the layers of a
+// base whose clip has ended and of one that never played (a model
+// animated by its layers alone can be frozen): while stopped no node,
+// weight, action count or layer clip time moves, and after Resume the run
+// goes on as the run that was never stopped.
+func TestAnimLayerStopHoldsLayersOfAHeldBase(t *testing.T) {
+	type state struct {
+		pose             rigPose
+		weight, eff, pos float32
+		action           float32
+		acting           bool
+	}
+	for _, ended := range []bool{true, false} {
+		run := func(stopAt, pause int) []state {
+			m, clips := layerRig()
+			p := NewAnimationPlayer(m, clips)
+			if ended {
+				p.Play("Walk", PlayOpts{})
+				for i := 0; i < 70; i++ {
+					p.Advance(lyDT)
+				}
+				if !p.Finished() {
+					t.Fatal("the base clip has not ended")
+				}
+			}
+			l := mustLayer(t, p, "upper", upperMask(t, m))
+			l.SetWeight(0.2)
+			if err := l.Play("Wave", PlayOpts{Loop: true}); err != nil {
+				t.Fatal(err)
+			}
+			l.FadeTo(1, 30)
+			arm, err := NewJointMask(m).Add("ArmR", 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := mustLayer(t, p, "action", arm)
+			if err := a.PlayAction("Point", 25, 3, 5); err != nil {
+				t.Fatal(err)
+			}
+			snap := func() state {
+				return state{nodeTRS(m), l.Weight(), l.Effective(), l.Player().Position(), a.Effective(), a.Acting()}
+			}
+			var out []state
+			for i := 0; i < 50; i++ {
+				if i == stopAt {
+					p.Stop()
+					held := snap()
+					for k := 0; k < pause; k++ {
+						p.Advance(lyDT)
+						if snap() != held {
+							t.Fatalf("base ended %v: the layers moved on Advance %d of the stop", ended, k)
+						}
+					}
+					p.Resume()
+					if p.IsPlaying() {
+						t.Fatalf("base ended %v: Resume started the base", ended)
+					}
+				}
+				p.Advance(lyDT)
+				out = append(out, snap())
+			}
+			return out
+		}
+		free, stopped := run(-1, 0), run(12, 9)
+		if free[11] == free[12] || free[30].eff != 1 || free[24].acting == free[25].acting {
+			t.Fatalf("base ended %v: the free run does not move as expected", ended)
+		}
+		for i := range free {
+			if free[i] != stopped[i] {
+				t.Fatalf("base ended %v, tick %d: the run that was stopped differs from the one that was not", ended, i)
+			}
 		}
 	}
 }

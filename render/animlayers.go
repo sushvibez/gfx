@@ -33,9 +33,14 @@ import (
 //   - One clock: the base player's Advance (or its machine's Step) moves
 //     every layer too, after the base and in layer order: the layer's
 //     player or machine first, then its weight. Nothing else may advance a
-//     layer's player or step its machine. A player that Stop holds stands
-//     still with its layers; one whose clip has ended, or that never
-//     played, still carries them.
+//     layer's player or step its machine. A player whose clip has ended,
+//     or that never played, still carries its layers; Stop holds them with
+//     the player in any state, until Resume or the next Play.
+//   - A change made from a callback during the tick (a clip event, a
+//     finished clip, a state change) reaches a layer that has not had its
+//     turn yet in this tick, and the next tick for one that has: an action
+//     started from the base's callbacks has this tick as its first, on
+//     any layer.
 //   - A layer's share of joint j is w = Effective() × the mask's weight of
 //     j, where Effective is the layer's weight times its action envelope.
 //     Override (the default): translation and scale lerp and the rotation
@@ -56,7 +61,8 @@ import (
 //
 // A layer samples only the channels of its masked joints (the mask cuts
 // the clips once and layers made from one mask share the cut), and mixes
-// only those joints. Buffers are made when a layer is added: a layered
+// only those joints. Buffers are made when a layer is added, and a clip's
+// key cursor the first time the layer samples it: after that a layered
 // Advance allocates nothing.
 //
 // A joint the base's clip has no channel for stands as the base player
@@ -99,11 +105,15 @@ type heldNode struct {
 	posed  bool
 }
 
-// AnimLayer is one layer. Its exported fields may be changed between ticks.
+// AnimLayer is one layer.
 type AnimLayer struct {
+	// Name is the name the layer was added under, which AnimLayers.Layer
+	// finds it by. Read it; do not change it after Add (names are checked
+	// against each other only there).
 	Name string
 	// Additive adds the layer's difference from its reference pose (the
 	// rest pose, or SetReference's) instead of overriding what is below.
+	// It may be changed between ticks.
 	Additive bool
 
 	ls     *AnimLayers
@@ -123,8 +133,9 @@ type AnimLayer struct {
 }
 
 // JointMask is a weight 0…1 for each node of a model; the zero weight (the
-// default) leaves a joint out. One mask serves every instance of its model
-// and any number of layers.
+// default) leaves a joint out; weights are clamped to 0…1 and a NaN is 0.
+// One mask serves every instance of its model (any model with the same
+// node names and hierarchy) and any number of layers.
 type JointMask struct {
 	m *Model
 	w []float32
@@ -155,7 +166,7 @@ func (k *JointMask) AddAt(node int, weight float32) (*JointMask, error) {
 	if node < 0 || node >= len(k.w) {
 		return k, fmt.Errorf("render: joint mask: node %d out of range (%d nodes)", node, len(k.w))
 	}
-	k.w[node], k.cut = min(max(weight, 0), 1), nil
+	k.w[node], k.cut = clamp01(weight), nil
 	return k, nil
 }
 
@@ -175,7 +186,7 @@ func (k *JointMask) AddBelowAt(node int, weight float32) (*JointMask, error) {
 	if node < 0 || node >= len(k.w) {
 		return k, fmt.Errorf("render: joint mask: node %d out of range (%d nodes)", node, len(k.w))
 	}
-	weight, k.cut = min(max(weight, 0), 1), nil
+	weight, k.cut = clamp01(weight), nil
 	seen := make([]bool, len(k.w)) // a malformed hierarchy must not loop
 	var walk func(i int)
 	walk = func(i int) {
@@ -233,23 +244,68 @@ func (p *AnimationPlayer) Layers() *AnimLayers {
 }
 
 // ClipTicks is how many Advance calls of dt seconds play the named clip
-// through once at speed 1 (at least 1; 0 for a clip the player does not
-// have): the length to give PlayAction for the whole clip.
+// through once at speed 1: the length to give PlayAction for the whole
+// clip. It counts as the player does, adding dt in float32, so the clip
+// reaches its end (Finished, OnFinished, a mark at the end) on exactly
+// that tick: a 1 s clip at 60 Hz takes 61, because sixty additions of
+// 1/60 stand a hair short of 1. At least 1; 0 for a clip the player does
+// not have or a dt that is not positive.
 func (p *AnimationPlayer) ClipTicks(clip string, dt float32) int {
 	for i := range p.clips {
 		if p.clips[i].Name == clip {
-			if dt <= 0 {
+			d := p.clips[i].Duration
+			if !(dt > 0) {
 				return 0
 			}
-			return max(int(math.Ceil(float64(p.clips[i].Duration)/float64(dt)-1e-4)), 1)
+			est := math.Ceil(float64(d) / float64(dt))
+			if est > 1<<22 { // too long to count: float32 time stops moving
+				return int(min(est, math.MaxInt32))
+			}
+			n := 0
+			for t := float32(0); t < d; n++ {
+				t += dt
+			}
+			return max(n, 1)
 		}
 	}
 	return 0
 }
 
+// clamp01 is w in 0…1, a NaN taken as 0.
+func clamp01(w float32) float32 {
+	switch {
+	case !(w > 0):
+		return 0
+	case w > 1:
+		return 1
+	}
+	return w
+}
+
+// sameSkeleton reports whether two node lists name the same joints in the
+// same hierarchy, so that a node index means the same joint in both.
+func sameSkeleton(a, b []gltf.Node) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name || len(a[i].Children) != len(b[i].Children) {
+			return false
+		}
+		for c := range a[i].Children {
+			if a[i].Children[c] != b[i].Children[c] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // Add puts a new layer on top, at weight 1 and with no clip. The mask is
 // read now (later changes to it do not reach the layer) and must have been
-// made for the player's model or one of its instances.
+// made for the player's model, an instance of it, or a model of the same
+// skeleton (the same node names and hierarchy): a mask of any other model
+// is refused, also one with as many nodes.
 func (ls *AnimLayers) Add(name string, mask *JointMask) (*AnimLayer, error) {
 	base := ls.p
 	switch {
@@ -257,7 +313,8 @@ func (ls *AnimLayers) Add(name string, mask *JointMask) (*AnimLayer, error) {
 		return nil, fmt.Errorf("render: anim layer %q: a layer's player has no layers of its own", name)
 	case base.model == nil:
 		return nil, fmt.Errorf("render: anim layer %q: the player has no model", name)
-	case mask == nil || len(mask.w) != len(base.model.nodes):
+	case mask == nil || len(mask.w) != len(base.model.nodes) ||
+		mask.m != base.model && !sameSkeleton(mask.m.nodes, base.model.nodes):
 		return nil, fmt.Errorf("render: anim layer %q: the mask is not of the player's model", name)
 	case ls.Layer(name) != nil:
 		return nil, fmt.Errorf("render: anim layer %q added twice", name)
@@ -388,22 +445,23 @@ func (l *AnimLayer) States() *AnimStates { return l.states }
 // Weight is the layer's weight, without the action envelope.
 func (l *AnimLayer) Weight() float32 { return l.weight }
 
-// SetWeight sets the layer's weight (clamped to 0…1), ending a FadeTo.
-// Like every change to a weight it shows in the pose of the next tick.
+// SetWeight sets the layer's weight (clamped to 0…1, a NaN taken as 0),
+// ending a FadeTo. Like every change to a weight it shows in the pose of
+// the next tick.
 func (l *AnimLayer) SetWeight(w float32) {
-	l.weight, l.rampN = min(max(w, 0), 1), 0
+	l.weight, l.rampN = clamp01(w), 0
 }
 
 // FadeTo moves the weight in a straight line from what it is now to w over
 // the next ticks Advance calls: after the k-th it is from + (w-from)·k/ticks,
-// and exactly w after the last. ticks ≤ 0 is SetWeight. A new FadeTo starts
-// from the weight as it stands.
+// and exactly w after the last. w is clamped as SetWeight clamps it. ticks
+// ≤ 0 is SetWeight. A new FadeTo starts from the weight as it stands.
 func (l *AnimLayer) FadeTo(w float32, ticks int) {
 	if ticks <= 0 {
 		l.SetWeight(w)
 		return
 	}
-	l.from, l.to = l.weight, min(max(w, 0), 1)
+	l.from, l.to = l.weight, clamp01(w)
 	l.rampK, l.rampN = 0, ticks
 }
 

@@ -89,6 +89,10 @@ type AnimationPlayer struct {
 	// when its pose is asked for, so a layer at weight 0 samples nothing).
 	layer *AnimLayer
 	stale bool
+	// held is set by Stop and cleared by Resume and Play: while it is set
+	// Advance moves nothing, the layers included, whatever state the
+	// player's own clip is in.
+	held bool
 }
 
 // ClipWeight is one clip's share of the pose.
@@ -197,23 +201,26 @@ func (p *AnimationPlayer) PlayIndex(i int, opts ...PlayOpts) {
 	}
 	p.current, p.t = i, 0
 	p.Loop, p.speed = o.Loop, o.Speed
-	p.playing, p.finished = true, false
+	p.playing, p.finished, p.held = true, false, false
 	p.apply()
 }
 
 // Stop halts playback, freezing the last pose (it is not reset to rest and
-// not blended away — a held stance).
-func (p *AnimationPlayer) Stop() { p.playing = false }
+// not blended away — a held stance). The player's layers are held with it,
+// also when its own clip has ended or it never played one.
+func (p *AnimationPlayer) Stop() { p.playing, p.held = false, true }
 
 // unload leaves the player with no clip, as before its first Play.
 func (p *AnimationPlayer) unload() {
 	p.current, p.prev = -1, -1
-	p.playing, p.finished = false, false
+	p.playing, p.finished, p.held = false, false, false
 	p.fading, p.frozen, p.fromWeights = false, false, nil
 }
 
-// Resume restarts a stopped player from where Stop froze it.
+// Resume restarts a stopped player from where Stop froze it, and lets its
+// layers go on.
 func (p *AnimationPlayer) Resume() {
+	p.held = false
 	if p.current >= 0 && !p.finished {
 		p.playing = true
 	}
@@ -282,9 +289,10 @@ func (p *AnimationPlayer) Advance(dt float32) {
 	if !p.playing || p.current < 0 {
 		// A clip that has ended holds its end pose and a player that never
 		// played holds the rest pose; the layers above either go on (an
-		// action over a held stance). Stop holds everything: the layers
-		// stand still with the player until Resume.
-		if p.layers != nil && (p.finished || p.current < 0) && p.layers.advance(dt) {
+		// action over a held stance). Stop holds everything, in any of
+		// these states: the layers stand still with the player until
+		// Resume or the next Play.
+		if p.layers != nil && !p.held && p.layers.advance(dt) {
 			p.apply()
 		}
 		return
