@@ -23,7 +23,9 @@ import (
 // when the function needs more than is left (runtime.newstack to
 // copystack) and when a preemption is taken there with a shrink pending
 // (a garbage collection that found less than a quarter of the stack in
-// use: runtime.shrinkstack). It does not move while the goroutine is in
+// use: runtime.shrinkstack); and a collection that finds the goroutine
+// parked, as one waiting inside a callback is, shrinks its stack there
+// and then (runtime.scanstack). It does not move while the goroutine is in
 // the native code itself (copystack throws on a goroutine in a system
 // call, and isShrinkStackSafe says no to one). So a word made from a
 // stack address goes stale in two places:

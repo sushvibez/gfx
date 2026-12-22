@@ -262,8 +262,8 @@ func (d *Device) CreateBuffer(usage BufferUsage, size int) *Buffer {
 // they may not be on a goroutine's stack (ffi/call.go), so the compiler
 // puts them on the heap: a caller that builds a small block in a local
 // (`var u [64]byte`) pays an allocation on every write. A caller on a
-// per-frame path keeps the block in a long-lived object instead, as
-// render's do.
+// per-frame path writes such a block with WriteBlock instead, as render's
+// do, or keeps it in a long-lived object.
 func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
 	countUpload(len(data))
 	if len(data) == 0 {

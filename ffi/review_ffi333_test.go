@@ -479,3 +479,111 @@ func lastLines(s string, n int) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// ---- round 2 (commit 0280084) ----
+
+// rvCopyMarked is rvCopyBorrowed with a second local beside the block.
+// mark's address is taken into a variable and handed to nothing, so mark
+// stays on the stack and its address before and after the call tells
+// whether the stack moved in between. memcpy calls nothing back and a
+// goroutine in native code is not moved, so a move seen here happened in
+// a prologue under the call expression: Call's own or, on the platforms
+// with a trampoline, borrowBlock's, which is the interval round 1's
+// finding 1 was about. Nothing native reads mark.
+//
+//go:noinline
+func rvCopyMarked(memcpy uintptr, seen *uintptr) (fromBlock, moved bool) {
+	var mark [8]uintptr
+	before := uintptr(unsafe.Pointer(&mark))
+	var block struct {
+		self unsafe.Pointer
+		pad  [56]byte
+	}
+	block.self = unsafe.Pointer(&block)
+	Call(memcpy, uintptr(unsafe.Pointer(seen)), uintptr(unsafe.Pointer(&block)), unsafe.Sizeof(block.self), 0, 0, 0)
+	fromBlock = *seen == uintptr(unsafe.Pointer(&block))
+	moved = uintptr(unsafe.Pointer(&mark)) != before
+	mark[0]++
+	block.pad[0]++
+	return fromBlock, moved
+}
+
+// rvDescendMarked calls rvCopyMarked n small frames down.
+//
+//go:noinline
+func rvDescendMarked(n int, memcpy uintptr, seen *uintptr) (fromBlock, moved bool) {
+	if n == 0 {
+		return rvCopyMarked(memcpy, seen)
+	}
+	fromBlock, moved = rvDescendMarked(n-1, memcpy, seen)
+	return fromBlock && n > 0, moved
+}
+
+// The control that TestReviewFFI333WordForCallIsReadWhereTheCallerHasIt
+// lost when it was adapted. With ffi.Borrowed the test proved the stack
+// moved under Call by failing; with the plain conversion the block is on
+// the heap, the count of stale reads is 0, and 0 is also what a scan that
+// never crossed a move would give (as would the implementer's
+// TestCallArgumentIsReadWhereTheCallerHasItAtEveryDepth). So this is the
+// same scan with the move observed: in some of the 4096 calls the
+// caller's stack is somewhere else when Call returns, a word made from a
+// stack address before the call (mark's) no longer names the object, and
+// in every call memcpy still read the block where the caller has it.
+func TestReviewFFI333R2DepthScanMovesTheStackUnderCall(t *testing.T) {
+	memcpy := rvLibc(t, "memcpy")
+	seen := new(uintptr)
+	const depths = 4096
+	stale, moves, first := 0, 0, -1
+	for d := 0; d < depths; d++ {
+		var ok, moved bool
+		rvGo(func() { ok, moved = rvDescendMarked(d, memcpy, seen) })
+		if moved {
+			moves++
+		}
+		if !ok {
+			if stale++; first < 0 {
+				first = d
+			}
+		}
+	}
+	t.Logf("the stack moved under Call in %d of %d calls", moves, depths)
+	if moves == 0 {
+		t.Errorf("the stack never moved under Call in %d depths: the scan does not reach the interval it is there for, and a count of 0 stale reads says nothing", depths)
+	}
+	if stale != 0 {
+		t.Errorf("%d of %d calls (the first at depth %d): memcpy read the block from where the stack had been", stale, depths, first)
+	}
+}
+
+// rvCallAllocs is the allocations of one call that is given a local.
+func rvCallAllocs(strlen uintptr) float64 {
+	return testing.AllocsPerRun(100, func() {
+		text := [8]byte{'h', 'e', 'l', 'l', 'o'}
+		rvSink = Call(strlen, uintptr(unsafe.Pointer(&text)), 0, 0, 0, 0, 0)
+	})
+}
+
+// What closes round 1's finding 1 by construction is that a pointer has
+// one way into a call's six words, the conversion in the argument list,
+// and that the compiler moves that object to the heap at every entry
+// point. Call is pinned by the implementer's TestCallPointerArgAllocation;
+// CallStack, which gpu's by-value struct calls go through on amd64,
+// carries the same directive and nothing else checked that it works
+// there. (CallF does too, for SetViewport; it exists only where there is
+// a trampoline, so a file that also builds on Windows cannot name it.)
+// The measure is the allocation: 1 for a local, which is the local
+// leaving the stack; 0 would be a stack address handed to native code.
+func TestReviewFFI333R2EveryEntryPointMovesALocalOffTheStack(t *testing.T) {
+	strlen := rvLibc(t, "strlen")
+	if a := rvCallAllocs(strlen); a != 1 || rvSink != 5 {
+		t.Errorf("Call given a local: strlen %d (want 5), %.0f allocs (want 1)", rvSink, a)
+	}
+	var none []uintptr // no further words: nothing else of the call can allocate
+	viaStack := testing.AllocsPerRun(100, func() {
+		text := [8]byte{'h', 'e', 'l', 'l'}
+		rvSink = CallStack(strlen, uintptr(unsafe.Pointer(&text)), 0, 0, 0, 0, 0, none)
+	})
+	if rvSink != 4 || viaStack != 1 {
+		t.Errorf("CallStack given a local: strlen %d (want 4), %.0f allocs (want 1: the local, moved off the stack)", rvSink, viaStack)
+	}
+}
