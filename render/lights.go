@@ -6,19 +6,27 @@ package render
 // muzzle flashes, neon) plus the frame-wide look: ambient, exposure, tone
 // map, height fog and a sky gradient the fog fades into.
 //
-// Up to maxLights point + spot lights are uploaded per frame into one
-// storage block and evaluated by every material draw. Point lights cast no
-// shadows; a spot light with Shadow set does (MaxSpotShadows a frame).
+// A frame holds LightClusterConfig.MaxLights point + spot lights (256 by
+// default). Material draws shade each pixel with the lights of its cluster
+// (lightcluster.go); the first maxLights of them are also uploaded into one
+// storage block, which is what the particles, the rain and the haze's lamps
+// loop over. Point lights cast no shadows; a spot light with Shadow set
+// does (MaxSpotShadows a frame).
 
 import (
+	"unsafe"
+
 	"github.com/chewxy/math32"
 
 	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/gpu"
 )
 
-// maxLights is the per-frame punctual light budget (matching the WGSL
-// array). Lights beyond it are dropped, nearest-first being the caller's
-// job.
+// maxLights is how many punctual lights the frame's plain block holds
+// (matching the WGSL array): what the particles, the rain and the haze's
+// lamps loop over, and what a material pass with LightClusterConfig.Plain
+// is held to. The first of the frame's lights go in it, nearest-first being
+// the caller's job.
 const maxLights = 16
 
 // PointLight is an omnidirectional light with a smooth range cutoff.
@@ -338,8 +346,12 @@ func (r *Renderer3D) SetFrameSettings(fs FrameSettings) {
 // FrameSettingsOf returns the current environment settings.
 func (r *Renderer3D) FrameSettingsOf() FrameSettings { return r.settings }
 
-// SetPointLights replaces the frame's point lights (up to maxLights total
-// across point and spot lights). Call before Begin, which packs them.
+// SetPointLights replaces the frame's point lights. Point and spot lights
+// together, in that order, are kept up to LightClusterConfig.MaxLights
+// (SetLightClusters; 256 by default), and where more of them reach one
+// cluster than MaxPerCluster the first in that order are shaded there, so
+// put the lights that matter most first. Call before Begin, which packs
+// them.
 func (r *Renderer3D) SetPointLights(ls []PointLight) {
 	r.points = append(r.points[:0], ls...)
 }
@@ -358,21 +370,31 @@ type gpuLight struct {
 	Params   core.Vec4 // x cos(inner half-angle), y shadow slot + 1 (0 = none), z world size of a shadow texel per metre of distance, w PointLight.Decay
 }
 
-// lightBlock mirrors the WGSL Lights storage block.
+// lightBlock mirrors the WGSL Lights storage block. In the renderer's
+// buffer the frame's kept lights follow it (the material shader's
+// Lights.all), up to clusterLightsMax of them.
 type lightBlock struct {
 	Items  [maxLights]gpuLight
 	SpotVP [MaxSpotShadows]core.Mat4 // the shadow-casting spots' view-projections, by slot
 	RainVP core.Mat4                 // the sky map's view-projection (all zero when there is none)
 }
 
-// packLights flattens the frame's point and spot lights into the GPU block
-// and returns how many were written.
+// packLights flattens the frame's point and spot lights: all that the
+// frame keeps into r.lightAll (and r.clusterIn, the same lights as the
+// cluster assignment reads them), the first maxLights of them into the GPU
+// block. It returns how many the block holds.
 func (r *Renderer3D) packLights(dst *lightBlock) int {
-	n := 0
+	limit := r.clusterCfg.normalized().MaxLights
+	r.lightAll, r.clusterIn = r.lightAll[:0], r.clusterIn[:0]
+	n := 0 // lights kept
 	r.spotShadows = 0
-	put := func(l gpuLight) {
-		if n < maxLights {
-			dst.Items[n] = l
+	put := func(l gpuLight, angle float32) {
+		if n < limit {
+			r.lightAll = append(r.lightAll, l)
+			r.clusterIn = append(r.clusterIn, clusterLight{
+				Pos: core.V3(l.PosRange.X, l.PosRange.Y, l.PosRange.Z), Range: l.PosRange.W,
+				Dir: core.V3(l.DirCos.X, l.DirCos.Y, l.DirCos.Z), Angle: angle,
+			})
 			n++
 		}
 	}
@@ -389,7 +411,7 @@ func (r *Renderer3D) packLights(dst *lightBlock) int {
 			Color:    core.V4(p.Color.R*e, p.Color.G*e, p.Color.B*e, 0),
 			DirCos:   core.V4(0, -1, 0, -1),
 			Params:   core.V4(-1, 0, 0, max(p.Decay, 0)),
-		})
+		}, 0)
 	}
 	for _, s := range r.spots {
 		e, rng := s.Energy, s.Range
@@ -415,7 +437,7 @@ func (r *Renderer3D) packLights(dst *lightBlock) int {
 		outer := math32.Cos(ang)
 		inner := math32.Cos(max(ang*(1-soft), 0))
 		var slot, texel float32
-		if s.Shadow && r.spotShadows < MaxSpotShadows && n < maxLights {
+		if s.Shadow && r.spotShadows < MaxSpotShadows && n < limit {
 			// The map covers the whole cone: a square frustum just wider
 			// than it, from close under the lamp out to its range.
 			fov := min(2*ang+0.08, 2.9)
@@ -433,10 +455,85 @@ func (r *Renderer3D) packLights(dst *lightBlock) int {
 			Color:    core.V4(s.Color.R*e, s.Color.G*e, s.Color.B*e, 1),
 			DirCos:   core.V4(d.X, d.Y, d.Z, outer),
 			Params:   core.V4(inner, slot, texel, 0),
-		})
+		}, ang)
 	}
+	n = min(n, maxLights)
+	copy(dst.Items[:], r.lightAll[:n])
 	for i := n; i < maxLights; i++ {
 		dst.Items[i] = gpuLight{}
 	}
 	return n
+}
+
+// SetLightClusters sets the grid the lights are assigned to and its
+// budgets (zero fields take DefaultLightClusterConfig's), from the next
+// Begin. Call it between frames: a grid that needs more room than any
+// before it makes the buffer and the material bind groups anew.
+func (r *Renderer3D) SetLightClusters(cfg LightClusterConfig) {
+	cfg = cfg.normalized()
+	r.clusterCfg = cfg
+	if r.clusterBuf != nil && cfg.bufferSize() <= r.clusterBuf.Size() {
+		return
+	}
+	rel(r.clusterBuf)
+	r.clusterBuf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, cfg.bufferSize())
+	if r.minstBuf != nil {
+		r.rebuildMDraws() // the material bind groups hold the buffer
+	}
+}
+
+// LightClusters returns the grid and the budgets in force: what was set,
+// with its defaults filled in and its limits applied (a very fine grid
+// lowers MaxPerCluster).
+func (r *Renderer3D) LightClusters() LightClusterConfig { return r.clusterCfg.normalized() }
+
+// LightStats reports what the last Begin did with the frame's lights: how
+// many it was given, kept and culled, and how full the clusters are.
+func (r *Renderer3D) LightStats() LightStats { return r.lightStats }
+
+// What a frame's material pixels do about point and spot lights (the
+// frame block's cloud_sun.w).
+const (
+	lightsNone      = 0 // the frame has none
+	lightsClustered = 1 // the list of the pixel's cluster
+	lightsHeat      = 2 // as clustered, and the pixel shows how full its list is
+)
+
+// uploadLights writes the plain block and, after it, the frame's kept
+// lights for the clusters' lists to index, in one write.
+func (r *Renderer3D) uploadLights() {
+	block := unsafe.Slice((*byte)(unsafe.Pointer(&r.lights)), unsafe.Sizeof(r.lights))
+	if len(r.lightAll) == 0 {
+		r.queue.WriteBuffer(r.lightBuf, 0, block)
+		return
+	}
+	r.lightBytes = append(r.lightBytes[:0], block...)
+	r.lightBytes = append(r.lightBytes, unsafe.Slice((*byte)(unsafe.Pointer(&r.lightAll[0])), len(r.lightAll)*int(unsafe.Sizeof(gpuLight{})))...)
+	r.queue.WriteBuffer(r.lightBuf, 0, r.lightBytes)
+}
+
+// clusterLights assigns the frame's kept lights (packLights) to the
+// clusters of this view and uploads that. It returns what the frame's
+// pixels are to do: with no light nothing, and then nothing of the
+// clusters is uploaded or read.
+func (r *Renderer3D) clusterLights(viewProj core.Mat4, eye core.Vec3) float32 {
+	submitted := len(r.points) + len(r.spots)
+	cfg := r.clusterCfg.normalized()
+	if len(r.lightAll) == 0 && !cfg.Heat {
+		r.lightStats = LightStats{Submitted: submitted, Dropped: submitted}
+		return lightsNone
+	}
+	if cfg.Plain {
+		r.clusters.assignAll(cfg, len(r.clusterIn))
+	} else {
+		r.clusters.assign(cfg, viewProj, eye, r.clusterIn)
+	}
+	r.clusters.Stats.Submitted, r.clusters.Stats.Dropped = submitted, submitted-len(r.lightAll)
+	r.lightStats = r.clusters.Stats
+	r.clusterWords = r.clusters.pack(r.clusterWords)
+	r.queue.WriteBuffer(r.clusterBuf, 0, unsafe.Slice((*byte)(unsafe.Pointer(&r.clusterWords[0])), 4*len(r.clusterWords)))
+	if cfg.Heat {
+		return lightsHeat
+	}
+	return lightsClustered
 }
