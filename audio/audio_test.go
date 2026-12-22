@@ -2,7 +2,10 @@ package audio
 
 import (
 	"encoding/binary"
+	"errors"
 	"math"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -110,18 +113,146 @@ func TestMixClipsAndScales(t *testing.T) {
 	}
 }
 
-// Stats counts the chunks the mixer hands over and times them: half a
-// second through the null backend is about 23 chunks, none of them late.
+// probeBackend is the null backend with every write timed: short counts
+// the writes that took under three quarters of a block, which a device
+// makes only when it is behind its clock and catching up.
+type probeBackend struct {
+	backend
+	short atomic.Int64
+}
+
+func (p *probeBackend) write(buf []int16) error {
+	t0 := time.Now()
+	err := p.backend.write(buf)
+	if time.Since(t0) < blockTime*3/4 {
+		p.short.Add(1)
+	}
+	return err
+}
+
+// Stats counts the blocks the mixer hands over and times them: half a
+// second through the null backend is about 94 blocks, each mixed in far
+// less than a block's time, none of them late.
+//
+// "None late" is a statement about the mixer only while the device takes
+// its blocks evenly. The null backend keeps its pace by sleeping, and on
+// a machine whose sleeps run long it takes its blocks in bursts: one
+// write waits too long, the next ones return at once until it has caught
+// up. A burst longer than the ring asks for a block within microseconds
+// of the last one and finds none, though the mixer did nothing wrong. The
+// hosted Windows runner did that in every run of this test (9 to 23
+// blocks late of 93, the block count on time, a worst write of 35 to
+// 160 ms), and a busy laptop does it too. So a block may be late for each
+// write the device cut short, and two more, which is the bound this test
+// always had: on a machine that sleeps on time no write is short. A mixer
+// that had become slow shows in the mixing time and in the block count,
+// which are held whatever the pace; that the ring is never late on its
+// own account is TestStatsLate, which uses no clock.
 func TestStats(t *testing.T) {
-	d := newDevice(newNullBackend())
+	be := &probeBackend{backend: newNullBackend()}
+	d := newDevice(be)
 	d.run()
 	time.Sleep(500 * time.Millisecond)
 	s := d.Stats()
 	d.Close()
+	short := int(be.short.Load())
 	if s.Chunks < 70 || s.Chunks > 110 {
 		t.Errorf("%d blocks in half a second, want about 94", s.Chunks)
 	}
-	if s.Late > 2 || s.Dry != 0 || s.WorstWrite <= 0 {
-		t.Errorf("stats %+v: want hardly any late, none dry, and the write timed", s)
+	if s.Dry != 0 || s.WorstWrite <= 0 {
+		t.Errorf("stats %+v: want none dry and the write timed", s)
+	}
+	if s.Mix > blockTime/4 {
+		t.Errorf("stats %+v: a block of silence mixed in %v, want well under a block's %v", s, s.Mix, blockTime)
+	}
+	if s.Late > short+2 {
+		t.Errorf("stats %+v: %d blocks late where the device cut %d writes short, want hardly any more late than that", s, s.Late, short)
+	}
+	if short > 2 && !t.Failed() {
+		t.Logf("the device cut %d of %d writes short (worst write %v, a block is %v): this machine's sleeps run long, so its %d late blocks say nothing about the mixer", short, s.Chunks, s.WorstWrite, blockTime, s.Late)
+	}
+}
+
+// stepBackend is a device the test clocks by hand: a write says it has
+// begun and returns when the test lets it. With burst set it takes that
+// many blocks at once first, as a device that has run empty does.
+type stepBackend struct {
+	entered, step, quit chan struct{}
+	burst               atomic.Int64
+	once                sync.Once
+}
+
+func newStepBackend() *stepBackend {
+	return &stepBackend{entered: make(chan struct{}), step: make(chan struct{}), quit: make(chan struct{})}
+}
+
+func (b *stepBackend) write([]int16) error {
+	if b.burst.Add(-1) >= 0 {
+		return nil
+	}
+	select {
+	case b.entered <- struct{}{}:
+	case <-b.quit:
+		return errors.New("closed")
+	}
+	select {
+	case <-b.step:
+		return nil
+	case <-b.quit:
+		return errors.New("closed")
+	}
+}
+
+func (b *stepBackend) close()     {}
+func (b *stepBackend) interrupt() { b.once.Do(func() { close(b.quit) }) }
+
+// Late, without a clock. A device that takes a block only once the mixer
+// has refilled the ring never finds it empty, however long the run: late
+// stays at exactly nothing and every block is counted. A device that
+// takes blocks faster than they can be mixed does find it empty, and that
+// is counted.
+func TestStatsLate(t *testing.T) {
+	be := newStepBackend()
+	d := newDevice(be)
+	d.run()
+	defer d.Close()
+	// held waits for the output loop to be inside a write, holding one
+	// block, and for the mixer to have mixed all the others.
+	held := func() {
+		t.Helper()
+		select {
+		case <-be.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the output loop never asked the device to take a block")
+		}
+		for deadline := time.Now().Add(5 * time.Second); len(d.full) < ringBlocks-1; {
+			if time.Now().After(deadline) {
+				t.Fatalf("the mixer left %d of %d blocks unmixed", ringBlocks-1-len(d.full), ringBlocks-1)
+			}
+			time.Sleep(50 * time.Microsecond)
+		}
+	}
+	const n = 200
+	for i := 0; i < n; i++ {
+		held()
+		be.step <- struct{}{}
+	}
+	held()
+	if s := d.Stats(); s.Late != 0 || s.Chunks != n {
+		t.Fatalf("stats %+v after %d blocks taken one at a time, each after the ring was full: want %d blocks and none late", s, n, n)
+	}
+	// Now the device takes blocks as fast as the loop can hand them over:
+	// the ring holds ringBlocks, so the mixer is asked for the next within
+	// the time of a channel send.
+	const burst = 400
+	be.burst.Store(burst)
+	be.step <- struct{}{}
+	held()
+	s := d.Stats()
+	if s.Chunks != n+1+burst {
+		t.Errorf("%d blocks, want %d", s.Chunks, n+1+burst)
+	}
+	if s.Late < 1 || s.Late > burst {
+		t.Errorf("%d late in a burst of %d blocks taken at once, want some and no more than the burst", s.Late, burst)
 	}
 }
