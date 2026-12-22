@@ -177,7 +177,7 @@ func (e *CommandEncoder) stamp() uintptr {
 		return 0
 	}
 	r.tw = passTimestampWrites{querySet: r.qs.h, beginning: uint32(begin), end: uint32(end)}
-	return uintptr(unsafe.Pointer(&r.tw))
+	return ffi.Ptr(unsafe.Pointer(&r.tw))
 }
 
 // tsWrites is the backend's per-ring scratch: the block stamp fills.
@@ -190,6 +190,10 @@ type bufferMap struct {
 	id    uintptr       // its key in bufferMaps, 0 until first mapped
 	state atomic.Uint32 // a MapState
 	size  int
+	// cb is the callback-info block of the map being asked for: the
+	// buffer's own, so asking allocates nothing and wgpu does not read it
+	// from a goroutine's stack (ffi/call.go).
+	cb bufferMapCallbackInfo
 }
 
 // bufferMaps finds the buffer a map callback is for. A buffer registers
@@ -242,8 +246,8 @@ func (b *Buffer) MapReadAsync(size int) {
 	}
 	b.amap.size = size
 	b.amap.state.Store(uint32(MapPending))
-	issueBufferMapAsync(b.h, mapModeRead, 0, uintptr(size),
-		bufferMapCallbackInfo{mode: callbackModeAllowSpontaneous, callback: bufferMapCallback(), userdata1: b.amap.id})
+	b.amap.cb = bufferMapCallbackInfo{mode: callbackModeAllowSpontaneous, callback: bufferMapCallback(), userdata1: b.amap.id}
+	issueBufferMapAsync(b.h, mapModeRead, 0, uintptr(size), &b.amap.cb)
 }
 
 // MapState is where the map asked for by MapReadAsync stands.

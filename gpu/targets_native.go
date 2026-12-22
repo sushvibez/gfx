@@ -2,11 +2,6 @@
 
 package gpu
 
-import (
-	"runtime"
-	"unsafe"
-)
-
 // FormatRG16Float is two half floats a texel: a pair of signed values at
 // more than eight bits each, such as a pixel's motion across the screen.
 const FormatRG16Float TextureFormat = 0x15 // WGPUTextureFormat_RG16Float
@@ -36,7 +31,7 @@ const MaxPassColors = 4
 // same formats: RenderPipelineDesc.Format, then ExtraFormats.
 func (e *CommandEncoder) BeginRenderPassTargets(colors []PassColor, depth *PassDepth) *RenderPass {
 	callPasses.Add(1)
-	var atts [MaxPassColors]renderPassColorAttachment
+	pb := e.blocks()
 	n := min(len(colors), MaxPassColors)
 	for i := 0; i < n; i++ {
 		c := &colors[i]
@@ -44,7 +39,7 @@ func (e *CommandEncoder) BeginRenderPassTargets(colors []PassColor, depth *PassD
 		if c.Load {
 			load = loadOpLoad
 		}
-		atts[i] = renderPassColorAttachment{
+		pb.color[i] = renderPassColorAttachment{
 			view:       c.View.h,
 			depthSlice: depthSliceUndefined,
 			loadOp:     load,
@@ -52,29 +47,19 @@ func (e *CommandEncoder) BeginRenderPassTargets(colors []PassColor, depth *PassD
 			clearValue: wgpuColor{c.Clear.R, c.Clear.G, c.Clear.B, c.Clear.A},
 		}
 	}
-	desc := renderPassDescriptor{
-		colorAttachmentCount: uintptr(n),
-		colorAttachments:     uintptr(unsafe.Pointer(&atts[0])),
-	}
-	var depthAtt renderPassDepthStencilAttachment
 	if depth != nil {
-		depthAtt = renderPassDepthStencilAttachment{
+		pb.depth = renderPassDepthStencilAttachment{
 			view:            depth.View.h,
 			depthLoadOp:     loadOpClear,
 			depthStoreOp:    storeOpDiscard,
 			depthClearValue: 1,
 		}
 		if depth.Load {
-			depthAtt.depthLoadOp = loadOpLoad
+			pb.depth.depthLoadOp = loadOpLoad
 		}
 		if depth.Store {
-			depthAtt.depthStoreOp = storeOpStore
+			pb.depth.depthStoreOp = storeOpStore
 		}
-		desc.depthStencilAttachment = uintptr(unsafe.Pointer(&depthAtt))
 	}
-	desc.timestampWrites = e.stamp() // GPU pass timing (timestamps.go)
-	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
-	runtime.KeepAlive(&atts)
-	runtime.KeepAlive(&depthAtt)
-	return e.pass(h)
+	return e.beginPass(n, depth != nil)
 }

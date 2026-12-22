@@ -189,7 +189,7 @@ func createInstance() uintptr {
 			extras.dxcMaxShaderModel = dxcMaxShaderModel6_6
 		}
 	}
-	desc := instanceDescriptor{nextInChain: uintptr(unsafe.Pointer(&extras))}
+	desc := instanceDescriptor{nextInChain: ffi.Ptr(unsafe.Pointer(&extras))}
 	h := wgpuCreateInstance(unsafe.Pointer(&desc))
 	runtime.KeepAlive(&extras)
 	runtime.KeepAlive(dxc)
@@ -416,7 +416,7 @@ func (i *Instance) CreateSurfaceXlib(display uintptr, window uint64) (*Surface, 
 		display: display,
 		window:  window,
 	}
-	desc := surfaceDescriptor{nextInChain: uintptr(unsafe.Pointer(&platform))}
+	desc := surfaceDescriptor{nextInChain: ffi.Ptr(unsafe.Pointer(&platform))}
 	h := wgpuInstanceCreateSurface(i.h, unsafe.Pointer(&desc))
 	runtime.KeepAlive(&platform)
 	if h == 0 {
@@ -432,7 +432,7 @@ func (i *Instance) CreateSurfaceWindows(hinstance, hwnd uintptr) (*Surface, erro
 		hinstance: hinstance,
 		hwnd:      hwnd,
 	}
-	desc := surfaceDescriptor{nextInChain: uintptr(unsafe.Pointer(&platform))}
+	desc := surfaceDescriptor{nextInChain: ffi.Ptr(unsafe.Pointer(&platform))}
 	h := wgpuInstanceCreateSurface(i.h, unsafe.Pointer(&desc))
 	runtime.KeepAlive(&platform)
 	if h == 0 {
@@ -445,9 +445,9 @@ func (i *Instance) CreateSurfaceWindows(hinstance, hwnd uintptr) (*Surface, erro
 func (i *Instance) CreateSurfaceAndroid(window unsafe.Pointer) (*Surface, error) {
 	platform := surfaceDescriptorFromAndroidNativeWindow{
 		chain:  chainedStruct{sType: sTypeSurfaceSourceAndroidNativeWindow},
-		window: uintptr(window),
+		window: ffi.Ptr(window), // an ANativeWindow*, not Go memory; Ptr is the one way a pointer becomes a word here
 	}
-	desc := surfaceDescriptor{nextInChain: uintptr(unsafe.Pointer(&platform))}
+	desc := surfaceDescriptor{nextInChain: ffi.Ptr(unsafe.Pointer(&platform))}
 	h := wgpuInstanceCreateSurface(i.h, unsafe.Pointer(&desc))
 	runtime.KeepAlive(&platform)
 	if h == 0 {
@@ -466,8 +466,8 @@ func (i *Instance) RequestAdapter(compatible *Surface) (*Adapter, error) {
 	if compatible != nil {
 		opts.compatibleSurface = compatible.h
 	}
-	h, err := await(i.h, func(cb reqCallbackInfo) {
-		issueRequestAdapter(i.h, uintptr(unsafe.Pointer(opts)), cb)
+	h, err := await(i.h, func(cb *reqCallbackInfo) {
+		issueRequestAdapter(i.h, ffi.Ptr(unsafe.Pointer(opts)), cb)
 	}, "request adapter")
 	runtime.KeepAlive(opts)
 	if err != nil {
@@ -537,14 +537,14 @@ func (a *Adapter) RequestDevice() (*Device, error) {
 	limits, got := a.requestedLimits()
 	desc := deviceDescriptor{
 		requiredFeatureCount: uintptr(len(feats)),
-		requiredLimits:       uintptr(unsafe.Pointer(&limits)),
+		requiredLimits:       ffi.Ptr(unsafe.Pointer(&limits)),
 		uncapturedCallback:   errorCallback(),
 	}
 	if len(feats) > 0 {
-		desc.requiredFeatures = uintptr(unsafe.Pointer(&feats[0]))
+		desc.requiredFeatures = ffi.Ptr(unsafe.Pointer(&feats[0]))
 	}
-	h, err := await(a.inst, func(cb reqCallbackInfo) {
-		issueRequestDevice(a.h, uintptr(unsafe.Pointer(&desc)), cb)
+	h, err := await(a.inst, func(cb *reqCallbackInfo) {
+		issueRequestDevice(a.h, ffi.Ptr(unsafe.Pointer(&desc)), cb)
 	}, "request device")
 	runtime.KeepAlive(&desc)
 	runtime.KeepAlive(feats)
@@ -629,7 +629,7 @@ func (d *Device) CreateShaderModuleWGSL(label, src string) (*ShaderModule, error
 		code:  strView(code),
 	}
 	desc := shaderModuleDescriptor{
-		nextInChain: uintptr(unsafe.Pointer(&wgsl)),
+		nextInChain: ffi.Ptr(unsafe.Pointer(&wgsl)),
 	}
 	h := wgpuDeviceCreateShaderModule(d.h, &desc)
 	runtime.KeepAlive(code)
@@ -659,10 +659,10 @@ func (d *Device) CreateShaderModuleSPIRV(label string, code []byte) (*ShaderModu
 	spirv := shaderSourceSPIRV{
 		chain:    chainedStruct{sType: sTypeShaderSourceSPIRV},
 		codeSize: uint32(len(words)),
-		code:     uintptr(unsafe.Pointer(&words[0])),
+		code:     ffi.Ptr(unsafe.Pointer(&words[0])),
 	}
 	desc := shaderModuleDescriptor{
-		nextInChain: uintptr(unsafe.Pointer(&spirv)),
+		nextInChain: ffi.Ptr(unsafe.Pointer(&spirv)),
 	}
 	h := wgpuDeviceCreateShaderModule(d.h, &desc)
 	runtime.KeepAlive(words)
@@ -765,20 +765,20 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 				dstFactor: uint32(rp.Blend.Alpha.Dst),
 			},
 		}
-		target.blend = uintptr(unsafe.Pointer(blend))
+		target.blend = ffi.Ptr(unsafe.Pointer(blend))
 	case rp.DualSrcBlend:
 		// Subpixel text: result = src0*src1 + dst*(1-src1) per channel.
 		blend = &blendState{
 			color: blendComponent{operation: blendOpAdd, srcFactor: blendSrc1, dstFactor: blendOneMinusSrc1},
 			alpha: blendComponent{operation: blendOpAdd, srcFactor: blendSrc1Alpha, dstFactor: blendOneMinusSrc1Alpha},
 		}
-		target.blend = uintptr(unsafe.Pointer(blend))
+		target.blend = ffi.Ptr(unsafe.Pointer(blend))
 	case rp.AlphaBlend:
 		blend = &blendState{
 			color: blendComponent{operation: blendOpAdd, srcFactor: blendSrcAlpha, dstFactor: blendOneMinusSrcA},
 			alpha: blendComponent{operation: blendOpAdd, srcFactor: blendFactorOne, dstFactor: blendOneMinusSrcA},
 		}
-		target.blend = uintptr(unsafe.Pointer(blend))
+		target.blend = ffi.Ptr(unsafe.Pointer(blend))
 	}
 	// Empty FragmentEntry = depth-only pipeline (shadow passes).
 	var frag fragmentState
@@ -791,7 +791,7 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 			module:      fragMod.h,
 			entryPoint:  strView(fsEntry),
 			targetCount: uintptr(1 + extra),
-			targets:     uintptr(unsafe.Pointer(target)),
+			targets:     ffi.Ptr(unsafe.Pointer(target)),
 		}
 		if rp.NoColorTarget {
 			frag.targetCount = 0
@@ -819,7 +819,7 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 			attributeCount: uintptr(len(la)),
 		}
 		if len(la) > 0 {
-			l.attributes = uintptr(unsafe.Pointer(&la[0]))
+			l.attributes = ffi.Ptr(unsafe.Pointer(&la[0]))
 		}
 		layouts = append(layouts, l)
 	}
@@ -833,7 +833,7 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 		multisample: multisampleState{count: msaaCount(rp.Samples), mask: ^uint32(0)},
 	}
 	if rp.FragmentEntry != "" {
-		desc.fragment = uintptr(unsafe.Pointer(&frag))
+		desc.fragment = ffi.Ptr(unsafe.Pointer(&frag))
 	}
 	if rp.CullBack {
 		desc.primitive.cullMode = cullBack
@@ -856,11 +856,11 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 			stencilReadMask:   0xFFFFFFFF,
 			stencilWriteMask:  0xFFFFFFFF,
 		}
-		desc.depthStencil = uintptr(unsafe.Pointer(depth))
+		desc.depthStencil = ffi.Ptr(unsafe.Pointer(depth))
 	}
 	if len(layouts) > 0 {
 		desc.vertex.bufferCount = uintptr(len(layouts))
-		desc.vertex.buffers = uintptr(unsafe.Pointer(&layouts[0]))
+		desc.vertex.buffers = ffi.Ptr(unsafe.Pointer(&layouts[0]))
 	}
 	h := wgpuDeviceCreateRenderPipeline(d.h, &desc)
 	runtime.KeepAlive(vsEntry)
@@ -877,10 +877,18 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 	return &RenderPipeline{h}, nil
 }
 
+// CreateCommandEncoder has to stay small enough to be inlined: a caller
+// that keeps the encoder to itself then has it on its own stack, and a
+// frame allocates none (render/allocs_test.go holds that). Hence
+// newEncoder, which costs the inliner one call where the generated stub,
+// inlined here, cost more than the budget.
 func (d *Device) CreateCommandEncoder() *CommandEncoder {
 	callEncoders.Add(1)
-	return &CommandEncoder{h: wgpuDeviceCreateCommandEncoder(d.h, nil)}
+	return &CommandEncoder{h: newEncoder(d.h)}
 }
+
+//go:noinline
+func newEncoder(device uintptr) uintptr { return wgpuDeviceCreateCommandEncoder(device, nil) }
 
 type ShaderModule struct{ h uintptr }
 
@@ -903,6 +911,10 @@ type Surface struct {
 	h          uintptr
 	configured bool
 	alphaMode  uint32 // WGPUCompositeAlphaMode; 0 = Auto (opaque)
+	// st is where wgpu writes the texture CurrentTexture acquires: the
+	// surface's own block, so a frame allocates none and the write does
+	// not go to a goroutine's stack (ffi/call.go).
+	st surfaceTexture
 }
 
 // SetTransparent selects a compositor alpha mode that honors the
@@ -996,8 +1008,9 @@ func (s *Surface) Configure(d *Device, width, height int, format TextureFormat) 
 // CurrentTexture acquires this frame's texture. ok=false means the swap
 // chain is outdated (resize) and the caller should reconfigure and retry.
 func (s *Surface) CurrentTexture() (tex *Texture, ok bool) {
-	var st surfaceTexture
-	wgpuSurfaceGetCurrentTexture(s.h, &st)
+	st := &s.st
+	*st = surfaceTexture{}
+	wgpuSurfaceGetCurrentTexture(s.h, st)
 	if debugLog {
 		fmt.Fprintf(os.Stderr, "wgpu: acquire status=%d tex=%#x\n", st.status, st.texture)
 	}
@@ -1072,6 +1085,10 @@ type CommandEncoder struct {
 	rp  RenderPass
 	cp  ComputePass
 	buf CommandBuffer
+	// pb is the descriptor of the pass being begun, borrowed for the
+	// length of a Begin… method (passBlocks, below).
+	pb     *passBlocks
+	pbSlot int
 	// note is where the buffer's Submit stores noteVal (NoteSubmit).
 	note    *uint64
 	noteVal uint64
@@ -1088,25 +1105,61 @@ func (e *CommandEncoder) pass(h uintptr) *RenderPass {
 	return &e.rp
 }
 
+// passBlocks is a pass descriptor and the blocks it points to. They are
+// not locals of the function that begins the pass, because wgpu reads
+// them from inside the call and nothing a native call reads may be on a
+// goroutine's stack (ffi/call.go says why). They are not the encoder's
+// either: an encoder that does not escape lives on its caller's stack,
+// which is what lets a frame record without allocating one. So they are
+// borrowed for the length of the call: blocks() takes them, beginPass (or
+// BeginComputePass) gives them back, and wgpu has copied what it needs by
+// then.
+type passBlocks struct {
+	desc    renderPassDescriptor
+	color   [MaxPassColors]renderPassColorAttachment
+	depth   renderPassDepthStencilAttachment
+	compute computePassDescriptor
+}
+
+var passBlockPool ffi.Pool[passBlocks]
+
+// blocks borrows the blocks of the pass about to begin on e.
+func (e *CommandEncoder) blocks() *passBlocks {
+	e.pb, e.pbSlot = passBlockPool.Get()
+	return e.pb
+}
+
+// beginPass begins the render pass whose first colors colour attachments
+// the caller put in blocks().color and whose depth attachment, when
+// withDepth, in blocks().depth.
+func (e *CommandEncoder) beginPass(colors int, withDepth bool) *RenderPass {
+	pb := e.pb
+	pb.desc = renderPassDescriptor{colorAttachmentCount: uintptr(colors)}
+	if colors > 0 {
+		pb.desc.colorAttachments = ffi.Ptr(unsafe.Pointer(&pb.color[0]))
+	}
+	if withDepth {
+		pb.desc.depthStencilAttachment = ffi.Ptr(unsafe.Pointer(&pb.depth))
+	}
+	pb.desc.timestampWrites = e.stamp() // GPU pass timing (timestamps.go)
+	h := wgpuCommandEncoderBeginRenderPass(e.h, &pb.desc)
+	passBlockPool.Put(e.pbSlot)
+	e.pb = nil
+	return e.pass(h)
+}
+
 // BeginRenderPass starts a single-target pass that clears view to clear and
 // stores the result.
 func (e *CommandEncoder) BeginRenderPass(view *TextureView, clear Color) *RenderPass {
 	callPasses.Add(1)
-	att := renderPassColorAttachment{
+	e.blocks().color[0] = renderPassColorAttachment{
 		view:       view.h,
 		depthSlice: depthSliceUndefined,
 		loadOp:     loadOpClear,
 		storeOp:    storeOpStore,
 		clearValue: wgpuColor{clear.R, clear.G, clear.B, clear.A},
 	}
-	desc := renderPassDescriptor{
-		colorAttachmentCount: 1,
-		colorAttachments:     uintptr(unsafe.Pointer(&att)),
-	}
-	desc.timestampWrites = e.stamp()
-	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
-	runtime.KeepAlive(&att)
-	return e.pass(h)
+	return e.beginPass(1, false)
 }
 
 // BeginRenderPassLoad starts a single-target pass that LOADS the existing
@@ -1114,20 +1167,13 @@ func (e *CommandEncoder) BeginRenderPass(view *TextureView, clear Color) *Render
 // UI) over an earlier one (e.g. a 3D scene) in the same frame.
 func (e *CommandEncoder) BeginRenderPassLoad(view *TextureView) *RenderPass {
 	callPasses.Add(1)
-	att := renderPassColorAttachment{
+	e.blocks().color[0] = renderPassColorAttachment{
 		view:       view.h,
 		depthSlice: depthSliceUndefined,
 		loadOp:     loadOpLoad,
 		storeOp:    storeOpStore,
 	}
-	desc := renderPassDescriptor{
-		colorAttachmentCount: 1,
-		colorAttachments:     uintptr(unsafe.Pointer(&att)),
-	}
-	desc.timestampWrites = e.stamp()
-	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
-	runtime.KeepAlive(&att)
-	return e.pass(h)
+	return e.beginPass(1, false)
 }
 
 // BeginRenderPassResolve renders into a multisampled color view and resolves
@@ -1135,7 +1181,7 @@ func (e *CommandEncoder) BeginRenderPassLoad(view *TextureView) *RenderPass {
 // swapchain frame). Use with pipelines built at the same sample count.
 func (e *CommandEncoder) BeginRenderPassResolve(msaa, resolve *TextureView, clear Color) *RenderPass {
 	callPasses.Add(1)
-	att := renderPassColorAttachment{
+	e.blocks().color[0] = renderPassColorAttachment{
 		view:          msaa.h,
 		resolveTarget: resolve.h,
 		depthSlice:    depthSliceUndefined,
@@ -1143,14 +1189,7 @@ func (e *CommandEncoder) BeginRenderPassResolve(msaa, resolve *TextureView, clea
 		storeOp:       storeOpStore,
 		clearValue:    wgpuColor{clear.R, clear.G, clear.B, clear.A},
 	}
-	desc := renderPassDescriptor{
-		colorAttachmentCount: 1,
-		colorAttachments:     uintptr(unsafe.Pointer(&att)),
-	}
-	desc.timestampWrites = e.stamp()
-	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
-	runtime.KeepAlive(&att)
-	return e.pass(h)
+	return e.beginPass(1, false)
 }
 
 // BeginRenderPassResolveLoad is BeginRenderPassResolve that LOADS the
@@ -1159,21 +1198,14 @@ func (e *CommandEncoder) BeginRenderPassResolve(msaa, resolve *TextureView, clea
 // and the resolve still writes the whole frame into resolve.
 func (e *CommandEncoder) BeginRenderPassResolveLoad(msaa, resolve *TextureView) *RenderPass {
 	callPasses.Add(1)
-	att := renderPassColorAttachment{
+	e.blocks().color[0] = renderPassColorAttachment{
 		view:          msaa.h,
 		resolveTarget: resolve.h,
 		depthSlice:    depthSliceUndefined,
 		loadOp:        loadOpLoad,
 		storeOp:       storeOpStore,
 	}
-	desc := renderPassDescriptor{
-		colorAttachmentCount: 1,
-		colorAttachments:     uintptr(unsafe.Pointer(&att)),
-	}
-	desc.timestampWrites = e.stamp()
-	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
-	runtime.KeepAlive(&att)
-	return e.pass(h)
+	return e.beginPass(1, false)
 }
 
 // msaaCount clamps a requested sample count to a valid pipeline value.
@@ -1243,7 +1275,12 @@ func (q *Queue) Release() { wgpuQueueRelease(q.h) }
 // Submit sends command buffers to the GPU and releases them.
 func (q *Queue) Submit(bufs ...*CommandBuffer) {
 	countSubmit()
-	handles := make([]uintptr, 0, len(bufs))
+	// The array of handles wgpu reads may not be on this goroutine's
+	// stack (ffi/call.go), nor inside a buffer, which is part of an
+	// encoder that may be on one: it is borrowed (up to len(*batch)
+	// buffers, which is more than a frame submits) or, past that, made.
+	batch, slot := submitBatches.Get()
+	handles := batch[:0]
 	for _, b := range bufs {
 		if b.note != nil {
 			*b.note = b.noteVal
@@ -1266,11 +1303,16 @@ func (q *Queue) Submit(bufs ...*CommandBuffer) {
 		wgpuQueueSubmit(q.h, uintptr(len(handles)), &handles[0])
 	}
 	runtime.KeepAlive(handles)
+	submitBatches.Put(slot)
 	noteSubmitTrace()
 	for _, b := range bufs {
 		wgpuCommandBufferRelease(b.h)
 	}
 }
+
+// submitBatches lends Submit the array of command buffer handles it hands
+// to wgpu.
+var submitBatches ffi.Pool[[8]uintptr]
 
 // DebugAlphaModes lists the compositor alpha modes the surface supports
 // (WGPUCompositeAlphaMode values) — a diagnostic for transparency issues.

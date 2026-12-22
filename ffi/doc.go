@@ -11,10 +11,17 @@
 // Two ways to call. Lib.Bind (purego.RegisterFunc) accepts almost any
 // signature but goes through reflect.MakeFunc: ~700 ns and several
 // allocations per call. Call is the fast path — up to six integer-sized
-// arguments, one integer result, an assembly trampoline per ABI, ~40 ns and
+// arguments, one integer result, an assembly trampoline per ABI, ~50 ns and
 // no allocation; CallStack adds up to eight words passed on the stack,
 // which is how the SysV ABI takes a by-value struct larger than two words.
 // cmd/ffigen generates typed stubs over Call from a
 // package's Bind declarations, so hand-written code never spells Call out;
 // see gpu/zffi_gen.go for what it produces.
+//
+// Nothing native code reads or writes may be on a goroutine's stack: a Go
+// callback that runs inside a native call lets the runtime move it. Call
+// makes its pointer arguments escape, Ptr does the same for an address
+// stored inside a block, Pool lends blocks that stay put to paths that
+// must not allocate, and Borrowed is the documented exception. call.go
+// has the rule and the reasons.
 package ffi

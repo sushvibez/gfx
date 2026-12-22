@@ -387,15 +387,30 @@ any more; Windows keeps `SetViewport` there. A by-value struct differs per
 architecture — amd64 copies it onto the stack, arm64 passes a pointer —
 which `gpu` handles per arch. Verified on an Adreno 740 phone and the
 x86_64 emulator (2026-10-15).
-*Status (2026-12-22):* `Call`, `CallStack` and `CallF` are no longer
-`go:uintptrescapes` on SysV. The directive made every pointer argument's
-object escape, so each call that took a descriptor allocated it: the
-frame guards in `render/allocs_test.go`, budgeted on Windows, measured 4
-allocations in a warm 3D frame on Linux and 18 through Post (0 and 2
-now, as on Windows). Arguments are kept alive by the caller
-(`runtime.KeepAlive`), as they always were on Windows. What it leaves
-open, on every platform, is a Go callback that grows the stack inside a
-native call (TODO.md, "ffi: a Go callback that grows the stack").
+*Status (2026-12-22):* nothing native code reads or writes is on a
+goroutine's stack any more. A Go callback that runs inside a native call
+(wgpu's error, log and buffer-map callbacks) is ordinary Go code on the
+calling goroutine, and while it runs the runtime moves that stack, by
+growth or by a collector's shrink; the native side kept the old
+addresses, and on SysV the trampoline wrote the call's result into the
+stack the goroutine had left (`Call` returned 0 on linux/amd64 in the
+experiment that is now `ffi/callback_stack_test.go`). So the argument
+block is no longer "on the Go stack" as the paragraph above says: it is
+borrowed from a fixed array in `ffi` for the call (still 0 allocs; about
+20 ns more per call on linux/amd64, 31 to 52 ns for `labs`; Windows,
+where the runtime keeps its block in the thread's structure, is
+unchanged). `Call`, `CallStack` and `CallF` are `go:uintptrescapes` on
+every platform, Windows included, so a pointer argument's object is on
+the heap by construction; addresses nested in a descriptor go through
+`ffi.Ptr`, and `gpu` keeps the blocks of its per-frame calls in
+long-lived objects or an `ffi.Pool`, so the frame guards in
+`render/allocs_test.go` hold with one set of budgets on Windows and
+Linux (0 allocations in a warm 3D frame, 2 through Post). That
+supersedes the note of the same day that removed the directive on SysV
+to get those budgets: the budgets now come from where the blocks live.
+docs/gpu.md ("Stacks, callbacks and what a call may be given") has the
+runtime evidence, the wgpu entry points that call back, and what is
+left (TODO.md). arm64 is built and vetted, not run.
 This is the same shape as Rust's FFI — a static stub per symbol with the
 calling convention fixed at compile time — minus what Go's runtime must
 still do on every crossing (stack switch to g0, scheduler hand-off), which

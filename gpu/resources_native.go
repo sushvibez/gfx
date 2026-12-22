@@ -275,7 +275,12 @@ func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
 		if traceUploads {
 			t0 = time.Now()
 		}
-		wgpuQueueWriteBuffer(q.h, b.h, uint64(offset+off), unsafe.Pointer(&data[off]), uintptr(end-off))
+		if debugLog {
+			copied := append([]byte(nil), data[off:end]...) // see writePayload
+			wgpuQueueWriteBuffer(q.h, b.h, uint64(offset+off), unsafe.Pointer(&copied[0]), uintptr(len(copied)))
+		} else {
+			ffi.Call(addr_wgpuQueueWriteBuffer, q.h, b.h, uintptr(offset+off), writePayload(data[off:end]), uintptr(end-off), 0)
+		}
 		q.noteStaging(end - off)
 		if traceUploads {
 			if d := time.Since(t0); d > 2*time.Millisecond {
@@ -285,6 +290,21 @@ func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
 	}
 	runtime.KeepAlive(data)
 }
+
+// writePayload is the bytes of a buffer or texture upload as the word wgpu
+// takes, left where the caller has them (ffi.Borrowed): the one kind of
+// memory gpu hands to a native call without moving it off the stack.
+// Making it escape, as every other pointer does, would allocate on each
+// write of a uniform block a caller builds in a local, in every frame of
+// every program. It is sound because wgpuQueueWriteBuffer and
+// wgpuQueueWriteTexture copy the bytes into wgpu's staging memory before
+// anything can call back into Go: neither fires user closures (in
+// wgpu-core 29 only poll, submit, surface configure and the queue's drop
+// do), and wgpu-native reports their errors after the copy, on its way
+// out, reading nothing of the caller's afterwards (v29.0.0.0, lib.rs).
+// The one callback that can run earlier is wgpu's log, when GFX_WGPU_LOG
+// routes it to Go; the two callers test debugLog and upload a copy then.
+func writePayload(b []byte) uintptr { return ffi.Borrowed(unsafe.Pointer(&b[0])) }
 
 // writeChunk is the largest single staging write we issue (buffer or
 // texture band).
@@ -423,7 +443,7 @@ func (d *Device) readTextureAt(q *Queue, t *Texture, mip, layer, width, height i
 	defer mapResult.Unlock()
 	mapResult.fired = false
 	issueBufferMapAsync(staging.h, mapModeRead, 0, uintptr(size),
-		bufferMapCallbackInfo{mode: callbackModeAllowSpontaneous, callback: mapCallback()})
+		&bufferMapCallbackInfo{mode: callbackModeAllowSpontaneous, callback: mapCallback()})
 	wgpuDevicePoll(d.h, 1, nil)                    // wait=true: blocks until queue is empty
 	if !mapResult.fired || mapResult.status != 1 { // 1 = MapAsyncStatus_Success
 		return nil, fmt.Errorf("gpu: buffer map failed (fired=%v status=%d)", mapResult.fired, mapResult.status)

@@ -13,21 +13,49 @@ import (
 // path for anything else — floats, by-value structs, more arguments — stays
 // purego.RegisterFunc via Bind.
 //
-// Pointers passed through Call must stay alive for the call: a uintptr
-// does not hold its object, so the caller keeps the value with
-// runtime.KeepAlive (or simply uses it afterwards). Call does not make its
-// arguments escape: on Windows and on the platforms with a trampoline it
-// is not go:uintptrescapes (the purego fallback in call_slow.go is), so a
-// descriptor built on the caller's stack is passed from the stack, and a
-// warm frame allocates nothing in the calls it makes (the guards in
-// render/allocs_test.go hold that on Linux as on Windows; with the
-// directive every call that took a pointer put its descriptor on the
-// heap). A stack object is safe to pass because the runtime does not move
-// the stack of a goroutine that is inside a native call. The exception is
-// a Go callback run on that goroutine from inside the call: if it grows
-// the stack, the stack moves, and the native side is left holding the old
-// addresses (the argument block below among them, so the result is lost).
-// That is an open item, described in TODO.md.
+// # What a native call may be given
+//
+// Nothing that native code reads or writes may live on a goroutine's
+// stack. The runtime does not move the stack of a goroutine that is inside
+// a native call (runtime.copystack throws on a goroutine in a system call,
+// and isShrinkStackSafe says no to one), with one exception: a Go callback
+// runs on that goroutine, inside the call, after cgocallbackg has taken it
+// out of the system-call state, and from then until the callback returns
+// the stack moves like any other. It moves when the callback needs more
+// than is left (runtime.newstack), and it moves when a garbage collection
+// finds less than a quarter of it in use and halves it (runtime.shrinkstack:
+// a collection that scans the goroutine while the callback is parked or
+// preempted, or one that scanned it earlier, in the call, and left the
+// shrink for its next preemption point, which the way into the callback
+// already is). Neither can be prevented from here, so room left on the
+// stack before the call is no protection. The native side goes on using
+// the addresses it was given, which are now in memory the runtime has
+// freed; docs/gpu.md ("Stacks, callbacks and what a call may be given")
+// has the evidence and the wgpu entry points this reaches.
+//
+// So:
+//
+//   - Call, CallStack and CallF make their pointer arguments escape
+//     (go:uintptrescapes, on every platform): an object whose address is
+//     converted in the call's argument list is put on the heap by the
+//     compiler, and kept alive for the call. A generated stub converts its
+//     pointer parameters there, so whatever is passed to a stub escapes.
+//   - An address stored inside such an object (the array a descriptor
+//     points to, a chained struct) is made with Ptr, which does the same
+//     for what the compiler cannot see.
+//   - A path that must not allocate keeps its blocks in a long-lived
+//     object or borrows them from a Pool: an object already off the stack
+//     is passed as it is.
+//   - The block Call itself hands to the trampoline, where the result is
+//     written, is borrowed from package memory (call_sysv.go). On Windows
+//     the runtime keeps its own block in the thread's structure.
+//   - Borrowed is the exception, for bulk data the caller owns; its
+//     conditions are on it.
+//
+// What this does not cover: memory the native side keeps after the call
+// returns, and addresses nested in a block that were made by a plain
+// conversion instead of Ptr (gpu holds its own sources to the rule with a
+// test, TestNativePointersGoThroughFFI).
 //
 // callArgs is the block the trampoline reads; its layout is shared with the
 // assembly, so the offsets are asserted below.
