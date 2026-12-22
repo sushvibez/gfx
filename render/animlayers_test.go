@@ -473,8 +473,12 @@ func TestAnimLayerActionBlendsOutOnTick(t *testing.T) {
 			if moved != n {
 				t.Errorf("the action moved the arm on %d ticks, want %d", moved, n)
 			}
-			if l.Acting() || l.Player().IsPlaying() {
-				t.Error("the action is over and the layer still acts or plays")
+			if l.Acting() || l.Player().IsPlaying() || l.Player().Current() != "" {
+				t.Error("the action is over and the layer still acts, plays or has a clip")
+			}
+			// The layer is free again: the next clip shows at its weight.
+			if l.Player().Play("Point", PlayOpts{Loop: true}); l.Effective() != 1 {
+				t.Errorf("a clip played after the action has a share of %v", l.Effective())
 			}
 		})
 	}

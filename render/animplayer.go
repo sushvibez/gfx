@@ -205,6 +205,13 @@ func (p *AnimationPlayer) PlayIndex(i int, opts ...PlayOpts) {
 // not blended away — a held stance).
 func (p *AnimationPlayer) Stop() { p.playing = false }
 
+// unload leaves the player with no clip, as before its first Play.
+func (p *AnimationPlayer) unload() {
+	p.current, p.prev = -1, -1
+	p.playing, p.finished = false, false
+	p.fading, p.frozen, p.fromWeights = false, false, nil
+}
+
 // Resume restarts a stopped player from where Stop froze it.
 func (p *AnimationPlayer) Resume() {
 	if p.current >= 0 && !p.finished {

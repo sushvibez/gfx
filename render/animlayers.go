@@ -332,10 +332,11 @@ func (l *AnimLayer) has(clip string) bool {
 // With the call made before the Advance of tick T, the envelope on tick
 // T+i is min(1, (i+1)/fadeIn, (ticks-i)/fadeOut) for 0 ≤ i < ticks: it
 // reaches 1 on the fadeIn-th tick, is 1/fadeOut on the action's last tick
-// T+ticks-1, and is exactly 0 from tick T+ticks on, where the layer's
-// player stops and the pose is that of the layers below alone. A fade of 0
-// is a cut. The envelope is a ratio of tick counts and never reads dt.
-// Effective is weight × envelope.
+// T+ticks-1, and from tick T+ticks on the action is over: the layer's
+// player has no clip, Effective is exactly 0 and the pose is that of the
+// layers below alone. A fade of 0 is a cut, and so is starting an action
+// over one that is running. The envelope is a ratio of tick counts and
+// never reads dt. Effective is weight × envelope.
 func (l *AnimLayer) PlayAction(clip string, ticks, fadeIn, fadeOut int) error {
 	switch {
 	case ticks <= 0 || fadeIn < 0 || fadeOut < 0:
@@ -351,11 +352,8 @@ func (l *AnimLayer) PlayAction(clip string, ticks, fadeIn, fadeOut int) error {
 	return nil
 }
 
-// envelope is the action's envelope after its k-th Advance.
+// envelope is the action's envelope after its k-th Advance, k ≤ n.
 func (l *AnimLayer) envelope() float32 {
-	if l.k > l.n {
-		return 0
-	}
 	e := float32(1)
 	if l.k < l.fin {
 		e = float32(l.k) / float32(l.fin)
@@ -410,7 +408,8 @@ func (l *AnimLayer) FadeTo(w float32, ticks int) {
 }
 
 // Effective is the layer's share of a fully masked joint now: its weight
-// times its action envelope, 0 while its player has no clip.
+// times its action envelope, 0 while its player has no clip (before the
+// first Play, and after an action).
 func (l *AnimLayer) Effective() float32 {
 	if l.player.current < 0 {
 		return 0
@@ -456,8 +455,8 @@ func (ls *AnimLayers) advance(dt float32) (repose bool) {
 	for _, l := range ls.layers {
 		if l.n > 0 {
 			if l.k++; l.k > l.n {
-				l.n, l.env = 0, 0
-				l.player.Stop()
+				l.n, l.env = 0, 1
+				l.player.unload()
 			} else {
 				l.env = l.envelope()
 			}
@@ -491,8 +490,8 @@ func (ls *AnimLayers) under(j int32, base, out gltf.Pose) {
 	first := ls.at[j] != ls.stamp // the first layer on the joint in this pose
 	switch {
 	case base.Touched[j]:
-		if first {
-			*k = heldNode{T: base.T[j], R: base.R[j], S: base.S[j], HasTRS: true, posed: true}
+		if first { // Local is not kept: a pose the base wrote makes its own
+			k.T, k.R, k.S, k.HasTRS, k.posed = base.T[j], base.R[j], base.S[j], true, true
 		}
 	default:
 		if !ls.covered[j] {
