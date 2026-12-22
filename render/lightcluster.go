@@ -24,9 +24,24 @@ package render
 // Overflow: a cluster keeps at most MaxPerCluster lights, the first by
 // the caller's order (so the caller's order is the priority, as it was
 // under the 16-light cap); the rest are counted in LightStats and not
-// shaded there. Lights past MaxLights are dropped whole and counted. The
-// work is bounded by MaxLights · clusters on the CPU and MaxPerCluster a
-// pixel on the GPU.
+// shaded there. Lights past MaxLights are dropped whole and counted.
+//
+// Cost: what a frame pays follows what it keeps, not what it was given. A
+// light is tested against the tile boundaries (TilesX + TilesY + 3 planes)
+// and noted as a box of clusters; how many lights want each cluster comes
+// from those boxes by a difference array (a few writes a light, one pass
+// over the grid), so LightStats is exact without visiting a cluster per
+// light. The lists are then filled light by light, and a cluster whose list
+// is full is stepped over, not visited (next, a "next cluster with room"
+// link along each row of tiles). So a frame costs at most
+//
+//	MaxLights · (TilesX + TilesY + 3)   plane tests
+//	a few passes over Clusters()        counts, cells, links
+//	Clusters() · MaxPerCluster          list entries written (4,194,303 at most)
+//	MaxLights · TilesY · Slices         rows looked at for room (one step each)
+//
+// on the CPU, the words of bufferSize() to upload (16,777,264 bytes at
+// most), and MaxPerCluster lights a pixel on the GPU.
 //
 // The GPU reads the result from one storage buffer (Renderer3D.clusterBuf,
 // binding 19 of the material pass's group 0; Clusters in matshader.go): a
@@ -58,13 +73,16 @@ type LightClusterConfig struct {
 	// 4096); the ones submitted past it are dropped (LightStats.Dropped).
 	MaxLights int
 	// MaxPerCluster bounds one cluster's list, and with it the lights a
-	// pixel shades (at most 256, and less on a grid so fine that its full
-	// lists would pass 16 MB). A cluster more lights reach keeps the first
-	// of them in the order they were given.
+	// pixel shades and what a dense frame costs (at most 256, and less on a
+	// grid so fine that its full lists would pass 16 MB: 64·64·32 gets 31,
+	// 64·64·64 gets 15; Renderer3D.LightClusters returns what is in
+	// force). A cluster more lights reach keeps the first of them in the
+	// order they were given.
 	MaxPerCluster int
 	// Near and Far are the eye distances the slices span, on a
 	// logarithmic scale: nearer than Near is the first slice, beyond Far
-	// the last.
+	// the last. A value that is no distance (zero, negative, infinite, not
+	// a number, Far not past Near) takes the default.
 	Near, Far float32
 	// Plain turns the culling off: the frame keeps its first 16 lights and
 	// every pixel loops over all of them, as the renderer did before it
@@ -87,7 +105,7 @@ type LightClusterConfig struct {
 const (
 	clusterListMax  = 256
 	clusterTilesMax = 64
-	clusterWordsMax = 1<<clusterCountShift - 1
+	clusterWordsMax = clusterOffsetMask
 	// clusterLightsMax is the most MaxLights can be: the light buffer is
 	// made once, for this many (256 KB).
 	clusterLightsMax = 4096
@@ -118,12 +136,16 @@ func (c LightClusterConfig) normalized() LightClusterConfig {
 	if c.MaxPerCluster <= 0 {
 		c.MaxPerCluster = d.MaxPerCluster
 	}
-	if c.Near <= 0 {
+	// Near and Far must be distances, and their ratio a float32: the
+	// slices are a logarithm of it, here and in the shader.
+	if !(c.Near > 0) || math32.IsInf(c.Near, 1) {
 		c.Near = d.Near
 	}
-	if c.Far <= c.Near {
+	c.Near = min(max(c.Near, 1e-30), 1e30)
+	if !(c.Far > c.Near) || math32.IsInf(c.Far, 1) {
 		c.Far = max(d.Far, c.Near*2)
 	}
+	c.Far = min(c.Far, c.Near*1e30)
 	if c.Plain {
 		c.TilesX, c.TilesY, c.Slices, c.MaxLights, c.MaxPerCluster = 1, 1, 1, maxLights, maxLights
 	}
@@ -179,16 +201,72 @@ type lightClusters struct {
 	Indices []uint32
 	Stats   LightStats
 
-	slots  []uint32 // MaxPerCluster per cluster, while assigning
-	counts []uint32 // lights wanted per cluster (may pass MaxPerCluster)
+	boxes  []clusterBox // the lights that reach the view, in order
+	diff   []int32      // (Slices+1)·(TilesY+1)·(TilesX+1): the boxes' corners, then by prefix sums the lights wanting each cluster
+	cur    []uint32     // per cluster: where its next light goes in Indices
+	next   []uint32     // per cluster: the first cluster at or after it, in the grid's order, whose list has room
+	leftS  []int        // per slice: list entries still to be written
+	zero   []int32      // a row of zeros
+	rows   int          // rows of tiles the last frame looked at for room: the part of its cost that is not what it kept
 	okX    []bool
 	okY    []bool
 	planes []clusterPlane // the tile boundaries: TilesX+1 across, then TilesY+1 down
 }
 
+// clusterBox is the clusters one light may reach: the slices s0 to s1 of
+// the tiles in its runs across (x) and down (y), a run being a first and a
+// last tile. A light off to the side of the eye can reach two runs of an
+// axis (the tile planes also bound the view's mirror image behind the eye).
+type clusterBox struct {
+	light  uint32
+	s0, s1 uint16
+	x, y   [2][2]uint16
+	nx, ny uint8
+}
+
+// maskRuns turns the tiles marked along one axis into runs: at most two,
+// and when the marks make more, the one run from the first to the last
+// (which lists the light on more clusters, never fewer).
+func maskRuns(ok []bool) (runs [2][2]uint16, n uint8) {
+	first, last, more := -1, -1, false
+	for i, v := range ok {
+		if !v {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		switch {
+		case last == i-1 && n > 0:
+			runs[n-1][1] = uint16(i)
+		case n < 2:
+			runs[n] = [2]uint16{uint16(i), uint16(i)}
+			n++
+		default:
+			more = true
+		}
+		last = i
+	}
+	if more {
+		return [2][2]uint16{{uint16(first), uint16(last)}}, 1
+	}
+	return runs, n
+}
+
+// clusterRoom is the first cluster at or after c whose list has room (the
+// grid's count when there is none), shortening the links it follows.
+func clusterRoom(next []uint32, c uint32) uint32 {
+	for next[c] != c {
+		next[c] = next[next[c]]
+		c = next[c]
+	}
+	return c
+}
+
 // A cell's fields (matshader.go reads them the same way).
 const (
 	clusterCountShift  = 22
+	clusterOffsetMask  = 1<<clusterCountShift - 1
 	clusterCountMask   = 0x1ff
 	clusterOverflowBit = 1 << 31 // the cluster's list was cut
 )
@@ -218,8 +296,14 @@ func clusterSlice(cfg LightClusterConfig, dist float32) int {
 	if dist <= cfg.Near {
 		return 0
 	}
-	s := int(math32.Log(dist/cfg.Near) / math32.Log(cfg.Far/cfg.Near) * float32(cfg.Slices))
-	return min(max(s, 0), cfg.Slices-1)
+	f := math32.Log(dist/cfg.Near) / math32.Log(cfg.Far/cfg.Near) * float32(cfg.Slices)
+	if !(f >= 0) {
+		return 0
+	}
+	if f >= float32(cfg.Slices) { // also a distance past what a float32 holds
+		return cfg.Slices - 1
+	}
+	return int(f)
 }
 
 // span is the interval of signed distances the light's volume covers
@@ -290,15 +374,13 @@ func (g *lightClusters) assign(cfg LightClusterConfig, vp core.Mat4, eye core.Ve
 		g.Stats.Dropped = len(lights) - cfg.MaxLights
 		lights = lights[:cfg.MaxLights]
 	}
-	g.slots = grow(g.slots, nc*cfg.MaxPerCluster)
-	g.counts = grow(g.counts, nc)
-	clear(g.counts)
-	g.okX = grow(g.okX, cfg.TilesX)
-	g.okY = grow(g.okY, cfg.TilesY)
-	g.planes = grow(g.planes, cfg.TilesX+cfg.TilesY+2)
-	px, py := g.planes[:cfg.TilesX+1], g.planes[cfg.TilesX+1:]
-	tilePlanes(px, vp, 0, cfg.TilesX)
-	tilePlanes(py, vp, 1, cfg.TilesY)
+	X, Y := cfg.TilesX, cfg.TilesY
+	g.okX = grow(g.okX, X)
+	g.okY = grow(g.okY, Y)
+	g.planes = grow(g.planes, X+Y+2)
+	px, py := g.planes[:X+1], g.planes[X+1:]
+	tilePlanes(px, vp, 0, X)
+	tilePlanes(py, vp, 1, Y)
 	// The tile planes also bound the mirror image of the view behind the
 	// eye, so a light wholly behind the plane clip.w = 0 (where nothing is
 	// drawn) is left out first. An orthographic w is 1 everywhere: no such
@@ -306,6 +388,7 @@ func (g *lightClusters) assign(cfg LightClusterConfig, vp core.Mat4, eye core.Ve
 	var front [1]clusterPlane
 	tilePlanes(front[:], vp, 3, 1) // row 3 against itself at t = -1: the plane clip.w = 0
 
+	g.boxes = g.boxes[:0]
 	for i, l := range lights {
 		if !(l.Range > 0) {
 			g.Stats.Culled++
@@ -329,45 +412,142 @@ func (g *lightClusters) assign(cfg LightClusterConfig, vp core.Mat4, eye core.Ve
 			g.Stats.Culled++
 			continue
 		}
-		for ty := 0; ty < cfg.TilesY; ty++ {
-			if !g.okY[ty] {
-				continue
-			}
-			for tx := 0; tx < cfg.TilesX; tx++ {
-				if !g.okX[tx] {
-					continue
-				}
-				for s := s0; s <= s1; s++ {
-					c := (s*cfg.TilesY+ty)*cfg.TilesX + tx
-					if n := g.counts[c]; int(n) < cfg.MaxPerCluster {
-						g.slots[c*cfg.MaxPerCluster+int(n)] = uint32(i)
-					}
-					g.counts[c]++
-				}
+		b := clusterBox{light: uint32(i), s0: uint16(s0), s1: uint16(s1)}
+		b.x, b.nx = maskRuns(g.okX)
+		b.y, b.ny = maskRuns(g.okY)
+		g.boxes = append(g.boxes, b)
+	}
+	g.build()
+}
+
+// build makes the frame's cells, lists and stats from its boxes (g.Cfg,
+// g.boxes in the lights' order, g.Stats begun).
+func (g *lightClusters) build() {
+	cfg := g.Cfg
+	X, Y, S, K := cfg.TilesX, cfg.TilesY, cfg.Slices, cfg.MaxPerCluster
+	nc := cfg.Clusters()
+
+	// Each box's corners in the difference array.
+	dx1, dy1 := X+1, (X+1)*(Y+1)
+	g.diff = grow(g.diff, dy1*(S+1))
+	clear(g.diff)
+	for bi := range g.boxes {
+		b := &g.boxes[bi]
+		lo, hi := int(b.s0)*dy1, (int(b.s1)+1)*dy1
+		for _, ry := range b.y[:b.ny] {
+			y0, y1 := int(ry[0])*dx1, (int(ry[1])+1)*dx1
+			for _, rx := range b.x[:b.nx] {
+				x0, x1 := int(rx[0]), int(rx[1])+1
+				g.diff[lo+y0+x0]++
+				g.diff[lo+y0+x1]--
+				g.diff[lo+y1+x0]--
+				g.diff[lo+y1+x1]++
+				g.diff[hi+y0+x0]--
+				g.diff[hi+y0+x1]++
+				g.diff[hi+y1+x0]++
+				g.diff[hi+y1+x1]--
 			}
 		}
 	}
 
+	// The corners summed across, down and through the slices are how many
+	// lights want each cluster (left in diff, a row at a time: a row's sums
+	// are its corners summed across, plus the row above's, plus the same
+	// row's in the slice before, less what those two share). From that,
+	// each cluster's cell (its list's place and length), the frame's stats,
+	// and what is left to write in each slice.
 	g.Cells = grow(g.Cells, nc)
-	g.Indices = g.Indices[:0]
-	for c := 0; c < nc; c++ {
-		want := int(g.counts[c])
-		if want == 0 {
-			g.Cells[c] = 0
-			continue
+	g.cur = grow(g.cur, nc)
+	g.next = grow(g.next, nc+1)
+	g.leftS = grow(g.leftS, S)
+	if len(g.zero) < X {
+		g.zero = make([]int32, X)
+	}
+	total, c := 0, 0
+	for s := 0; s < S; s++ {
+		before := total
+		for y := 0; y < Y; y++ {
+			at := s*dy1 + y*dx1
+			row := g.diff[at : at+X]
+			up, back, backUp := g.zero[:X], g.zero[:X], g.zero[:X]
+			if y > 0 {
+				up = g.diff[at-dx1 : at-dx1+X]
+			}
+			if s > 0 {
+				back = g.diff[at-dy1 : at-dy1+X]
+				if y > 0 {
+					backUp = g.diff[at-dy1-dx1 : at-dy1-dx1+X]
+				}
+			}
+			run := int32(0)
+			for x := range row {
+				run += row[x]
+				w := run + up[x] + back[x] - backUp[x]
+				row[x] = w
+				g.next[c] = uint32(c)
+				if w == 0 {
+					g.Cells[c] = 0
+					c++
+					continue
+				}
+				want := int(w)
+				n := min(want, K)
+				g.Cells[c] = uint32(total) | uint32(n)<<clusterCountShift
+				g.cur[c] = uint32(total)
+				total += n
+				g.Stats.Used++
+				g.Stats.MaxInCluster = max(g.Stats.MaxInCluster, n)
+				if want > n {
+					g.Cells[c] |= clusterOverflowBit
+					g.Stats.Overflowed++
+					g.Stats.OverflowDropped += want - n
+				}
+				c++
+			}
 		}
-		n := min(want, cfg.MaxPerCluster)
-		g.Cells[c] = uint32(len(g.Indices)) | uint32(n)<<clusterCountShift
-		g.Indices = append(g.Indices, g.slots[c*cfg.MaxPerCluster:c*cfg.MaxPerCluster+n]...)
-		g.Stats.Used++
-		g.Stats.MaxInCluster = max(g.Stats.MaxInCluster, n)
-		if want > n {
-			g.Cells[c] |= clusterOverflowBit
-			g.Stats.Overflowed++
-			g.Stats.OverflowDropped += want - n
+		g.leftS[s] = total - before
+	}
+	g.next[nc] = uint32(nc)
+	g.Stats.Assignments = total
+	g.Indices = grow(g.Indices, total)
+
+	// The lists, light by light, so each is in the caller's order. A full
+	// cluster is stepped over by its link, a slice with nothing left to
+	// write is skipped, and the frame stops when every list is written:
+	// the lights that come after a list is full cost it nothing.
+	g.rows = 0
+	for bi := range g.boxes {
+		if total == 0 {
+			break
+		}
+		b := &g.boxes[bi]
+		for s := int(b.s0); s <= int(b.s1); s++ {
+			if g.leftS[s] == 0 {
+				continue
+			}
+			wrote := 0
+			for _, ry := range b.y[:b.ny] {
+				g.rows += int(ry[1]) - int(ry[0]) + 1
+				for ty := int(ry[0]); ty <= int(ry[1]); ty++ {
+					row := uint32((s*Y + ty) * X)
+					for _, rx := range b.x[:b.nx] {
+						last := row + uint32(rx[1])
+						for c := clusterRoom(g.next, row+uint32(rx[0])); c <= last; c = clusterRoom(g.next, c+1) {
+							at := g.cur[c]
+							g.Indices[at] = b.light
+							g.cur[c] = at + 1
+							wrote++
+							if cell := g.Cells[c]; at+1 == cell&clusterOffsetMask+cell>>clusterCountShift&clusterCountMask {
+								g.next[c] = c + 1 // full
+							}
+						}
+					}
+				}
+			}
+			g.leftS[s] -= wrote
+			total -= wrote
 		}
 	}
-	g.Stats.Assignments = len(g.Indices)
 }
 
 // assignAll is the assignment without the tests (LightClusterConfig.Plain,

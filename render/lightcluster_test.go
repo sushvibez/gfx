@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/chewxy/math32"
 
@@ -234,26 +235,248 @@ func TestClusterSlice(t *testing.T) {
 	if d := cfg.Near * math32.Pow(cfg.Far/cfg.Near, 12.5/float32(cfg.Slices)); clusterSlice(cfg, d) != 12 {
 		t.Errorf("the middle of slice 12 is in slice %d", clusterSlice(cfg, d))
 	}
+	// A distance whose ratio to Near is past a float32 is the last slice,
+	// and one that is no number the first, as the shader's clamp has them.
+	tiny := LightClusterConfig{Near: 1e-30, Far: 1}.normalized()
+	if got := clusterSlice(tiny, 1e20); got != tiny.Slices-1 {
+		t.Errorf("a distance of 1e20 from a Near of 1e-30 is in slice %d", got)
+	}
+	if got := clusterSlice(cfg, math32.NaN()); got != 0 {
+		t.Errorf("a distance that is not a number is in slice %d", got)
+	}
 }
 
-// BenchmarkLightClustersAssign is the CPU cost of a frame's assignment on
-// the default grid: the lights against the tile planes, the lists, and the
-// words the GPU reads.
+// BenchmarkLightClustersAssign is the CPU cost of a frame's assignment:
+// the lights against the tile planes, the lists, and the words the GPU
+// reads. Sparse frames on the default grid (small lights about a scene),
+// then the dense ones: a hall of 256 lamps of 30 m over a 40 m floor, and
+// every light reaching every cluster, on the default grid, a finer one and
+// the finest a config can ask for.
 func BenchmarkLightClustersAssign(b *testing.B) {
 	vp, eye := clusterTestView()
-	for _, n := range []int{4, 16, 64, 256} {
-		b.Run(fmt.Sprintf("lights=%d", n), func(b *testing.B) {
-			lights := clusterTestLights(rand.New(rand.NewSource(1)), n)
+	run := func(name string, cfg LightClusterConfig, lights []clusterLight) {
+		b.Run(name, func(b *testing.B) {
 			var g lightClusters
 			var words []uint32
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
-				g.assign(LightClusterConfig{}, vp, eye, lights)
+				g.assign(cfg, vp, eye, lights)
 				words = g.pack(words)
 			}
 			b.ReportMetric(float64(4*len(words)), "bytes/frame")
 			b.ReportMetric(float64(g.Stats.Assignments), "assignments")
+			b.ReportMetric(float64(g.rows), "rows")
 		})
+	}
+	for _, n := range []int{4, 16, 64, 256} {
+		run(fmt.Sprintf("lights=%d", n), LightClusterConfig{}, clusterTestLights(rand.New(rand.NewSource(1)), n))
+	}
+	rng := rand.New(rand.NewSource(8))
+	hall := make([]clusterLight, 256)
+	for i := range hall {
+		hall[i] = clusterLight{Pos: core.V3(rng.Float32()*40-20, 1+rng.Float32()*4, rng.Float32()*40-20), Range: 30}
+	}
+	run("hall=256", LightClusterConfig{}, hall)
+	run("everywhere=256", LightClusterConfig{}, clusterEverywhere(eye, 256))
+	run("everywhere=4096", LightClusterConfig{MaxLights: 4096}, clusterEverywhere(eye, 4096))
+	run("everywhere=1024/grid=32x18x32", LightClusterConfig{TilesX: 32, TilesY: 18, Slices: 32, MaxLights: 1024}, clusterEverywhere(eye, 1024))
+	run("everywhere=4096/grid=64x64x64", clusterFinest, clusterEverywhere(eye, 4096))
+}
+
+// clusterFinest is the most a config can ask for: 64·64·64 clusters and
+// 4096 lights a frame (its lists are then 15 long).
+var clusterFinest = LightClusterConfig{TilesX: 64, TilesY: 64, Slices: 64, MaxLights: 4096, MaxPerCluster: 256}
+
+// clusterEverywhere is n lights that each reach every cluster.
+func clusterEverywhere(eye core.Vec3, n int) []clusterLight {
+	ls := make([]clusterLight, n)
+	for i := range ls {
+		ls[i] = clusterLight{Pos: eye, Range: 1e5}
+	}
+	return ls
+}
+
+// clusterNaive is the lists (uncut) of a frame's boxes the plain way: a
+// visit to every cluster of every box, in the lights' order.
+func clusterNaive(cfg LightClusterConfig, boxes []clusterBox) [][]uint32 {
+	lists := make([][]uint32, cfg.Clusters())
+	for _, b := range boxes {
+		for s := int(b.s0); s <= int(b.s1); s++ {
+			for _, ry := range b.y[:b.ny] {
+				for ty := int(ry[0]); ty <= int(ry[1]); ty++ {
+					for _, rx := range b.x[:b.nx] {
+						for tx := int(rx[0]); tx <= int(rx[1]); tx++ {
+							c := (s*cfg.TilesY+ty)*cfg.TilesX + tx
+							lists[c] = append(lists[c], b.light)
+						}
+					}
+				}
+			}
+		}
+	}
+	return lists
+}
+
+// The tiles marked along an axis become one or two runs, and one run from
+// the first to the last when the marks make more.
+func TestClusterMaskRuns(t *testing.T) {
+	for _, tc := range []struct {
+		mask string
+		want [][2]uint16
+	}{
+		{"", nil},
+		{"......", nil},
+		{"x", [][2]uint16{{0, 0}}},
+		{"..xxx.", [][2]uint16{{2, 4}}},
+		{"xxxxxx", [][2]uint16{{0, 5}}},
+		{"xx...x", [][2]uint16{{0, 1}, {5, 5}}},
+		{".x.xx.", [][2]uint16{{1, 1}, {3, 4}}},
+		{"x.x.x.", [][2]uint16{{0, 4}}},
+		{".xx.x..xxx.x", [][2]uint16{{1, 11}}},
+	} {
+		ok := make([]bool, len(tc.mask))
+		for i, ch := range tc.mask {
+			ok[i] = ch == 'x'
+		}
+		runs, n := maskRuns(ok)
+		if !slices.Equal(runs[:n], tc.want) {
+			t.Errorf("%q: runs %v, want %v", tc.mask, runs[:n], tc.want)
+		}
+	}
+}
+
+// The lists, the cut marks and the stats that build makes from the boxes
+// (by counting with a difference array and stepping over full clusters) are
+// those of a visit to every cluster of every box: with lists that fit and
+// lists cut to 1, 3 and 15, on coarse and fine grids, with lights all about
+// and beside the eye (whose tiles are two runs).
+func TestLightClustersBuildIsExact(t *testing.T) {
+	vp, eye := clusterTestView()
+	rng := rand.New(rand.NewSource(12))
+	lights := clusterTestLights(rng, 260)
+	for i := 0; i < 80; i++ { // about the eye, the eye often inside, and vast ones
+		l := clusterLight{Pos: eye.Add(core.V3(rng.Float32()*2-1, rng.Float32()*2-1, rng.Float32()*2-1).Scale(6)), Range: 0.3 + rng.Float32()*8}
+		if i%8 == 0 {
+			l.Range = 40 + rng.Float32()*200
+		}
+		lights = append(lights, l)
+	}
+	rng.Shuffle(len(lights), func(i, j int) { lights[i], lights[j] = lights[j], lights[i] })
+	two, cut := 0, 0
+	for _, cfg := range []LightClusterConfig{
+		{MaxLights: 4096, MaxPerCluster: 256},
+		{MaxLights: 4096, MaxPerCluster: 15},
+		{MaxLights: 4096, MaxPerCluster: 3},
+		{MaxLights: 4096, MaxPerCluster: 1},
+		{MaxLights: 100, MaxPerCluster: 4},
+		{TilesX: 40, TilesY: 30, Slices: 50, MaxLights: 4096, MaxPerCluster: 6},
+		{TilesX: 3, TilesY: 64, Slices: 2, MaxLights: 4096, MaxPerCluster: 20},
+		{TilesX: 1, TilesY: 1, Slices: 1, MaxLights: 4096, MaxPerCluster: 7},
+	} {
+		var g lightClusters
+		g.assign(cfg, vp, eye, lights)
+		cfg = g.Cfg
+		k := cfg.MaxPerCluster
+		want := LightStats{Submitted: len(lights), Dropped: max(len(lights)-cfg.MaxLights, 0), Clusters: cfg.Clusters()}
+		want.Culled = min(len(lights), cfg.MaxLights) - len(g.boxes)
+		for _, b := range g.boxes {
+			if b.nx == 2 || b.ny == 2 {
+				two++
+			}
+		}
+		for c, all := range clusterNaive(cfg, g.boxes) {
+			n := min(len(all), k)
+			if !slices.Equal(g.list(c), all[:n]) || g.overflowed(c) != (len(all) > k) {
+				t.Fatalf("%+v: cluster %d lists %v (cut: %v); its boxes' lights are %v", cfg, c, g.list(c), g.overflowed(c), all)
+			}
+			if n > 0 {
+				want.Used++
+			}
+			want.Assignments += n
+			want.MaxInCluster = max(want.MaxInCluster, n)
+			if len(all) > k {
+				want.Overflowed++
+				want.OverflowDropped += len(all) - k
+			}
+		}
+		if g.Stats != want {
+			t.Errorf("%+v: stats %+v, the boxes say %+v", cfg, g.Stats, want)
+		}
+		if g.rows > len(g.boxes)*cfg.TilesY*cfg.Slices {
+			t.Errorf("%+v: %d rows looked at for %d lights", cfg, g.rows, len(g.boxes))
+		}
+		cut += want.Overflowed
+	}
+	if two == 0 || cut == 0 {
+		t.Errorf("%d boxes of two runs and %d cut lists: the test does not test", two, cut)
+	}
+}
+
+// What a dense frame costs is bounded by what it keeps and by the grid,
+// not by the lights times the clusters (lightcluster.go's header and
+// docs/3d.md state the bound): counted here in rows of tiles looked at
+// and list entries written, on the finest grid a config can ask for with
+// all the lights it can hold.
+//
+// Every light everywhere: the lists are full after MaxPerCluster lights and
+// the frame stops. The worst case for the rows: all the lights but the last
+// reach every tile but the last across, and the last light only that one,
+// so no slice is ever done and every light looks at every row. That one is
+// timed too, and held to a second.
+func TestLightClustersCostIsBounded(t *testing.T) {
+	vp, eye := clusterTestView()
+	var g lightClusters
+	var words []uint32
+	g.assign(clusterFinest, vp, eye, clusterEverywhere(eye, 4096))
+	cfg := g.Cfg
+	nc, k := cfg.Clusters(), cfg.MaxPerCluster
+	if g.Stats.Assignments != nc*k || g.Stats.Overflowed != nc || g.Stats.OverflowDropped != nc*(4096-k) {
+		t.Errorf("every light everywhere: stats %+v", g.Stats)
+	}
+	if g.rows > k*cfg.TilesY*cfg.Slices {
+		t.Errorf("every light everywhere: %d rows looked at, want at most the %d of the %d lights that fill the lists", g.rows, k*cfg.TilesY*cfg.Slices, k)
+	}
+	t.Logf("%dx%dx%d, 4096 lights everywhere: %d rows looked at, %d list entries, %d bytes of words", cfg.TilesX, cfg.TilesY, cfg.Slices, g.rows, g.Stats.Assignments, 4*len(g.pack(words)))
+
+	worst := func() {
+		g.Cfg = cfg
+		g.Stats = LightStats{Submitted: cfg.MaxLights, Clusters: nc}
+		g.boxes = g.boxes[:0]
+		last := uint16(cfg.TilesX - 1)
+		for i := 0; i < cfg.MaxLights; i++ {
+			b := clusterBox{light: uint32(i), s1: uint16(cfg.Slices - 1), nx: 1, ny: 1}
+			b.x[0] = [2]uint16{0, last - 1}
+			b.y[0] = [2]uint16{0, uint16(cfg.TilesY - 1)}
+			if i == cfg.MaxLights-1 {
+				b.x[0] = [2]uint16{last, last}
+			}
+			g.boxes = append(g.boxes, b)
+		}
+		g.build()
+		words = g.pack(words)
+	}
+	worst()
+	if g.rows > cfg.MaxLights*cfg.TilesY*cfg.Slices || g.Stats.Assignments > nc*k || 4*len(words) > cfg.bufferSize() {
+		t.Errorf("the worst frame looked at %d rows (bound %d), wrote %d list entries (bound %d) and %d bytes of words (bound %d)",
+			g.rows, cfg.MaxLights*cfg.TilesY*cfg.Slices, g.Stats.Assignments, nc*k, 4*len(words), cfg.bufferSize())
+	}
+	first := []uint32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
+	if !slices.Equal(g.list(0), first) || !slices.Equal(g.list(nc-2), first) || !slices.Equal(g.list(nc-1), []uint32{4095}) || !slices.Equal(g.list(cfg.TilesX-1), []uint32{4095}) {
+		t.Errorf("the worst frame's lists: %v, %v, %v", g.list(0), g.list(nc-2), g.list(nc-1))
+	}
+	if testing.Short() {
+		return
+	}
+	best := time.Duration(1 << 62)
+	for i := 0; i < 3; i++ {
+		t0 := time.Now()
+		worst()
+		best = min(best, time.Since(t0))
+	}
+	t.Logf("%dx%dx%d, the worst frame for the rows: %d rows looked at of at most %d, %d list entries, %d bytes of words, %v", cfg.TilesX, cfg.TilesY, cfg.Slices,
+		g.rows, cfg.MaxLights*cfg.TilesY*cfg.Slices, g.Stats.Assignments, 4*len(words), best)
+	if best > time.Second {
+		t.Errorf("the worst frame the limits allow takes %v on the CPU", best)
 	}
 }
 
@@ -270,6 +493,15 @@ func TestLightClusterConfigIsBounded(t *testing.T) {
 	}
 	if c := (LightClusterConfig{MaxLights: 8}).normalized(); c.MaxPerCluster != 8 {
 		t.Errorf("lists of %d for 8 lights", c.MaxPerCluster)
+	}
+	// Near and Far are distances whose ratio a float32 holds, whatever was
+	// asked for.
+	inf := math32.Inf(1)
+	for _, c := range []LightClusterConfig{{Near: inf}, {Far: inf}, {Near: math32.NaN(), Far: math32.NaN()}, {Near: 3e38}, {Near: 1e-44, Far: 3e38}, {Near: -1, Far: -1}} {
+		n := c.normalized()
+		if r := n.Far / n.Near; !(n.Near > 0) || !(r > 1) || math32.IsInf(r, 0) || n.normalized() != n {
+			t.Errorf("Near %g, Far %g become %g and %g", c.Near, c.Far, n.Near, n.Far)
+		}
 	}
 	if c := (LightClusterConfig{MaxPerCluster: 5000}).normalized(); c.MaxPerCluster != clusterListMax {
 		t.Errorf("lists of %d, past the shader's bound of %d", c.MaxPerCluster, clusterListMax)

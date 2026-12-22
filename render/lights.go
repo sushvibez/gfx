@@ -482,7 +482,9 @@ func (r *Renderer3D) SetLightClusters(cfg LightClusterConfig) {
 	}
 }
 
-// LightClusters returns the grid in use, with its defaults filled in.
+// LightClusters returns the grid and the budgets in force: what was set,
+// with its defaults filled in and its limits applied (a very fine grid
+// lowers MaxPerCluster).
 func (r *Renderer3D) LightClusters() LightClusterConfig { return r.clusterCfg.normalized() }
 
 // LightStats reports what the last Begin did with the frame's lights: how
