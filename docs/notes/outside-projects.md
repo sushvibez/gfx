@@ -2,8 +2,8 @@
 
 Outside projects judged for gfx: what is worth taking, and what to ignore.
 Five were looked at on 2026-12-08 and two more (Cloud Lab, Radiance
-Cascades) on 2026-12-20; one (Ashen Engine) waits on its release, at the
-end. The items to take have rows in
+Cascades) on 2026-12-20 and noalloc on 2026-12-22; one (Ashen Engine)
+waits on its release, at the end. The items to take have rows in
 [`TODO.md`](../../TODO.md): mesh cooking and foliage under "Missing
 features" and the deferred ones under "Later". This note holds the
 reasons; the meshoptimizer list below was brought up to date on
@@ -23,6 +23,10 @@ GM Shaders, tmpvar's playground) plus the abstract of the holographic
 paper; Sannikov's own paper and the holographic paper's body could not be
 fetched, so nothing here rests on them.
 
+noalloc (2026-12-22) was read from its README, file list, `go.mod` and
+allowlist. It was not installed or run, so how it behaves on gfx, and
+whether it works on Windows at all, is not known.
+
 ## Summary
 
 | project | verdict | take | ignore |
@@ -34,6 +38,7 @@ fetched, so nothing here rests on them.
 | [NetWasm.UI](https://github.com/matengo/NetWasm.UI) | **ignore, two ideas noted** | build-once components patched by signals, as a direction for `script/gml` | the framework: it is C# driving the browser DOM |
 | [Cloud Lab](https://github.com/lovisdotio/cloud-lab) | **ideas; the code may be ported (MIT)** | the fade for a camera inside cloud, the inspection passes, a cached light volume once the light march is measured as the cost, single authored clouds later | the engine itself: WebGL 2, one cloud in a box, a tone-mapped picture with its own sky and no depth |
 | [Radiance Cascades](https://radiance-cascades.com/) | **later, in two places** | the 2D form as the way to do roadmap ticket G2-24 (2D lights), with jump flooding built first; the screen-space form as one candidate in G3-25 (the GI prototype) | world-space probe grids in 3D, the holographic variant and the artefact fixes until the plain form is in |
+| [noalloc](https://github.com/theconsensuslabs/noalloc) | **try the checker; ideas for `mem`; not a dependency** | a trial of `//noalloc:root` on three pure-Go hot paths, as the missing "0 allocs in hot paths" check; fixed capacity with a full flag as the rule for `mem`'s pools | importing its containers, JSON, `fmt` and HTML packages |
 | [Ashen Engine](https://ashenengine.com/) | **not judged: look once it is out (planned 2026-12-22)** | to be seen | to be seen |
 
 ## meshoptimizer — use
@@ -318,6 +323,86 @@ Ignore:
   shaders, and Yaazarai's repository carries no licence. Jason McGhee's
   page (MIT) and Sannikov's paper repository (MIT) are safe to read
   closely.
+
+## noalloc — try the checker; ideas for `mem`
+
+A Go tool and library set (MIT, Go 1.27 or later, 17 commits since
+October 2026) for code that must not allocate on the heap. Its README
+says the repository is written entirely by AI under a human's direction,
+is used in production by its authors' web service, and "is experimental
+and may change vastly".
+
+It has three parts:
+
+- **A checker.** Mark a function `//noalloc:root` and the `noalloc`
+  command reports every line in its whole call tree that can allocate,
+  with the chain of calls that leads there. It reads the compiler's escape
+  analysis (`go build -gcflags=-m`), follows calls with type analysis, and
+  compares the result with the allocating runtime calls in the compiled
+  code. A baseline file lets code that already allocates be adopted
+  without fixing everything first, and exemptions carry a reason.
+- **`bounded`.** Containers of fixed capacity (byte buffer, list, map,
+  free list) over chunks lent by a pool within a budget. A write that does
+  not fit does nothing and marks the container full.
+- **Allocation-free replacements** for JSON (by code generation), `fmt`
+  formatting and HTML and URL escaping.
+
+Where gfx stands: the rule is "hot paths target 0 allocs/op", `mem` is
+still a doc-only stub, and DESIGN.md §7 notes that the check for the rule
+"isn't set up". What exists is 20 `testing.AllocsPerRun` guards in 19 test
+files. Those count allocations only for the inputs a test happens to run.
+
+Take:
+
+1. **A trial of the checker**, as the missing check. It proves a property
+   of every path from a root, where a guard measures one run. Try it on
+   three paths that are pure Go and already guarded, so its findings can be
+   compared with what is known: `AnimationPlayer.Advance`, `p3`'s queries,
+   `scene.Tree.Update`. Use the baseline mode. Decide from the noise: if
+   the findings are real allocations or few exemptions, add the roots and
+   a step in `scripts/check.sh`; if they are mostly calls it cannot
+   follow, stop. It is a tool run beside the build, and its directives are
+   comments, so the module gains no dependency.
+2. **Its rule for a container that is full**, for when `mem` is built: a
+   fixed capacity, a write that does not fit is dropped, and one flag or
+   count says so. gfx already does this by hand where it caps things (the
+   2D particle emitter drops and counts what is over its cap); `mem`'s
+   pools should make it the default shape. Its fixed-capacity map is the
+   piece gfx has no equivalent of: a Go map allocates when it grows.
+3. **`alloctest.Zero`**, as a pattern for gfx's own guards: it wraps
+   `AllocsPerRun`, fails on anything but zero and skips under `-race`
+   (which allocates for its own bookkeeping). A dozen lines in a gfx
+   internal package, not an import.
+
+Expect these limits in the trial:
+
+- **Calls it cannot follow count as allocating.** A call through a
+  function value, an interface with implementations outside the module,
+  and assembly that calls through a register are all reported. gfx's GPU
+  calls go through `ffi`'s assembly trampolines, which call through a
+  register by design, and the UI is callbacks and interfaces throughout.
+  The render and UI paths will need many `measured` allowlist lines backed
+  by tests before they say anything useful. That is why the trial starts
+  on pure-Go paths.
+- **One build only.** It checks the platform and inlining of the build it
+  ran on. gfx ships three, and the web backend's `syscall/js` calls
+  allocate where the native ones do not.
+- **It parses compiler output**, which changes between Go releases, so it
+  has to be pinned with the toolchain.
+- **Windows is unverified.** Its numbers are from an Apple M4 and its
+  check of compiled code reads assembly and symbol names.
+
+Ignore:
+
+- **Importing `bounded` as `mem`'s base.** gfx's design is arenas of
+  plain data with `Handle[T]` and a reset per frame; `bounded` is a chunk
+  lender built for server requests, with a lock on every borrow, and its
+  own README lists the ways to read freed memory through it. A core layer
+  should not rest on a two-month-old library that says it may change
+  vastly.
+- **The JSON, `fmt` and HTML packages.** gfx's JSON (scene files, saves,
+  the cook) runs at load time, not per frame. Per-frame text such as an
+  FPS counter can use `strconv.Append*` directly.
 
 ## Ashen Engine — to look at once it is released
 

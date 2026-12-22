@@ -662,6 +662,15 @@ hard in the main pass otherwise; `TestRenderer3DParticles`) and its rain
 uses `Precip`; PTG's planet renderer uses the same pass through its
 camera-relative, log-depth hooks.
 
+*Status (2026-12-22):* particles can also be simulated on the GPU
+(`Renderer3D.NewEmitter`, `render/emitter3d.go`, roadmap G3-29): the
+state is a storage buffer of fixed capacity stepped by a compute pass on
+fixed ticks, every particle decided by a seed and its spawn index, so
+the CPU rule in `render/particles` (`Emitter`) is both the oracle the
+tests read the buffer back against and the fallback on a device without
+compute pipelines. The `Pool` above stays the path for the few lit puffs
+a game places by hand.
+
 *Status (2026-11-13):* `Post.LogDepth` lets the ambient occlusion read a
 logarithmic depth buffer (d = log2(1 + z) · LogDepth), so a planet-scale
 renderer that is not a `Renderer3D` (Drone Defend over PTG's terrain) gets
@@ -912,6 +921,9 @@ quads, Gaussian shadows, clip stack, **linear/radial gradients** (originally
 deferred), glyph-atlas text with LCD subpixel rendering, CPU path tessellation,
 and SVG. 3D matches the Phase 3 exit: Cook-Torrance PBR, one directional light,
 2048px PCF shadow map, glTF (GLB + .gltf, base-color/metallic-roughness).
+*(2026-12-22)* Animation layers: `AnimationPlayer.Layers()` blends
+ordered layers with joint masks over the base pose, by override or
+additively (`render/animlayers.go`, roadmap G3-26).
 *(2026-07-29)* Skinned animation landed: `render.AnimationPlayer` samples
 clips into the retained node hierarchy, a CPU skinner re-poses vertices
 (`examples/skinned`). Binary FBX loads too (`render/fbx`: pure-Go parser →
@@ -1058,8 +1070,9 @@ tiled plainly on the left and hex-tiled on the right, under three coloured
 point lights and fog, with an instanced row of triplanar blocks. Still
 open: the pass is LDR (tone mapping happens at the end of the fragment
 shader, not on an HDR target), local lights cast no shadows, there is no
-IBL/reflection probe, no clustered light culling, and the legacy `Draw*`
-path sees none of the new environment settings.
+IBL/reflection probe, and the legacy `Draw*` path sees none of the new
+environment settings. (Clustered light culling came on 2026-12-22, see
+below.)
 
 *Status (2026-12-11):* several things the notes above call open have
 since been built. The render graph (`render/graph.go`) has transient
@@ -1075,8 +1088,13 @@ outside the camera's frustum out of the main pass, and the depth passes
 leave out what lies outside their light's volume (`render/cull.go`). A
 `SpotLight` with `Shadow` set casts shadows: the first `MaxSpotShadows`
 (4) such lights of a frame get a map each, for material draws and
-unskinned casters. Point lights cast none, and the lights are still a
-flat budget of 16 a frame, not clustered. The material pass writes HDR
+unskinned casters. Point lights cast none. *Status (2026-12-22):* the
+lights are clustered for material draws (`render/lightcluster.go`,
+roadmap G3-12): assigned on the CPU in `Begin` to screen tiles by
+logarithmic slices of eye distance, 256 a frame by default
+(`SetLightClusters`), read by the material shader from one storage
+buffer, with overflow by the caller's order counted in `LightStats`;
+particles, rain and the haze still read the first 16. The material pass writes HDR
 for `render.Post` (`TonemapHDR`). The scene format is `scene/scenefile`
 (§4.1).
 

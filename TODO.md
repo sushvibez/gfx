@@ -17,7 +17,7 @@ Layers big enough to have their own story keep their own list:
 | [`md/TODO.md`](md/TODO.md) | Markdown: parser done, what the renderer and ui element still lack |
 | [`physics/PLAN.md`](physics/PLAN.md) | P0–P2 implemented (2026-08-14); of P3 a ball joint and a sweep for fast bodies, of P4 `physics/p2` (2026-12-11); the rest planned |
 | [`docs/notes/sdf-ideas.md`](docs/notes/sdf-ideas.md) | signed distance fields: the MSDF glyph atlas is done, the rest is an idea list |
-| [`docs/notes/outside-projects.md`](docs/notes/outside-projects.md) | outside projects judged for gfx (meshoptimizer, RTX NTC, foliage, Gaussian splats, NetWasm.UI, Cloud Lab, Radiance Cascades): what to take, what to leave |
+| [`docs/notes/outside-projects.md`](docs/notes/outside-projects.md) | outside projects judged for gfx (meshoptimizer, RTX NTC, foliage, Gaussian splats, NetWasm.UI, Cloud Lab, Radiance Cascades, noalloc): what to take, what to leave |
 | [GPUI and QML parity](docs/roadmap-gpui-qml.md) | prioritized UI tickets with dependencies and acceptance checks |
 | [Godot and Unreal parity](docs/roadmap-godot-unreal.md) | prioritized game-engine tickets for shared systems, 2D and 3D |
 | [Roadmap progress](docs/roadmap-progress.md) | the ticket queue and review status of both roadmaps |
@@ -49,6 +49,7 @@ the baseline before setting content and memory limits.
    geometry streaming or a wider GI solution.
    *Status (2026-12-14), mesh LODs:* `render.Model` holds levels per primitive (`SetLODs` for the caller's geometry, `GenerateLODs` by vertex clustering, `SetCookedLODs` from `lods.bin`) and `Draw` chooses one per draw by projected size (pixels of the bounding sphere, perspective or orthographic) with hysteresis, `Renderer3D.LODBias` (a tier's `QualityBudget.LODBias`), a model bias and `ForceLOD`; shadows are cast from the drawn level (the shadow cache redraws once at a change and not otherwise; `ShadowLODBias` 1 casts from the next coarser), skinned levels share the skeleton on the GPU and CPU skinning paths, picking tests the level drawn ([docs/3d.md](docs/3d.md#levels-of-detail)). Open: hierarchical proxies; a cross-fade or dither between levels (a change is a swap in one frame); levels for instanced draws (`DrawInstanced` callers choose from `ModelPrimitive.LODs` themselves); a real consumer (no example and no model of the FPS slice has levels); a simplifier with an error per level (the cook and `GenerateLODs` cluster vertices, and the cook writes one merged mesh without materials, joints or tangents, so cooked levels serve single-primitive unskinned models only).
    *Status (2026-12-14), motion vectors:* the main pass writes them for material draws while TAA is on (`Post.UseVelocity`, `render/velocity.go`: rigid, instanced and GPU-skinned draws matched to the frame before by the renderer; RG16Float) and the resolve reprojects by them and never holds what moved; the walking figure's stray pixels are at or under the mover rectangles' with the rectangles left out ([DESIGN.md §9](DESIGN.md), [docs/3d.md](docs/3d.md#motion-vectors)). Open: the plain `Draw*` path and CPU skinning (camera-only, rectangles), motion blur from the same target, history rejection by motion beyond the neighbourhood clip, and the main pass's GPU cost while writing them (+40 to 50% measured).
+   *Status (2026-12-22), clustered lights:* done for material draws (roadmap G3-12). Point and spot lights are assigned on the CPU in `Begin` to 16×9×24 clusters (tiles × log slices of eye distance; `render/lightcluster.go`) and the material shader reads its cluster's list from one storage buffer; 256 lights a frame by default (`SetLightClusters`, up to 4096; 32 a cluster), overflow by the caller's order and counted in `LightStats`, `Heat` and `Plain` views for diagnosis. The picture is identical to the old 16-light loop on the test scenes; on an integrated GPU 16 lights are about 20% faster and 256 cost 2.3 to 3.1 ms against 8.6 to 11.7 ms unculled. Open: particles, rain and the haze's lamps still read only the first 16 lights; no depth-bounds tightening (there is no pre-pass); point-light shadows and more than 4 spot shadow maps; the assignment's scratch memory never shrinks (about 39 MB after the finest grid); not yet run in a browser.
 4. **Harden the shipping profile.** Add packaged-build replay, crash
    and GPU diagnostics, device recovery, and soak tests on named
    hardware. Scope multiplayer and console support when the target
@@ -171,7 +172,8 @@ recorded here (2026-12-11).
   and casters are unchanged is already left alone; static and moving
   casters still share one map). Evaluate temporal
   filtering for raster AO and volumetrics, planar reflections
-  and GPU particle simulation against the slice. Lens flare is in
+  against the slice (GPU particle simulation is in, see the GPU
+  particles row below). Lens flare is in
   (`PostSettings.LensFlare`, `LensStreak`, `LensDirt`; `TestPostLens`).
   [Traced lighting status and measurements](docs/notes/raytracing.md)
 - **`render` clouds** (2026-12-09): volumetric clouds are in `Post`
@@ -181,6 +183,35 @@ recorded here (2026-12-11).
   layer; PTG's renderer marching the shared `wgsl.CloudVolume`; mips for
   the noise; clouds in the sky's reflection.
   [Status and measurements](docs/notes/clouds.md)
+- **`render` animation layers** (2026-12-22, roadmap G3-26):
+  `AnimationPlayer.Layers()` holds ordered layers above the base pose,
+  each with a player of its own (a clip, a crossfade or an `AnimStates`
+  machine), a weight and a `JointMask`, blending by override or
+  additively; weights fade on ticks and `PlayAction` plays a clip once
+  with a fade in and out (`render/animlayers.go`, `docs/3d.md`;
+  `examples/slice -nod`). Joints outside a mask keep the base's value bit
+  for bit, and IK solves after the layers. Open: an additive layer's
+  reference is one fixed pose (the rest pose, or a clip at a time through
+  `SetReference`), not a second clip sampled in step;
+  `AnimLayer.Name` must not change after
+  `Add`; an action started from another layer's callback starts a tick
+  later; no blend tree (roadmap G3-27) and no run on a real rigged
+  character yet (`GFX_FBX_ASSETS`).
+- **`render` GPU particles** (2026-12-22, roadmap G3-29):
+  `Renderer3D.NewEmitter` makes an emitter stepped by a compute pass on
+  fixed ticks, seeded so a run replays exactly, with a fixed capacity
+  (65,536 by default) where a spawn over it replaces the oldest; the CPU
+  rule in `render/particles` (`Emitter.Step`) is the oracle the GPU state
+  is compared with, and the fallback where compute pipelines are missing
+  (`render/emitter3d.go`, `docs/3d.md`; `examples/fps -sparks`). On the
+  Intel integrated GPU the simulation costs under 0.2 ms at 65,536
+  slots; the draw is what costs (about 2 ms of glows, 6 ms of lit puffs
+  at that size). Open: spawns come from a box with a velocity cone (no
+  mesh shapes), the ground plane is the only collision (not the depth
+  buffer), blended particles are drawn in slot order, not back to front,
+  the forces are gravity, drag and wind, the tick counter wraps after
+  2^32 ticks, at most 64 pending steps are kept, and it has not been run
+  in a browser or on a discrete GPU.
 - **`render` inverse kinematics** (2026-12-11): `Model.IK()` has
   two-bone, FABRIK and aim goals with weights, model- or world-space
   targets, solved in hierarchy order on the world matrices after the
@@ -412,6 +443,13 @@ Each waits on a measurement or a request; reasons and what to skip are in
   with jump flooding first; the screen-space form through the trace scene
   is one candidate in G3-25 (the GI prototype), for the discrete GPU tier.
   [What to take](docs/notes/outside-projects.md#radiance-cascades--later-in-two-places)
+- **noalloc: try its allocation checker** (2026-12-22): `//noalloc:root`
+  checks a function's whole call tree for heap allocations, which is the
+  "0 allocs in hot paths" check DESIGN.md §7 says is not set up. Trial on
+  `AnimationPlayer.Advance`, `p3`'s queries and `scene.Tree.Update` with
+  its baseline mode; add it to `scripts/check.sh` only if the findings are
+  mostly real. Not installed or run yet, and unverified on Windows.
+  [What to take](docs/notes/outside-projects.md#noalloc--try-the-checker-ideas-for-mem)
 - **Ashen Engine: look at it once released** (2026-12-20): "Ashen Core"
   (AI-assisted 3D films on Windows, Python and OpenGL 3.3) is planned for
   GitHub on 2026-12-22. Read its licence, renderer and scene format then,
