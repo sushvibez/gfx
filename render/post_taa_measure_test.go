@@ -18,6 +18,12 @@ import (
 // medians are printed with their range.
 //
 //	GFX_TAA_MEASURE=1 go test ./render -run TestTAAMeasure -v
+//
+// GFX_TAA_MEASURE=quick runs the first way alone; GFX_TAA_MEASURE_NOGONE=1
+// switches the rules that drop a pixel's history off. To compare with a
+// commit before a change, build that commit's test binary with this file
+// and run the two in turn: the machine's load moves the figures by more
+// than a change of the shader does.
 func TestTAAMeasure(t *testing.T) {
 	if os.Getenv("GFX_TAA_MEASURE") == "" {
 		t.Skip("set GFX_TAA_MEASURE=1")
@@ -31,6 +37,12 @@ func TestTAAMeasure(t *testing.T) {
 		t.Skip("no pass timer")
 	}
 	defer timer.Release()
+	if os.Getenv("GFX_TAA_MEASURE_NOGONE") != "" {
+		// Without the rules that drop a pixel's history (as the resolve
+		// was before it had them): what their branches cost.
+		taaNoGone = true
+		defer func() { taaNoGone = false }()
+	}
 	const W, H = 1920, 1080
 	const warm, frames, rounds = 40, 160, 3
 	type result struct{ taa, post, sum float64 }
@@ -77,6 +89,9 @@ func TestTAAMeasure(t *testing.T) {
 		scale float32
 		recon bool
 	}{{"1.0, resolve at 1920×1080", 1, false}, {"0.5, resolve at 960×540, stretched", 0.5, false}, {"0.5, resolve reconstructs 1920×1080", 0.5, true}}
+	if os.Getenv("GFX_TAA_MEASURE") == "quick" {
+		cases = cases[:1]
+	}
 	all := make([][]result, len(cases))
 	for round := 0; round < rounds; round++ {
 		for c, k := range cases {

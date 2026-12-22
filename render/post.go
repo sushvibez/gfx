@@ -418,7 +418,8 @@ func (p *Post) Warm(s PostSettings, a Atmosphere) error {
 	if s.TAA {
 		p.taaPipelines()
 		if p.outW > 0 {
-			p.outputDepthPipeline() // for AfterLight while an output size is reconstructed
+			p.taaUpPipeline()       // the resolve that reconstructs an output size
+			p.outputDepthPipeline() // and the depth at that size, for AfterLight
 		}
 	}
 	if a.Shafts > 0 {
@@ -558,7 +559,7 @@ func (p *Post) OutputSize() (int, int) {
 // output size of its own: one is set that is not the scene's, and the
 // pass can run.
 func (p *Post) reconstructs() bool {
-	return p.outW > 0 && (p.outW != p.w || p.outH != p.h) && p.w > 0 && p.Settings.TAA && p.Projection[0] != 0 && p.taaPipelines()
+	return p.outW > 0 && (p.outW != p.w || p.outH != p.h) && p.w > 0 && p.Settings.TAA && p.Projection[0] != 0 && p.taaPipelines() && p.taaUpPipeline()
 }
 
 // SceneView is the HDR colour target the Renderer3D draws into.

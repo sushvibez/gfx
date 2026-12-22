@@ -43,6 +43,7 @@ type moverCfg struct {
 	recon   bool                                    // the picture's size is reconstructed from the scale's (Post.SetOutputSize)
 	before  func(i int, p *Post, r3 *Renderer3D)    // called before each frame is sized
 	draw    func(i int, r3 *Renderer3D)             // more draws, after the scene's
+	done    func()                                  // called when the run ends, before its renderer is released
 }
 
 const (
@@ -79,6 +80,9 @@ func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 		t.Fatal(err)
 	}
 	defer r3.Release()
+	if cfg.done != nil {
+		defer cfg.done()
+	}
 	fs := DefaultFrameSettings()
 	fs.Tonemap = TonemapHDR
 	fs.Sun = RGBA{R: 2.5, G: 2.4, B: 2.2, A: 1}
@@ -252,27 +256,9 @@ func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 // within two of the same place in ref: light or dark that is nowhere near
 // in the frame as it is. It returns the mean count a frame and the largest.
 func moverStray(got, ref [][]byte, from int) (hot, cold float64, worst int) {
-	const r, margin = 2, 30.0
 	n := 0
 	for f := from; f < len(got) && f < len(ref); f++ {
-		h, c := 0, 0
-		for y := r; y < moverH-r; y++ {
-			for x := r; x < moverW-r; x++ {
-				l := lumAt(got[f], moverW, x, y)
-				lo, hi := 1e9, -1e9
-				for j := -r; j <= r; j++ {
-					for i := -r; i <= r; i++ {
-						v := lumAt(ref[f], moverW, x+i, y+j)
-						lo, hi = math.Min(lo, v), math.Max(hi, v)
-					}
-				}
-				if l > hi+margin {
-					h++
-				} else if l < lo-margin {
-					c++
-				}
-			}
-		}
+		h, c := strayPixels(got[f], ref[f], moverW, moverH)
 		hot += float64(h)
 		cold += float64(c)
 		worst = max(worst, h+c)
@@ -283,6 +269,31 @@ func moverStray(got, ref [][]byte, from int) (hot, cold float64, worst int) {
 		cold /= float64(n)
 	}
 	return hot, cold, worst
+}
+
+// strayPixels is moverStray's count for one frame of any size: the pixels
+// of got much brighter (hot) or much darker (cold) than every pixel within
+// two of the same place in ref.
+func strayPixels(got, ref []byte, w, h int) (hot, cold int) {
+	const r, margin = 2, 30.0
+	for y := r; y < h-r; y++ {
+		for x := r; x < w-r; x++ {
+			l := lumAt(got, w, x, y)
+			lo, hi := 1e9, -1e9
+			for j := -r; j <= r; j++ {
+				for i := -r; i <= r; i++ {
+					v := lumAt(ref, w, x+i, y+j)
+					lo, hi = math.Min(lo, v), math.Max(hi, v)
+				}
+			}
+			if l > hi+margin {
+				hot++
+			} else if l < lo-margin {
+				cold++
+			}
+		}
+	}
+	return hot, cold
 }
 
 // moverPNG writes a frame (and, when ref is given, the two side by side

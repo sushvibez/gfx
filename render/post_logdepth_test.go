@@ -128,6 +128,13 @@ func postFrames(t *testing.T, w, h int, logDepth bool, mode float32, v []float32
 // when setup gives Post that output size.
 func postFramesSized(t *testing.T, sw, sh, w, h int, logDepth bool, mode float32, v []float32, setup func(*Post), views []core.Mat4, frame ...func(*Post, int)) []byte {
 	t.Helper()
+	return postFramesEach(t, sw, sh, w, h, logDepth, mode, v, setup, views, nil, frame...)
+}
+
+// postFramesEach is postFramesSized that reads every frame back for each
+// (when set), not the last alone.
+func postFramesEach(t *testing.T, sw, sh, w, h int, logDepth bool, mode float32, v []float32, setup func(*Post), views []core.Mat4, each func(i int, pix []byte), frame ...func(*Post, int)) []byte {
+	t.Helper()
 	dev, q := headlessDevice(t)
 	mod, err := dev.CreateShaderModuleWGSL("logdepth", logDepthWGSL)
 	if err != nil {
@@ -193,6 +200,13 @@ func postFramesSized(t *testing.T, sw, sh, w, h int, logDepth bool, mode float32
 		pass.End()
 		post.Render(enc, view)
 		q.Submit(enc.Finish())
+		if each != nil {
+			pix, err := dev.ReadTexture(q, target, w, h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			each(i, pix)
+		}
 	}
 	pix, err := dev.ReadTexture(q, target, w, h)
 	if err != nil {

@@ -260,6 +260,9 @@ func TestPostTAADisocclusionStill(t *testing.T) {
 	_, apart := maxDiff(pics[0], pics[1], w, h)
 	t.Logf("after 48 still frames: error against 8×8 supersampling %.3f as it was, %.3f now; change in one more frame %.3f, %.3f; the two pictures differ by %.3f on average",
 		err[0], err[1], change[0], change[1], apart)
+	if err[0] > 1 {
+		t.Fatalf("the still scene did not settle at all: error %.3f", err[0])
+	}
 	if err[1] > err[0]*1.03 || change[1] > change[0]*1.05 || apart > 0.05 {
 		t.Fatalf("a still scene settles differently: error %.3f (was %.3f), change a frame %.3f (was %.3f), %.3f apart", err[1], err[0], change[1], change[0], apart)
 	}
