@@ -19,6 +19,7 @@
 //	go run ./slice                          # play the route in a window
 //	go run ./slice -check [-trace out.jsonl] # the fixed route, headless
 //	go run ./slice -screenshot out.png -at 150
+//	go run ./slice -check -nod               # with an animation layer on the walker
 package main
 
 import (
@@ -255,7 +256,8 @@ type slice struct {
 	props    []prop
 	walker   *render.Model
 	anims    *render.AnimStates
-	steps    int // walker footsteps heard (clip events)
+	steps    int  // walker footsteps heard (clip events)
+	nod      *nod // -nod: the walker's head nods on a layer (nil without)
 	tick     int
 	x, z     float64
 	yaw      float64
@@ -286,16 +288,20 @@ func newSlice(c *cooked, r3 *render.Renderer3D) (*slice, error) {
 	if s.walker, err = r3.BuildModel(doc); err != nil {
 		return nil, err
 	}
-	player := render.NewAnimationPlayer(s.walker, doc.Animations)
+	clips := doc.Animations
+	if nodWalker {
+		clips = append(clips[:len(clips):len(clips)], nodClip(doc))
+	}
+	player := render.NewAnimationPlayer(s.walker, clips)
 	player.SetClipEvents("Walk", render.ClipMark{Time: 0.25, Name: "step"}, render.ClipMark{Time: 0.75, Name: "step"})
 	player.OnEvent = func(render.AnimEvent) { s.steps++ }
-	if s.anims, err = render.NewAnimStates(player, "idle",
-		[]render.AnimState{{Name: "idle", Clip: "Idle", Loop: true}, {Name: "walk", Clip: "Walk", Loop: true}},
-		[]render.AnimTransition{
-			{From: "idle", To: "walk", Fade: 0.25, When: func(p render.AnimParams) bool { return p["near"] > 0 }},
-			{From: "walk", To: "idle", Fade: 0.4, When: func(p render.AnimParams) bool { return p["near"] == 0 }},
-		}); err != nil {
+	if s.anims, err = walkerStates(player); err != nil {
 		return nil, err
+	}
+	if nodWalker {
+		if s.nod, err = newNod(s, player, clips); err != nil {
+			return nil, err
+		}
 	}
 	// Streaming: each cell's props by mesh resource.
 	s.stream = newStream(c, r3)
@@ -314,6 +320,102 @@ func newSlice(c *cooked, r3 *render.Renderer3D) (*slice, error) {
 	return s, nil
 }
 
+// walkerStates is the walker's idle/walk machine on a player.
+func walkerStates(player *render.AnimationPlayer) (*render.AnimStates, error) {
+	return render.NewAnimStates(player, "idle",
+		[]render.AnimState{{Name: "idle", Clip: "Idle", Loop: true}, {Name: "walk", Clip: "Walk", Loop: true}},
+		[]render.AnimTransition{
+			{From: "idle", To: "walk", Fade: 0.25, When: func(p render.AnimParams) bool { return p["near"] > 0 }},
+			{From: "walk", To: "idle", Fade: 0.4, When: func(p render.AnimParams) bool { return p["near"] == 0 }},
+		})
+}
+
+// nod is the walker's animation layer (roadmap G3-26, -nod): each time the
+// walker starts to walk its head nods, an action on a layer masked to the
+// Head, while the machine below goes on walking. The route checks it
+// against a second walker that has no layer: the spine is the same to the
+// bit on every tick, and the action is gone on the tick it is due.
+type nod struct {
+	layer  *render.AnimLayer
+	ticks  int                // the action's length
+	left   int                // ticks of the running action still to come
+	plain  *render.Model      // the walker without the layer
+	states *render.AnimStates // and its machine
+	count  int                // nods started
+	moved  int                // ticks on which the head was not the machine's
+	err    error              // the first thing found wrong
+}
+
+// nodWalker turns the nod on for every slice the program makes.
+var nodWalker bool
+
+// Fades of the nod, in ticks.
+const nodIn, nodOut = 4, 6
+
+// nodClip is the action: the head tips forward and comes back in 0.6 s.
+// It is made here, not cooked: the content has the two locomotion clips.
+func nodClip(doc *gltf.Document) gltf.Animation {
+	head := 0
+	for i := range doc.Nodes {
+		if doc.Nodes[i].Name == "Head" {
+			head = i
+		}
+	}
+	return gltf.Animation{Name: "Nod", Duration: 0.6, Channels: []gltf.AnimChannel{{Node: head, Path: gltf.PathRotation,
+		Times: []float32{0, 0.3, 0.6},
+		Rot:   []core.Quat{core.QuatIdentity(), core.QuatAxisAngle(core.V3(1, 0, 0), 0.7), core.QuatIdentity()}}}}
+}
+
+func newNod(s *slice, player *render.AnimationPlayer, clips []gltf.Animation) (*nod, error) {
+	mask, err := render.NewJointMask(s.walker).Add("Head", 1)
+	if err != nil {
+		return nil, err
+	}
+	n := &nod{ticks: player.ClipTicks("Nod", 1/float32(s.route.TickHz)), plain: s.walker.Instance(s.r3)}
+	if n.layer, err = player.Layers().Add("nod", mask); err != nil {
+		return nil, err
+	}
+	if n.states, err = walkerStates(render.NewAnimationPlayer(n.plain, clips)); err != nil {
+		return nil, err
+	}
+	s.anims.OnState = func(_, to string) {
+		if to != "walk" {
+			return
+		}
+		if err := n.layer.PlayAction("Nod", n.ticks, nodIn, nodOut); err != nil && n.err == nil {
+			n.err = err
+		}
+		n.left, n.count = n.ticks, n.count+1
+	}
+	return n, nil
+}
+
+// check steps the plain walker with the same input and compares.
+func (n *nod) check(s *slice, near float32) {
+	n.states.Set("near", near)
+	n.states.Step(1 / float32(s.route.TickHz))
+	spine, _ := s.walker.JointWorld("Spine")
+	head, _ := s.walker.JointWorld("Head")
+	plainSpine, _ := n.plain.JointWorld("Spine")
+	plainHead, _ := n.plain.JointWorld("Head")
+	acting := n.left > 0
+	if acting {
+		n.left--
+	}
+	if head != plainHead {
+		n.moved++
+	}
+	switch {
+	case n.err != nil:
+	case spine != plainSpine:
+		n.err = fmt.Errorf("tick %d: the nod moved the walker's spine", s.tick)
+	case acting != (n.layer.Effective() > 0):
+		n.err = fmt.Errorf("tick %d: the nod has weight %v with %d of its ticks to come", s.tick, n.layer.Effective(), n.left)
+	case !acting && head != plainHead:
+		n.err = fmt.Errorf("tick %d: the nod is over and the head is not the machine's", s.tick)
+	}
+}
+
 // place moves the viewer to the route's position for the current tick.
 func (s *slice) place() {
 	s.x, s.z, s.yaw = s.route.at(s.tick)
@@ -329,6 +431,9 @@ func (s *slice) step() {
 	}
 	s.anims.Set("near", near)
 	s.anims.Step(1 / float32(s.route.TickHz))
+	if s.nod != nil {
+		s.nod.check(s, near)
+	}
 	s.stream.pump()
 	s.tick++
 	s.place()
@@ -398,6 +503,9 @@ func (s *slice) checkpoint(cp checkpointDoc) error {
 	}
 	if st := s.anims.State(); st != cp.Walker {
 		problems = append(problems, fmt.Sprintf("walker %s, want %s", st, cp.Walker))
+	}
+	if s.nod != nil && s.nod.err != nil {
+		problems = append(problems, s.nod.err.Error())
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("checkpoint %s (tick %d): %s", cp.Name, cp.Tick, strings.Join(problems, "; "))

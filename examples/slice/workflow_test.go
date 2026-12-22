@@ -103,6 +103,73 @@ func TestSliceRoute(t *testing.T) {
 	}
 }
 
+// TestSliceRouteNod (roadmap G3-26): with -nod the walker's head nods on
+// an animation layer each time it starts to walk. Over the whole route the
+// checkpoints still pass (the machine below is not disturbed), the spine
+// is the same to the bit as on a walker without the layer, the head is the
+// machine's again from the tick each action is due to be gone, and the
+// frames of a nod differ from the same frames without it.
+func TestSliceRouteNod(t *testing.T) {
+	needGPU(t)
+	c, err := cookTo(t, "content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := func(nod bool) (*offscreen, *slice) {
+		nodWalker = nod
+		defer func() { nodWalker = false }()
+		o, s, err := startWith(c, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o, s
+	}
+	shot := func(o *offscreen, s *slice) []byte {
+		pix, err := frameAt(o, s, s.tick)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append([]byte(nil), pix...)
+	}
+	o, s := start(true)
+	n := s.nod
+	var nodding []byte
+	shotTick := 0
+	for _, cp := range s.route.Checkpoints {
+		for s.tick < cp.Tick {
+			s.step()
+			// Half way through the second nod, on the way back: the
+			// walker is ahead of the viewer.
+			if nodding == nil && n.count == 2 && n.left == n.ticks/2 {
+				shotTick, nodding = s.tick, shot(o, s)
+			}
+		}
+		if err := s.checkpoint(cp); err != nil {
+			t.Error(err)
+		}
+	}
+	if n.err != nil {
+		t.Fatal(n.err)
+	}
+	if n.count != 2 || n.ticks != 36 || n.moved < n.count*(n.ticks-2) || n.moved > n.count*n.ticks {
+		t.Errorf("%d nods of %d ticks moved the head on %d ticks", n.count, n.ticks, n.moved)
+	}
+	if n.left != 0 || n.layer.Effective() != 0 {
+		t.Errorf("at the route's end the nod has %d ticks left and weight %v", n.left, n.layer.Effective())
+	}
+	if nodding == nil {
+		t.Fatal("the second nod never came")
+	}
+	o, s = start(false)
+	for s.tick < shotTick {
+		s.step()
+	}
+	if plain := shot(o, s); bytes.Equal(plain, nodding) {
+		t.Errorf("the frame at tick %d is the same with and without the nod", shotTick)
+	}
+	t.Logf("%d nods of %d ticks, the head moved on %d ticks; pictures compared at tick %d", n.count, n.ticks, n.moved, shotTick)
+}
+
 func cookTo(t *testing.T, src string) (*cooked, error) {
 	t.Helper()
 	out := t.TempDir()
