@@ -52,8 +52,25 @@ package render
 // written (the sky, the plain Draw* path with its CPU-skinned models,
 // particles) the camera's motion is used as before.
 //
-// Without motion vectors, and for what has none, the clip alone keeps a
-// mover from ghosting, and nothing holds inside the screen rectangles of
+// What a thing uncovers when it moves on, or is taken away (a teleport,
+// Renderer3D.Teleported), is dropped, not clipped: the history kept there a
+// surface nearer than any round the pixel now, and what it shows is the
+// thing that left, which the colours round the pixel may well allow (a
+// dark box in front of a striped wall). The pixel takes the new frame
+// whole. This holds whatever moved, the camera or the thing, with motion
+// vectors or without; it leaves out a pixel that was flickering (a
+// needle's, whose depth comes and goes by itself), and the pixels just
+// outside a still thing, which the jitter takes it out of in some frames
+// (it still stands two pixels off, and its motion says it stands). And
+// the rim of a solid thing is no needle: where a nearer surface comes into
+// the pixels round one and reaches three pixels beyond, the pixel's count
+// of flickers starts again, so it does not hold what the thing leaves
+// when it goes (its shadow on the floor, for four frames, before). What
+// depth cannot tell stays with the clip: the floor right behind a thing's
+// foot is as far as the thing, within the tolerance.
+//
+// Without motion vectors, and for what has none, the clip and that rule
+// keep a mover from ghosting, and nothing holds inside the screen rectangles of
 // what the renderer knows to move by itself, this frame and the last
 // (movers.go: every skinned model drawn, and what Renderer3D.Mover names);
 // the rectangles of models whose every pixel has motion vectors are left
@@ -78,7 +95,7 @@ type taaUniforms struct {
 	Reproj core.Mat4                // this frame's view space to the previous frame's clip space
 	M      core.Vec4                // x 1 = the history holds, y the eye's travel in pixels at distance 1, z the new frame's weight, w how much of the clip a still picture lets go
 	Ride   core.Mat4                // Reproj for a point that rides with the eye (Post.RideRadius)
-	R      core.Vec4                // x the ride radius, y how many of Mv are set, z 1 = the motion target holds this frame's motion vectors
+	R      core.Vec4                // x the ride radius, y how many of Mv are set, z 1 = the motion target holds this frame's motion vectors, w how much nearer the history's surface was, at most, where a pixel counts as uncovered (taaGone; 0: none does)
 	Mv     [2 * maxMovers]core.Vec4 // where things move by themselves, this frame and the last: uv rectangles
 }
 
@@ -101,6 +118,11 @@ const (
 	// camera drifting near a pixel a frame does not switch FXAA and the
 	// jitter on and off every few frames (a pop each time).
 	taaStillPx = 0.5
+	// taaGone is the most the surface the history kept must have been
+	// nearer than the nearest one round the pixel now, in log2 of 1 + the
+	// distance, for the pixel to count as uncovered (a quarter further);
+	// on a surface whose distance varies little round the pixel, less.
+	taaGone = 0.3
 )
 
 // taaScreenMotion is how far, in pixels, the camera's motion moves a point
@@ -324,7 +346,10 @@ func (p *Post) taaSetup(cam postCamera) {
 		hold = 0
 	}
 	u := taaUniforms{Reproj: cam.reproj, M: core.V4(0, cam.travel*p.Projection[5]*float32(p.h)*0.5, taaBlend, hold),
-		Ride: cam.ride, R: core.V4(max(p.RideRadius, 0), 0, 0, 0)}
+		Ride: cam.ride, R: core.V4(max(p.RideRadius, 0), 0, 0, taaGone)}
+	if taaNoGone {
+		u.R.W = 0
+	}
 	if hold > 0 && !taaNoMovers {
 		// Wider by the pixels the resolve reads round each one.
 		px, py := taaMoverPad/float32(p.w), taaMoverPad/float32(p.h)
@@ -431,7 +456,8 @@ var _ = [1]struct{}{}[2*maxMovers-16]
 // there were any: the tests compare the picture with and without.
 // taaNoVelocity has the resolve ignore the motion vectors a frame wrote,
 // and taaKeepMovers keeps the rectangles the motion vectors stand in for.
-var taaNoMovers, taaNoVelocity, taaKeepMovers bool
+// taaNoGone leaves uncovered pixels to the clip, as before they were told.
+var taaNoMovers, taaNoVelocity, taaKeepMovers, taaNoGone bool
 
 // postTAAWGSL: the resolve. The output's alpha keeps log2(1 + distance) of
 // the nearest surface round the pixel (taaSky for the sky), for the next
@@ -478,6 +504,15 @@ fn history(uv : vec2f, dims : vec2f) -> vec3f {
     let ws = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
     return max(c / ws, vec3f(0.0));
 }
+const taa_ring = array<vec2i, 8>(vec2i(-1, -1), vec2i(0, -1), vec2i(1, -1), vec2i(-1, 0), vec2i(1, 0), vec2i(-1, 1), vec2i(0, 1), vec2i(1, 1));
+// How much nearer the history's surface must have been than the nearest
+// one round a pixel now (kept as near; far is the farthest depth round it)
+// for the pixel to count as uncovered.
+fn gone_tol(near : f32, far : f32) -> f32 {
+    var kf = taaSky;
+    if (far < 0.99999) { kf = min(log2(1.0 + view_dist(far)), 30.0); }
+    return min(T.r.w, 0.06 + kf - near);
+}
 // h pulled toward the box's centre until it lies inside the box.
 fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
     let c = 0.5 * (lo + hi);
@@ -497,7 +532,7 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
     // The 3×3 neighbourhood's colour statistics, and its nearest surface.
     var m1 = vec3f(0.0); var m2 = vec3f(0.0);
     var lo = vec3f(1e9); var hi = vec3f(-1e9);
-    var dn = 2.0; var cn = c;
+    var dn = 2.0; var cn = c; var df = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let q = clamp(c + vec2i(x, y), vec2i(0), cmax);
@@ -506,6 +541,7 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
             lo = min(lo, s); hi = max(hi, s);
             let d = textureLoad(depth, q, 0);
             if (d < dn) { dn = d; cn = q; }
+            df = max(df, d);
         }
     }
     let sky = dn >= 0.99999;
@@ -526,6 +562,7 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
     if (pc.w <= 1e-6) { return vec4f(raw, keep); }
     let puv = vec2f(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);
     var vel = unjitter(un) - puv;                   // the camera's motion here, in uv
+    let cvel = vel;
     // The motion the renderer wrote for that nearest surface (velocity.go):
     // the camera's and its own together. own is how far it moved by
     // itself, in pixels; a surface drawn with no known place a frame ago
@@ -557,6 +594,27 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
     var f = hf;
     if (changed) {
         f = min(hf + 1.0, 3.0);
+        // Not the rim of something solid, though: its nearest surface comes
+        // and goes from the pixels just outside it too, with the jitter, and
+        // such a pixel would hold what the thing left there when it goes
+        // (its shadow on the floor). Where a nearer surface came in from a
+        // pixel beside this one, the three pixels beyond that one tell: all
+        // of them on it too, it is no needle (which is thinner than a pixel
+        // one way at least), and the count starts again.
+        if (T.r.w > 0.0 && expect < hk && any(cn != c)) {
+            let o = cn - c;
+            var s1 = vec2i(o.y, o.x); var s2 = -s1;       // beside 2o, for o along an axis
+            if (o.x != 0 && o.y != 0) { s1 = vec2i(-o.x, 0); s2 = vec2i(0, -o.y); }
+            var solid = true;
+            for (var i = 0; i < 3; i++) {
+                var q = c + 2 * o;
+                if (i == 1) { q += s1; }
+                if (i == 2) { q += s2; }
+                let d2 = textureLoad(depth, clamp(q, vec2i(0), cmax), 0);
+                if (d2 >= 0.99999 || abs(log2(1.0 + view_dist(d2)) - keep) > 0.12) { solid = false; }
+            }
+            if (solid) { f = 0.0; }
+        }
     } else if (ign(in.pos.xy + vec2f(U.p3.x * 3593.0, U.p3.x * 1931.0)) < 0.15) {
         f = max(hf - 1.0, 0.0);
     }
@@ -583,14 +641,46 @@ fn clip_box(lo : vec3f, hi : vec3f, h : vec3f) -> vec3f {
     var hold = T.m.w * flick * (1.0 - came) * (1.0 - smoothstep(0.1, 0.6, px));
     // Nor where something moves by itself (a walking figure): its outline
     // flickers too, and held it trails behind and leaves the background on it.
+    var mover = own > 0.25;
     for (var i = 0; i < i32(T.r.y); i++) {
         let b = T.mv[i];
-        if (in.uv.x >= b.x && in.uv.y >= b.y && in.uv.x <= b.z && in.uv.y <= b.w) { hold = 0.0; }
+        if (in.uv.x >= b.x && in.uv.y >= b.y && in.uv.x <= b.z && in.uv.y <= b.w) { hold = 0.0; mover = true; }
+    }
+    // What stood here has gone (a thing that moved on, or was taken away):
+    // the history kept a surface nearer than any round the pixel now, in a
+    // pixel whose nearest surface had been steady (not a needle's, which
+    // comes and goes; where things are known to move nothing counts as a
+    // needle). What the history shows there is the thing that left, and
+    // the colours round the pixel may well allow it (a patterned wall
+    // behind a dark box), so it is not clipped but dropped. Nearer by how
+    // much: more than the pixels round this one differ among themselves
+    // (the history is read up to a pixel off, which on a floor seen at a
+    // slant is a step in distance), and by taaGone at most.
+    var left = 0.0;
+    if (T.r.w > 0.0 && (hf < 2.0 || mover) && hk < expect - gone_tol(keep, df)) {
+        left = 1.0;
+        // Unless it still stands just outside the pixels round this one
+        // and does not move: the rim of a still thing, which the jitter
+        // takes out of them in some frames and not in others.
+        if (!mover) {
+            for (var i = 0; i < 8; i++) {
+                let q = clamp(c + 2 * taa_ring[i], vec2i(0), cmax);
+                let d = textureLoad(depth, q, 0);
+                if (d < 0.99999 && abs(log2(1.0 + view_dist(d)) - hk) < 0.12) {
+                    var moves = false;
+                    if (T.r.z > 0.5) {
+                        let mv = textureLoad(motion, q, 0).xy;
+                        moves = mv.x > 150.0 || (mv.x < 50.0 && length((mv - cvel) * dims) > 0.25);
+                    }
+                    if (!moves) { left = 0.0; }
+                }
+            }
+        }
     }
     let h = mix(clip_box(max(lo, mu - 1.25 * sd), min(hi, mu + 1.25 * sd), hraw), hraw, hold);
     let cur = ycocg(compress(raw * e));
     // More of the new frame while moving, where the resampling blurs.
-    let a = max(mix(T.m.z, T.m.z * 2.0, clamp(px / 8.0, 0.0, 1.0)), fresh);
+    let a = max(mix(T.m.z, T.m.z * 2.0, clamp(px / 8.0, 0.0, 1.0)), max(fresh, left));
     let out = expand(clamp(rgb(mix(h, cur, a)), vec3f(0.0), vec3f(0.999))) / e;
     let alpha = keep + 32.0 * f;
     if (any(out != out) || any(out > vec3f(6e4))) { return vec4f(raw, alpha); }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/gpu"
@@ -33,6 +34,14 @@ type moverCfg struct {
 	stand    bool    // the box stands: 1.5 m left of the middle before frame jump, 1.5 m right of it from then on
 	jump     int
 	told     bool // the frame of the jump says so (Renderer3D.Teleported)
+
+	w, h    int                                     // the picture's size (0: moverW × moverH)
+	timer   *PassTimer                              // times each frame's passes, when set
+	take    func(frame int, label string, ns int64) // what the timer found
+	unread  bool                                    // the frames are not read back (nil pictures)
+	noPosts bool                                    // with still: no posts either, the wall and the floor alone
+	before  func(i int, p *Post, r3 *Renderer3D)    // called before each frame is sized
+	draw    func(i int, r3 *Renderer3D)             // more draws, after the scene's
 }
 
 const (
@@ -60,6 +69,10 @@ func moverLook() PostSettings {
 func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 	t.Helper()
 	dev, q := headlessDevice(t)
+	moverW, moverH := moverW, moverH
+	if cfg.w > 0 {
+		moverW, moverH = cfg.w, cfg.h
+	}
 	r3, err := New3D(dev, q, gpu.FormatRGBA16Float)
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +135,7 @@ func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 	if scale <= 0 || scale > 1 {
 		scale = 1
 	}
-	rw, rh := max(int(moverW*scale+0.5), 1), max(int(moverH*scale+0.5), 1)
+	rw, rh := max(int(float32(moverW)*scale+0.5), 1), max(int(float32(moverH)*scale+0.5), 1)
 	speed := cfg.speed
 	if speed == 0 {
 		speed = moverSpeed
@@ -138,6 +151,9 @@ func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 		if cfg.pan != 0 {
 			a := float64(cfg.pan) * float64(i)
 			view = core.Mat4LookAt(eye, core.V3(7*float32(math.Sin(a)), 1.3, -7*float32(math.Cos(a))), core.V3(0, 1, 0))
+		}
+		if cfg.before != nil {
+			cfg.before(i, post, r3)
 		}
 		// As View3D.Render connects a Renderer3D and its Post.
 		post.Resize(rw, rh)
@@ -164,7 +180,7 @@ func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 		switch {
 		case cfg.still:
 			// Thin and thick posts across the view, at three depths.
-			for k := 0; k < 30; k++ {
+			for k := 0; k < 30 && !cfg.noPosts; k++ {
 				fk := float32(k)
 				post := core.Mat4Translate(core.V3(-5.8+0.4*fk, 0.9, -5-float32(k%3)*2)).Mul(core.Mat4RotateZ(0.05 * (fk - 15))).
 					Mul(core.Mat4Scale(core.V3(0.04+0.05*float32(k%4), 1.8, 0.1)))
@@ -184,6 +200,9 @@ func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 				r3.DrawMaterial(r3.CubeMesh(), limb, limbM)
 			}
 		}
+		if cfg.draw != nil {
+			cfg.draw(i, r3)
+		}
 		if !cfg.unnamed && !cfg.still {
 			// The limbs are plain draws: the renderer cannot know they move.
 			r3.Mover(core.V3(x-0.85, 0, -7.6), core.V3(x+0.85, 1.55, -6.4))
@@ -197,11 +216,24 @@ func moverFrames(t *testing.T, cfg moverCfg) [][]byte {
 		}
 		r3.KeepDepth = true
 		enc := dev.CreateCommandEncoder()
+		if cfg.timer != nil {
+			cfg.timer.Begin(enc, i)
+		}
 		if err := r3.Render(enc, post.SceneView(), post.DepthView(), gpu.Color{R: 0.2, G: 0.22, B: 0.25, A: 1}); err != nil {
 			t.Fatal(err)
 		}
 		post.Render(enc, tview)
+		if cfg.timer != nil {
+			cfg.timer.End(enc)
+		}
 		q.Submit(enc.Finish())
+		if cfg.timer != nil {
+			cfg.timer.Flush(2*time.Second, cfg.take)
+		}
+		if cfg.unread {
+			out = append(out, nil)
+			continue
+		}
 		pix, err := dev.ReadTexture(q, target, moverW, moverH)
 		if err != nil {
 			t.Fatal(err)
@@ -287,15 +319,20 @@ func TestPostTAAMovers(t *testing.T) {
 		scale  float32
 	}{{"dark figure", false, 1}, {"bright figure", true, 1}, {"dark figure at 0.7", false, 0.7}} {
 		ref := moverFrames(t, moverCfg{set: off, scale: c.scale, bright: c.bright, frames: frames})
-		taaNoMovers = true
+		// As it was: no movers, and what a thing uncovers left to the clip
+		// (taaNoGone); then with the uncovered pixels dropped, which takes
+		// most of the trail by itself.
+		taaNoMovers, taaNoGone = true, true
 		before := moverFrames(t, moverCfg{scale: c.scale, bright: c.bright, frames: frames})
+		taaNoGone = false
+		dh, dc, _ := moverStray(moverFrames(t, moverCfg{scale: c.scale, bright: c.bright, frames: frames}), ref, from)
 		taaNoMovers = false
 		after := moverFrames(t, moverCfg{scale: c.scale, bright: c.bright, frames: frames})
 		all := moverFrames(t, moverCfg{set: func(s *PostSettings) { s.TAAMovers = true }, scale: c.scale, bright: c.bright, frames: frames})
 		bh, bc, _ := moverStray(before, ref, from)
 		ah, ac, _ := moverStray(after, ref, from)
 		mh, mc, _ := moverStray(all, ref, from)
-		t.Logf("%s: stray pixels a frame %.1f without the movers, %.1f with, %.1f with TAAMovers", c.name, bh+bc, ah+ac, mh+mc)
+		t.Logf("%s: stray pixels a frame %.1f without the movers (%.1f with uncovered pixels dropped), %.1f with, %.1f with TAAMovers", c.name, bh+bc, dh+dc, ah+ac, mh+mc)
 		moverPNG(t, "movers-"+c.name+".png", 2, ref[frames-8], before[frames-8], after[frames-8])
 		if bh+bc < 60 {
 			t.Errorf("%s: %.1f stray pixels a frame without the movers: the scene no longer shows the trail", c.name, bh+bc)

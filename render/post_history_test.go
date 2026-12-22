@@ -1,6 +1,9 @@
+//go:build !js
+
 package render
 
 import (
+	"math"
 	"testing"
 
 	"github.com/sushvibez/gfx/core"
@@ -113,7 +116,10 @@ func TestVelocityTeleported(t *testing.T) {
 // A teleported box leaves no trail in the resolved picture: from the frame
 // of the jump on, no pixel is darker or brighter than everything near it
 // in the picture of a box that always stood there (the box is dark on a
-// bright wall, so what it left behind would be dark where it stood).
+// bright wall and throws a shadow on the floor, so what it left behind is
+// dark where it stood). Before uncovered pixels were dropped and the rim of
+// a solid thing stopped counting as a needle, the pixels just outside the
+// box's edge held its shadow for four frames, told or not.
 func TestPostTAATeleport(t *testing.T) {
 	const jump, frames = 12, 18
 	base := moverCfg{box: true, stand: true, velocity: true, unnamed: true, frames: frames}
@@ -123,9 +129,138 @@ func TestPostTAATeleport(t *testing.T) {
 	untold.jump = jump
 	hot, cold, worst := moverStray(moverFrames(t, told), ref, jump)
 	uh, uc, uw := moverStray(moverFrames(t, untold), ref, jump)
-	t.Logf("stray pixels a frame after the jump, teleported: %.1f hot, %.1f cold, worst frame %d; not told: %.1f hot, %.1f cold, worst frame %d",
-		hot, cold, worst, uh, uc, uw)
-	if worst > 0 {
-		t.Fatalf("a teleported box left %d stray pixels in a frame (%.1f hot, %.1f cold a frame)", worst, hot, cold)
+	taaNoGone = true
+	bh, bc, bw := moverStray(moverFrames(t, told), ref, jump)
+	taaNoGone = false
+	t.Logf("stray pixels a frame from the jump on, teleported: %.1f hot, %.1f cold, worst frame %d; not told: %.1f hot, %.1f cold, worst frame %d; as it was: %.1f hot, %.1f cold, worst frame %d",
+		hot, cold, worst, uh, uc, uw, bh, bc, bw)
+	if worst > 0 || uw > 0 {
+		t.Fatalf("a teleported box left %d stray pixels in a frame (%.1f hot, %.1f cold a frame), %d when the jump is not told", worst, hot, cold, uw)
+	}
+	if bw == 0 {
+		t.Fatalf("the resolve as it was leaves no stray pixel either: the test shows nothing")
+	}
+}
+
+// stripes draws dark slabs four pixels wide, four pixels apart, on the
+// mover scene's bright wall: a background where half the pixels have dark
+// and bright beside them, so that the colours round such a pixel allow
+// anything between, and the clip takes nothing of a dark thing's ghost
+// away there.
+func stripes(m *Material) func(int, *Renderer3D) {
+	return func(_ int, r *Renderer3D) {
+		const px = 11.8 * 0.7246 / 240 // a pixel's width at the wall, in metres
+		for k := -50; k < 50; k++ {
+			x := float32(k) * 8 * px
+			r.DrawMaterial(r.CubeMesh(), core.Mat4Translate(core.V3(x, 1.5, -11.79)).Mul(core.Mat4Scale(core.V3(4*px, 3, 0.02))), m)
+		}
+	}
+}
+
+// moverBoxX is where the mover scene's box stands in frame i, and
+// moverColumn the picture's column its left edge lands in when that edge
+// is x metres across.
+func moverBoxX(i int, speed float32) float32 {
+	const span = 5.0
+	d := float32(math.Mod(float64(float32(i)*speed), 2*span))
+	if d > span {
+		return span/2 - (d - span)
+	}
+	return -span/2 + d
+}
+
+func moverColumn(x float32) int {
+	z := float32(6.75) // left of the middle its left edge is the near face's
+	if x > 0 {
+		z = 7.25 // and right of it the far face's
+	}
+	return int(moverW/2 + x/z/0.7246*moverW/2)
+}
+
+// A box crossing a striped wall, ten pixels a frame: the pixels it
+// uncovers show the wall in the very frame it leaves them, not the box.
+// The probe is the mean brightness of what each frame uncovered (the wall
+// above the floor, three pixels clear of the box's edge, where the pixels
+// round one still hold the box), against the same frame of the same wall
+// with no box, under the same jitter. Left to the clip, as it was, the
+// bright pixels beside a dark stripe keep the box (a quarter of the strip),
+// and the strip is darker by 16 of 255 on average, 51 in the worst frame.
+func TestPostTAADisocclusion(t *testing.T) {
+	const frames, from, speed = 30, 8, 0.2
+	dark := &Material{Color: RGBA{R: 0.06, G: 0.07, B: 0.05, A: 1}, Roughness: 0.8}
+	defer dark.Release()
+	base := moverCfg{box: true, unnamed: true, speed: speed, frames: frames, draw: stripes(dark)}
+	empty := base
+	empty.box, empty.still, empty.noPosts = false, true, true
+	ref := moverFrames(t, empty)
+	probe := func(got [][]byte) (worst float64, ghost float64) {
+		n := 0
+		for i := from; i < frames; i++ {
+			x0, x1 := moverBoxX(i-1, speed), moverBoxX(i, speed)
+			if x1 < x0 {
+				continue // on its way back: the same again, mirrored
+			}
+			lo, hi := moverColumn(x0-0.25)+3, moverColumn(x1-0.25)-3
+			var g, r float64
+			m := 0
+			for y := 152; y < 184; y++ {
+				for x := lo; x < hi; x++ {
+					g += lumAt(got[i], moverW, x, y)
+					r += lumAt(ref[i], moverW, x, y)
+					m++
+				}
+			}
+			if m == 0 {
+				t.Fatalf("frame %d uncovers nothing to probe (columns %d to %d)", i, lo, hi)
+			}
+			d := (r - g) / float64(m)
+			worst = math.Max(worst, math.Abs(d))
+			ghost += d
+			n++
+		}
+		return worst, ghost / float64(n)
+	}
+	vel := base
+	vel.velocity = true
+	fv := moverFrames(t, vel)
+	moverPNG(t, "disocclusion.png", 2, ref[20], fv[20])
+	wv, gv := probe(fv)
+	wd, gd := probe(moverFrames(t, base))
+	taaNoGone = true
+	wb, gb := probe(moverFrames(t, vel))
+	taaNoGone = false
+	t.Logf("what the box uncovered is darker than the wall by (mean a frame, worst frame, of 255): %.1f, %.1f with motion vectors; %.1f, %.1f from depth alone; %.1f, %.1f left to the clip",
+		gv, wv, gd, wd, gb, wb)
+	if wv > 8 || wd > 8 {
+		t.Fatalf("the uncovered wall carries the box: off by %.1f of 255 in a frame with motion vectors, %.1f from depth alone", wv, wd)
+	}
+	if gb < 10 || wb < 30 {
+		t.Fatalf("left to the clip the uncovered wall is off by only %.1f (%.1f in the worst frame): the test shows nothing", gb, wb)
+	}
+}
+
+// A still scene settles to the picture it settled to before uncovered
+// pixels were dropped: the wires thinner than a pixel, which come and go
+// from a pixel's depth with the jitter and are the case the rule must not
+// take for something that left, end as near the supersampled picture and
+// as still from frame to frame.
+func TestPostTAADisocclusionStill(t *testing.T) {
+	const w, h = 480, 320
+	defer func() { taaNoGone = false }()
+	ref := taaSupersampled(t, w, h, 8, logDepthView)
+	var err, change [2]float64
+	var pics [2][]byte
+	for k := range pics {
+		taaNoGone = k == 0
+		pics[k] = taaFrames(t, w, h, false, true, taaRepeat(logDepthView, 48))
+		next := taaFrames(t, w, h, false, true, taaRepeat(logDepthView, 49))
+		_, err[k] = maxDiff(ref, pics[k], w, h)
+		_, change[k] = maxDiff(pics[k], next, w, h)
+	}
+	_, apart := maxDiff(pics[0], pics[1], w, h)
+	t.Logf("after 48 still frames: error against 8×8 supersampling %.3f as it was, %.3f now; change in one more frame %.3f, %.3f; the two pictures differ by %.3f on average",
+		err[0], err[1], change[0], change[1], apart)
+	if err[1] > err[0]*1.03 || change[1] > change[0]*1.05 || apart > 0.05 {
+		t.Fatalf("a still scene settles differently: error %.3f (was %.3f), change a frame %.3f (was %.3f), %.3f apart", err[1], err[0], change[1], change[0], apart)
 	}
 }

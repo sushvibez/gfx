@@ -551,7 +551,7 @@ func velStray(t *testing.T, cfg moverCfg, ref [][]byte, from int) float64 {
 func TestPostTAAVelocity(t *testing.T) {
 	const frames, from = 48, 16
 	off := func(s *PostSettings) { s.TAA = false }
-	defer func() { taaNoMovers, taaNoVelocity, taaKeepMovers = false, false, false }()
+	defer func() { taaNoMovers, taaNoVelocity, taaKeepMovers, taaNoGone = false, false, false, false }()
 	for _, c := range []struct {
 		name   string
 		bright bool
@@ -566,8 +566,11 @@ func TestPostTAAVelocity(t *testing.T) {
 			return b
 		}
 		ref := moverFrames(t, with(off, false))
-		taaNoMovers = true
+		// "Neither" is the resolve as it was before it had either: what a
+		// thing uncovers left to the clip too (taaNoGone).
+		taaNoMovers, taaNoGone = true, true
 		neither := velStray(t, with(nil, false), ref, from)
+		taaNoGone = false
 		vel := velStray(t, with(nil, true), ref, from)
 		taaNoMovers = false
 		rects := velStray(t, with(nil, false), ref, from)
