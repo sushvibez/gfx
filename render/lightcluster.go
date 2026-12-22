@@ -4,8 +4,9 @@ package render
 // into screen tiles times depth slices, and every point and spot light is
 // put on the list of each cluster its volume can reach. A shaded pixel then
 // reads only its own cluster's list. This file is pure Go with no GPU in
-// it: it is the oracle the tests hold the shader to, and what fills the
-// shader's buffers.
+// it: it is the oracle the tests hold the shader to (lightcluster_test.go
+// has the shader's side of it in Go: clusterOf, clusterHeat), and what
+// fills the shader's buffers.
 //
 // A cluster is named from a world point alone, the same way here and in
 // WGSL: the tile from the point's clip position (view_proj · p, so any
@@ -26,28 +27,71 @@ package render
 // shaded there. Lights past MaxLights are dropped whole and counted. The
 // work is bounded by MaxLights · clusters on the CPU and MaxPerCluster a
 // pixel on the GPU.
+//
+// The GPU reads the result from one storage buffer (Renderer3D.clusterBuf,
+// binding 19 of the material pass's group 0; Clusters in matshader.go): a
+// head, then 32-bit words: one per cluster (where its list starts, and how
+// long it is), and the lists of light indices. A frame with no light
+// writes none of it, and its pixels read none (the frame block says
+// whether there are lights). The lights themselves follow the 16-light
+// block of lights.go in its buffer, which stays as it was for what reads
+// it besides (particles, rain, the haze's lamps) and holds the shadow
+// matrices: a binding may be longer than the struct a shader reads it
+// through.
 
 import (
+	"unsafe"
+
 	"github.com/chewxy/math32"
 
 	"github.com/sushvibez/gfx/core"
 )
 
-// LightClusterConfig sizes the cluster grid and its budgets. Zero fields
-// take the defaults of DefaultLightClusterConfig.
+// LightClusterConfig sizes the cluster grid and its budgets
+// (Renderer3D.SetLightClusters). Zero fields take the defaults of
+// DefaultLightClusterConfig.
 type LightClusterConfig struct {
 	// TilesX, TilesY and Slices are the grid: screen tiles across and
-	// down, and depth slices by distance from the eye.
+	// down, and depth slices by distance from the eye (at most 64 each).
 	TilesX, TilesY, Slices int
-	// MaxLights is how many point and spot lights a frame holds; the ones
-	// submitted past it are dropped (LightStats.Dropped).
+	// MaxLights is how many point and spot lights a frame holds (at most
+	// 4096); the ones submitted past it are dropped (LightStats.Dropped).
 	MaxLights int
 	// MaxPerCluster bounds one cluster's list, and with it the lights a
-	// pixel shades.
+	// pixel shades (at most 256, and less on a grid so fine that its full
+	// lists would pass 16 MB). A cluster more lights reach keeps the first
+	// of them in the order they were given.
 	MaxPerCluster int
-	// Near and Far are the eye distances the slices span.
+	// Near and Far are the eye distances the slices span, on a
+	// logarithmic scale: nearer than Near is the first slice, beyond Far
+	// the last.
 	Near, Far float32
+	// Plain turns the culling off: the frame keeps its first 16 lights and
+	// every pixel loops over all of them, as the renderer did before it
+	// had clusters (one cluster holding the whole view, with every light on
+	// its list untested). It is a reference the clustered picture is
+	// tested against, and what to switch to when a light is suspected of
+	// being culled wrongly.
+	Plain bool
+	// Heat draws, in place of each material pixel's colour, how full its
+	// cluster's list is: black for none, then blue, green, yellow and red
+	// at MaxPerCluster; white where the cluster had more lights than that
+	// and dropped some.
+	Heat bool
 }
+
+// The most a grid can be asked for: the shader's loop over one list stops
+// at clusterListMax whatever the buffer says, and the lists of all the
+// clusters together fit clusterWordsMax words (16 MB), which is what a
+// cell's 22 bits of offset can name.
+const (
+	clusterListMax  = 256
+	clusterTilesMax = 64
+	clusterWordsMax = 1<<clusterCountShift - 1
+	// clusterLightsMax is the most MaxLights can be: the light buffer is
+	// made once, for this many (256 KB).
+	clusterLightsMax = 4096
+)
 
 // DefaultLightClusterConfig is 16×9 tiles by 24 slices from 0.1 to 1000
 // units, 256 lights a frame and 32 a cluster.
@@ -80,18 +124,30 @@ func (c LightClusterConfig) normalized() LightClusterConfig {
 	if c.Far <= c.Near {
 		c.Far = max(d.Far, c.Near*2)
 	}
+	if c.Plain {
+		c.TilesX, c.TilesY, c.Slices, c.MaxLights, c.MaxPerCluster = 1, 1, 1, maxLights, maxLights
+	}
+	c.TilesX, c.TilesY, c.Slices = min(c.TilesX, clusterTilesMax), min(c.TilesY, clusterTilesMax), min(c.Slices, clusterTilesMax)
+	c.MaxLights = min(c.MaxLights, clusterLightsMax)
+	c.MaxPerCluster = min(c.MaxPerCluster, c.MaxLights, clusterListMax, clusterWordsMax/c.Clusters())
 	return c
+}
+
+// bufferSize is the bytes the GPU buffer of this (normalized) grid needs
+// at most: the head, a cell per cluster and every list full.
+func (c LightClusterConfig) bufferSize() int {
+	return int(unsafe.Sizeof(clusterHead{})) + 4*(c.Clusters()+c.Clusters()*c.MaxPerCluster)
 }
 
 // Clusters is how many clusters the grid has.
 func (c LightClusterConfig) Clusters() int { return c.TilesX * c.TilesY * c.Slices }
 
-// LightStats is what one frame's assignment did.
+// LightStats is what one frame's assignment did (Renderer3D.LightStats).
 type LightStats struct {
 	Submitted int // lights given to the frame
-	Dropped   int // lights past MaxLights, not shaded anywhere
+	Dropped   int // lights past MaxLights (past 16 when Plain), not shaded anywhere
 	Culled    int // kept lights that reach no cluster (outside the view)
-	Clusters  int // clusters in the grid
+	Clusters  int // clusters in the grid (1 when Plain; 0 in a frame with no light)
 	Used      int // clusters with at least one light
 	// Assignments is the total length of the lists, MaxInCluster the
 	// longest one.
@@ -108,11 +164,15 @@ type clusterLight struct {
 	Range float32
 	Dir   core.Vec3
 	Angle float32
+
+	baseR float32 // assign's: the radius of the beam's bounding cone at Range (0: tested as a sphere only)
 }
 
-// lightClusters is one frame's assignment. Cells holds an (offset, count)
-// pair per cluster into Indices, which holds light indices, ascending
-// within a cluster. The slices are reused from frame to frame.
+// lightClusters is one frame's assignment. Cells holds a word per cluster:
+// where its list starts in Indices (the low clusterCountShift bits), how
+// long it is (the next 9), and clusterOverflowBit when the cluster dropped
+// lights. Indices holds light indices, ascending within a cluster. The
+// slices are reused from frame to frame.
 type lightClusters struct {
 	Cfg     LightClusterConfig
 	Cells   []uint32
@@ -123,6 +183,29 @@ type lightClusters struct {
 	counts []uint32 // lights wanted per cluster (may pass MaxPerCluster)
 	okX    []bool
 	okY    []bool
+	planes []clusterPlane // the tile boundaries: TilesX+1 across, then TilesY+1 down
+}
+
+// A cell's fields (matshader.go reads them the same way).
+const (
+	clusterCountShift  = 22
+	clusterCountMask   = 0x1ff
+	clusterOverflowBit = 1 << 31 // the cluster's list was cut
+)
+
+// clusterPlane is a tile boundary as a world plane with a unit normal:
+// the side of positive distance is the side of greater screen coordinate.
+// ok is false for a plane that is none (it then cuts nothing off).
+type clusterPlane struct {
+	nx, ny, nz, d float32
+	ok            bool
+}
+
+// clusterHead mirrors the head of the WGSL Clusters block (48 bytes).
+type clusterHead struct {
+	Grid  [4]uint32  // tiles across, tiles down, slices, the longest list
+	Place [4]uint32  // the first word of the lists
+	Depth [4]float32 // Near, Slices / ln(Far / Near)
 }
 
 // clusterSlack widens every test by a part in a thousand, so that a
@@ -139,50 +222,16 @@ func clusterSlice(cfg LightClusterConfig, dist float32) int {
 	return min(max(s, 0), cfg.Slices-1)
 }
 
-// clusterOf names the cluster of a world point as the shader does: -1 for
-// a point that is not on screen (behind the eye or outside the view).
-func clusterOf(cfg LightClusterConfig, vp core.Mat4, eye, p core.Vec3) int {
-	cx := vp[0]*p.X + vp[4]*p.Y + vp[8]*p.Z + vp[12]
-	cy := vp[1]*p.X + vp[5]*p.Y + vp[9]*p.Z + vp[13]
-	cw := vp[3]*p.X + vp[7]*p.Y + vp[11]*p.Z + vp[15]
-	if cw <= 0 {
-		return -1
-	}
-	nx, ny := cx/cw, cy/cw
-	if nx < -1 || nx > 1 || ny < -1 || ny > 1 {
-		return -1
-	}
-	tx := min(int((nx*0.5+0.5)*float32(cfg.TilesX)), cfg.TilesX-1)
-	ty := min(int((ny*0.5+0.5)*float32(cfg.TilesY)), cfg.TilesY-1)
-	dx, dy, dz := p.X-eye.X, p.Y-eye.Y, p.Z-eye.Z
-	s := clusterSlice(cfg, math32.Sqrt(dx*dx+dy*dy+dz*dz))
-	return (s*cfg.TilesY+ty)*cfg.TilesX + tx
-}
-
-// lightReaches is whether the light can light the point at all: inside
-// its range and, for a spot, inside its cone.
-func (l clusterLight) lightReaches(p core.Vec3) bool {
-	dx, dy, dz := p.X-l.Pos.X, p.Y-l.Pos.Y, p.Z-l.Pos.Z
-	d := math32.Sqrt(dx*dx + dy*dy + dz*dz)
-	if d >= l.Range {
-		return false
-	}
-	if l.Angle > 0 && d > 1e-6 {
-		return (dx*l.Dir.X+dy*l.Dir.Y+dz*l.Dir.Z)/d >= math32.Cos(l.Angle)
-	}
-	return true
-}
-
 // span is the interval of signed distances the light's volume covers
 // along a plane's unit normal n, where s is the distance of its position.
 func (l clusterLight) span(s, nx, ny, nz float32) (lo, hi float32) {
 	lo, hi = s-l.Range, s+l.Range
-	if l.Angle > 0 && l.Angle < 1.4 {
+	if l.baseR > 0 {
 		// The beam lies inside the flat cone of height Range and base
 		// radius Range·tan(Angle): its extremes are the apex and the two
 		// ends of the base's diameter along the normal.
 		nd := nx*l.Dir.X + ny*l.Dir.Y + nz*l.Dir.Z
-		rb := l.Range * math32.Tan(l.Angle) * math32.Sqrt(max(1-nd*nd, 0))
+		rb := l.baseR * math32.Sqrt(max(1-nd*nd, 0))
 		base := s + l.Range*nd
 		lo = max(lo, min(s, base-rb))
 		hi = min(hi, max(s, base+rb))
@@ -191,32 +240,43 @@ func (l clusterLight) span(s, nx, ny, nz float32) (lo, hi float32) {
 	return lo - pad, hi + pad
 }
 
-// tileSpans marks, along one screen axis, the tiles the light's volume
-// overlaps: tile i lies between the planes clip.a = t(i)·clip.w and
-// clip.a = t(i+1)·clip.w, with a the axis row of vp and t from -1 to 1.
-func (l clusterLight) tileSpans(vp core.Mat4, axis, tiles int, ok []bool) {
-	// phi is the light's far end against the boundary before j: the side of positive
-	// distance is the side of greater t.
-	var phi float32
-	for j := 0; j <= tiles; j++ {
+// tilePlanes fills the planes of the tile boundaries along one screen
+// axis: boundary j is the plane clip.a = t·clip.w with a the axis row of
+// vp and t going from -1 to 1 over the tiles.
+func tilePlanes(dst []clusterPlane, vp core.Mat4, axis, tiles int) {
+	for j := range dst {
 		t := -1 + 2*float32(j)/float32(tiles)
 		nx := vp[axis] - t*vp[3]
 		ny := vp[4+axis] - t*vp[7]
 		nz := vp[8+axis] - t*vp[11]
 		nw := vp[12+axis] - t*vp[15]
-		ln := math32.Sqrt(nx*nx + ny*ny + nz*nz)
-		lo, hi := float32(-1), float32(1) // a degenerate plane cuts nothing off
-		if ln > 1e-12 {
-			nx, ny, nz = nx/ln, ny/ln, nz/ln
-			lo, hi = l.span((nx*l.Pos.X+ny*l.Pos.Y+nz*l.Pos.Z)+nw/ln, nx, ny, nz)
+		dst[j] = clusterPlane{}
+		if ln := math32.Sqrt(nx*nx + ny*ny + nz*nz); ln > 1e-12 {
+			dst[j] = clusterPlane{nx / ln, ny / ln, nz / ln, nw / ln, true}
+		}
+	}
+}
+
+// tileSpans marks, along one screen axis, the tiles the light's volume
+// overlaps: tile i lies between planes[i] and planes[i+1]. It reports
+// whether there is any.
+func (l clusterLight) tileSpans(planes []clusterPlane, ok []bool) (any bool) {
+	// phi is the light's far end against the boundary before j.
+	var phi float32
+	for j, p := range planes {
+		lo, hi := float32(-1), float32(1)
+		if p.ok {
+			lo, hi = l.span(p.nx*l.Pos.X+p.ny*l.Pos.Y+p.nz*l.Pos.Z+p.d, p.nx, p.ny, p.nz)
 		}
 		if j > 0 {
 			// Tile j-1: some of the light is on the greater side of its
 			// lower boundary and some on the lesser side of this one.
 			ok[j-1] = phi >= 0 && lo <= 0
+			any = any || ok[j-1]
 		}
 		phi = hi
 	}
+	return any
 }
 
 // assign builds the frame's lists: lights[i] goes on the list of every
@@ -235,29 +295,39 @@ func (g *lightClusters) assign(cfg LightClusterConfig, vp core.Mat4, eye core.Ve
 	clear(g.counts)
 	g.okX = grow(g.okX, cfg.TilesX)
 	g.okY = grow(g.okY, cfg.TilesY)
+	g.planes = grow(g.planes, cfg.TilesX+cfg.TilesY+2)
+	px, py := g.planes[:cfg.TilesX+1], g.planes[cfg.TilesX+1:]
+	tilePlanes(px, vp, 0, cfg.TilesX)
+	tilePlanes(py, vp, 1, cfg.TilesY)
+	// The tile planes also bound the mirror image of the view behind the
+	// eye, so a light wholly behind the plane clip.w = 0 (where nothing is
+	// drawn) is left out first. An orthographic w is 1 everywhere: no such
+	// plane.
+	var front [1]clusterPlane
+	tilePlanes(front[:], vp, 3, 1) // row 3 against itself at t = -1: the plane clip.w = 0
 
 	for i, l := range lights {
 		if !(l.Range > 0) {
 			g.Stats.Culled++
 			continue
 		}
+		if l.Angle > 0 && l.Angle < 1.4 { // a wider beam is tested as its sphere
+			l.baseR = l.Range * math32.Tan(l.Angle)
+		}
 		dx, dy, dz := l.Pos.X-eye.X, l.Pos.Y-eye.Y, l.Pos.Z-eye.Z
 		d := math32.Sqrt(dx*dx + dy*dy + dz*dz)
 		pad := l.Range * (1 + clusterSlack)
 		s0 := clusterSlice(cfg, (d-pad)*(1-clusterSlack))
 		s1 := clusterSlice(cfg, (d+pad)*(1+clusterSlack))
-		l.tileSpans(vp, 0, cfg.TilesX, g.okX)
-		l.tileSpans(vp, 1, cfg.TilesY, g.okY)
-		hit := false
-		// The tile planes also bound the mirror image of the view behind
-		// the eye, so a light wholly behind the plane clip.w = 0 (where
-		// nothing is drawn) is left out first. An orthographic w is 1
-		// everywhere: no such plane.
-		if wl := math32.Sqrt(vp[3]*vp[3] + vp[7]*vp[7] + vp[11]*vp[11]); wl > 1e-12 {
-			nx, ny, nz := vp[3]/wl, vp[7]/wl, vp[11]/wl
-			if _, hi := l.span(nx*l.Pos.X+ny*l.Pos.Y+nz*l.Pos.Z+vp[15]/wl, nx, ny, nz); hi < 0 {
-				clear(g.okY)
+		if f := front[0]; f.ok {
+			if _, hi := l.span(f.nx*l.Pos.X+f.ny*l.Pos.Y+f.nz*l.Pos.Z+f.d, f.nx, f.ny, f.nz); hi < 0 {
+				g.Stats.Culled++
+				continue
 			}
+		}
+		if !l.tileSpans(px, g.okX) || !l.tileSpans(py, g.okY) {
+			g.Stats.Culled++
+			continue
 		}
 		for ty := 0; ty < cfg.TilesY; ty++ {
 			if !g.okY[ty] {
@@ -267,7 +337,6 @@ func (g *lightClusters) assign(cfg LightClusterConfig, vp core.Mat4, eye core.Ve
 				if !g.okX[tx] {
 					continue
 				}
-				hit = true
 				for s := s0; s <= s1; s++ {
 					c := (s*cfg.TilesY+ty)*cfg.TilesX + tx
 					if n := g.counts[c]; int(n) < cfg.MaxPerCluster {
@@ -277,23 +346,23 @@ func (g *lightClusters) assign(cfg LightClusterConfig, vp core.Mat4, eye core.Ve
 				}
 			}
 		}
-		if !hit {
-			g.Stats.Culled++
-		}
 	}
 
-	g.Cells = grow(g.Cells, 2*nc)
+	g.Cells = grow(g.Cells, nc)
 	g.Indices = g.Indices[:0]
 	for c := 0; c < nc; c++ {
 		want := int(g.counts[c])
-		n := min(want, cfg.MaxPerCluster)
-		g.Cells[2*c], g.Cells[2*c+1] = uint32(len(g.Indices)), uint32(n)
-		g.Indices = append(g.Indices, g.slots[c*cfg.MaxPerCluster:c*cfg.MaxPerCluster+n]...)
-		if n > 0 {
-			g.Stats.Used++
+		if want == 0 {
+			g.Cells[c] = 0
+			continue
 		}
+		n := min(want, cfg.MaxPerCluster)
+		g.Cells[c] = uint32(len(g.Indices)) | uint32(n)<<clusterCountShift
+		g.Indices = append(g.Indices, g.slots[c*cfg.MaxPerCluster:c*cfg.MaxPerCluster+n]...)
+		g.Stats.Used++
 		g.Stats.MaxInCluster = max(g.Stats.MaxInCluster, n)
 		if want > n {
+			g.Cells[c] |= clusterOverflowBit
 			g.Stats.Overflowed++
 			g.Stats.OverflowDropped += want - n
 		}
@@ -301,10 +370,39 @@ func (g *lightClusters) assign(cfg LightClusterConfig, vp core.Mat4, eye core.Ve
 	g.Stats.Assignments = len(g.Indices)
 }
 
-// list is the light indices of one cluster.
-func (g *lightClusters) list(c int) []uint32 {
-	o, n := g.Cells[2*c], g.Cells[2*c+1]
-	return g.Indices[o : o+n]
+// assignAll is the assignment without the tests (LightClusterConfig.Plain,
+// whose grid is one cluster): the first n lights, all on its list.
+func (g *lightClusters) assignAll(cfg LightClusterConfig, n int) {
+	cfg = cfg.normalized()
+	g.Cfg = cfg
+	n = min(n, cfg.MaxPerCluster)
+	g.Cells = grow(g.Cells, cfg.Clusters())
+	clear(g.Cells)
+	g.Indices = g.Indices[:0]
+	for i := 0; i < n; i++ {
+		g.Indices = append(g.Indices, uint32(i))
+	}
+	g.Cells[0] = uint32(n) << clusterCountShift
+	g.Stats = LightStats{Clusters: cfg.Clusters(), Used: min(n, 1), Assignments: n, MaxInCluster: n}
+}
+
+// pack writes the assignment as the shader reads it, into dst (reused):
+// the head, a cell per cluster and the lists.
+func (g *lightClusters) pack(dst []uint32) []uint32 {
+	cfg := g.Cfg
+	headWords := int(unsafe.Sizeof(clusterHead{})) / 4
+	listsAt := cfg.Clusters()
+	dst = grow(dst, headWords+listsAt+len(g.Indices))
+	head := (*clusterHead)(unsafe.Pointer(&dst[0]))
+	*head = clusterHead{
+		Grid:  [4]uint32{uint32(cfg.TilesX), uint32(cfg.TilesY), uint32(cfg.Slices), uint32(cfg.MaxPerCluster)},
+		Place: [4]uint32{uint32(listsAt)},
+		Depth: [4]float32{cfg.Near, float32(cfg.Slices) / math32.Log(cfg.Far/cfg.Near)},
+	}
+	d := dst[headWords:]
+	copy(d[:listsAt], g.Cells)
+	copy(d[listsAt:], g.Indices)
+	return dst
 }
 
 // grow returns s with length n, reusing its memory when it is enough.

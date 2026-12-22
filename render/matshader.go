@@ -36,7 +36,7 @@ struct Frame {
     sky_occl : vec4f,    // x SkyOcclusion's reach in metres, y SunSpecular (the sun's specular gain), z GroundReflection, w GroundRadiance (a share of SkyHorizon)
     sheen : vec4f,       // x SkySheen (the sun's glow in a rough reflection, times the sun), y its asymmetry g, z SkySheenReach in metres, w 1: sheen_tex holds SkySheenTrace's visibility
     cloud : vec4f,       // the clouds' ground shadow map (cloud_tex): xy the x and z of its corner, z its side in metres, w how dark a full shadow is (0: none)
-    cloud_sun : vec4f,   // xy how far toward the sun a metre of height moves a point's place in the map, z the ground's y
+    cloud_sun : vec4f,   // xy how far toward the sun a metre of height moves a point's place in the map, z the ground's y; w the point and spot lights: 0 none, 1 by cluster, 2 by cluster and the heat view
     glow : vec4f,        // x GlowSkyLight (the low sky round the sun's diffuse light on faces turned to it, times the sun), y SkyView, z SkyViewReach in metres, w the sky map's depth range in metres
 }
 `
@@ -76,9 +76,12 @@ struct Light {
     pos_range : vec4f,  // xyz position, w range
     color : vec4f,      // rgb colour * energy, w kind (0 point, 1 spot)
     dir_cos : vec4f,    // xyz cone axis, w cos(outer half angle)
-    params : vec4f,     // x cos(inner half angle), y shadow slot + 1, z shadow texel size per metre
+    params : vec4f,     // x cos(inner half angle), y shadow slot + 1, z shadow texel size per metre, w PointLight.Decay
 }
-struct Lights { items : array<Light, 16>, spot_vp : array<mat4x4f, 4>, rain_vp : mat4x4f }
+// items is the frame's first 16 lights, which the particles, the rain and
+// the haze loop over; all is every light the frame keeps, those 16 first,
+// which the clusters' lists index and this shader reads.
+struct Lights { items : array<Light, 16>, spot_vp : array<mat4x4f, 4>, rain_vp : mat4x4f, all : array<Light> }
 
 @group(0) @binding(0) var<storage, read> frame : Frame;
 @group(0) @binding(1) var<storage, read> insts : array<MInst>;
@@ -94,6 +97,41 @@ struct Lights { items : array<Light, 16>, spot_vp : array<mat4x4f, 4>, rain_vp :
 @group(0) @binding(14) var sheen_tex : texture_2d<f32>;
 @group(0) @binding(15) var cloud_tex : texture_2d<f32>;
 @group(0) @binding(16) var<storage, read> mats : array<MMat>;
+// The lights by cluster (lightcluster.go, which names a point's cluster the
+// same way): after the head, data holds a word per cluster (in its low 22
+// bits where its list starts among the lists, in the next 9 the list's
+// length, and the top bit set when the cluster dropped lights), then the
+// lists (from place.x): indices into lights.all.
+struct Clusters {
+    grid : vec4u,    // x, y tiles across and down, z slices by distance, w the longest list a cluster has
+    place : vec4u,   // x the first word of the lists in data
+    depth : vec4f,   // x the distance the slices start at, y slices / ln(far / near)
+    data : array<u32>,
+}
+@group(0) @binding(19) var<storage, read> clusters : Clusters;
+// No list is read past this, whatever the buffer says (clusterListMax).
+const CLUSTER_LIST_MAX = 256u;
+const CLUSTER_OVERFLOW = 0x80000000u;
+const CLUSTER_OFFSET = 0x3fffffu;
+
+// The cluster a world point on screen is in: its word in data.
+fn cluster_cell(world : vec3f) -> u32 {
+    let clip = frame.view_proj * vec4f(world, 1.0);
+    let g = vec3f(clusters.grid.xyz);
+    let t = clamp(floor((clip.xy / max(clip.w, 1e-9) * 0.5 + 0.5) * g.xy), vec2f(0.0), g.xy - 1.0);
+    let dist = max(distance(world, frame.cam_pos.xyz), clusters.depth.x);
+    let s = clamp(floor(log(dist / clusters.depth.x) * clusters.depth.y), 0.0, g.z - 1.0);
+    let c = (u32(s) * clusters.grid.y + u32(t.y)) * clusters.grid.x + u32(t.x);
+    return clusters.data[c];
+}
+// The heat view's colour for a list of n lights of at most limit
+// (clusterHeat in lightcluster_test.go is its twin).
+fn cluster_heat(n : u32, limit : u32, over : bool) -> vec3f {
+    if (over) { return vec3f(1.0); }
+    if (n == 0u) { return vec3f(0.0); }
+    let t = 3.0 * f32(n) / f32(max(limit, 1u));
+    return vec3f(clamp(t - 1.0, 0.0, 1.0), clamp(t, 0.0, 1.0) * clamp(3.0 - t, 0.0, 1.0), clamp(1.0 - t, 0.0, 1.0));
+}
 
 // An instance's model matrix, from its three rows.
 fn inst_model(i : MInst) -> mat4x4f {
@@ -1101,56 +1139,65 @@ fn fs(in : FSIn) -> @location(0) vec4f {
         lo = lo + d.p5.w * d.p6.z * albedo / PI * sun * max(-dot(shaded_n, l), 0.0) * (0.5 - 0.5 * vl);
     }
 
-    let count = u32(frame.misc.y);
-    for (var i = 0u; i < count; i = i + 1u) {
-        let li = lights.items[i];
-        let dv = li.pos_range.xyz - in.world;
-        let dist = length(dv);
-        if (dist >= li.pos_range.w) {
-            continue;
-        }
-        let ld = dv / max(dist, 1e-4);
-        // Godot-style windowed inverse-square: a smooth cutoff at Range
-        // multiplying a bounded 1/(1+d^2) falloff.
-        var att = light_window(dist * dist, li.pos_range.w * li.pos_range.w, 0.0);
-        if (li.params.w > 0.0) {
-            // PointLight.Decay: Godot's omni falloff, window · d^−decay, at
-            // π times the energy (Godot's light scale, so brdf's 1/π cancels).
-            let q = dist * dist / (li.pos_range.w * li.pos_range.w);
-            let w = max(1.0 - q * q, 0.0);
-            att = w * w * pow(max(dist, 1e-4), -li.params.w) * PI;
-        }
-        if (li.color.w > 0.5) {
-            let cd = dot(-ld, li.dir_cos.xyz);
-            att = att * smoothstep(li.dir_cos.w, li.params.x, cd);
-        }
-        if (att <= 0.0) {
-            continue;
-        }
-        if ((u32(frame.rt.x) & 2u) != 0u) {
-            // Traced: a ray to the light, for any light that reaches here
-            // and faces the surface. With a temporal filter behind it the
-            // ray goes to a point of a small disc at the light, so the
-            // shadow's edge is soft.
-            // (A light too faint here to show against the ambient light is not
-            // worth a ray: it stays unshadowed.)
-            let faint = 0.001 + 0.03 * max(frame.ambient.r, max(frame.ambient.g, frame.ambient.b));
-            if (dot(shaded_n, ld) > 0.0 && att * max(li.color.r, max(li.color.g, li.color.b)) > faint) {
-                var to = dv;
-                if (frame.cam_pos.w > 0.0) {
-                    let side = normalize(cross(ld, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(ld.y) > 0.9)));
-                    let o = vogel(i32(tr_rand(in.pos.xy, f32(i) * 2.0 + 20.0) * 16.0), 16, tr_rand(in.pos.xy, f32(i) * 2.0 + 21.0) * 6.2831853) * 0.15;
-                    to = dv + side * o.x + cross(ld, side) * o.y;
-                }
-                let tl = length(to);
-                if (trace_any(in.world + n * 0.03, to / tl, 0.01, tl - 0.05)) {
-                    continue;
-                }
+    // The point and spot lights that reach here: those on the list of this
+    // pixel's cluster, in the frame's order. A frame without lights says so
+    // in frame.cloud_sun.w, and its pixels compute and read nothing of this.
+    var cell = 0u;
+    if (frame.cloud_sun.w > 0.5) {
+        cell = cluster_cell(in.world);
+        let first = clusters.place.x + (cell & CLUSTER_OFFSET);
+        let count = min((cell >> 22u) & 0x1ffu, min(clusters.grid.w, CLUSTER_LIST_MAX));
+        for (var k = 0u; k < count; k = k + 1u) {
+            let i = clusters.data[first + k]; // the light's number in the frame
+            let li = lights.all[i];
+            let dv = li.pos_range.xyz - in.world;
+            let dist = length(dv);
+            if (dist >= li.pos_range.w) {
+                continue;
             }
-        } else if (li.params.y > 0.5) {
-            att = att * spot_shadow(li, in.world, shaded_n, dist, in.pos.xy);
+            let ld = dv / max(dist, 1e-4);
+            // Godot-style windowed inverse-square: a smooth cutoff at Range
+            // multiplying a bounded 1/(1+d^2) falloff.
+            var att = light_window(dist * dist, li.pos_range.w * li.pos_range.w, 0.0);
+            if (li.params.w > 0.0) {
+                // PointLight.Decay: Godot's omni falloff, window · d^−decay, at
+                // π times the energy (Godot's light scale, so brdf's 1/π cancels).
+                let q = dist * dist / (li.pos_range.w * li.pos_range.w);
+                let w = max(1.0 - q * q, 0.0);
+                att = w * w * pow(max(dist, 1e-4), -li.params.w) * PI;
+            }
+            if (li.color.w > 0.5) {
+                let cd = dot(-ld, li.dir_cos.xyz);
+                att = att * smoothstep(li.dir_cos.w, li.params.x, cd);
+            }
+            if (att <= 0.0) {
+                continue;
+            }
+            if ((u32(frame.rt.x) & 2u) != 0u) {
+                // Traced: a ray to the light, for any light that reaches here
+                // and faces the surface. With a temporal filter behind it the
+                // ray goes to a point of a small disc at the light, so the
+                // shadow's edge is soft.
+                // (A light too faint here to show against the ambient light is not
+                // worth a ray: it stays unshadowed.)
+                let faint = 0.001 + 0.03 * max(frame.ambient.r, max(frame.ambient.g, frame.ambient.b));
+                if (dot(shaded_n, ld) > 0.0 && att * max(li.color.r, max(li.color.g, li.color.b)) > faint) {
+                    var to = dv;
+                    if (frame.cam_pos.w > 0.0) {
+                        let side = normalize(cross(ld, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(ld.y) > 0.9)));
+                        let o = vogel(i32(tr_rand(in.pos.xy, f32(i) * 2.0 + 20.0) * 16.0), 16, tr_rand(in.pos.xy, f32(i) * 2.0 + 21.0) * 6.2831853) * 0.15;
+                        to = dv + side * o.x + cross(ld, side) * o.y;
+                    }
+                    let tl = length(to);
+                    if (trace_any(in.world + n * 0.03, to / tl, 0.01, tl - 0.05)) {
+                        continue;
+                    }
+                }
+            } else if (li.params.y > 0.5) {
+                att = att * spot_shadow(li, in.world, shaded_n, dist, in.pos.xy);
+            }
+            lo = lo + brdf(shaded_n, v, ld, albedo, metallic, roughness) * li.color.rgb * att;
         }
-        lo = lo + brdf(shaded_n, v, ld, albedo, metallic, roughness) * li.color.rgb * att;
     }
 
     var open = 1.0;
@@ -1228,6 +1275,10 @@ fn fs(in : FSIn) -> @location(0) vec4f {
         c = c + pow(max(emis.rgb, vec3f(0.0)), vec3f(2.2)) * d.p1.y;
     } else if (d.p1.y > 0.0 && (flags & F_SEA) == 0u) {
         c = c + albedo * d.p1.y;
+    }
+    if (frame.cloud_sun.w > 1.5) {
+        // LightClusterConfig.Heat: how full this pixel's list is.
+        return vec4f(cluster_heat((cell >> 22u) & 0x1ffu, clusters.grid.w, (cell & CLUSTER_OVERFLOW) != 0u), 1.0);
     }
     c = apply_fog(c, in.world);
     if (u32(frame.misc.x) == 3u) {

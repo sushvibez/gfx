@@ -23,9 +23,9 @@ import (
 // per-draw data in an instance-indexed storage buffer. The legacy Draw*
 // calls take the original shader, one instance a draw; DrawMaterial and
 // DrawInstanced take the material pipelines (material.go, lights.go):
-// texture sets, up to maxLights point and spot lights, of which
-// MaxSpotShadows spot lights may cast shadows, and HDR output for Post.
-// Lights are not clustered.
+// texture sets, point and spot lights assigned to clusters (256 a frame by
+// default, lightcluster.go), of which MaxSpotShadows spot lights may cast
+// shadows, and HDR output for Post.
 //
 // Render records the depth-only passes whose maps may have changed
 // (shadowcache.go: the directional light's, one per shadow-casting spot
@@ -224,6 +224,17 @@ type Renderer3D struct {
 	points   []PointLight
 	spots    []SpotLight
 	lights   lightBlock
+	// The clustered lights (lightcluster.go): the frame's kept lights as
+	// the GPU and the assignment read them, the assignment, and the buffer
+	// the material shader reads it from.
+	lightAll     []gpuLight
+	clusterIn    []clusterLight
+	clusterCfg   LightClusterConfig
+	clusters     lightClusters
+	clusterWords []uint32
+	lightBytes   []byte // uploadLights' scratch
+	clusterBuf   *gpu.Buffer
+	lightStats   LightStats
 	// order is the material draw list as it is drawn (orderDraws): the
 	// first opaque entries are the opaque items, the rest the blended ones.
 	order  []int
@@ -485,7 +496,7 @@ type frameUniforms struct {
 	SkyOccl    core.Vec4 // x SkyOcclusion's reach in metres, y SunSpecular, z GroundReflection, w GroundRadiance
 	Sheen      core.Vec4 // x SkySheen, y SkySheenG, z SkySheenReach, w 1 when SkySheenTrace reads Post's sheen pass (white until it has drawn)
 	Cloud      core.Vec4 // the clouds' ground shadow map: xy its corner's x and z, z its side, w its strength (0: none)
-	CloudSun   core.Vec4 // xy sun.xz / sun.y, z the ground's y
+	CloudSun   core.Vec4 // xy sun.xz / sun.y, z the ground's y; w what material pixels do about point and spot lights (lightsNone, …)
 	Glow       core.Vec4 // x GlowSkyLight, y SkyView, z SkyViewReach in metres, w the sky map's depth range in metres
 }
 
@@ -771,7 +782,9 @@ func (r *Renderer3D) initMaterialPass(format gpu.TextureFormat) error {
 	}
 	r.matMaskLayout = r.matMaskPL.BindGroupLayout(0)
 	r.matMaskTex = r.matMaskPL.BindGroupLayout(1)
-	r.lightBuf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, int(unsafe.Sizeof(lightBlock{})))
+	// The plain block, and room after it for every light a frame can keep.
+	r.lightBuf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, int(unsafe.Sizeof(lightBlock{}))+clusterLightsMax*int(unsafe.Sizeof(gpuLight{})))
+	r.SetLightClusters(r.clusterCfg) // the default grid, and its buffer
 	for i := range r.spotMaps {
 		r.spotMaps[i] = r.device.CreateShadowMap(spotShadowSize)
 		r.spotViews[i] = r.spotMaps[i].CreateView()
@@ -872,6 +885,7 @@ func (r *Renderer3D) matFrameEntries(variant int) []gpu.BindGroupEntry {
 		{Binding: 2, Sampler: r.shadowSampler},
 		{Binding: 3, TextureView: r.shadowView},
 		{Binding: 4, Buffer: r.lightBuf},
+		{Binding: 19, Buffer: r.clusterBuf},
 	}
 	for i, v := range r.spotViews {
 		e = append(e, gpu.BindGroupEntry{Binding: 5 + i, TextureView: v})
@@ -970,6 +984,7 @@ func (r *Renderer3D) Release() {
 	rel(r.draws)
 	rel(r.frame)
 	rel(r.lightBuf)
+	rel(r.clusterBuf)
 	rel(r.minstBuf)
 	rel(r.mmatBuf)
 	rel(r.matShadowBind)
@@ -1292,7 +1307,8 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	}
 	r.lastRainVP = r.lights.RainVP
 	r.lastLightCount = n
-	r.queue.WriteBuffer(r.lightBuf, 0, unsafe.Slice((*byte)(unsafe.Pointer(&r.lights)), unsafe.Sizeof(r.lights)))
+	r.uploadLights()
+	lightMode := r.clusterLights(viewProj, camPos)
 
 	fogOn := float32(0)
 	if fs.Fog.Enabled {
@@ -1340,6 +1356,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 		sy := max(m.Sun.Y, 0.05)
 		cloudSun = core.V4(m.Sun.X/sy, m.Sun.Z/sy, m.Ground, 0)
 	}
+	cloudSun.W = lightMode
 	sheenG := fs.SkySheenG
 	if sheenG <= 0 {
 		sheenG = 0.7

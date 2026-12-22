@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"math/rand"
 	"slices"
 	"testing"
@@ -9,6 +10,65 @@ import (
 
 	"github.com/sushvibez/gfx/core"
 )
+
+// The oracle: the shader's side of the clusters, in Go.
+
+// clusterOf names the cluster of a world point as the shader does: -1 for
+// a point that is not on screen (behind the eye or outside the view).
+func clusterOf(cfg LightClusterConfig, vp core.Mat4, eye, p core.Vec3) int {
+	cx := vp[0]*p.X + vp[4]*p.Y + vp[8]*p.Z + vp[12]
+	cy := vp[1]*p.X + vp[5]*p.Y + vp[9]*p.Z + vp[13]
+	cw := vp[3]*p.X + vp[7]*p.Y + vp[11]*p.Z + vp[15]
+	if cw <= 0 {
+		return -1
+	}
+	nx, ny := cx/cw, cy/cw
+	if nx < -1 || nx > 1 || ny < -1 || ny > 1 {
+		return -1
+	}
+	tx := min(int((nx*0.5+0.5)*float32(cfg.TilesX)), cfg.TilesX-1)
+	ty := min(int((ny*0.5+0.5)*float32(cfg.TilesY)), cfg.TilesY-1)
+	dx, dy, dz := p.X-eye.X, p.Y-eye.Y, p.Z-eye.Z
+	s := clusterSlice(cfg, math32.Sqrt(dx*dx+dy*dy+dz*dz))
+	return (s*cfg.TilesY+ty)*cfg.TilesX + tx
+}
+
+// lightReaches is whether the light can light the point at all: inside
+// its range and, for a spot, inside its cone.
+func (l clusterLight) lightReaches(p core.Vec3) bool {
+	dx, dy, dz := p.X-l.Pos.X, p.Y-l.Pos.Y, p.Z-l.Pos.Z
+	d := math32.Sqrt(dx*dx + dy*dy + dz*dz)
+	if d >= l.Range {
+		return false
+	}
+	if l.Angle > 0 && d > 1e-6 {
+		return (dx*l.Dir.X+dy*l.Dir.Y+dz*l.Dir.Z)/d >= math32.Cos(l.Angle)
+	}
+	return true
+}
+
+// list is the light indices of one cluster.
+func (g *lightClusters) list(c int) []uint32 {
+	o, n := g.Cells[c]&(1<<clusterCountShift-1), g.Cells[c]>>clusterCountShift&clusterCountMask
+	return g.Indices[o : o+n]
+}
+
+// overflowed is whether a cluster's list was cut.
+func (g *lightClusters) overflowed(c int) bool { return g.Cells[c]&clusterOverflowBit != 0 }
+
+// clusterHeat is the colour the heat view (LightClusterConfig.Heat) gives
+// a list of n lights of at most limit, as the shader computes it.
+func clusterHeat(n, limit int, over bool) [3]float32 {
+	if over {
+		return [3]float32{1, 1, 1}
+	}
+	if n == 0 {
+		return [3]float32{}
+	}
+	t := 3 * float32(n) / float32(max(limit, 1))
+	c := func(x float32) float32 { return min(max(x, 0), 1) }
+	return [3]float32{c(t - 1), c(t) * c(3-t), c(1 - t)}
+}
 
 func clusterTestView() (core.Mat4, core.Vec3) {
 	eye := core.V3(0, 2, 6)
@@ -173,5 +233,88 @@ func TestClusterSlice(t *testing.T) {
 	// Slice k starts at Near·(Far/Near)^(k/Slices).
 	if d := cfg.Near * math32.Pow(cfg.Far/cfg.Near, 12.5/float32(cfg.Slices)); clusterSlice(cfg, d) != 12 {
 		t.Errorf("the middle of slice 12 is in slice %d", clusterSlice(cfg, d))
+	}
+}
+
+// BenchmarkLightClustersAssign is the CPU cost of a frame's assignment on
+// the default grid: the lights against the tile planes, the lists, and the
+// words the GPU reads.
+func BenchmarkLightClustersAssign(b *testing.B) {
+	vp, eye := clusterTestView()
+	for _, n := range []int{4, 16, 64, 256} {
+		b.Run(fmt.Sprintf("lights=%d", n), func(b *testing.B) {
+			lights := clusterTestLights(rand.New(rand.NewSource(1)), n)
+			var g lightClusters
+			var words []uint32
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				g.assign(LightClusterConfig{}, vp, eye, lights)
+				words = g.pack(words)
+			}
+			b.ReportMetric(float64(4*len(words)), "bytes/frame")
+			b.ReportMetric(float64(g.Stats.Assignments), "assignments")
+		})
+	}
+}
+
+// A grid asked for more than it can be is cut to what the buffer and the
+// shader's loop hold, and a zero config is the default.
+func TestLightClusterConfigIsBounded(t *testing.T) {
+	if got := (LightClusterConfig{}).normalized(); got != DefaultLightClusterConfig() {
+		t.Errorf("the zero config is %+v, not the default", got)
+	}
+	huge := LightClusterConfig{TilesX: 1000, TilesY: 1000, Slices: 1000, MaxLights: 1 << 20, MaxPerCluster: 1 << 20}.normalized()
+	if huge.TilesX != clusterTilesMax || huge.MaxLights != clusterLightsMax || huge.MaxPerCluster < 1 ||
+		huge.Clusters()*huge.MaxPerCluster > clusterWordsMax || huge.bufferSize() > 20<<20 {
+		t.Errorf("a huge grid is %+v, %d bytes", huge, huge.bufferSize())
+	}
+	if c := (LightClusterConfig{MaxLights: 8}).normalized(); c.MaxPerCluster != 8 {
+		t.Errorf("lists of %d for 8 lights", c.MaxPerCluster)
+	}
+	if c := (LightClusterConfig{MaxPerCluster: 5000}).normalized(); c.MaxPerCluster != clusterListMax {
+		t.Errorf("lists of %d, past the shader's bound of %d", c.MaxPerCluster, clusterListMax)
+	}
+	plain := LightClusterConfig{Plain: true, TilesX: 8, MaxLights: 100}.normalized()
+	if plain.Clusters() != 1 || plain.MaxLights != maxLights || plain.MaxPerCluster != maxLights {
+		t.Errorf("the plain grid is %+v, want one cluster of %d", plain, maxLights)
+	}
+}
+
+// What the GPU is sent is the assignment: a head that says the grid, a
+// word per cluster that names its list, and the lists; the plain grid's is
+// one list of every light in order.
+func TestLightClustersPack(t *testing.T) {
+	vp, eye := clusterTestView()
+	lights := clusterTestLights(rand.New(rand.NewSource(9)), 90)
+	var g lightClusters
+	g.assign(LightClusterConfig{MaxPerCluster: 5}, vp, eye, lights)
+	w := g.pack(nil)
+	nc := g.Cfg.Clusters()
+	if len(w) != 12+nc+g.Stats.Assignments || 4*len(w) > g.Cfg.bufferSize() {
+		t.Fatalf("%d words for %d clusters and %d assignments, in a buffer of %d bytes", len(w), nc, g.Stats.Assignments, g.Cfg.bufferSize())
+	}
+	if w[0] != 16 || w[1] != 9 || w[2] != 24 || w[3] != 5 || w[4] != uint32(nc) {
+		t.Errorf("the head is %v", w[:12])
+	}
+	lists := w[12+nc:]
+	total, over := 0, 0
+	for c := 0; c < nc; c++ {
+		cell := w[12+c]
+		o, n := int(cell&(1<<clusterCountShift-1)), int(cell>>clusterCountShift&clusterCountMask)
+		if n > 5 || o+n > len(lists) || !slices.Equal(lists[o:o+n], g.list(c)) {
+			t.Fatalf("cluster %d: cell %#x names %d words at %d of %d, want %v", c, cell, n, o, len(lists), g.list(c))
+		}
+		total += n
+		if cell&clusterOverflowBit != 0 {
+			over++
+		}
+	}
+	if total != g.Stats.Assignments || over != g.Stats.Overflowed || over == 0 {
+		t.Errorf("%d list entries and %d overflowed clusters in the words; stats %+v", total, over, g.Stats)
+	}
+
+	g.assignAll(LightClusterConfig{Plain: true}, 40)
+	if got := g.list(0); !slices.Equal(got, []uint32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}) || g.Stats.Clusters != 1 {
+		t.Errorf("the plain grid lists %v; stats %+v", got, g.Stats)
 	}
 }
