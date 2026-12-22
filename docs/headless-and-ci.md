@@ -141,8 +141,44 @@ the first failing stage:
 | `gofmt` | `gofmt -l .` minus `build/` | Any file is unformatted |
 | build+vet | `go build ./... && go vet ./...` for the root module and `examples/`, for `GOOS=linux`, `GOOS=windows` and `GOOS=js GOARCH=wasm` | Any platform does not build or vet: platform code must live behind build tags, `app.Window` methods must exist on every backend, and js needs stubs for readback |
 | layering | `go test ./internal/layering/...` | A package imports a layer of equal or higher rank (`core`/`mem`/`ffi` 0, `app`/`physics`/`audio` 1, `gpu` 2, `ecs`/`render` 3, `scene`/`ui` 4, `md` 5, `script`/`markdown` 6), or a top-level directory is missing from the rank table |
-| tests | `go test -count=1 -timeout 300s ./...` in both modules, output filtered of `no test files` but exit status kept | Any package fails |
+| tests | `go test -count=1 -timeout $GFX_TEST_TIMEOUT ./...` (300s a package by default) in both modules, the output passed through `internal/testreport`, which drops the `no test files` lines | Any package fails: `go test`'s own exit status and the report's both count |
 | screenshot smoke | `go run ./settings`, `./kitchensink` and `./frost -screenshot` into a temp dir; `frost` covers the offscreen-layer path (a second render pass) | A PNG is missing or empty. Skipped with a message when neither `build/wgpu/libwgpu_native.so`, `build/wgpu/wgpu_native.dll` nor `GFX_WGPU_LIB` exists |
+
+Three variables make a record of the run without changing what is printed
+or the exit status:
+
+| Variable | What it does |
+|---|---|
+| `GFX_TEST_TIMEOUT` | `go test`'s `-timeout`, a package. The default fits a real GPU; the render suite on software Vulkan needs more, so the workflow sets its own. |
+| `GFX_TEST_LOG` | A file (absolute path) that every stage's whole output is appended to. |
+| `GFX_TEST_SUMMARY` | A Markdown file that gets what failed: for the tests, each failing package and test with the lines it printed, a timeout with the tests that were running, a package that did not build with the compiler's lines; for any other stage its name and last 40 lines. `$GITHUB_STEP_SUMMARY` when unset, which is how a run on GitHub gets its summary page. |
+
+`internal/testreport` is the command behind the summary. It reads `go
+test`'s plain output on its standard input and passes it on, so it works on
+any run: `go test ./... 2>&1 | go run ./internal/testreport -summary out.md
+-log out.log`. It does not use `-json`, which would turn `-v` on and with it
+the debug images some tests write.
+
+### On GitHub
+
+`.github/workflows/check.yml` runs on every push to `main`, `board/**` and
+`task/**`, on every pull request, and by hand (Actions, check, Run
+workflow, on any branch). A newer push to the same branch cancels the run
+before it. Two jobs:
+
+| Job | What it runs |
+|---|---|
+| `linux` | `scripts/check.sh` whole on `ubuntu-24.04`, GPU tests and the screenshot smoke on Mesa lavapipe with the pinned wgpu-native. |
+| `windows` | `go test ./...` in both modules on `windows-2022` with no wgpu-native library, so GPU tests skip and the Windows-only code runs. The examples are tested even when the framework's tests failed. |
+
+When a job fails, open the run: the summary page lists what failed, by job,
+as above. The whole output is the job's artifact (`check-linux`, which also
+holds what failing parity checks wrote, and `check-windows`). From a
+terminal: `gh run list --workflow check --branch <branch>`, `gh run view
+<id>` for the jobs, `gh run view <id> --log-failed` for the failing step's
+log, `gh run download <id>` for the artifacts. A passing job's summary has
+one line a module and the slowest packages, which is where to look when the
+tests near their timeout.
 
 The layering test asks `go list` for every package's imports, so it covers
 test imports too; a new top-level directory has to be added to the `ranks`

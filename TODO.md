@@ -59,13 +59,42 @@ the baseline before setting content and memory limits.
 ## Release maintenance (2026-10-31)
 
 ### Continuous integration
-`.github/workflows/check.yml` (2026-11-06): ubuntu runs `scripts/check.sh`
+`.github/workflows/check.yml` (2026-11-06; branches, the failure record
+and the baseline 2026-12-22): on pushes to `main`, `board/**` and
+`task/**`, on pull requests and by hand, ubuntu runs `scripts/check.sh`
 whole (gofmt, build+vet for linux/windows/js, layering, every test, the
 screenshot smoke) on Mesa lavapipe with the pinned wgpu-native; windows
-runs both modules' tests. Open until its first green run on GitHub. The
-scripts are committed without the executable bit, so the workflow calls
-them through `bash`. The one timing test that flaked in a loaded sweep
-(`gpu` upload cliff) now takes the best of three measurements.
+runs both modules' tests. A failing run's summary names the failing
+packages and tests with their messages (`internal/testreport`) and its
+artifact holds the whole output. Open until its first green run on
+GitHub: the three things that failed every run on `main` are dealt with
+(the render suite's timeout, the frame allocation guards on Linux, the
+audio stats test on the Windows runner), but nothing has run on GitHub
+since.
+Open (2026-12-22):
+- The `render` suite is too slow on lavapipe for a branch check. On 4
+  cores in WSL it had finished 383 of 522 tests after 60 minutes (one
+  failure, `TestPassTimerAllocs`, fixed since), so a whole run was never
+  timed and the workflow's `GFX_TEST_TIMEOUT: 150m` and `timeout-minutes:
+  180` are estimates. Fourteen tests took over a minute each and about
+  half the hour between them: `TestPostTogglesEffects` 195 s,
+  `TestMaterialARMGateNeutral` 166, `TestReviewG315UncoverAndCover` 164,
+  `TestInstanceLightCull` 158, `TestTAAFramesTranslucent` 152,
+  `TestReviewG315R2StillThingsWithoutVectors` 142, `TestPostTAAMovers`
+  138, `TestTAAFramesMovers` 114, `TestPostSkipsIdlePasses` 106,
+  `TestPostTargetBytes` 96, `TestTAAFramesPan` 81, `TestMaterialIdentity`
+  71, `TestReviewG315R2SlowPanWithoutVectors` 70,
+  `TestEmitter3DUnderReconstruction` 62. Either those draw less on a
+  software adapter, or the suite is split over parallel jobs.
+- The tests after `review_g315` in `render`, the `examples` module and
+  the screenshot smoke have not run on Linux at this revision: the one
+  whole sweep in WSL was stopped in `render`. Everything before it
+  passed (21 packages).
+- The workflow file itself, the summary page and the artifacts have not
+  run on GitHub.
+The scripts are committed without the executable bit, so the workflow
+calls them through `bash`. The one timing test that flaked in a loaded
+sweep (`gpu` upload cliff) now takes the best of three measurements.
 
 ### Licence audit (2026-11-06)
 GPUI (Apache-2.0), Microsoft Terminal (MIT), Evan Wallace's shadow

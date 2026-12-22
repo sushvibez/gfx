@@ -1,0 +1,62 @@
+ok  	github.com/sushvibez/gfx/app	0.036s
+ok  	github.com/sushvibez/gfx/app/action	0.062s
+ok  	github.com/sushvibez/gfx/app/replay	0.040s
+--- FAIL: TestStats (0.50s)
+    audio_test.go:125: stats {Chunks:93 Dry:0 Late:15 Mix:38.232µs WorstMix:3.4229ms WorstWrite:56.2778ms Voices:0 Stolen:0 Limited:0 Latency:0s}: want hardly any late, none dry, and the write timed
+audio: the device did not return from a write within 50ms of closing; leaving it behind
+audio: waveOutReset: 5
+audio: waveOutUnprepareHeader: 33
+audio: waveOutUnprepareHeader: 33
+audio: waveOutClose: 33
+audio: waveOutUnprepareHeader: 5
+audio: waveOutClose: 5
+FAIL
+FAIL	github.com/sushvibez/gfx/audio	1.637s
+ok  	github.com/sushvibez/gfx/content	1.749s
+ok  	github.com/sushvibez/gfx/content/stream	0.938s
+ok  	github.com/sushvibez/gfx/core	0.049s
+ok  	github.com/sushvibez/gfx/core/savegame	0.358s
+ok  	github.com/sushvibez/gfx/core/settings	0.037s
+ok  	github.com/sushvibez/gfx/ecs	0.102s
+ok  	github.com/sushvibez/gfx/ffi	0.022s
+?   	github.com/sushvibez/gfx/ffi/cmd/ffigen	[no test files]
+ok  	github.com/sushvibez/gfx/gpu	0.023s
+?   	github.com/sushvibez/gfx/gpu/plat	[no test files]
+ok  	github.com/sushvibez/gfx/internal/layering	1.191s
+?   	github.com/sushvibez/gfx/internal/webtest	[no test files]
+ok  	github.com/sushvibez/gfx/md	1.819s
+?   	github.com/sushvibez/gfx/md/cmd/mdview	[no test files]
+ok  	github.com/sushvibez/gfx/md/mdrender	0.309s
+ok  	github.com/sushvibez/gfx/md/mdui	0.026s
+?   	github.com/sushvibez/gfx/mem	[no test files]
+ok  	github.com/sushvibez/gfx/physics/nav	0.027s
+ok  	github.com/sushvibez/gfx/physics/p2	0.064s
+ok  	github.com/sushvibez/gfx/physics/p3	0.991s
+ok  	github.com/sushvibez/gfx/render	30.446s
+ok  	github.com/sushvibez/gfx/render/camera	0.055s
+ok  	github.com/sushvibez/gfx/render/camera/appinput	0.024s
+ok  	github.com/sushvibez/gfx/render/fbx	0.138s
+ok  	github.com/sushvibez/gfx/render/frametrace	0.027s
+ok  	github.com/sushvibez/gfx/render/gltf	0.761s
+ok  	github.com/sushvibez/gfx/render/msdf	0.518s
+ok  	github.com/sushvibez/gfx/render/particles	0.164s
+ok  	github.com/sushvibez/gfx/render/pdf	0.025s
+?   	github.com/sushvibez/gfx/render/wgsl	[no test files]
+ok  	github.com/sushvibez/gfx/scene	0.022s
+ok  	github.com/sushvibez/gfx/scene/replicate	0.708s
+ok  	github.com/sushvibez/gfx/scene/scene2d	0.108s
+ok  	github.com/sushvibez/gfx/scene/scenefile	0.030s
+?   	github.com/sushvibez/gfx/script	[no test files]
+ok  	github.com/sushvibez/gfx/script/cmd/cook	0.038s
+?   	github.com/sushvibez/gfx/script/cmd/gfx	[no test files]
+ok  	github.com/sushvibez/gfx/script/cmd/gmlcheck	0.039s
+ok  	github.com/sushvibez/gfx/script/cmd/package	19.664s
+ok  	github.com/sushvibez/gfx/script/gen	0.041s
+ok  	github.com/sushvibez/gfx/script/gml	7.209s
+ok  	github.com/sushvibez/gfx/ui	3.047s
+ok  	github.com/sushvibez/gfx/ui/icons	0.030s
+?   	github.com/sushvibez/gfx/ui/internal/graphemegen	[no test files]
+ok  	github.com/sushvibez/gfx/ui/navcube	0.132s
+ok  	github.com/sushvibez/gfx/ui/orbit	0.286s
+ok  	github.com/sushvibez/gfx/ui/shell	0.687s
+FAIL
