@@ -432,10 +432,12 @@ func TestShadowCacheIdentity(t *testing.T) {
 					s.shoot()
 				}
 			}},
-		// A skinned caster on the GPU: its palette is not in the signature,
-		// so the sun's pass is drawn every frame, the held pose included.
-		{name: "a skinned caster, GPU, plain path", frames: 5, want: []string{all, "S", "S", "S", "S"}, setup: skinned(true, false)},
-		{name: "a skinned caster, GPU, material path", frames: 5, want: []string{all, "S", "S", "S", "S"}, setup: skinned(true, true)},
+		// A skinned caster on the GPU: its palette is in the signature, so
+		// the frame that holds the pose draws nothing. On the plain path it
+		// is in the sun's pass alone; on the material path the bar also
+		// stands in a corner of both lamps' (square) volumes.
+		{name: "a skinned caster, GPU, plain path", frames: 5, want: []string{all, "S", "S", "", "S"}, setup: skinned(true, false)},
+		{name: "a skinned caster, GPU, material path", frames: 5, want: []string{all, "S01", "S01", "", "S01"}, setup: skinned(true, true)},
 		// On the CPU its vertices are rewritten when the pose moves.
 		{name: "a skinned caster, CPU", frames: 5, want: []string{all, "S", "S", "", "S"}, setup: skinned(false, false)},
 		{name: "a masked caster whose material changes", frames: 7, want: []string{all, "", "S0K", "", "S0K", "", "S0K"},

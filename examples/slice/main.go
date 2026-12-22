@@ -36,6 +36,8 @@ func main() {
 	fov := flag.Float64("fov", 0, "field of view in radians (0: the settings')")
 	frames := flag.Int("frames", 0, "window: exit after N frames (0 = run the route until closed)")
 	flag.BoolVar(&cullDraws, "cull", false, "leave static draws outside the camera's frustum out of the main pass (render.Renderer3D.Cull)")
+	flag.BoolVar(&sliceLamps, "lamps", false, "hang four shadow-casting lamps (beside the walker and each prop); -check prints what the depth passes did")
+	flag.IntVar(&shadowBudget, "shadow-budget", 0, "redraw at most N dirty shadow maps a frame (render.Renderer3D.SetShadowBudget; 0: all of them)")
 	flag.BoolVar(&nodWalker, "nod", false, "the walker's head nods as it starts to walk: an action on an animation layer, which -check holds against the walker without it")
 	flag.Parse()
 	var err error
@@ -62,7 +64,8 @@ type offscreen struct {
 	dview  *gpu.TextureView
 	r3     *render.Renderer3D
 
-	queued, tested, culled int // draws over the frames rendered (culling, G3-08)
+	queued, tested, culled int         // draws over the frames rendered (culling, G3-08)
+	shadows                shadowTally // what the depth passes did over them (G3-13)
 }
 
 func newOffscreen() (*offscreen, error) {
@@ -87,6 +90,7 @@ func newOffscreen() (*offscreen, error) {
 	}
 	o.r3.SetShadowArea(core.V3(14, 0, 0), 30)
 	o.r3.Cull = cullDraws
+	o.r3.SetShadowBudget(shadowBudget)
 	return o, nil
 }
 
@@ -98,6 +102,7 @@ func (o *offscreen) frame(s *slice) error {
 	if err := o.r3.Render(enc, o.view, o.dview, gpu.Color{R: 0.55, G: 0.68, B: 0.85, A: 1}); err != nil {
 		return err
 	}
+	o.shadows.add(o.r3.ShadowStats())
 	o.q.Submit(enc.Finish())
 	return nil
 }
@@ -212,6 +217,9 @@ func runCheck(tracePath string, fov float32) error {
 		fmt.Printf("culling: %d of %d draws left out of the main pass (%.0f%%; %d tested)\n",
 			o.culled, o.queued, 100*float64(o.culled)/float64(max(o.queued, 1)), o.tested)
 	}
+	if sliceLamps || shadowBudget > 0 {
+		fmt.Println(o.shadows.String())
+	}
 	if n := s.nod; n != nil {
 		if n.err != nil {
 			return n.err
@@ -282,6 +290,7 @@ func runWindow(maxFrames int, fov float32) error {
 		return err
 	}
 	r3.SetShadowArea(core.V3(14, 0, 0), 30)
+	r3.SetShadowBudget(shadowBudget)
 	s, err := newSlice(c, r3)
 	if err != nil {
 		return err

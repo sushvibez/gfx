@@ -49,6 +49,13 @@ type Renderer3D struct {
 	// number, takes other triangles), and triangles of one primitive at
 	// exactly equal depth may swap which is seen.
 	OptimizeModels bool
+	// ModelMaterials sends every model primitive through the material
+	// pipelines, as an HDR camera does (FrameSettings.Tonemap =
+	// TonemapHDR). A primitive without maps otherwise takes the plain
+	// path, which point and spot lights do not light and which casts into
+	// no spot's shadow map; a CPU-skinned primitive keeps the plain path
+	// either way. Off by default: the two paths shade differently.
+	ModelMaterials bool
 
 	// LODBias multiplies the projected size of every model with levels of
 	// detail before it is compared with the model's thresholds
@@ -2049,7 +2056,7 @@ const (
 // the index of its masked twin (matMaskBinds), which is also the pass's
 // number: a draw that shadowSignatures found wholly outside the light's
 // volume (by outsideLight: a single instance's bounds, an instanced draw's
-// union box) is skipped.
+// union box) is skipped. A spot's pass takes the skinned ones after them.
 func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, mask int) {
 	masked := false
 	var lastMask *gpu.BindGroup // the masked pipeline's group 1
@@ -2087,6 +2094,7 @@ func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, 
 		}
 		pass.DrawIndexedInstanced(cm.indices, it.count, it.base)
 	}
+	r.drawSkinnedShadows(pass, mask) // a spot's pass: the skinned casters (shadowskin.go)
 }
 
 // outsideLight reports whether a mesh's bounds, placed by model, lie

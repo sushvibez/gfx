@@ -1133,16 +1133,45 @@ vertex rewrites: CPU skinning, a dissolve), its range in the draw buffer,
 its model matrices and sea flag, and for a masked caster its whole record
 and base colour map. Equal to what the map holds: the pass is not begun,
 so the map is not cleared. The signature belongs to the map, so a renderer
-serving several views redraws where the last view left something else. A
-pass holding a GPU-skinned caster is drawn every frame (its palette is not
-read; only the sun's pass draws them), and so is the sun's whenever its
-texel-snapped volume moves with the camera. Measured (400 cubes, sun, two
+serving several views redraws where the last view left something else.
+The sun's pass is drawn whenever its texel-snapped volume moves with the
+camera. Measured (400 cubes, sun, two
 lamps, sky map): 966 depth-pass draws a frame become 0 when nothing moves,
-and one lamp's pass is saved when a caster moves under the other. Open:
-maps split into a static and a moving layer, so that one moving caster
-does not redraw the rest of the sun's map; a version on the skin palette.
+and one lamp's pass is saved when a caster moves under the other.
 `Renderer3D.InvalidateShadows` is for a caller that discards an encoder
 after `Render`.
+
+*Status (2026-12-22), shadow budget and character shadows (roadmap
+G3-13)*: a caster skinned on the GPU is in the signatures by the joint
+matrices the frame holds for it (`render/shadowskin.go`), so a figure
+that stands as it stood costs no depth pass, and one that moves redraws
+the passes its posed bounds (each joint's vertices' box carried by the
+joint) lie in and no other. The spot lights' passes now draw the skinned
+material casters (the sun's alone did); the sky map's pass and the plain
+`Draw*` path's skinned draws are as before, and `Renderer3D.ModelMaterials`
+sends models without maps down the material path so that lamps light them
+and they cast in the lamps' maps. `SetShadowBudget(n)` limits the dirty
+passes one `Render` redraws to n (`render/shadowbudget.go`; 0, the
+default, is no limit): the longest-waiting first, among equals the sun's,
+then the spots' in slot order, then the sky map's, so with P passes in
+the frame none waits more than ceil(P/n) − 1 Renders in a row, five at
+most. A map that holds nothing, a spot slot whose light changed (a slot
+is a place in the frame's list, so a lamp that moved cannot be told from
+another lamp taking the slot), a pass the Render before did not have and
+a pass at that bound when the frame's passes have become fewer are drawn
+at once, outside the limit. A deferred sun's or sky map is read
+with the matrix it was drawn with: `Render` writes that over the frame
+block's light matrix and shadow texel and the lights block's sky matrix
+for the frame, and `Post` takes the same for its shafts and rain, so
+deferred shadows stay where they belong and only the covered area lags.
+`ShadowStats` reports each Render: passes, reused, redrawn, deferred,
+forced, the limit, the longest wait and its bound, the depth draws
+recorded and left, and which passes. Nothing of it allocates. Open: the
+limit counts passes, not their cost; maps are not split into a static and
+a moving layer, so one moving caster still redraws the rest of its maps
+(in the slice the walker never stands still, so the sun's pass and its
+lamp's are dirty every tick, and a limit of 1 makes them take turns); no
+quality tier sets a limit; point lights cast no shadows.
 
 *Status (2026-11-23):* `Material.Splat` (a `SplatLayer`) blends a second
 texture set — albedo, normal, ARM and their factors — over the material by the

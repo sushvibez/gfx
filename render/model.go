@@ -690,7 +690,7 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 		case blend:
 			m.one[0] = world
 			r.drawInstanced(mesh, m.one[:], it.fadeMaterial(c, fade), attrs, it.pal)
-		case (it.mapped() || it.cutoff > 0 || r.settings.Tonemap == TonemapHDR) && (it.pal != nil || it.skin < 0):
+		case (it.mapped() || it.cutoff > 0 || r.settings.Tonemap == TonemapHDR || r.ModelMaterials) && (it.pal != nil || it.skin < 0):
 			// (An alpha-masked material too: its cutoff is the material
 			// pipeline's; the base path cuts at a fixed 0.5.)
 			// Normal / ARM / emissive maps: the material pipeline. So is
@@ -699,7 +699,8 @@ func (m *Model) draw(r *Renderer3D, transform core.Mat4, tint RGBA, fade float32
 			// a Post would expose and tone map again — a dark model came
 			// out washed to white, and lit unlike the scene round it. (A
 			// CPU-skinned item keeps the base path, which re-uploads its
-			// deformed vertices.)
+			// deformed vertices.) Renderer3D.ModelMaterials asks for it
+			// outright: the base path sees no point or spot light.
 			m.one[0] = world
 			r.drawInstanced(mesh, m.one[:], it.mappedMaterial(c), attrs, it.pal)
 		case it.pal != nil:

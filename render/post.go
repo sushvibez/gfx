@@ -794,6 +794,7 @@ func (p *Post) Render(enc *gpu.CommandEncoder, dst *gpu.TextureView) {
 		return
 	}
 	p.time += 1.0 / 60
+	p.syncShadowMatrices() // as the renderer's Render left them (shadowbudget.go)
 	p.syncOutput()
 	cam := p.camera()
 	p.taaSetup(cam)
