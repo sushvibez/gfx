@@ -368,6 +368,7 @@ func main() {
 	reportPath := flag.String("report", "", "with -replay: render the route offscreen twice (cold, then warm) at one tick per frame, at most -frames each, and write the baseline report (JSON)")
 	size := flag.String("size", "", "with -report: the offscreen target, WIDTHxHEIGHT (default 1024x640)")
 	flag.BoolVar(&gpuTime, "gpu-time", true, "with -report or -trace: time each pass on the GPU where the device has timestamp queries")
+	flag.BoolVar(&sparksOn, "sparks", false, "a GPU particle emitter in the corridor (render.Emitter3D), stepped a tick a frame")
 	flag.Parse()
 	var err error
 	switch {
@@ -430,6 +431,7 @@ func framePhased(dev *gpu.Device, q *gpu.Queue, r3 *render.Renderer3D, r2 *rende
 	vp, eye := cam.viewProj(w, h)
 	r3.Begin(vp, lightDir, eye)
 	err := l.draw(r3)
+	stepSparks(r3) // -sparks
 	end()
 	if err != nil {
 		return err

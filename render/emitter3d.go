@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"time"
 	"unsafe"
 
 	"github.com/sushvibez/gfx/core"
@@ -70,8 +71,8 @@ type Emitter3D struct {
 	tick     uint32
 	pending  int
 	replaced uint64
-	clear    bool    // the slots hold an earlier run: the next step empties them first
-	acc      float64 // StepTime's seconds not yet a tick
+	clear    bool          // the slots hold an earlier run: the next step empties them first
+	acc      time.Duration // StepTime's time not yet a tick
 	cpu      *particles.Emitter
 
 	state, sim, draw *gpu.Buffer
@@ -192,19 +193,21 @@ func (e *Emitter3D) Step(n int) {
 	}
 }
 
-// StepTime asks for the whole ticks in dt more seconds, keeping the rest
-// for the next call, so a run is the same particles at any frame rate. A
-// dt over a quarter of a second counts as a quarter (a stall is not
-// caught up).
-func (e *Emitter3D) StepTime(dt float64) {
+// StepTime asks for the whole ticks in dt more of time, keeping the rest
+// for the next call (in nanoseconds, so equal totals give equal tick
+// counts however they are cut into frames). A dt over a quarter of a
+// second counts as a quarter: a stall is not caught up. A game with a
+// fixed-step clock of its own (core.FixedStep) calls Step with its ticks
+// instead.
+func (e *Emitter3D) StepTime(dt time.Duration) {
 	if e.r == nil || dt <= 0 {
 		return
 	}
-	tick := float64(e.p.TickSeconds())
-	e.acc += min(dt, 0.25)
-	n := int(e.acc / tick)
-	e.acc -= float64(n) * tick
-	e.Step(n)
+	tick := max(time.Duration(float64(e.p.TickSeconds())*float64(time.Second)+0.5), 1)
+	e.acc += min(dt, 250*time.Millisecond)
+	n := e.acc / tick
+	e.acc -= n * tick
+	e.Step(int(n))
 }
 
 // Restart returns the emitter to tick 0 with every slot empty and its

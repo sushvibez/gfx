@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"math"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/gpu"
 	"github.com/sushvibez/gfx/render/particles"
+	"github.com/sushvibez/gfx/render/wgsl"
 )
 
 // The GPU emitter's acceptance (roadmap G3-29): its buffer against the CPU
@@ -264,6 +266,106 @@ func TestEmitter3DRestart(t *testing.T) {
 	}
 	if st := e.Stats(); st != stats || e.Live() != live {
 		t.Fatalf("the replay's counts %+v (%d live), the first run's %+v (%d live)", st, e.Live(), stats, live)
+	}
+}
+
+// StepTime turns frame time into ticks: equal totals give equal ticks
+// however they are cut into frames, and a stall is not caught up.
+// SetParams keeps the capacity, restarts when births or lives change and
+// otherwise applies from the next step.
+func TestEmitter3DStepTimeAndParams(t *testing.T) {
+	_, _, r3 := emitterRenderer(t)
+	var ticks []int
+	for _, cut := range []struct {
+		dt time.Duration
+		n  int
+	}{{5 * time.Millisecond, 240}, {12 * time.Millisecond, 100}, {25 * time.Millisecond, 48}} {
+		e := newEmitter(t, r3, fountain(2, 64))
+		for i := 0; i < cut.n; i++ {
+			e.StepTime(cut.dt)
+		}
+		ticks = append(ticks, e.Stats().Pending)
+		e.Release()
+	}
+	if ticks[0] != 71 || ticks[1] != ticks[0] || ticks[2] != ticks[0] {
+		t.Fatalf("1.2 s in three cuts gave %v ticks, want 71 each", ticks)
+	}
+	e := newEmitter(t, r3, fountain(2, 64))
+	e.StepTime(10 * time.Second)
+	if n := e.Stats().Pending; n != 14 {
+		t.Fatalf("a 10 s stall asked for %d ticks, want a quarter of a second's 14", n)
+	}
+	e.Flush()
+	// A new place: the run goes on, and the next spawns are born there.
+	p := e.Params()
+	p.Pos, p.Extent, p.Capacity = [3]float32{50, 1, 0}, [3]float32{}, 1<<18
+	e.SetParams(p)
+	if st := e.Stats(); st.Tick != 14 || st.Capacity != 64 {
+		t.Fatalf("after moving the emitter: %+v", st)
+	}
+	e.Step(1)
+	e.Flush()
+	moved := 0
+	for _, q := range readState(t, e) {
+		if q.Life != 0 && q.Birth == 15 {
+			if q.Pos != p.Pos {
+				t.Fatalf("spawn %d born at %v after the emitter moved to %v", q.Index, q.Pos, p.Pos)
+			}
+			moved++
+		}
+	}
+	if moved == 0 {
+		t.Fatal("no spawn in the step after the move")
+	}
+	// A new rate: births are a function of it, so the run starts again.
+	p.Rate = 500
+	e.SetParams(p)
+	if st := e.Stats(); st.Tick != 0 || st.Spawned != 0 || e.Live() != 0 {
+		t.Fatalf("after a new rate: %+v", st)
+	}
+	if _, err := r3.NewEmitter(particles.EmitterParams{Capacity: EmitterMaxCapacity + 1}); err == nil {
+		t.Fatal("an emitter over the largest capacity was made")
+	}
+}
+
+// The emitter's WGSL (render/particles) compiles for a renderer other
+// than Renderer3D: the compute pass on its own, the draw once the
+// renderer supplies Shade's hooks.
+func TestEmitterWGSLCompiles(t *testing.T) {
+	device, _ := headlessDevice(t)
+	before := gpu.ErrorCount()
+	sim, err := device.CreateShaderModuleWGSL("emitter-sim", particles.EmitterState+particles.EmitterSim)
+	if err != nil || gpu.ErrorCount() != before {
+		t.Fatalf("the emitter's compute WGSL does not compile: %v", err)
+	}
+	defer sim.Release()
+	if pl, err := device.CreateComputePipeline(sim, "emit_step"); err != nil || gpu.ErrorCount() != before {
+		t.Skipf("no compute pipeline on this device (%v): emitters run on the CPU here", err)
+	} else {
+		pl.Release()
+	}
+	src := wgsl.Join(wgsl.Hash, wgsl.Depth, particles.Shade, particles.EmitterState, particles.EmitterDraw) + `
+fn pt_eye() -> PtEye { return PtEye(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, 1.0, 0.0), 0.001); }
+fn pt_clip(rel : vec3f) -> vec4f { return vec4f(rel.xy, 0.5, max(-rel.z, 0.1)); }
+fn pt_light(rel : vec3f, radius : f32) -> PtLight {
+    return PtLight(vec3f(1.0), vec3f(0.3), vec3f(0.1), vec3f(0.0), vec3f(0.0, 1.0, 0.0), vec3f(1.0), vec3f(0.0));
+}
+fn pt_view_dist(d : f32) -> f32 { return depth_dist(d, 0.0, 0.1, 0.1); }
+fn pt_display(c : vec3f) -> vec3f { return c; }
+`
+	m, err := device.CreateShaderModuleWGSL("emitter-draw", src)
+	if err != nil || gpu.ErrorCount() != before {
+		t.Fatalf("the emitter's draw WGSL does not compile: %v", err)
+	}
+	defer m.Release()
+	for _, fs := range []string{"fs_particle", "fs_particle_soft"} {
+		pl, err := device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
+			Shader: m, VertexEntry: "vs_emitter", FragmentEntry: fs, Format: gpu.FormatRGBA16Float,
+		})
+		if err != nil || gpu.ErrorCount() != before {
+			t.Fatalf("%s: %v", fs, err)
+		}
+		pl.Release()
 	}
 }
 
@@ -547,10 +649,10 @@ func TestEmitter3DFallback(t *testing.T) {
 				t.Fatalf("without compute the emitter reports GPU %v", e.Stats().GPU)
 			}
 			e.Step(8)
-			s.frame(emitSoft, true, emitEye, emitAt)
+			s.frame(emitSoft, false, emitEye, emitAt)
 			e.Step(60)
 			e.Flush()
-			pics[i] = s.frame(emitSoft, true, emitEye, emitAt)
+			pics[i] = s.frame(emitSoft, false, emitEye, emitAt)
 			if noCompute {
 				o := particles.NewEmitter(p)
 				for o.Tick < 68 {
@@ -568,7 +670,7 @@ func TestEmitter3DFallback(t *testing.T) {
 				}
 			}
 		}
-		none := newEmitScene(t).frame(emitSoft, true, emitEye, emitAt)
+		none := newEmitScene(t).frame(emitSoft, false, emitEye, emitAt)
 		if _, lit := picDiff(pics[0], none, 8); lit < 200 {
 			t.Fatalf("added %v: the fountain changes only %d pixels", added, lit)
 		}
@@ -595,10 +697,10 @@ func TestEmitter3DUnsorted(t *testing.T) {
 	p := dot(1, [3]float32{0, 1, 0}, [3]float32{0.2, 0.5, 0.1}, 0.5, false)
 	e := newEmitter(t, s.r3, p)
 	e.Step(1)
-	gpuPic := s.frame(emitSoft, true, emitEye, emitAt)
+	gpuPic := s.frame(emitSoft, false, emitEye, emitAt)
 	e.Release()
 	s.sprites = sprites(p, 1)
-	cpuPic := s.frame(emitSoft, true, emitEye, emitAt)
+	cpuPic := s.frame(emitSoft, false, emitEye, emitAt)
 	s.sprites = nil
 	if worst, over := picDiff(gpuPic, cpuPic, 2); over != 0 {
 		t.Errorf("one dot: the emitter's picture differs from the sprite path's at %d pixels (worst %d/255)", over, worst)
@@ -611,11 +713,11 @@ func TestEmitter3DUnsorted(t *testing.T) {
 	e = newEmitter(t, s.r3, p)
 	e.Step(60)
 	e.Flush()
-	gpuPic = s.frame(emitSoft, true, emitEye, emitAt)
+	gpuPic = s.frame(emitSoft, false, emitEye, emitAt)
 	e.Release()
-	none := s.frame(emitSoft, true, emitEye, emitAt)
+	none := s.frame(emitSoft, false, emitEye, emitAt)
 	s.sprites = sprites(p, 60)
-	cpuPic = s.frame(emitSoft, true, emitEye, emitAt)
+	cpuPic = s.frame(emitSoft, false, emitEye, emitAt)
 	s.sprites = nil
 	_, covered := picDiff(cpuPic, none, 2)
 	worst, over := picDiff(gpuPic, cpuPic, 8)
