@@ -239,7 +239,8 @@ func (r *Renderer3D) particleEntries() []gpu.BindGroupEntry {
 func (r *Renderer3D) prepareParticles() {
 	st := &r.pt
 	st.n = 0
-	if len(st.items) == 0 || !r.initParticles() {
+	r.em.draws = 0
+	if (len(st.items) == 0 && !r.emittersLive()) || !r.initParticles() {
 		return
 	}
 	vp := r.viewProj
@@ -276,6 +277,7 @@ func (r *Renderer3D) prepareParticles() {
 		Cam:   [4]float32{cam.X, cam.Y, cam.Z, 0},
 	}
 	r.queue.WriteBuffer(st.camBuf, 0, unsafe.Slice((*byte)(unsafe.Pointer(&c)), unsafe.Sizeof(c)))
+	r.prepareEmitters() // the GPU emitters read the same camera block (emitter3d.go)
 	along := func(p particles.Vec3) float64 {
 		return float64(fwd.X)*(p.X-float64(cam.X)) + float64(fwd.Y)*(p.Y-float64(cam.Y)) + float64(fwd.Z)*(p.Z-float64(cam.Z))
 	}
@@ -306,26 +308,26 @@ func (r *Renderer3D) prepareParticles() {
 }
 
 // drawParticles records the particles into the main pass (hard: the
-// hardware depth test).
+// hardware depth test), the sprites and then the GPU emitters.
 func (r *Renderer3D) drawParticles(pass *gpu.RenderPass) {
 	st := &r.pt
-	if st.n == 0 {
-		return
+	if st.n > 0 {
+		pass.SetPipeline(st.hardPL)
+		pass.SetBindGroup(0, st.b0)
+		pass.SetBindGroup(1, st.b1)
+		pass.Draw(6, st.n, 0, 0)
 	}
-	pass.SetPipeline(st.hardPL)
-	pass.SetBindGroup(0, st.b0)
-	pass.SetBindGroup(1, st.b1)
-	pass.Draw(6, st.n, 0, 0)
+	r.drawEmitters(pass, nil)
 }
 
 // renderParticlesSoft draws the particles over a finished picture in a
 // pass of their own, each fragment testing itself against depth.
 func (r *Renderer3D) renderParticlesSoft(enc *gpu.CommandEncoder, color, depth *gpu.TextureView) {
 	st := &r.pt
-	if st.n == 0 {
+	if st.n == 0 && r.em.draws == 0 {
 		return
 	}
-	if st.sb1 == nil || st.boundDepth != depth {
+	if st.n > 0 && (st.sb1 == nil || st.boundDepth != depth) {
 		if st.sb1 != nil {
 			st.sb1.Release()
 		}
@@ -333,10 +335,13 @@ func (r *Renderer3D) renderParticlesSoft(enc *gpu.CommandEncoder, color, depth *
 		st.boundDepth = depth
 	}
 	pass := enc.BeginRenderPassLoad(color)
-	pass.SetPipeline(st.softPL)
-	pass.SetBindGroup(0, st.sb0)
-	pass.SetBindGroup(1, st.sb1)
-	pass.Draw(6, st.n, 0, 0)
+	if st.n > 0 {
+		pass.SetPipeline(st.softPL)
+		pass.SetBindGroup(0, st.sb0)
+		pass.SetBindGroup(1, st.sb1)
+		pass.Draw(6, st.n, 0, 0)
+	}
+	r.drawEmitters(pass, depth)
 	pass.End()
 }
 

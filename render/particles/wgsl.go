@@ -13,7 +13,8 @@ package particles
 // its thin parts looking toward the sun, sky from above, the ground's
 // bounce from below, and the point lights at its centre. A puff with Emit
 // is a flame lobe (a hot core, a dim skin, soot over its edges), blended,
-// not added, so smoke in front hides it. A chip is a hard irregular flake.
+// not added, so smoke in front hides it. A chip is a hard irregular flake,
+// a glow an unlit soft dot (radiance: its colour times its emit).
 // Under a pixel and a half a particle is drawn at that size and fainter.
 //
 // Entry points: vs_particle, and fs_particle (the hardware depth test) or
@@ -24,6 +25,8 @@ package particles
 // Group 1 is the pass's own: binding 0 the particles (Part, 64 B each:
 // camera-relative centre and radius, albedo and opacity, emit, turn, kind,
 // seed, age), 8 the atlas, 9 its sampler, 10 the scene's depth (soft only).
+// part_vertex is vs_particle's body for a Part from anywhere else
+// (EmitterDraw builds one from a GPU emitter's slot).
 //
 // The renderer supplies, in its own module (group 0 is its own):
 //
@@ -39,7 +42,7 @@ const Shade = `
 struct Part {
     pos  : vec4f,        // camera-relative centre, w: radius (m)
     col  : vec4f,        // albedo, w: opacity
-    misc : vec4f,        // emit, rotation (rad), kind (0 puff, 1 chip), seed
+    misc : vec4f,        // emit, rotation (rad), kind (0 puff, 1 chip, 2 glow), seed
     ext  : vec4f,        // x: age 0..1
 }
 // What the renderer says about its camera.
@@ -93,9 +96,8 @@ struct PartOut {
     @location(13) @interpolate(flat) plit : vec3f,
 }
 
-@vertex
-fn vs_particle(@builtin(vertex_index) vid : u32, @builtin(instance_index) iid : u32) -> PartOut {
-    let p = parts[iid];
+// part_vertex is one corner of particle p's quad, lit at its centre.
+fn part_vertex(p : Part, vid : u32) -> PartOut {
     let c = pt_corner(vid);
     let rel = p.pos.xyz;
     let dist = max(length(rel), 1e-3);
@@ -131,6 +133,11 @@ fn vs_particle(@builtin(vertex_index) vid : u32, @builtin(instance_index) iid : 
     let fr = min(floor(fract(p.misc.w * 7.31) * SMOKE_COLS * SMOKE_ROWS), SMOKE_COLS * SMOKE_ROWS - 1.0);
     out.ext = vec4f(p.ext.x, fr, clamp(p.pos.w * 0.8, 0.04, 0.7), 0.0);
     return out;
+}
+
+@vertex
+fn vs_particle(@builtin(vertex_index) vid : u32, @builtin(instance_index) iid : u32) -> PartOut {
+    return part_vertex(parts[iid], vid);
 }
 
 // part_shade is a particle's premultiplied colour, its opacity scaled by
@@ -173,13 +180,17 @@ fn part_shade(in : PartOut, soft : f32) -> vec4f {
             let fire = hue * in.misc.x * 0.4 * (0.10 + 1.7 * core) * (0.45 + 1.1 * lump);
             col = vec3f(0.045, 0.042, 0.04) * (amb + sunl + in.plit) + fire;
         }
-    } else {
+    } else if (in.misc.z < 1.5) {
         // A chip: a hard, irregular flake.
         if (r2 >= 1.0) { discard; }
         let k = c * vec2f(1.0, 1.7);
         let sh = abs(k.x) + abs(k.y) * (0.7 + 0.6 * fract(in.misc.w * 17.0));
         a = in.albedo.a * step(sh, 0.9);
         col = in.albedo.rgb * (in.sun_col * 0.6 + mix(in.gnd, in.sky, 0.65) + in.plit) + in.albedo.rgb * in.misc.x;
+    } else {
+        // A glow: an unlit dot, full over its inner half and soft to its rim.
+        a = in.albedo.a * smoothstep(1.0, 0.5, sqrt(r2));
+        col = in.albedo.rgb * in.misc.x;
     }
     // Soft against the scene, and gone right at the lens.
     a *= soft * smoothstep(0.1, 0.5, in.uv.z);

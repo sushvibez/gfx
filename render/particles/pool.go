@@ -78,6 +78,9 @@ const (
 	Puff Kind = iota
 	// Chip is a small hard fragment: debris, a clod of earth.
 	Chip
+	// Glow is an unlit soft dot, its radiance Color·Emit: a spark, an
+	// ember, a mote of light.
+	Glow
 )
 
 // Particle is one simulated particle in a Pool.

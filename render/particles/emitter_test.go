@@ -71,6 +71,9 @@ func TestEmitterOverflow(t *testing.T) {
 			if fromSeed != e.Replaced {
 				t.Fatalf("capacity %d, step %d: %d replaced by the seed's count, %d in the run", capacity, s, fromSeed, e.Replaced)
 			}
+			if got := p.LiveAt(e.Tick); got != e.Live() {
+				t.Fatalf("capacity %d, step %d: %d live by the seed's count, %d in the run", capacity, s, got, e.Live())
+			}
 		}
 		if capacity <= 64 && e.Replaced == 0 {
 			t.Fatalf("capacity %d: nothing was replaced at 300 a second", capacity)
@@ -112,5 +115,57 @@ func TestEmitterParticles(t *testing.T) {
 		if sp < 2*2-1e-3 || sp > 5*5+1e-3 || v[1]*v[1] < sp*0.877*0.877-1e-3 {
 			t.Fatalf("spawn %d: velocity %v outside the cone or the speed range", k, v)
 		}
+	}
+}
+
+// More spawns in a tick than there are slots: the last to fall on a slot
+// stays, the rest are counted, at a cost bounded by the capacity.
+func TestEmitterFlood(t *testing.T) {
+	p := testEmitter(4, 8)
+	p.Rate, p.Burst = 6000, 30 // 100 a tick into 8 slots
+	e := NewEmitter(p)
+	var fromSeed uint64
+	for s := uint32(0); s < 20; s++ {
+		fromSeed += p.ReplacedInStep(s)
+		e.Step()
+		if fromSeed != e.Replaced || p.LiveAt(e.Tick) != e.Live() || e.Live() != 8 {
+			t.Fatalf("step %d: replaced %d (seed) %d (run), live %d (seed) %d (run)", s, fromSeed, e.Replaced, p.LiveAt(e.Tick), e.Live())
+		}
+		for i, q := range e.Parts {
+			if uint64(q.Index) < e.Spawned-8 || int(q.Index)%8 != i || q.Birth != e.Tick {
+				t.Fatalf("step %d slot %d holds spawn %d born at %d; %d spawned", s, i, q.Index, q.Birth, e.Spawned)
+			}
+		}
+	}
+	if e.Replaced != e.Spawned-8 {
+		t.Fatalf("%d replaced of %d spawned into 8 slots", e.Replaced, e.Spawned)
+	}
+}
+
+// The block the compute pass reads says where each tick's spawns go.
+func TestEmitterSimBlock(t *testing.T) {
+	p := testEmitter(4, 100)
+	b := p.SimBlock(3, 20, true)
+	if b.Ticks != EmitterMaxTicks || b.Flags != 3 || b.Capacity != 100 || b.Tick0 != 3 {
+		t.Fatalf("block %+v", b)
+	}
+	for s, sp := range b.Spawns {
+		k0, k1 := p.SpawnTotal(uint32(3+s)), p.SpawnTotal(uint32(4+s))
+		if uint64(sp[0]) != k0%100 || uint64(sp[1]) != k1-k0 || sp[2] != uint32(k0) {
+			t.Fatalf("tick %d: %v, spawns %d..%d", s, sp, k0, k1)
+		}
+	}
+}
+
+// A particle is drawn between its values at birth and at the end.
+func TestEmitterSprite(t *testing.T) {
+	p := testEmitter(4, 16)
+	p.Kind, p.Size, p.Emit = Glow, [2]float32{0.1, 0.3}, [2]float32{4, 0}
+	p.Color = [2][4]float32{{1, 0.5, 0, 1}, {0, 0.5, 1, 0}}
+	q := EmitterParticle{Pos: [3]float32{1, 2, 3}, Birth: 10, Life: 20, Index: 5}
+	s := p.Sprite(&q, 20, Vec3{X: 100})
+	if s.Pos != (Vec3{X: 101, Y: 2, Z: 3}) || s.Age != 0.5 || s.Kind != Glow || s.Emit != 2 || s.Alpha != 0.5 ||
+		s.Color != [3]float32{0.5, 0.5, 0.5} || s.Radius < 0.199 || s.Radius > 0.201 || s.Seed < 0 || s.Seed >= 1 {
+		t.Fatalf("sprite %+v", s)
 	}
 }
