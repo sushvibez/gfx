@@ -420,9 +420,10 @@ func TestLightClustersBuildIsExact(t *testing.T) {
 //
 // Every light everywhere: the lists are full after MaxPerCluster lights and
 // the frame stops. The worst case for the rows: all the lights but the last
-// reach every tile but the last across, and the last light only that one,
-// so no slice is ever done and every light looks at every row. That one is
-// timed too, and held to a second.
+// reach every tile but one in the middle across, as two runs (what a light
+// beside the eye does), and the last light only that one, so no slice is
+// ever done and every light looks at every row, twice: a search for room
+// in each run. That one is timed too, and held to a second.
 func TestLightClustersCostIsBounded(t *testing.T) {
 	vp, eye := clusterTestView()
 	var g lightClusters
@@ -444,11 +445,11 @@ func TestLightClustersCostIsBounded(t *testing.T) {
 		g.boxes = g.boxes[:0]
 		last := uint16(cfg.TilesX - 1)
 		for i := 0; i < cfg.MaxLights; i++ {
-			b := clusterBox{light: uint32(i), s1: uint16(cfg.Slices - 1), nx: 1, ny: 1}
-			b.x[0] = [2]uint16{0, last - 1}
+			b := clusterBox{light: uint32(i), s1: uint16(cfg.Slices - 1), nx: 2, ny: 1}
+			b.x = [2][2]uint16{{0, 30}, {32, last}}
 			b.y[0] = [2]uint16{0, uint16(cfg.TilesY - 1)}
 			if i == cfg.MaxLights-1 {
-				b.x[0] = [2]uint16{last, last}
+				b.x, b.nx = [2][2]uint16{{31, 31}}, 1
 			}
 			g.boxes = append(g.boxes, b)
 		}
@@ -461,8 +462,8 @@ func TestLightClustersCostIsBounded(t *testing.T) {
 			g.rows, cfg.MaxLights*cfg.TilesY*cfg.Slices, g.Stats.Assignments, nc*k, 4*len(words), cfg.bufferSize())
 	}
 	first := []uint32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14}
-	if !slices.Equal(g.list(0), first) || !slices.Equal(g.list(nc-2), first) || !slices.Equal(g.list(nc-1), []uint32{4095}) || !slices.Equal(g.list(cfg.TilesX-1), []uint32{4095}) {
-		t.Errorf("the worst frame's lists: %v, %v, %v", g.list(0), g.list(nc-2), g.list(nc-1))
+	if !slices.Equal(g.list(0), first) || !slices.Equal(g.list(nc-1), first) || !slices.Equal(g.list(31), []uint32{4095}) || !slices.Equal(g.list(nc-33), []uint32{4095}) {
+		t.Errorf("the worst frame's lists: %v, %v, %v, %v", g.list(0), g.list(nc-1), g.list(31), g.list(nc-33))
 	}
 	if testing.Short() {
 		return
@@ -473,7 +474,7 @@ func TestLightClustersCostIsBounded(t *testing.T) {
 		worst()
 		best = min(best, time.Since(t0))
 	}
-	t.Logf("%dx%dx%d, the worst frame for the rows: %d rows looked at of at most %d, %d list entries, %d bytes of words, %v", cfg.TilesX, cfg.TilesY, cfg.Slices,
+	t.Logf("%dx%dx%d, the worst frame for the rows (two runs a light): %d rows looked at of at most %d, %d list entries, %d bytes of words, %v", cfg.TilesX, cfg.TilesY, cfg.Slices,
 		g.rows, cfg.MaxLights*cfg.TilesY*cfg.Slices, g.Stats.Assignments, 4*len(words), best)
 	if best > time.Second {
 		t.Errorf("the worst frame the limits allow takes %v on the CPU", best)

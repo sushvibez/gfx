@@ -13,7 +13,11 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"os"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -474,10 +478,13 @@ func TestReviewG312DeterministicAndNoAllocs(t *testing.T) {
 
 // What the densest frame costs on the CPU: every light reaching every
 // cluster, so every list overflows. The ticket asks that overflow's cost be
-// bounded; the bound the code gives is MaxLights · clusters cluster visits a
-// frame, whatever MaxPerCluster is. This measures it (the least of several
-// samples) for the default grid, holds that to half a 60 Hz frame, and
-// holds the largest grid a config can ask for to one second a frame.
+// bounded. At round 1 (70f7a3b) the fill visited every cluster of every
+// light, MaxLights · clusters visits a frame whatever MaxPerCluster was, and
+// the largest grid took 10 s a frame; since 9206b8c a frame costs what its
+// lists keep (TestReviewG312R2WorstCaseByCounts counts it). This measures
+// it (the least of several samples) for the default grid, holds that to
+// half a 60 Hz frame, and holds the largest grid a config can ask for to
+// one second a frame.
 func TestReviewG312DenseCostOnCPU(t *testing.T) {
 	v := reviewViews(core.Vec3{})[0]
 	dense := func(n int) []clusterLight {
@@ -1282,4 +1289,738 @@ func TestReviewG312GPUBeginAllocs(t *testing.T) {
 	// Send what the frames begun and never rendered wrote.
 	enc := g.dev.CreateCommandEncoder()
 	g.q.Submit(enc.Finish())
+}
+
+// ---- round 2: the fill rewritten in 9206b8c (boxes, a difference array,
+// links over full clusters) ----
+
+// reviewRuns counts the runs of marked tiles along an axis, and gives the
+// first and the last marked tile.
+func reviewRuns(ok []bool) (runs, first, last int) {
+	first, last = -1, -1
+	for i, v := range ok {
+		if !v {
+			continue
+		}
+		if last != i-1 || first < 0 {
+			runs++
+		}
+		if first < 0 {
+			first = i
+		}
+		last = i
+	}
+	return runs, first, last
+}
+
+// reviewVisit is the assignment as round 1 made it: every light against
+// the tile planes and the slices, then a visit to every cluster it marks,
+// in the lights' order. It returns, per cluster, how many lights want it
+// and the first k of them. With merge, a light whose marks along an axis
+// make more than two runs takes every tile from its first to its last (the
+// rule the rewrite states for its boxes); merged counts those lights.
+func reviewVisit(cfg LightClusterConfig, vp core.Mat4, eye core.Vec3, lights []clusterLight, merge bool) (want []int32, first []uint32, culled, twoRuns, merged int) {
+	cfg = cfg.normalized()
+	lights = lights[:min(len(lights), cfg.MaxLights)]
+	X, Y, k := cfg.TilesX, cfg.TilesY, cfg.MaxPerCluster
+	px, py := make([]clusterPlane, X+1), make([]clusterPlane, Y+1)
+	tilePlanes(px, vp, 0, X)
+	tilePlanes(py, vp, 1, Y)
+	var front [1]clusterPlane
+	tilePlanes(front[:], vp, 3, 1)
+	okX, okY := make([]bool, X), make([]bool, Y)
+	want = make([]int32, cfg.Clusters())
+	first = make([]uint32, cfg.Clusters()*k)
+	for i, l := range lights {
+		if !(l.Range > 0) {
+			culled++
+			continue
+		}
+		if l.Angle > 0 && l.Angle < 1.4 {
+			l.baseR = l.Range * math32.Tan(l.Angle)
+		}
+		dx, dy, dz := l.Pos.X-eye.X, l.Pos.Y-eye.Y, l.Pos.Z-eye.Z
+		d := math32.Sqrt(dx*dx + dy*dy + dz*dz)
+		pad := l.Range * (1 + clusterSlack)
+		s0 := clusterSlice(cfg, (d-pad)*(1-clusterSlack))
+		s1 := clusterSlice(cfg, (d+pad)*(1+clusterSlack))
+		if f := front[0]; f.ok {
+			if _, hi := l.span(f.nx*l.Pos.X+f.ny*l.Pos.Y+f.nz*l.Pos.Z+f.d, f.nx, f.ny, f.nz); hi < 0 {
+				culled++
+				continue
+			}
+		}
+		if !l.tileSpans(px, okX) || !l.tileSpans(py, okY) {
+			culled++
+			continue
+		}
+		two, more := false, false
+		for _, ok := range [][]bool{okX, okY} {
+			runs, a, b := reviewRuns(ok)
+			two = two || runs == 2
+			if runs > 2 {
+				more = true
+				if merge {
+					for j := a; j <= b; j++ {
+						ok[j] = true
+					}
+				}
+			}
+		}
+		if two {
+			twoRuns++
+		}
+		if more {
+			merged++
+		}
+		for s := s0; s <= s1; s++ {
+			for ty := 0; ty < Y; ty++ {
+				if !okY[ty] {
+					continue
+				}
+				for tx := 0; tx < X; tx++ {
+					if !okX[tx] {
+						continue
+					}
+					c := (s*Y+ty)*X + tx
+					if n := int(want[c]); n < k {
+						first[c*k+n] = uint32(i)
+					}
+					want[c]++
+				}
+			}
+		}
+	}
+	return want, first, culled, twoRuns, merged
+}
+
+// reviewHold holds an assignment (its packed words and its stats) to a
+// visit's counts: every list the first k of the lights that want its
+// cluster, the cut mark where more want it, and every figure of LightStats.
+func reviewHold(t *testing.T, name string, g *lightClusters, submitted, culled int, want []int32, first []uint32) {
+	t.Helper()
+	cfg := g.Cfg
+	k := cfg.MaxPerCluster
+	w := reviewWords(g.pack(nil))
+	st := LightStats{Submitted: submitted, Dropped: max(submitted-cfg.MaxLights, 0), Culled: culled, Clusters: cfg.Clusters()}
+	for c := range want {
+		n := min(int(want[c]), k)
+		list, over := w.cell(c)
+		if !slices.Equal(list, first[c*k:c*k+n]) || over != (int(want[c]) > k) {
+			t.Fatalf("%s: cluster %d of %dx%dx%d lists %v (cut: %v); a visit gives %d lights, the first %v", name, c, cfg.TilesX, cfg.TilesY, cfg.Slices, list, over, want[c], first[c*k:c*k+n])
+		}
+		if n > 0 {
+			st.Used++
+		}
+		st.Assignments += n
+		st.MaxInCluster = max(st.MaxInCluster, n)
+		if int(want[c]) > k {
+			st.Overflowed++
+			st.OverflowDropped += int(want[c]) - k
+		}
+	}
+	if g.Stats != st {
+		t.Errorf("%s: stats %+v, a visit says %+v", name, g.Stats, st)
+	}
+	if len(g.Indices) != st.Assignments {
+		t.Errorf("%s: %d list entries held for %d assignments", name, len(g.Indices), st.Assignments)
+	}
+}
+
+// The lists and the stats after the rewrite are round 1's: a visit to every
+// cluster a light's tile marks and slices name gives the same first
+// MaxPerCluster lights in the caller's order, the same cut marks and the
+// same LightStats, for the awkward cameras and lights of round 1, on grids
+// of every shape, with lists that fit and lists cut to 8, 2 and 1. Where a
+// light's marks make more than two runs along an axis the rewrite lists it
+// from the first to the last (more clusters, never fewer): the test counts
+// those lights, and holds the rewrite to that rule there.
+func TestReviewG312R2ListsAreRound1s(t *testing.T) {
+	grids := []LightClusterConfig{
+		{},
+		{TilesX: 5, TilesY: 3, Slices: 7, Near: 2, Far: 30},
+		{TilesX: 64, TilesY: 64, Slices: 64, MaxLights: 24},
+		{TilesX: 1, TilesY: 64, Slices: 1},
+		{TilesX: 64, TilesY: 1, Slices: 1},
+		{TilesX: 1, TilesY: 1, Slices: 64},
+		{TilesX: 33, TilesY: 2, Slices: 64, Near: 0.001, Far: 1e6},
+		{TilesX: 1, TilesY: 1, Slices: 1},
+	}
+	scenes, two, merged, cut, differ := 0, 0, 0, 0, 0
+	for _, v := range reviewViews(core.Vec3{}) {
+		for gi, grid := range grids {
+			rng := rand.New(rand.NewSource(int64(900 + gi)))
+			lights := reviewLights(rng, 300, v.eye, core.Vec3{}) // 300: past the default MaxLights of 256
+			for _, k := range []int{256, 8, 2, 1} {
+				cfg := grid
+				cfg.MaxPerCluster = k
+				var g lightClusters
+				g.assign(cfg, v.vp, v.eye, lights)
+				want, first, culled, tw, mg := reviewVisit(cfg, v.vp, v.eye, lights, true)
+				name := fmt.Sprintf("%s, grid %d, lists of %d", v.name, gi, g.Cfg.MaxPerCluster)
+				reviewHold(t, name, &g, len(lights), culled, want, first)
+				scenes++
+				two += tw
+				merged += mg
+				cut += g.Stats.Overflowed
+				if mg > 0 {
+					// Round 1 itself, with no rule for more than two runs.
+					w1, _, _, _, _ := reviewVisit(cfg, v.vp, v.eye, lights, false)
+					if !slices.Equal(w1, want) {
+						differ++
+						for c := range w1 {
+							if w1[c] > want[c] {
+								t.Fatalf("%s: cluster %d is wanted by %d lights in round 1 and by %d now: a light was left off", name, c, w1[c], want[c])
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	t.Logf("%d frames: the lists and stats are a visit's; %d lights had two runs of tiles along an axis, %d more than two (listed from first to last: %d frames differ from round 1 there, by more clusters); %d lists cut", scenes, two, merged, differ, cut)
+	if two == 0 || cut == 0 {
+		t.Errorf("%d lights of two runs and %d cut lists: the test does not test", two, cut)
+	}
+}
+
+// reviewBoxVisit is the counts and first k lights of a frame's boxes by a
+// visit to every cluster of every box, and the number of the last box that
+// puts a light on a list (-1: none).
+func reviewBoxVisit(cfg LightClusterConfig, boxes []clusterBox) (want []int32, first []uint32, lastWriter int) {
+	X, Y, k := cfg.TilesX, cfg.TilesY, cfg.MaxPerCluster
+	want = make([]int32, cfg.Clusters())
+	first = make([]uint32, cfg.Clusters()*k)
+	lastWriter = -1
+	for bi, b := range boxes {
+		for s := int(b.s0); s <= int(b.s1); s++ {
+			for _, ry := range b.y[:b.ny] {
+				for ty := int(ry[0]); ty <= int(ry[1]); ty++ {
+					for _, rx := range b.x[:b.nx] {
+						for tx := int(rx[0]); tx <= int(rx[1]); tx++ {
+							c := (s*Y+ty)*X + tx
+							if n := int(want[c]); n < k {
+								first[c*k+n] = b.light
+								lastWriter = bi
+							}
+							want[c]++
+						}
+					}
+				}
+			}
+		}
+	}
+	return want, first, lastWriter
+}
+
+// reviewBoxRows is the rows of tiles a box holds over all its slices.
+func reviewBoxRows(b clusterBox) int {
+	rows := 0
+	for _, ry := range b.y[:b.ny] {
+		rows += int(ry[1]) - int(ry[0]) + 1
+	}
+	return rows * (int(b.s1) - int(b.s0) + 1)
+}
+
+// reviewRandomBox is a box of one or two runs each way and a span of
+// slices: single tiles, whole axes, runs that touch.
+func reviewRandomBox(rng *rand.Rand, cfg LightClusterConfig, light int) clusterBox {
+	runs := func(n int) (r [2][2]uint16, count uint8) {
+		a, b := rng.Intn(n), rng.Intn(n)
+		if a > b {
+			a, b = b, a
+		}
+		switch rng.Intn(6) {
+		case 0:
+			a, b = 0, n-1
+		case 1:
+			b = a
+		}
+		r[0] = [2]uint16{uint16(a), uint16(b)}
+		count = 1
+		if b+1 < n && rng.Intn(2) == 0 {
+			c := b + 1 + rng.Intn(n-b-1) // b+1: a run that touches the first
+			d := c + rng.Intn(n-c)
+			r[1] = [2]uint16{uint16(c), uint16(d)}
+			count = 2
+		}
+		return r, count
+	}
+	b := clusterBox{light: uint32(light)}
+	b.x, b.nx = runs(cfg.TilesX)
+	b.y, b.ny = runs(cfg.TilesY)
+	s, _ := runs(cfg.Slices)
+	b.s0, b.s1 = s[0][0], s[0][1]
+	return b
+}
+
+// build, given boxes directly, at the corners of the grid and of the
+// capacities: grids of one cluster, of one row, column and pile of 64, the
+// finest one; lists of 1, 2, 255 and 256; no box, one, exactly as many as a
+// list holds, one more, 4096. The lists, cut marks and stats are a visit's;
+// the rows looked at stay inside the stated bound; and the frame stops with
+// the last box that writes anything (no row of a later box is looked at).
+func TestReviewG312R2BuildAtCorners(t *testing.T) {
+	type corner struct {
+		x, y, s, k, lights int
+	}
+	corners := []corner{
+		{1, 1, 1, 1, 1}, {1, 1, 1, 1, 4096}, {1, 1, 1, 256, 4096}, {1, 1, 1, 255, 255},
+		{64, 1, 1, 2, 4096}, {1, 64, 1, 3, 500}, {1, 1, 64, 1, 500}, {2, 2, 2, 256, 4096},
+		{64, 64, 1, 256, 600}, {7, 5, 3, 255, 4096}, {16, 9, 24, 32, 4096}, {64, 64, 64, 256, 4096},
+		{3, 64, 64, 256, 300}, {64, 3, 2, 1, 4096},
+	}
+	rng := rand.New(rand.NewSource(21))
+	var g lightClusters // one, reused: what a box before left behind must not show
+	frames := 0
+	for _, cn := range corners {
+		cfg := LightClusterConfig{TilesX: cn.x, TilesY: cn.y, Slices: cn.s, MaxLights: cn.lights, MaxPerCluster: cn.k}.normalized()
+		k := cfg.MaxPerCluster
+		for _, n := range []int{0, 1, k - 1, k, k + 1, 2*k + 3, cn.lights} {
+			n = min(max(n, 0), cn.lights)
+			for _, kind := range []string{"random", "everywhere", "everywhere then random", "small then everywhere"} {
+				if cfg.Clusters() > 100000 && n > 300 {
+					n = 300 // the visit is the slow part
+				}
+				g.Cfg = cfg
+				g.Stats = LightStats{Submitted: n, Clusters: cfg.Clusters()}
+				g.boxes = g.boxes[:0]
+				whole := func(i int) clusterBox {
+					b := clusterBox{light: uint32(i), s1: uint16(cn.s - 1), nx: 1, ny: 1}
+					b.x[0], b.y[0] = [2]uint16{0, uint16(cn.x - 1)}, [2]uint16{0, uint16(cn.y - 1)}
+					return b
+				}
+				for i := 0; i < n; i++ {
+					b := reviewRandomBox(rng, cfg, i)
+					switch {
+					case kind == "everywhere", kind == "everywhere then random" && i < n/2, kind == "small then everywhere" && i >= n/2:
+						b = whole(i)
+					}
+					g.boxes = append(g.boxes, b)
+				}
+				g.build()
+				name := fmt.Sprintf("%dx%dx%d, lists of %d, %d boxes %s", cn.x, cn.y, cn.s, k, n, kind)
+				want, first, lastWriter := reviewBoxVisit(cfg, g.boxes)
+				reviewHold(t, name, &g, n, 0, want, first)
+				most := 0
+				for _, b := range g.boxes[:lastWriter+1] {
+					most += reviewBoxRows(b)
+				}
+				if g.rows > most || g.rows > cfg.MaxLights*cfg.TilesY*cfg.Slices {
+					t.Errorf("%s: %d rows looked at; the %d boxes up to the last that writes hold %d, and the stated bound is %d", name, g.rows, lastWriter+1, most, cfg.MaxLights*cfg.TilesY*cfg.Slices)
+				}
+				if kind == "everywhere" && n >= k && g.rows != k*cn.y*cn.s {
+					t.Errorf("%s: %d rows looked at, want the %d of the %d boxes that fill every list", name, g.rows, k*cn.y*cn.s, k)
+				}
+				frames++
+			}
+		}
+	}
+	t.Logf("%d frames of boxes at %d corners: lists, cut marks and stats are a visit's, and no row is looked at after the last box that writes", frames, len(corners))
+}
+
+// reviewFillCount does build's fill again from its boxes and cells, counting
+// what it does: the rows looked at, the searches for a cluster with room
+// (one for each run of each row, one after each entry written), the links
+// those follow, and the entries written. It returns the lists it wrote, to
+// be held to build's.
+func reviewFillCount(g *lightClusters) (rows, finds, links, wrote int, indices []uint32) {
+	cfg := g.Cfg
+	X, Y, S := cfg.TilesX, cfg.TilesY, cfg.Slices
+	nc := cfg.Clusters()
+	cur, next, end := make([]uint32, nc), make([]uint32, nc+1), make([]uint32, nc)
+	left := make([]int, S)
+	total := 0
+	for c := 0; c < nc; c++ {
+		cell := g.Cells[c]
+		n := cell >> 22 & 0x1ff
+		cur[c], end[c], next[c] = cell&0x3fffff, cell&0x3fffff+n, uint32(c)
+		left[c/(X*Y)] += int(n)
+		total += int(n)
+	}
+	next[nc] = uint32(nc)
+	indices = make([]uint32, total)
+	room := func(c uint32) uint32 {
+		finds++
+		for next[c] != c {
+			links++
+			next[c] = next[next[c]]
+			c = next[c]
+		}
+		return c
+	}
+	for bi := range g.boxes {
+		if total == 0 {
+			break
+		}
+		b := &g.boxes[bi]
+		for s := int(b.s0); s <= int(b.s1); s++ {
+			if left[s] == 0 {
+				continue
+			}
+			n := 0
+			for _, ry := range b.y[:b.ny] {
+				for ty := int(ry[0]); ty <= int(ry[1]); ty++ {
+					rows++
+					row := uint32((s*Y + ty) * X)
+					for _, rx := range b.x[:b.nx] {
+						last := row + uint32(rx[1])
+						for c := room(row + uint32(rx[0])); c <= last; c = room(c + 1) {
+							indices[cur[c]] = b.light
+							cur[c]++
+							n++
+							if cur[c] == end[c] {
+								next[c] = c + 1
+							}
+						}
+					}
+				}
+			}
+			left[s] -= n
+			total -= n
+			wrote += n
+		}
+	}
+	return rows, finds, links, wrote, indices
+}
+
+// The stated worst case, by counts and on the clock. lightcluster.go's
+// header and docs/3d.md bound a frame's fill by Clusters · MaxPerCluster
+// entries written and MaxLights · TilesY · Slices rows looked at for room,
+// "one step each", and docs/3d.md gives 150 to 160 ms for "the worst case
+// for the rows" on the finest grid. This looks for the frame that costs
+// most on that grid (64·64·64, 4096 lights, lists of 15) and counts its
+// rows, its searches for a cluster with room and the links they follow:
+//
+//   - every light everywhere (the lists fill and the frame stops);
+//   - the implementer's worst: all lights but the last on every tile but
+//     the last across, the last light on that one;
+//   - the same with every light's tiles in two runs (as a light beside the
+//     eye has them): two searches a row, not one;
+//   - two runs of one tile each;
+//   - and one made of real lights, through assign: 4095 lamps of 50 m just
+//     beside the eye (their tiles are two runs, on every row and slice)
+//     and one light that reaches everything.
+//
+// The rows hold the stated bound in all of them, and the steps hold twice
+// it (a box has at most two runs across). While the header says a row costs
+// one step, the steps are held to that too: with two runs a row costs two.
+func TestReviewG312R2WorstCaseByCounts(t *testing.T) {
+	cfg := LightClusterConfig{TilesX: 64, TilesY: 64, Slices: 64, MaxLights: 4096, MaxPerCluster: 256}.normalized()
+	nc, k := cfg.Clusters(), cfg.MaxPerCluster
+	bound := cfg.MaxLights * cfg.TilesY * cfg.Slices
+	whole := func(i int) clusterBox {
+		b := clusterBox{light: uint32(i), s1: 63, nx: 1, ny: 1}
+		b.x[0], b.y[0] = [2]uint16{0, 63}, [2]uint16{0, 63}
+		return b
+	}
+	frames := []struct {
+		name string
+		box  func(i int) clusterBox
+	}{
+		{"every light everywhere", whole},
+		{"all but the last tile across, then that tile", func(i int) clusterBox {
+			b := whole(i)
+			b.x[0] = [2]uint16{0, 62}
+			if i == 4095 {
+				b.x[0] = [2]uint16{63, 63}
+			}
+			return b
+		}},
+		{"two runs of tiles a light, then the tile between", func(i int) clusterBox {
+			b := whole(i)
+			b.x, b.nx = [2][2]uint16{{0, 30}, {32, 63}}, 2
+			if i == 4095 {
+				b.x, b.nx = [2][2]uint16{{31, 31}}, 1
+			}
+			return b
+		}},
+		{"two runs of one tile a light, then the rest", func(i int) clusterBox {
+			b := whole(i)
+			b.x, b.nx = [2][2]uint16{{0, 0}, {63, 63}}, 2
+			if i == 4095 {
+				b.x, b.nx = [2][2]uint16{{1, 62}}, 1
+			}
+			return b
+		}},
+	}
+	var g lightClusters
+	var words []uint32
+	worstSteps, worstName := 0, ""
+	for _, f := range frames {
+		make1 := func() {
+			g.Cfg = cfg
+			g.Stats = LightStats{Submitted: cfg.MaxLights, Clusters: nc}
+			g.boxes = g.boxes[:0]
+			for i := 0; i < cfg.MaxLights; i++ {
+				g.boxes = append(g.boxes, f.box(i))
+			}
+			g.build()
+			words = g.pack(words)
+		}
+		make1()
+		best := time.Duration(math.MaxInt64)
+		for i := 0; i < 2 && !testing.Short(); i++ {
+			t0 := time.Now()
+			make1()
+			best = min(best, time.Since(t0))
+		}
+		rows, finds, links, wrote, indices := reviewFillCount(&g)
+		if rows != g.rows || !slices.Equal(indices, g.Indices) || wrote != g.Stats.Assignments {
+			t.Fatalf("%s: the test's count of the fill is not build's: %d rows against %d, %d entries against %d", f.name, rows, g.rows, wrote, g.Stats.Assignments)
+		}
+		steps := links // a search that finds its start full follows a link; one that finds room writes an entry
+		t.Logf("%-50s %8d rows (bound %d), %8d entries (bound %d), %8d searches for room and %8d links beside them: %.2f steps a row; %v", f.name,
+			rows, bound, wrote, nc*k, finds-wrote, links, float64(steps)/float64(max(rows, 1)), best)
+		if rows > bound || wrote > nc*k || 4*len(words) > cfg.bufferSize() {
+			t.Errorf("%s: %d rows (bound %d), %d entries (bound %d), %d bytes of words (bound %d)", f.name, rows, bound, wrote, nc*k, 4*len(words), cfg.bufferSize())
+		}
+		if steps > worstSteps {
+			worstSteps, worstName = steps, f.name
+		}
+		if best != time.Duration(math.MaxInt64) && best > time.Second {
+			t.Errorf("%s: %v a frame", f.name, best)
+		}
+	}
+	// The same from real lights: lamps beside the eye, then one everywhere.
+	v := reviewViews(core.Vec3{})[0]
+	side := core.V3(v.vp[0], v.vp[4], v.vp[8]).Normalize() // the view's right
+	lamps := make([]clusterLight, 4096)
+	for i := range lamps {
+		lamps[i] = clusterLight{Pos: v.eye.Add(side.Scale(50.1)), Range: 50}
+	}
+	lamps[4095] = clusterLight{Pos: v.eye, Range: 1e5}
+	geo := cfg
+	geo.Near, geo.Far = 1, 100
+	g.assign(geo, v.vp, v.eye, lamps)
+	words = g.pack(words)
+	best := time.Duration(math.MaxInt64)
+	for i := 0; i < 2 && !testing.Short(); i++ {
+		t0 := time.Now()
+		g.assign(geo, v.vp, v.eye, lamps)
+		words = g.pack(words)
+		best = min(best, time.Since(t0))
+	}
+	rows, finds, links, wrote, indices := reviewFillCount(&g)
+	if rows != g.rows || !slices.Equal(indices, g.Indices) {
+		t.Fatalf("real lights: the test's count of the fill is not build's: %d rows against %d", rows, g.rows)
+	}
+	b0 := g.boxes[0]
+	t.Logf("%-50s %8d rows (bound %d), %8d entries (bound %d), %8d searches for room and %8d links beside them: %.2f steps a row; %v", "4095 lamps beside the eye, then one everywhere",
+		rows, bound, wrote, nc*k, finds-wrote, links, float64(links)/float64(max(rows, 1)), best)
+	t.Logf("a lamp's box: tiles across %v, down %v, slices %d to %d", b0.x[:b0.nx], b0.y[:b0.ny], b0.s0, b0.s1)
+	if b0.nx != 2 || rows < bound*9/10 {
+		t.Errorf("real lights: a lamp's tiles are %d runs and the frame looked at %d rows: not the frame the test means", b0.nx, rows)
+	}
+	if rows > bound {
+		t.Errorf("real lights: %d rows looked at, bound %d", rows, bound)
+	}
+	if links > worstSteps {
+		worstSteps, worstName = links, "4095 lamps beside the eye, then one everywhere"
+	}
+	// Two runs a box at most, so two searches a row at most, and what
+	// shortening the links costs once (a pass over the clusters).
+	slack := 2 * nc
+	if worstSteps > 2*bound+slack {
+		t.Errorf("%s: %d steps looking for room, more than two a row (%d)", worstName, worstSteps, 2*bound)
+	}
+	// The statement: "MaxLights · TilesY · Slices rows looked at for room
+	// (one step each)". Held while lightcluster.go's header says it.
+	src, err := os.ReadFile("lightcluster.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(src), "rows looked at for room (one step each)") && worstSteps > bound+slack {
+		t.Errorf("%s: %d steps looking for room, %.2f times the %d that lightcluster.go's header and docs/3d.md state (MaxLights · TilesY · Slices rows, \"one step each\"): a light whose tiles are two runs costs two searches a row",
+			worstName, worstSteps, float64(worstSteps)/float64(bound), bound)
+	}
+}
+
+// The stated bound on the words: "the words of bufferSize() to upload
+// (16,777,264 bytes at most)" in lightcluster.go's header, "16.8 MB at
+// most for any config" in docs/3d.md. That is the finest grid's buffer. A
+// grid a little coarser gets longer lists and a bigger buffer, because the
+// 4,194,303 words bound the lists and not the cells beside them.
+func TestReviewG312R2StatedUploadBound(t *testing.T) {
+	// The number as lightcluster.go's header states it, so the test follows
+	// the statement if it is the statement that changes.
+	src, err := os.ReadFile("lightcluster.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`upload \(([0-9,]+) bytes`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("lightcluster.go's header no longer states the most bytes of words a frame uploads (\"to upload (N bytes at most)\"): the test reads the bound from there")
+	}
+	stated, err := strconv.Atoi(strings.ReplaceAll(string(m[1]), ",", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	most, at := 0, LightClusterConfig{}
+	over := 0
+	for x := 1; x <= 64; x++ {
+		for y := x; y <= 64; y++ {
+			for s := 1; s <= 64; s++ {
+				c := LightClusterConfig{TilesX: x, TilesY: y, Slices: s, MaxLights: 4096, MaxPerCluster: 256}.normalized()
+				if c.Clusters()*c.MaxPerCluster > 4194303 {
+					t.Fatalf("%+v: lists of %d entries in all", c, c.Clusters()*c.MaxPerCluster)
+				}
+				if b := c.bufferSize(); b > most {
+					most, at = b, c
+				}
+				if c.bufferSize() > stated {
+					over++
+				}
+			}
+		}
+	}
+	finest := LightClusterConfig{TilesX: 64, TilesY: 64, Slices: 64, MaxLights: 4096, MaxPerCluster: 256}.normalized()
+	t.Logf("the finest grid's buffer is %d bytes; the largest is %d bytes, for %dx%dx%d with lists of %d; %d grids (x ≤ y) are past the stated %d",
+		finest.bufferSize(), most, at.TilesX, at.TilesY, at.Slices, at.MaxPerCluster, over, stated)
+	// A frame that fills it: the words are the buffer's size.
+	var g lightClusters
+	lights := make([]clusterLight, at.MaxPerCluster)
+	v := reviewViews(core.Vec3{})[0]
+	for i := range lights {
+		lights[i] = clusterLight{Pos: v.eye, Range: 1e5}
+	}
+	g.assign(at, v.vp, v.eye, lights)
+	if words := g.pack(nil); 4*len(words) != most {
+		t.Errorf("%d lights everywhere on that grid make %d bytes of words, the buffer is %d", len(lights), 4*len(words), most)
+	}
+	if most > stated {
+		t.Errorf("a %dx%dx%d grid (lists of %d) uploads up to %d bytes of words, %.1f%% past the %d bytes stated as the most for any config",
+			at.TilesX, at.TilesY, at.Slices, at.MaxPerCluster, most, 100*float64(most-stated)/float64(stated), stated)
+	}
+}
+
+// reviewScratch is the bytes an assignment's slices hold.
+func reviewScratch(g *lightClusters, words []uint32) int {
+	return 4*(cap(g.Cells)+cap(g.Indices)+cap(g.diff)+cap(g.cur)+cap(g.next)+cap(g.zero)+cap(words)) +
+		8*cap(g.leftS) + cap(g.okX) + cap(g.okY) + cap(g.boxes)*int(unsafe.Sizeof(clusterBox{})) + cap(g.planes)*int(unsafe.Sizeof(clusterPlane{}))
+}
+
+// The scratch memory does not grow across frames or changes of grid: after
+// one round of grids (default, coarse, the finest dense, the widest
+// buffer) another fifty rounds add nothing and allocate nothing, and what
+// is held is what the largest grid needs, about twice its words.
+func TestReviewG312R2ScratchDoesNotGrow(t *testing.T) {
+	v := reviewViews(core.Vec3{})[1]
+	rng := rand.New(rand.NewSource(6))
+	lights := reviewLights(rng, 4096, v.eye, core.Vec3{})
+	dense := make([]clusterLight, 4096)
+	for i := range dense {
+		dense[i] = clusterLight{Pos: v.eye, Range: 1e5}
+	}
+	type frame struct {
+		cfg    LightClusterConfig
+		lights []clusterLight
+	}
+	frames := []frame{
+		{LightClusterConfig{}, lights[:300]},
+		{LightClusterConfig{TilesX: 64, TilesY: 64, Slices: 64, MaxLights: 4096}, dense},
+		{LightClusterConfig{TilesX: 2, TilesY: 2, Slices: 2, MaxLights: 4096, MaxPerCluster: 256}, lights},
+		{LightClusterConfig{TilesX: 64, TilesY: 64, Slices: 60, MaxLights: 4096, MaxPerCluster: 256}, dense[:40]},
+		{LightClusterConfig{TilesX: 1, TilesY: 1, Slices: 1}, lights[:5]},
+		{LightClusterConfig{MaxPerCluster: 1}, dense[:256]},
+		{LightClusterConfig{TilesX: 64, TilesY: 1, Slices: 64, MaxLights: 4096}, lights},
+	}
+	var g lightClusters
+	var words []uint32
+	round := func() {
+		for _, f := range frames {
+			g.assign(f.cfg, v.vp, v.eye, f.lights)
+			words = g.pack(words)
+		}
+	}
+	round()
+	first := reviewScratch(&g, words)
+	allocs := testing.AllocsPerRun(5, round)
+	for i := 0; i < 45; i++ {
+		round()
+	}
+	after := reviewScratch(&g, words)
+	most := 0
+	for _, f := range frames {
+		most = max(most, f.cfg.normalized().bufferSize())
+	}
+	t.Logf("the scratch holds %d bytes after one round of %d grids and %d after fifty; the largest grid's words are %d bytes; %v allocations a round", first, len(frames), after, most, allocs)
+	if after != first || allocs != 0 {
+		t.Errorf("the scratch grew from %d to %d bytes over fifty rounds of the same frames, with %v allocations a round", first, after, allocs)
+	}
+	if after > 3*most {
+		t.Errorf("the scratch holds %d bytes, more than three times the largest grid's words (%d)", after, most)
+	}
+}
+
+// Round 1's nits, answered. Whatever Near and Far are asked for, the grid
+// in force spans distances whose ratio a float32 holds, the word the shader
+// multiplies its logarithm by is a finite number above zero, and every
+// distance (none, infinite, not a number) has a slice. And a fine grid's
+// lists are as long as docs/3d.md now says: 31 for 64·64·32, 15 for
+// 64·64·64.
+func TestReviewG312R2SlicesSpanAndFineGrids(t *testing.T) {
+	inf, nan := float32(math.Inf(1)), float32(math.NaN())
+	vals := []float32{0, -1, inf, -inf, nan, 1e-45, 1e-38, 1e-30, 1e-10, 0.1, 1, 999, 1000, 1e10, 1e30, 3.4e38}
+	n := 0
+	for _, near := range vals {
+		for _, far := range vals {
+			c := LightClusterConfig{Near: near, Far: far}.normalized()
+			r := c.Far / c.Near
+			if !(c.Near > 0) || !(r > 1) || math.IsInf(float64(r), 0) || math.IsInf(float64(c.Far), 0) || c.normalized() != c {
+				t.Errorf("Near %g, Far %g: in force %g and %g (ratio %g; normalized again %+v)", near, far, c.Near, c.Far, r, c.normalized())
+				continue
+			}
+			var g lightClusters
+			g.assign(LightClusterConfig{Near: near, Far: far}, core.Mat4Identity(), core.Vec3{}, nil)
+			w := g.pack(nil)
+			if depth := math.Float32frombits(w[9]); !(depth > 0) || math.IsInf(float64(depth), 0) || math.Float32frombits(w[8]) != c.Near {
+				t.Errorf("Near %g, Far %g: the shader is given Near %g and %g slices a unit of logarithm", near, far, math.Float32frombits(w[8]), depth)
+			}
+			prev := 0
+			for _, d := range []float32{-inf, -1, 0, c.Near, c.Near * 1.0001, (c.Near + c.Far) / 2, c.Far, c.Far * 2, 3.4e38, inf} {
+				s := clusterSlice(c, d)
+				if s < prev || s >= c.Slices {
+					t.Errorf("Near %g, Far %g: distance %g is in slice %d of %d, after slice %d", near, far, d, s, c.Slices, prev)
+				}
+				prev = s
+			}
+			if s := clusterSlice(c, nan); s < 0 || s >= c.Slices {
+				t.Errorf("Near %g, Far %g: a distance that is no number is in slice %d", near, far, s)
+			}
+			// A value that is a distance is kept as asked, when the pair is one.
+			if near >= 1e-30 && near <= 1e30 && far > near && far <= near*1e30 && !math.IsInf(float64(far), 0) && (c.Near != near || c.Far != far) {
+				t.Errorf("Near %g, Far %g are distances and became %g and %g", near, far, c.Near, c.Far)
+			}
+			n++
+		}
+	}
+	for _, tc := range [][4]int{{64, 64, 32, 31}, {64, 64, 64, 15}, {64, 64, 31, 33}, {16, 9, 24, 256}, {64, 64, 4, 255}, {64, 64, 3, 256}} {
+		c := LightClusterConfig{TilesX: tc[0], TilesY: tc[1], Slices: tc[2], MaxLights: 4096, MaxPerCluster: 4096}.normalized()
+		if c.MaxPerCluster != tc[3] {
+			t.Errorf("%dx%dx%d: lists of %d, want %d", tc[0], tc[1], tc[2], c.MaxPerCluster, tc[3])
+		}
+	}
+	if d := (LightClusterConfig{TilesX: 64, TilesY: 64, Slices: 32}).normalized(); d.MaxPerCluster != 31 {
+		t.Errorf("64x64x32 with the default MaxPerCluster: lists of %d, the docs say 31", d.MaxPerCluster)
+	}
+	t.Logf("%d pairs of Near and Far span distances", n)
+}
+
+// A Far that is one float32 past Near still spans distances: the ratio
+// rounds to more than 1 (not to 1, whose logarithm is 0), so the shader is
+// handed a finite number of slices a unit. The other end of round 1's nit
+// about a Near and Far that are no distances: the ratio is held from above
+// (1e30) in normalized, and from below by the division itself.
+func TestReviewG312R2FarAStepPastNear(t *testing.T) {
+	for _, near := range []float32{1.9999999, 0.1, 1000, 3} {
+		far := math.Nextafter32(near, float32(math.Inf(1)))
+		c := LightClusterConfig{Near: near, Far: far}.normalized()
+		var g lightClusters
+		g.assign(LightClusterConfig{Near: near, Far: far}, core.Mat4Identity(), core.Vec3{}, nil)
+		depth := math.Float32frombits(g.pack(nil)[9])
+		if r := c.Far / c.Near; !(r > 1) || math.IsInf(float64(depth), 0) || !(depth > 0) {
+			t.Errorf("Near %.9g, Far %.9g (the next float32): in force %.9g and %.9g, whose ratio is %.9g; the shader's slices a unit of logarithm are %g", near, far, c.Near, c.Far, r, depth)
+		}
+	}
 }

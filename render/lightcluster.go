@@ -38,10 +38,16 @@ package render
 //	MaxLights · (TilesX + TilesY + 3)   plane tests
 //	a few passes over Clusters()        counts, cells, links
 //	Clusters() · MaxPerCluster          list entries written (4,194,303 at most)
-//	MaxLights · TilesY · Slices         rows looked at for room (one step each)
+//	MaxLights · TilesY · Slices         rows looked at for room, each with a
+//	                                    search for every run of the light's
+//	                                    tiles there: two at most, since a
+//	                                    tile with room may lie between them
 //
-// on the CPU, the words of bufferSize() to upload (16,777,264 bytes at
-// most), and MaxPerCluster lights a pixel on the GPU.
+// on the CPU, the words of bufferSize() to upload (17,717,664 bytes at
+// most, which is 62·63·63 clusters with lists of 17: the 4,194,303 words
+// bound the lists, and the cells come on top; the finest grid's 64·64·64
+// with lists of 15 are 16,777,264), and MaxPerCluster lights a pixel on
+// the GPU.
 //
 // The GPU reads the result from one storage buffer (Renderer3D.clusterBuf,
 // binding 19 of the material pass's group 0; Clusters in matshader.go): a
