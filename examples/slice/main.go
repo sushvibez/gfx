@@ -36,6 +36,7 @@ func main() {
 	fov := flag.Float64("fov", 0, "field of view in radians (0: the settings')")
 	frames := flag.Int("frames", 0, "window: exit after N frames (0 = run the route until closed)")
 	flag.BoolVar(&cullDraws, "cull", false, "leave static draws outside the camera's frustum out of the main pass (render.Renderer3D.Cull)")
+	flag.BoolVar(&nodWalker, "nod", false, "the walker's head nods as it starts to walk: an action on an animation layer, which -check holds against the walker without it")
 	flag.Parse()
 	var err error
 	switch {
@@ -210,6 +211,12 @@ func runCheck(tracePath string, fov float32) error {
 	if o.r3.Cull {
 		fmt.Printf("culling: %d of %d draws left out of the main pass (%.0f%%; %d tested)\n",
 			o.culled, o.queued, 100*float64(o.culled)/float64(max(o.queued, 1)), o.tested)
+	}
+	if n := s.nod; n != nil {
+		if n.err != nil {
+			return n.err
+		}
+		fmt.Printf("walker nod: %d actions of %d ticks on the Head layer, the head moved on %d ticks, the spine on none, each action gone on its tick\n", n.count, n.ticks, n.moved)
 	}
 	fmt.Printf("route ok: %d checkpoints, %d ticks, walker steps %d, from %s\n", len(cps), s.route.length(), s.steps, from)
 	return nil

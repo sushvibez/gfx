@@ -31,6 +31,10 @@ import "fmt"
 //   - Everything depends only on the parameters given and the dt steps,
 //     so a replay of the same inputs reproduces the states, weights and
 //     events exactly.
+//
+// A machine can also be the source of an animation layer
+// (AnimLayer.NewStates, animlayers.go); the base player's Advance steps
+// that one.
 type AnimStates struct {
 	Player      *AnimationPlayer
 	states      map[string]AnimState
