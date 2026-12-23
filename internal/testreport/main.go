@@ -16,13 +16,22 @@
 // ends. A run that was cut off is summarised afterwards by reading its log
 // the same way: testreport -name "cut off" -summary out.md < out/test.log
 //
-// Exit status: 0 when no package failed, 1 when one did or the output ends
-// in a failing test, a panic or go test's closing FAIL with no package's
-// result line after it, 2 when the log or the summary could not be
-// written. The status of `go test` itself is the caller's to keep
-// (pipefail, or PIPESTATUS): a run can fail without a line this command
-// recognises (a go.mod it cannot read), and the summary then says that no
-// package has a result, not that packages passed.
+// go test can fail without a line this command recognises: a go.mod it
+// cannot read, a kill between two packages. Its exit status is the
+// caller's to keep (pipefail, or PIPESTATUS), and the caller can hand it
+// over as well, in a file written when go test returns, which is before
+// the input ends:
+//
+//	(s=0; go test ./... 2>&1 || s=$?; echo "$s" > st; exit "$s") | testreport -gostatus st -summary out.md
+//
+// A summary is then never packages that passed over a go test that
+// failed. Without the file the summary still says when the output ends
+// with no package's result line, and shows its last lines.
+//
+// Exit status: 0 when no package failed, 1 when one did, or the output
+// ends in a failing test, a panic or go test's closing FAIL with no
+// package's result line after it, or -gostatus holds a status that is not
+// 0; 2 when the log or the summary could not be written.
 package main
 
 import (
@@ -42,13 +51,14 @@ func main() {
 	logPath := flag.String("log", "", "append the whole output to this file, line by line as it arrives")
 	sumPath := flag.String("summary", "", "append the Markdown summary to this file when the input ends")
 	hide := flag.String("hide", "", "do not pass on go test's own \"?\" lines (a package with no tests) containing this; they still reach the log, and a line a test printed is never hidden")
+	goStatus := flag.String("gostatus", "", "a file that holds go test's exit status by the time the input ends")
 	flag.Parse()
-	os.Exit(run(os.Stdin, os.Stdout, os.Stderr, *name, *logPath, *sumPath, *hide))
+	os.Exit(run(os.Stdin, os.Stdout, os.Stderr, *name, *logPath, *sumPath, *hide, *goStatus))
 }
 
 // run is the command: it copies in to out and to the log, and returns the
 // exit status.
-func run(stdin io.Reader, stdout, stderr io.Writer, name, logPath, sumPath, hide string) int {
+func run(stdin io.Reader, stdout, stderr io.Writer, name, logPath, sumPath, hide, goStatus string) int {
 	var logw *os.File
 	var logErr error
 	if logPath != "" {
@@ -93,8 +103,17 @@ func run(stdin io.Reader, stdout, stderr io.Writer, name, logPath, sumPath, hide
 		}
 	}
 	rep.end()
+	// go test has returned when its output ends, so its status is there to
+	// be read. A file that is missing or holds no number says nothing.
+	if goStatus != "" {
+		if b, err := os.ReadFile(goStatus); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
+				rep.goStatus = n
+			}
+		}
+	}
 	status := 0
-	if len(rep.failed) > 0 || rep.afterFailed {
+	if len(rep.failed) > 0 || rep.afterFailed || rep.goStatus != 0 {
 		status = 1
 	}
 	if logErr != nil {
@@ -151,6 +170,8 @@ type report struct {
 	// a failure: a failing test, a panic, or "FAIL" with no failing package.
 	after       *pkgResult
 	afterFailed bool
+
+	goStatus int // go test's own exit status, when the caller gave it; else 0
 }
 
 var (
@@ -395,8 +416,9 @@ func packages(n int) string {
 
 // write lists what a failing package printed: its failing tests with their
 // lines, the panic or timeout that stopped it, the compiler's lines, or
-// its last lines when none of those says why it failed.
-func (p *pkgResult) write(b *strings.Builder) {
+// its last lines when none of those says why it failed. loose is for the
+// output after the last package's result, which is no package's.
+func (p *pkgResult) write(b *strings.Builder, loose bool) {
 	for i, t := range p.tests {
 		if i == maxTests {
 			fmt.Fprintf(b, "- and %d more failing tests, in the log\n", len(p.tests)-maxTests)
@@ -413,11 +435,16 @@ func (p *pkgResult) write(b *strings.Builder) {
 		b.WriteString("- it did not build:\n")
 		fence(b, p.build, testLines)
 	}
-	if p.tail != nil && p.build == nil {
+	switch {
+	case p.tail != nil && p.build == nil && loose:
+		b.WriteString("- the last lines of the output:\n")
+		fence(b, p.tail, tailLines)
+	case p.tail != nil && p.build == nil:
 		b.WriteString("- no failing test is named; the last lines it printed:\n")
 		fence(b, p.tail, tailLines)
-	}
-	if len(p.tests) == 0 && p.stopped == nil && p.build == nil && p.tail == nil {
+	case len(p.tests) == 0 && p.stopped == nil && p.build == nil && loose:
+		b.WriteString("- `go test` ended with `FAIL` and nothing else: see the log\n")
+	case len(p.tests) == 0 && p.stopped == nil && p.build == nil:
 		b.WriteString("- it printed nothing: see the log\n")
 	}
 	b.WriteString("\n")
@@ -425,10 +452,11 @@ func (p *pkgResult) write(b *strings.Builder) {
 
 // markdown is the summary: one line when everything passed, and for a
 // failing run each failing package with its tests and their lines. A run
-// whose output ends with no package's result line is never summed up as
-// packages that passed: the heading says a result is missing, and the last
-// lines of the output follow. All end with the slowest packages, which is
-// where to look when a run nears its timeout.
+// whose output ends with no package's result line, or whose go test is
+// known to have failed, is never summed up as packages that passed: the
+// heading says which, and the last lines of the output follow. All end
+// with the slowest packages, which is where to look when a run nears its
+// timeout.
 func (r *report) markdown(name string) string {
 	var b strings.Builder
 	total := len(r.passed) + len(r.failed)
@@ -437,6 +465,8 @@ func (r *report) markdown(name string) string {
 		fmt.Fprintf(&b, "### %s: %d of %d packages failed\n\n", name, len(r.failed), total)
 	case r.after != nil && r.afterFailed:
 		fmt.Fprintf(&b, "### %s: failed without a package's result line\n\n", name)
+	case r.goStatus != 0:
+		fmt.Fprintf(&b, "### %s: go test failed (exit status %d), and no package's result line says FAIL\n\n", name, r.goStatus)
 	case r.after != nil && r.results == 0:
 		fmt.Fprintf(&b, "### %s: no package has a result line, so nothing was tested\n\n", name)
 	case r.after != nil:
@@ -455,7 +485,19 @@ func (r *report) markdown(name string) string {
 			fmt.Fprintf(&b, " %s", p.note)
 		}
 		b.WriteString("\n\n")
-		p.write(&b)
+		p.write(&b, false)
+	}
+	if len(r.failed) == 0 && !r.afterFailed && r.goStatus != 0 {
+		// The caller's word that go test failed, and nothing read says where.
+		if total > 0 {
+			fmt.Fprintf(&b, "%s passed by their result lines, and `go test` failed all the same: outside the tests, or it was stopped between two packages.", packages(total))
+		} else {
+			b.WriteString("`go test` failed before it printed an `ok` or `FAIL` line for any package (a `go.mod` it cannot read, a toolchain it cannot fetch), so nothing was tested.")
+		}
+		if r.after == nil {
+			b.WriteString(" It printed nothing after the last result line: see the log.")
+		}
+		b.WriteString("\n\n")
 	}
 	if r.after != nil {
 		switch {
@@ -463,12 +505,14 @@ func (r *report) markdown(name string) string {
 			b.WriteString("After the last package's result the output goes on with no result line: the run stopped there, or was stopped.\n\n")
 		case r.afterFailed:
 			fmt.Fprintf(&b, "The output ends in a failure with no `FAIL` line naming its package: `go test` stopped, or was stopped, before it got there (%s had passed).\n\n", packages(total))
+		case r.goStatus != 0:
+			// Said above.
 		case r.results == 0:
 			b.WriteString("`go test` printed no `ok` or `FAIL` line for any package: it stopped before the first test (a `go.mod` it cannot read, a toolchain it cannot fetch, no package to test) or was stopped. A step that failed failed here.\n\n")
 		default:
 			b.WriteString("The output after the last package's result has no result line of its own: the run stopped there, or was stopped. A step that failed failed here.\n\n")
 		}
-		r.after.write(&b)
+		r.after.write(&b, true)
 	}
 	if len(r.other) > 0 {
 		b.WriteString("Build output with no package result:\n\n")

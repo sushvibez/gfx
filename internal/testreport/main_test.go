@@ -169,7 +169,7 @@ func runOn(t *testing.T, text, hide string) (out string, status int, summary, lo
 	t.Helper()
 	dir := t.TempDir()
 	var stdout, stderr strings.Builder
-	status = run(strings.NewReader(text), &stdout, &stderr, "run", dir+"/log.txt", dir+"/summary.md", hide)
+	status = run(strings.NewReader(text), &stdout, &stderr, "run", dir+"/log.txt", dir+"/summary.md", hide, "")
 	s, _ := os.ReadFile(dir + "/summary.md")
 	l, _ := os.ReadFile(dir + "/log.txt")
 	return stdout.String(), status, string(s), string(l)
@@ -188,7 +188,7 @@ func TestNoResultLine(t *testing.T) {
 		not      []string // none is
 	}{
 		{"nothing was tested", "go: errors parsing go.mod:\ngo.mod:4: unknown directive: bogus\n", 0,
-			[]string{"### run: no package has a result line, so nothing was tested\n", "A step that failed failed here.", "  go.mod:4: unknown directive: bogus\n"},
+			[]string{"### run: no package has a result line, so nothing was tested\n", "A step that failed failed here.", "- the last lines of the output:\n", "  go.mod:4: unknown directive: bogus\n"},
 			[]string{"passed"}},
 		{"cut off after a test's verdict", "ok  \ta/a\t0.1s\n--- FAIL: TestX (0.00s)\n    x_test.go:1: bad\nFAIL\n", 1,
 			[]string{"### run: failed without a package's result line\n", "(1 package had passed)", "- `TestX` (0.00s)\n", "  x_test.go:1: bad\n"},
@@ -197,7 +197,7 @@ func TestNoResultLine(t *testing.T) {
 			[]string{"### run: failed without a package's result line\n", "(2 packages had passed)", "  panic: test timed out after 3s\n", "TestSleeps (3s)"},
 			[]string{"packages passed"}},
 		{"go test's closing FAIL and no failing package", "ok  \ta/a\t0.1s\nFAIL\n", 1,
-			[]string{"### run: failed without a package's result line\n", "- it printed nothing: see the log\n"},
+			[]string{"### run: failed without a package's result line\n", "- `go test` ended with `FAIL` and nothing else: see the log\n"},
 			[]string{"package passed"}},
 		{"cut off while a passing package printed", "ok  \ta/a\t0.1s\nconnecting to the device\n", 0,
 			[]string{"### run: 1 package passed, and the output goes on with no result line\n", "  connecting to the device\n"},
@@ -318,7 +318,7 @@ func TestLogWrittenAsTheInputArrives(t *testing.T) {
 	logPath, sumPath := dir+"/log.txt", dir+"/summary.md"
 	pr, pw := io.Pipe()
 	done := make(chan int)
-	go func() { done <- run(pr, io.Discard, io.Discard, "run", logPath, sumPath, "") }()
+	go func() { done <- run(pr, io.Discard, io.Discard, "run", logPath, sumPath, "", "") }()
 	// A line with no newline yet is not a line; the one before it is.
 	io.WriteString(pw, "ok  \ta/a\t0.1s\n--- FAIL: TestX (0.00s)\n    x_test.go:1: cut he")
 	want := "== run\nok  \ta/a\t0.1s\n--- FAIL: TestX (0.00s)\n"
@@ -351,10 +351,65 @@ func TestLogWrittenAsTheInputArrives(t *testing.T) {
 func TestUnwritableIsStatus2(t *testing.T) {
 	missing := t.TempDir() + "/no such dir/x"
 	in := "ok  \ta/b\t0.1s\n"
-	if st := run(strings.NewReader(in), io.Discard, io.Discard, "run", missing, "", ""); st != 2 {
+	if st := run(strings.NewReader(in), io.Discard, io.Discard, "run", missing, "", "", ""); st != 2 {
 		t.Errorf("a log that cannot be opened: status %d, want 2", st)
 	}
-	if st := run(strings.NewReader(in), io.Discard, io.Discard, "run", "", missing, ""); st != 2 {
+	if st := run(strings.NewReader(in), io.Discard, io.Discard, "run", "", missing, "", ""); st != 2 {
 		t.Errorf("a summary that cannot be opened: status %d, want 2", st)
+	}
+}
+
+// -gostatus is go test's own exit status, in a file the caller writes
+// when go test returns. With it a summary is never packages that passed
+// over a go test that failed, whatever the output looked like, and the
+// command's status is 1. A status of 0, a missing file and a file with no
+// number in it change nothing.
+func TestGoStatus(t *testing.T) {
+	passing := "ok  \ta/a\t0.1s\nok  \ta/b\t0.1s\n"
+	cases := []struct {
+		name, in, file string
+		status         int
+		want, not      []string
+	}{
+		{"go test failed and every package passed", passing, "1\n", 1,
+			[]string{"### run: go test failed (exit status 1), and no package's result line says FAIL\n", "2 packages passed by their result lines, and `go test` failed all the same", "It printed nothing after the last result line"},
+			[]string{"packages passed\n"}},
+		{"go test failed before any package", "go: errors parsing go.mod:\ngo.mod:4: unknown directive: bogus\n", "1\r\n", 1,
+			[]string{"### run: go test failed (exit status 1), and no package's result line says FAIL\n", "so nothing was tested.\n", "- the last lines of the output:\n", "  go.mod:4: unknown directive: bogus\n"},
+			[]string{"passed", "A step that failed"}},
+		{"go test was killed", passing + "connecting to the device\n", "137", 1,
+			[]string{"(exit status 137)", "  connecting to the device\n"},
+			[]string{"packages passed\n", "packages passed, and"}},
+		{"a failing package is still the heading", "FAIL\ta/a\t0.1s\nok  \ta/b\t0.1s\nFAIL\n", "1", 1,
+			[]string{"### run: 1 of 2 packages failed\n"}, []string{"exit status"}},
+		{"go test passed", passing, "0\n", 0, []string{"### run: 2 packages passed\n"}, []string{"exit status"}},
+		{"no file", passing, "", 0, []string{"### run: 2 packages passed\n"}, []string{"exit status"}},
+		{"no number", passing, "killed\n", 0, []string{"### run: 2 packages passed\n"}, []string{"exit status"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if c.file != "" {
+				if err := os.WriteFile(dir+"/status", []byte(c.file), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			status := run(strings.NewReader(c.in), io.Discard, io.Discard, "run", "", dir+"/summary.md", "", dir+"/status")
+			if status != c.status {
+				t.Errorf("status %d, want %d", status, c.status)
+			}
+			b, _ := os.ReadFile(dir + "/summary.md")
+			sum := string(b)
+			for _, w := range c.want {
+				if !strings.Contains(sum, w) {
+					t.Errorf("the summary lacks %q:\n%s", w, sum)
+				}
+			}
+			for _, n := range c.not {
+				if strings.Contains(sum, n) {
+					t.Errorf("the summary has %q:\n%s", n, sum)
+				}
+			}
+		})
 	}
 }
