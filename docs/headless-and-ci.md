@@ -141,40 +141,71 @@ the first failing stage:
 | `gofmt` | `gofmt -l .` minus `build/` | Any file is unformatted |
 | build+vet | `go build ./... && go vet ./...` for the root module and `examples/`, for `GOOS=linux`, `GOOS=windows` and `GOOS=js GOARCH=wasm` | Any platform does not build or vet: platform code must live behind build tags, `app.Window` methods must exist on every backend, and js needs stubs for readback |
 | layering | `go test ./internal/layering/...` | A package imports a layer of equal or higher rank (`core`/`mem`/`ffi` 0, `app`/`physics`/`audio` 1, `gpu` 2, `ecs`/`render` 3, `scene`/`ui` 4, `md` 5, `script`/`markdown` 6), or a top-level directory is missing from the rank table |
-| tests | `go test -count=1 -timeout $GFX_TEST_TIMEOUT ./...` (300s a package by default) in both modules, the output passed through `internal/testreport`, which drops the `no test files` lines | Any package fails: `go test`'s own exit status and the report's both count |
-| screenshot smoke | `go run ./settings`, `./kitchensink` and `./frost -screenshot` into a temp dir; `frost` covers the offscreen-layer path (a second render pass) | A PNG is missing or empty. Skipped with a message when neither `build/wgpu/libwgpu_native.so`, `build/wgpu/wgpu_native.dll` nor `GFX_WGPU_LIB` exists |
+| tests | `go test -count=1 -timeout … ./...` in both modules (the timeout is one package's: `$GFX_TEST_TIMEOUT` for the framework, `$GFX_TEST_TIMEOUT_EXAMPLES` for the examples), the output passed through `internal/testreport`, which drops the `no test files` lines | Any package fails: `go test`'s own exit status and the report's both count |
+| screenshot smoke | `go run ./settings`, `./kitchensink`, `./frost` and `./controls -screenshot` into a temp dir (`frost` covers the offscreen-layer path, a second render pass), then the two parity fixtures. Each program is ended after `$GFX_SMOKE_TIMEOUT` | A program fails or does not end, or a PNG is missing or empty. Skipped with a message when neither `build/wgpu/libwgpu_native.so`, `build/wgpu/wgpu_native.dll` nor `GFX_WGPU_LIB` exists |
 
-Three variables make a record of the run without changing what is printed
-or the exit status:
+Three variables bound the run. A bound that is too short fails a run that
+would have passed, so they do change the result:
 
 | Variable | What it does |
 |---|---|
-| `GFX_TEST_TIMEOUT` | `go test`'s `-timeout`, a package. The default fits a real GPU; the render suite on software Vulkan needs more, so the workflow sets its own. |
-| `GFX_TEST_LOG` | A file (absolute path) that every stage's whole output is appended to. |
+| `GFX_TEST_TIMEOUT` | `go test`'s `-timeout` for the framework module, which is one package's time, not the run's. 900s by default, for a real GPU: `render`, the slowest package by far, takes about ten minutes there (591 s on an idle laptop with an integrated GPU, 2026-12-23) and about 35 on software Vulkan, so the workflow sets 50m. |
+| `GFX_TEST_TIMEOUT_EXAMPLES` | The same for the examples module. Unset, it is `GFX_TEST_TIMEOUT` when that is set, else 300s (the slowest examples package takes 99 s on software Vulkan). The workflow sets 10m. |
+| `GFX_SMOKE_TIMEOUT` | The time one program of the screenshot smoke gets (a number with `s` or `m`; 300s by default; they take seconds). `timeout` ends the program together with its `go run`, and the stage fails naming it. |
+
+Two more make a record of the run. They change nothing that is printed,
+and a run passes or fails as it would without them, with one exception: a
+log or a summary that cannot be written fails the run.
+
+| Variable | What it does |
+|---|---|
+| `GFX_TEST_LOG` | A file (absolute path) that every stage's whole output is appended to as it comes, so a run that is killed leaves what it had printed. |
 | `GFX_TEST_SUMMARY` | A Markdown file that gets what failed: for the tests, each failing package and test with the lines it printed, a timeout with the tests that were running, a package that did not build with the compiler's lines; for any other stage its name and last 40 lines. `$GITHUB_STEP_SUMMARY` when unset, which is how a run on GitHub gets its summary page. |
 
 `internal/testreport` is the command behind the summary. It reads `go
 test`'s plain output on its standard input and passes it on, so it works on
 any run: `go test ./... 2>&1 | go run ./internal/testreport -summary out.md
 -log out.log`. It does not use `-json`, which would turn `-v` on and with it
-the debug images some tests write.
+the debug images some tests write. `go test` can fail with no package's
+`FAIL` line (a `go.mod` it cannot read, a kill between two packages); the
+summary then says that a result line is missing and shows the last lines of
+the output, and with `-gostatus file` (`go test`'s exit status, written by
+the caller when `go test` returns, as `check.sh` and the workflow do) it
+never sums a failed `go test` up as packages that passed. Its exit status
+is 0 when nothing it read failed, 1 when something did, 2 when the log or
+the summary could not be written. A run that was cut off is summed up from
+its log: `go run ./internal/testreport -name "cut off" -summary out.md <
+out.log`.
 
 ### On GitHub
 
 `.github/workflows/check.yml` runs on every push to `main`, `board/**` and
 `task/**`, on every pull request, and by hand (Actions, check, Run
-workflow, on any branch). A newer push to the same branch cancels the run
-before it. Two jobs:
+workflow, on any branch). A newer push to a `task/**` branch or a pull
+request cancels the run before it; on `main` and `board/**` every push
+keeps its run, so each merge has a verdict. A pull request from a branch
+that pushes already check (`main`, `board/**`, `task/**` of this
+repository) skips both jobs: the push's run is on the same commit and
+stands for it. Two jobs:
 
 | Job | What it runs |
 |---|---|
-| `linux` | `scripts/check.sh` whole on `ubuntu-24.04`, GPU tests and the screenshot smoke on Mesa lavapipe with the pinned wgpu-native. |
-| `windows` | `go test ./...` in both modules on `windows-2022` with no wgpu-native library, so GPU tests skip and the Windows-only code runs. The examples are tested even when the framework's tests failed. |
+| `linux` | `scripts/check.sh` whole on `ubuntu-24.04`, GPU tests and the screenshot smoke on Mesa lavapipe with the pinned wgpu-native. About 40 minutes, 35 of them the `render` suite. |
+| `windows` | `go test ./...` in both modules on `windows-2022` with no wgpu-native library, so GPU tests skip and the Windows-only code runs. The examples are tested even when the framework's tests failed. About 2 minutes. |
+
+The full run is to take an hour at most, and whatever hangs is to be ended
+by the bound that can say what it was. On the Linux job `go test` ends a
+framework package after 50 minutes and an examples package after 10, with
+every goroutine's stack and the tests that were running; a smoke program
+is ended after 5; the job itself after 80, which is past the worst case the
+inner bounds still end themselves (a hung package in each module, 68
+minutes; the arithmetic is in the workflow's comments).
 
 When a job fails, open the run: the summary page lists what failed, by job,
 as above. The whole output is the job's artifact (`check-linux`, which also
-holds what failing parity checks wrote, and `check-windows`). From a
-terminal: `gh run list --workflow check --branch <branch>`, `gh run view
+holds what failing parity checks wrote, and `check-windows`). A job that
+was cancelled or ran out of time uploads it too, and gets a summary of what
+its log holds, headed "cut off before the end". From a terminal: `gh run list --workflow check --branch <branch>`, `gh run view
 <id>` for the jobs, `gh run view <id> --log-failed` for the failing step's
 log, `gh run download <id>` for the artifacts. A passing job's summary has
 one line a module and the slowest packages, which is where to look when the
@@ -231,4 +262,6 @@ It needs a user systemd (`systemd-run --user --scope`) and so only fences on
 Linux; elsewhere it prints a notice and falls back to `nice -n 10` plus the
 Go knobs. Whatever the platform, keep automated runs bounded: give every
 windowed run a `-frames N`, prefer `-screenshot` where a picture is the goal,
-and keep `go test` under its timeout (`check.sh` uses 300 s per module).
+and keep `go test` under its timeout (`check.sh` gives a package 900 s in
+the framework and 300 s in the examples, `GFX_TEST_TIMEOUT` and
+`GFX_TEST_TIMEOUT_EXAMPLES`).
