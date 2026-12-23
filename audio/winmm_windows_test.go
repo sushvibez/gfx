@@ -84,7 +84,7 @@ func TestWinmmRecoversFromAStall(t *testing.T) {
 	// Long by the rule (six seconds of playing to the real device), and for
 	// a second reason while board issue #338 is open: it fails when other
 	// packages are tested beside it, which is how the regression bucket
-	// runs (go test ./... tests packages in parallel).
+	// runs (four packages at a time).
 	long(t)
 	b := realWinmm(t)
 	defer b.close()

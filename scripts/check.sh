@@ -32,8 +32,21 @@ case "$BUCKET" in
 esac
 # -short is what leaves the long tests out: each of them starts with its
 # package's long(t), which skips under it.
+#
+# The regression bucket tests four packages at a time, where go test's own
+# number is one a core. On a developer's machine that is sixteen test
+# binaries linking and running at once, and what depends on the clock or
+# opens a GPU device then fails for no fault of its own: on the laptop
+# (16 logical cores, 2026-12-23) audio's TestReviewCI334LateJudgedByLongWrites
+# and gpu's TestWriteTextureBandsChunks failed so in the first run. Four
+# costs no time, since render alone takes most of the run, and is what
+# CI's four cores give the full bucket. GFX_TEST_FLAGS=-p=N changes it.
 SHORT=""
-if [ "$BUCKET" = regression ]; then SHORT="-short"; fi
+JOBS=""
+if [ "$BUCKET" = regression ]; then
+  SHORT="-short"
+  JOBS="-p 4"
+fi
 # GFX_TEST_FLAGS adds flags to every go test and go run below, e.g.
 # GFX_TEST_FLAGS=-ldflags=-s on a Windows machine whose application-control
 # policy blocks some freshly linked test binaries (a stripped build is a
@@ -166,11 +179,11 @@ run_tests() {
     set +e
     if [ -n "$report" ]; then
       rm -f "$gostatus"
-      (cd "$m" || exit 1; go test $TF $SHORT -count=1 -timeout "$t" ./... 2>&1; s=$?; echo "$s" > "$gostatus"; exit "$s") |
+      (cd "$m" || exit 1; go test $JOBS $TF $SHORT -count=1 -timeout "$t" ./... 2>&1; s=$?; echo "$s" > "$gostatus"; exit "$s") |
         "$report" -name "$tests ($label)" -hide 'no test files' -gostatus "$gostatus" ${LOG:+-log "$LOG"} ${SUMMARY:+-summary "$SUMMARY"}
       st=("${PIPESTATUS[@]}")
     else
-      (cd "$m" && go test $TF $SHORT -count=1 -timeout "$t" ./... 2>&1) | { grep -v 'no test files' || true; }
+      (cd "$m" && go test $JOBS $TF $SHORT -count=1 -timeout "$t" ./... 2>&1) | { grep -v 'no test files' || true; }
       st=("${PIPESTATUS[0]}" 0)
     fi
     set -e

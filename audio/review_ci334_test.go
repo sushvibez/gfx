@@ -110,6 +110,7 @@ func TestReviewCI334StatsPassesAStalledMixerFinding(t *testing.T) {
 // mixer has none. So "late <= blocks the device overran + 2" excuses the
 // runner and not the mixer. Passes today: it is the alternative, measured.
 func TestReviewCI334LateJudgedByLongWrites(t *testing.T) {
+	alone(t) // failed in two of four regression runs on the laptop, 2026-12-23
 	// The runner's case: every twentieth write takes 25 ms longer.
 	slowDevice := func(n int) time.Duration {
 		if n%20 == 0 {

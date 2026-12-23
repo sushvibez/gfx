@@ -13,3 +13,15 @@ func long(t *testing.T) {
 		t.Skip("long: runs in the full bucket")
 	}
 }
+
+// alone marks a test that passes when its package is tested alone and
+// fails when other packages are tested beside it (board issue #338): it
+// is skipped under -short, because the regression bucket tests four
+// packages at a time. It is not a long test, and it goes, with its calls,
+// when #338 is closed.
+func alone(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("fails beside other packages (board issue #338): runs in the full bucket")
+	}
+}
