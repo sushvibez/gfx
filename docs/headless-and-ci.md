@@ -259,10 +259,11 @@ So `-short` is the regression bucket and no `-short` is the full one, in
      fifth slower, and half an hour later the same tests took 122 s. Such
      a run does not count. On another machine, three runs that agree
      within a tenth.
-   - Not the first run of a test binary under a new name. The driver keeps
-     compiled shaders by program, and `go test -c -o build/other.test.exe`
-     starts with none: `render -short` took 297 s so and 203 s the next
-     two times, and a test of 3 s took 19.
+   - Not the first run of a test binary under a new name. After
+     `go test -c -o build/other.test.exe`, `render -short` took 297 s the
+     first time and 203 s the next two, and a test of 3 s took 19: every
+     shader was compiled afresh, as if the driver kept its compiled
+     shaders by program name (seen twice, not looked into).
 3. *The median of the three decides.* 5.0 s or more: long. Under 4.0 s:
    not long. From 4 to 5 the test keeps what it has: a marked test stays
    marked, an unmarked or a new one unmarked. Times vary by a fifth from
