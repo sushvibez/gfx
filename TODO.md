@@ -60,9 +60,10 @@ the baseline before setting content and memory limits.
 
 ### Continuous integration
 `.github/workflows/check.yml` (2026-11-06; branches, the failure record
-and the baseline 2026-12-22; the timeouts and the record of a run that is
-cut off 2026-12-23): on pushes to `main`, `board/**` and `task/**`, on
-pull requests and by hand, ubuntu runs `scripts/check.sh` whole (gofmt,
+and the baseline 2026-12-22; the timeouts, the record of a run that is
+cut off, the buckets and the daily run 2026-12-23): on pushes to `main`,
+`board/**` and `task/**`, on pull requests, by hand and once a day on
+`main` (21:17 UTC), ubuntu runs `scripts/check.sh` whole (gofmt,
 build+vet for linux/windows/js, layering, every test, the screenshot
 smoke) on Mesa lavapipe with the pinned wgpu-native; windows runs both
 modules' tests. A failing run's summary names the failing packages and
@@ -81,7 +82,37 @@ timeout for a framework package is 900 s and no longer 300. The full run
 is to take an hour at most: on CI `go test` ends a framework package after
 50 minutes and an examples package after 10, each program of the smoke is
 ended after 5, and the job after 80 (the arithmetic is in the workflow).
+The checks are in four buckets (2026-12-23; docs/headless-and-ci.md, "Test
+buckets"): point, a ticket's own tests by name, every round; smoke and
+regression, `scripts/check.sh smoke` and `scripts/check.sh regression`, on
+a developer's GPU when the reviewer has passed the ticket, five minutes
+each at most; full, `scripts/check.sh`, which is what CI runs. A test of
+5 s or more starts with its package's `long(t)` and is skipped under
+`-short`, which is how the regression bucket runs: 19 of `render`'s, one
+of `audio`'s, two of `examples/fps`'s. Measured on the laptop (integrated
+GPU, 16 logical cores): smoke 1 min 39 s, regression 2 min 29 s to
+3 min 12 s (`render -short` alone 114 s, against 358 to 390 s whole).
 Open (2026-12-23):
+- The long tests run on CI's Linux only, on software Vulkan: the Windows
+  runner has no GPU. On Windows with a real GPU they run when someone runs
+  the full bucket, or the long tests by name, on such a machine, and not
+  otherwise.
+- Nothing fails when a test that is not marked long grows past 5 s, or
+  when the regression bucket grows past its five minutes: `check.sh`
+  prints the bucket's time and says when it is over, and that is all.
+- `script/cmd/package` has no test in the regression bucket: its three
+  tests build and launch a program and have always skipped under `-short`.
+  Translucent things under temporal anti-aliasing (glass, smoke) and the
+  fps report's determinism are held by long tests only.
+- The regression bucket tests four packages at a time because sixteen at
+  once fail tests on the laptop that pass alone (`audio`'s
+  `TestReviewCI334LateJudgedByLongWrites`, `gpu`'s
+  `TestWriteTextureBandsChunks`, whose `bandDevice` drops
+  `RequestDevice`'s error). The full bucket run by hand on such a machine
+  still tests one package a core (`GFX_TEST_FLAGS=-p=4` there). The audio
+  test failed once at four too, so it is skipped under `-short`
+  (`alone(t)`) until board issue #338 is closed, with
+  `TestWinmmRecoversFromAStall`, which is long as well.
 - `render` on lavapipe is 35 of the job's 40 minutes, and 15 minutes from
   its timeout: a suite that grows by two fifths fails there. On 4 cores in
   WSL (2026-12-22, a run stopped after an hour) fourteen tests took over a
@@ -731,6 +762,8 @@ Kept as one line each so the next person does not reopen them.
 ## Rules that apply to everything here
 - Bounded runs only: `scripts/bounded.sh`, `scripts/qml-perf.sh`,
   foreground, short `-frames`. Two unfenced runs took a desktop down.
-- Gates before a commit: `scripts/check.sh` (linux/windows/js build+vet,
-  the layering test, tests, smoke), the warning sweep prints 0, and the
-  corpus renders unchanged.
+- Gates before a commit: `scripts/check.sh smoke` (linux/windows/js
+  build+vet, the layering test, the screenshot smoke) and
+  `scripts/check.sh regression` (the tests not marked long; the whole
+  sweep, `scripts/check.sh`, is CI's), the warning sweep prints 0, and
+  the corpus renders unchanged.

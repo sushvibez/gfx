@@ -43,8 +43,16 @@ scripts/check.sh
 
 runs gofmt, build+vet for `linux`, `windows` and `js/wasm`, the layering
 test, every test, and a headless screenshot smoke (when wgpu-native is
-present — `scripts/fetch-wgpu.sh`). CI runs the same script; please run
-it before opening a pull request. On Windows, run it from Git Bash.
+present — `scripts/fetch-wgpu.sh`). CI runs the same script, on every
+push and once a day. On Windows, run it from Git Bash.
+
+That is the full set, which takes ten minutes and more on a GPU. Before
+opening a pull request run its two short parts, a few minutes each:
+`scripts/check.sh smoke` (everything but the test suites) and
+`scripts/check.sh regression` (every test not marked long, `go test
+-short`). A test that takes five seconds or more is marked long and runs
+only in the full set; [docs/headless-and-ci.md](docs/headless-and-ci.md)
+("Test buckets") has the rule and what it means for a new test.
 
 To run one package's tests: `go test ./ui/...`; one test:
 `go test -run TestName ./core/...`. The examples are a separate module:

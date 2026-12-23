@@ -41,6 +41,8 @@ esac
 # and gpu's TestWriteTextureBandsChunks failed so in the first run. Four
 # costs no time, since render alone takes most of the run, and is what
 # CI's four cores give the full bucket. GFX_TEST_FLAGS=-p=N changes it.
+# (The audio test failed once at four as well, and is skipped under -short
+# until board issue #338 is closed: audio's alone(t).)
 SHORT=""
 JOBS=""
 if [ "$BUCKET" = regression ]; then

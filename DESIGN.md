@@ -7,7 +7,9 @@ with no C toolchain required to build.
 Status (2026-07-03): living design document, no longer a draft — phases 0–3 of
 the roadmap (§12) are implemented and verified by `scripts/check.sh` (gofmt,
 build+vet for linux/windows/js, the layering test, all tests, headless
-screenshot smoke),
+screenshot smoke; since 2026-12-23 also by bucket, `scripts/check.sh smoke`
+and `scripts/check.sh regression`, the second without the tests marked
+long: docs/headless-and-ci.md),
 and the QML interlude (`script/gml`) is delivered well beyond its original
 scope. Sections below carry *Status* notes where the implementation deviates
 from or hasn't reached the design. The notable gaps: the `mem` module is still
