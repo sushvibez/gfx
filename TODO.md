@@ -60,38 +60,53 @@ the baseline before setting content and memory limits.
 
 ### Continuous integration
 `.github/workflows/check.yml` (2026-11-06; branches, the failure record
-and the baseline 2026-12-22): on pushes to `main`, `board/**` and
-`task/**`, on pull requests and by hand, ubuntu runs `scripts/check.sh`
-whole (gofmt, build+vet for linux/windows/js, layering, every test, the
-screenshot smoke) on Mesa lavapipe with the pinned wgpu-native; windows
-runs both modules' tests. A failing run's summary names the failing
-packages and tests with their messages (`internal/testreport`) and its
-artifact holds the whole output. Open until its first green run on
-GitHub: the three things that failed every run on `main` are dealt with
-(the render suite's timeout, the frame allocation guards on Linux, the
-audio stats test on the Windows runner), but nothing has run on GitHub
-since.
-Open (2026-12-22):
-- The `render` suite is too slow on lavapipe for a branch check. On 4
-  cores in WSL it had finished 383 of 522 tests after 60 minutes (one
-  failure, `TestPassTimerAllocs`, fixed since), so a whole run was never
-  timed and the workflow's `GFX_TEST_TIMEOUT: 150m` and `timeout-minutes:
-  180` are estimates. Fourteen tests took over a minute each and about
-  half the hour between them: `TestPostTogglesEffects` 195 s,
-  `TestMaterialARMGateNeutral` 166, `TestReviewG315UncoverAndCover` 164,
-  `TestInstanceLightCull` 158, `TestTAAFramesTranslucent` 152,
+and the baseline 2026-12-22; the timeouts and the record of a run that is
+cut off 2026-12-23): on pushes to `main`, `board/**` and `task/**`, on
+pull requests and by hand, ubuntu runs `scripts/check.sh` whole (gofmt,
+build+vet for linux/windows/js, layering, every test, the screenshot
+smoke) on Mesa lavapipe with the pinned wgpu-native; windows runs both
+modules' tests. A failing run's summary names the failing packages and
+tests with their messages (`internal/testreport`) and its artifact holds
+the whole output. It is green on GitHub: run 51109333460 on `f94471e` and
+run 51227984700 on `21d7481`. The three things that had failed every run
+on `main` are dealt with (the render suite's timeout, the frame allocation
+guards on Linux, the audio stats test on the Windows runner).
+Measured on the hosted runners (run 51227984700; the other within three
+minutes of it): the Linux job 40 minutes, of which `render` 2,111 s
+(2,117 s in the other run), the examples 101 s, `check.sh` before its
+tests 104 s and the smoke 13 s; the Windows job 2 minutes. On a GPU
+`render` takes about ten minutes (591 s on an idle laptop with an
+integrated GPU, 2026-12-23, 504 tests), which is why `check.sh`'s default
+timeout for a framework package is 900 s and no longer 300. The full run
+is to take an hour at most: on CI `go test` ends a framework package after
+50 minutes and an examples package after 10, each program of the smoke is
+ended after 5, and the job after 80 (the arithmetic is in the workflow).
+Open (2026-12-23):
+- `render` on lavapipe is 35 of the job's 40 minutes, and 15 minutes from
+  its timeout: a suite that grows by two fifths fails there. On 4 cores in
+  WSL (2026-12-22, a run stopped after an hour) fourteen tests took over a
+  minute each and about half the hour between them:
+  `TestPostTogglesEffects` 195 s, `TestMaterialARMGateNeutral` 166,
+  `TestReviewG315UncoverAndCover` 164, `TestInstanceLightCull` 158,
+  `TestTAAFramesTranslucent` 152,
   `TestReviewG315R2StillThingsWithoutVectors` 142, `TestPostTAAMovers`
   138, `TestTAAFramesMovers` 114, `TestPostSkipsIdlePasses` 106,
   `TestPostTargetBytes` 96, `TestTAAFramesPan` 81, `TestMaterialIdentity`
   71, `TestReviewG315R2SlowPanWithoutVectors` 70,
   `TestEmitter3DUnderReconstruction` 62. Either those draw less on a
   software adapter, or the suite is split over parallel jobs.
-- The tests after `review_g315` in `render`, the `examples` module and
-  the screenshot smoke have not run on Linux at this revision: the one
-  whole sweep in WSL was stopped in `render`. Everything before it
-  passed (21 packages).
-- The workflow file itself, the summary page and the artifacts have not
-  run on GitHub.
+- Not yet seen on GitHub, because no run of the workflow as it now is has
+  failed or been cut off: the summary page of a failing run and the
+  `check-linux` and `check-windows` artifacts; a job that is cancelled or
+  runs out of time (that its upload and its "cut off" summary then run,
+  under `cancelled()`); a pull request from a `task/**` branch (that its
+  jobs are skipped and the push's run stands for it); and the actions at
+  their current major versions (checkout, setup-go and upload-artifact v7,
+  on Node 24).
+- The build cache goes stale. `setup-go` keys it on the two `go.sum` files
+  and saves it once a key, so it holds what the first run with that
+  `go.sum` built until `go.sum` changes (the builds took 57 s, 61 s and
+  39 s in a green run). Correct, and less useful with time.
 The scripts are committed without the executable bit, so the workflow
 calls them through `bash`. The one timing test that flaked in a loaded
 sweep (`gpu` upload cliff) now takes the best of three measurements.
