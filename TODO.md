@@ -90,8 +90,9 @@ each at most; full, `scripts/check.sh`, which is what CI runs. A test of
 5 s or more starts with its package's `long(t)` and is skipped under
 `-short`, which is how the regression bucket runs: 19 of `render`'s, one
 of `audio`'s, two of `examples/fps`'s. Measured on the laptop (integrated
-GPU, 16 logical cores): smoke 1 min 39 s, regression 2 min 29 s to
-3 min 12 s (`render -short` alone 114 s, against 358 to 390 s whole).
+GPU, 16 logical cores): smoke 1 min 14 s and 1 min 39 s, regression
+2 min 29 s to 3 min 12 s (`render -short` alone 114 s, against 358 to
+390 s whole).
 Open (2026-12-23):
 - The long tests run on CI's Linux only, on software Vulkan: the Windows
   runner has no GPU. On Windows with a real GPU they run when someone runs

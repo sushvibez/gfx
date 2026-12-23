@@ -174,8 +174,8 @@ bash scripts/check.sh
   minutes there for the full bucket, so `GFX_TEST_TIMEOUT` has to be set.
 
 Measured on a laptop with an integrated Intel GPU and 16 logical cores
-(Windows 11, 2026-12-23, build cache warm): smoke 1 min 39 s; regression
-2 min 29 s to 3 min 12 s over three runs, of which `render` takes about
+(Windows 11, 2026-12-23, build cache warm): smoke 1 min 14 s and 1 min
+39 s; regression 2 min 29 s to 3 min 12 s over four runs, of which `render` takes about
 two minutes (114 s when it is tested alone: 487 tests pass, 38 skip). The
 full `render` suite took 358 s and 390 s there the same day, and 546 s and
 591 s in earlier runs.
