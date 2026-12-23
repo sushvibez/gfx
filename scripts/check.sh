@@ -12,8 +12,9 @@
 #
 # smoke and regression are for a developer's machine with a GPU, when a
 # reviewer has passed a ticket, and are to take five minutes each at most;
-# full is for CI, an hour at most. A ticket's own tests (the point bucket)
-# are run by name with go test -run and are not this script's.
+# without the wgpu-native library they do not start (GFX_ALLOW_NO_GPU, far
+# below). full is for CI, an hour at most. A ticket's own tests (the point
+# bucket) are run by name with go test -run and are not this script's.
 set -euo pipefail
 USAGE="usage: scripts/check.sh [smoke|regression|full]"
 if [ $# -gt 1 ]; then
@@ -41,12 +42,21 @@ esac
 # and gpu's TestWriteTextureBandsChunks failed so in the first run. Four
 # costs no time, since render alone takes most of the run, and is what
 # CI's four cores give the full bucket. GFX_TEST_FLAGS=-p=N changes it.
-# (The audio test failed once at four as well, and is skipped under -short
-# until board issue #338 is closed: audio's alone(t).)
+# (Both tests have since been changed: the audio test is judged beside a
+# control device, as TestStats is, and gpu's helpers say why a device did
+# not open. Four stays: nothing was gained by sixteen.)
+#
+# The full bucket says -short=false, which is go test's own default: so
+# that a -short from the environment (GOFLAGS=-short, GFX_TEST_FLAGS=-short)
+# cannot turn the full bucket into the short one without a word. The
+# command line is read after GOFLAGS, and the flag comes after
+# GFX_TEST_FLAGS on it.
 SHORT=""
+SHORTFLAG="-short=false"
 JOBS=""
 if [ "$BUCKET" = regression ]; then
   SHORT="-short"
+  SHORTFLAG="-short"
   JOBS="-p 4"
 fi
 # GFX_TEST_FLAGS adds flags to every go test and go run below, e.g.
@@ -181,11 +191,11 @@ run_tests() {
     set +e
     if [ -n "$report" ]; then
       rm -f "$gostatus"
-      (cd "$m" || exit 1; go test $JOBS $TF $SHORT -count=1 -timeout "$t" ./... 2>&1; s=$?; echo "$s" > "$gostatus"; exit "$s") |
+      (cd "$m" || exit 1; go test $JOBS $TF $SHORTFLAG -count=1 -timeout "$t" ./... 2>&1; s=$?; echo "$s" > "$gostatus"; exit "$s") |
         "$report" -name "$tests ($label)" -hide 'no test files' -gostatus "$gostatus" ${LOG:+-log "$LOG"} ${SUMMARY:+-summary "$SUMMARY"}
       st=("${PIPESTATUS[@]}")
     else
-      (cd "$m" && go test $JOBS $TF $SHORT -count=1 -timeout "$t" ./... 2>&1) | { grep -v 'no test files' || true; }
+      (cd "$m" && go test $JOBS $TF $SHORTFLAG -count=1 -timeout "$t" ./... 2>&1) | { grep -v 'no test files' || true; }
       st=("${PIPESTATUS[0]}" 0)
     fi
     set -e
@@ -229,7 +239,17 @@ have_wgpu() {
   [ -f "build/wgpu/libwgpu_native.so" ] || [ -f "build/wgpu/wgpu_native.dll" ] || [ -n "${GFX_WGPU_LIB:-}" ]
 }
 nogpu=""
-NOGPU="check: wgpu-native missing: the GPU tests skip, so this is not the regression bucket (run scripts/fetch-wgpu.sh, or set GFX_WGPU_LIB)"
+NOGPU="check: wgpu-native missing and GFX_ALLOW_NO_GPU set: the GPU tests and the screenshots are skipped, so this is not the $BUCKET bucket (run scripts/fetch-wgpu.sh, or set GFX_WGPU_LIB)"
+
+# refuse MESSAGE ends a smoke or regression run that has no GPU library
+# to run on, before any stage, with a status of its own (3): what failed
+# is the machine's set-up, not the tree.
+refuse() {
+  echo "check: $1"
+  if [ -n "$LOG" ]; then echo "check: $1" >> "$LOG"; fi
+  if [ -n "$SUMMARY" ]; then printf '### check: %s did not run\n\n%s\n\n' "$BUCKET" "$1" >> "$SUMMARY"; fi
+  exit 3
+}
 
 stage_smoke() {
   if have_wgpu; then
@@ -279,6 +299,39 @@ stage_smoke() {
   fi
 }
 
+# smoke and regression are for a machine with a GPU, and each is read by
+# its status: with no wgpu-native library the screenshots are skipped and
+# every GPU test skips, and a run that passed so would be taken for one
+# that rendered. So each refuses to start without the library, unless
+# GFX_ALLOW_NO_GPU is set (to anything), which is for a machine that has
+# none and still wants the rest; the run then says what it left out. A
+# GFX_WGPU_LIB that names no file is refused whatever else is set: the
+# tests look nowhere else once it is set, and skip or fail one by one.
+# full is as it was: CI's Windows job and a machine without the library
+# run it and cover less.
+if [ "$BUCKET" != full ]; then
+  if [ -n "${GFX_WGPU_LIB:-}" ] && [ ! -f "$GFX_WGPU_LIB" ]; then
+    refuse "GFX_WGPU_LIB names a file that is not there: $GFX_WGPU_LIB"
+  fi
+  if ! have_wgpu; then nogpu=1; fi
+  if [ -n "$nogpu" ] && [ -z "${GFX_ALLOW_NO_GPU:-}" ]; then
+    refuse "no wgpu-native library (build/wgpu, or GFX_WGPU_LIB): $BUCKET is for a machine with a GPU. Run scripts/fetch-wgpu.sh, or point GFX_WGPU_LIB at the library of another checkout; GFX_ALLOW_NO_GPU=1 runs the bucket without it, GPU tests and screenshots skipped"
+  fi
+  # Allowed to run without the library, the run says what it is, first
+  # and last.
+  if [ -n "$nogpu" ]; then
+    echo "$NOGPU"
+    if [ -n "$LOG" ]; then echo "$NOGPU" >> "$LOG"; fi
+  fi
+fi
+# smoke writes to the summary only when a stage fails, so one that cannot
+# be written is found now and not on the day it is needed (the other
+# buckets write to it whatever the result, and fail on it then).
+if [ "$BUCKET" = smoke ] && [ -n "$SUMMARY" ] && ! : 2>/dev/null >> "$SUMMARY"; then
+  echo "check: the summary cannot be written to $SUMMARY"
+  exit 1
+fi
+
 # The buckets. full is the sweep as it always was, in its order: the tests
 # come before the screenshots, and the first stage that fails ends the run.
 if [ "$BUCKET" != regression ]; then
@@ -290,13 +343,6 @@ if [ "$BUCKET" != regression ]; then
   stage "gml diagnostics" stage_gml
 fi
 if [ "$BUCKET" != smoke ]; then
-  # The regression bucket is defined on a real GPU. Without the library the
-  # GPU tests skip and the run still passes, so it says what it was.
-  if [ "$BUCKET" = regression ] && ! have_wgpu; then
-    nogpu=1
-    echo "$NOGPU"
-    if [ -n "$LOG" ]; then echo "$NOGPU" >> "$LOG"; fi
-  fi
   run_tests
 fi
 if [ "$BUCKET" != regression ]; then
