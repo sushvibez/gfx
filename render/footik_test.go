@@ -1285,3 +1285,94 @@ func TestFootIKPoleAtEveryPose(t *testing.T) {
 		t.Errorf("under a transform with no inverse the pose is %.2g from the pose on flat ground with the same pole", d)
 	}
 }
+
+// TestFootIKFieldValues: what a field that is not a number, infinite or
+// negative does, for every public field. The pose and everything the
+// placer reports stay numbers (Contact from 0 to 1), the ground is never
+// asked from a place or over a distance that is not a number or over a
+// negative one, and PelvisDrop has the meaning its comment gives each kind
+// of value.
+func TestFootIKFieldValues(t *testing.T) {
+	doc := bipedDoc(t)
+	flat := &fkCourse{}
+	nan, inf := math32.NaN(), math32.Inf(1)
+	up := core.V3(0, 1, 0)
+	fields := map[string]func(f *FootIK, l *FootLeg, v float32){
+		"Weight":         func(f *FootIK, l *FootLeg, v float32) { f.Weight = v },
+		"GroundY":        func(f *FootIK, l *FootLeg, v float32) { f.GroundY = v },
+		"ContactHeight":  func(f *FootIK, l *FootLeg, v float32) { f.ContactHeight = v },
+		"ContactSpeed":   func(f *FootIK, l *FootLeg, v float32) { f.ContactSpeed = v },
+		"StepUp":         func(f *FootIK, l *FootLeg, v float32) { f.StepUp = v },
+		"StepDown":       func(f *FootIK, l *FootLeg, v float32) { f.StepDown = v },
+		"PelvisDrop":     func(f *FootIK, l *FootLeg, v float32) { f.PelvisDrop = v },
+		"FootSpeed":      func(f *FootIK, l *FootLeg, v float32) { f.FootSpeed = v },
+		"PelvisSpeed":    func(f *FootIK, l *FootLeg, v float32) { f.PelvisSpeed = v },
+		"TiltSpeed":      func(f *FootIK, l *FootLeg, v float32) { f.TiltSpeed = v },
+		"MaxTilt":        func(f *FootIK, l *FootLeg, v float32) { f.MaxTilt = v },
+		"GroundHold":     func(f *FootIK, l *FootLeg, v float32) { f.GroundHold = v },
+		"FootLeg.Height": func(f *FootIK, l *FootLeg, v float32) { l.Height = v },
+	}
+	for name, set := range fields {
+		for _, v := range []float32{nan, inf, -inf, -1, -1e-3, 0} {
+			r := newFkRun(t, doc, flat, true)
+			var badAsk string
+			r.feet.Ground = func(p core.Vec3, down float32) (float32, core.Vec3, bool) {
+				if !finite3(p) || !finite32(down) || down < 0 {
+					badAsk = fmt.Sprintf("from %v over %v", p, down)
+				}
+				return 0.05 * math32.Sin(p.X*7+p.Z*5), core.V3(0.1, 1, 0.1), true
+			}
+			script := fkScript{{10, 1}, {50, 0}}
+			for tick := 0; tick < 70; tick++ {
+				if tick == 5 {
+					set(r.feet, r.legs[0], v)
+				}
+				r.step(script.speed(tick))
+				for j := range r.m.worlds {
+					for _, x := range r.m.worlds[j] {
+						if !finite32(x) {
+							t.Fatalf("%s = %v: %s is not a number at tick %d", name, v, doc.Nodes[j].Name, tick)
+						}
+					}
+				}
+				if !finite32(r.feet.PelvisOffset()) {
+					t.Fatalf("%s = %v: the pelvis offset is %v at tick %d", name, v, r.feet.PelvisOffset(), tick)
+				}
+				for leg, l := range r.legs {
+					if c := l.Contact(); !(c >= 0 && c <= 1) || !finite32(l.Offset()) {
+						t.Fatalf("%s = %v: leg %d has contact %v and offset %v at tick %d", name, v, leg, c, l.Offset(), tick)
+					}
+				}
+				if badAsk != "" {
+					t.Fatalf("%s = %v: the ground was asked %s at tick %d", name, v, badAsk, tick)
+				}
+			}
+		}
+	}
+
+	// PelvisDrop: ground 0.2 under the left foot (x > 0), the clip's plane
+	// under the right. A drop that is not a positive number leaves the
+	// pelvis with the higher foot; a drop without limit takes it all the
+	// way down with the lower one.
+	for _, c := range []struct{ drop, want float32 }{
+		{nan, 0}, {-inf, 0}, {-0.5, 0}, {0, 0}, {0.05, -0.05}, {0.35, -0.2}, {inf, -0.2},
+	} {
+		r := newFkRun(t, doc, flat, true)
+		r.feet.Ground = func(p core.Vec3, _ float32) (float32, core.Vec3, bool) {
+			if p.X > 0 {
+				return -0.2, up, true
+			}
+			return 0, up, true
+		}
+		r.feet.PelvisDrop = c.drop
+		for tick := 0; tick < 30; tick++ {
+			r.step(0)
+		}
+		if got := r.feet.PelvisOffset(); math32.Abs(got-c.want) > 1e-6 {
+			t.Errorf("PelvisDrop %v, one foot's ground 0.2 down: the pelvis offset is %v, want %v", c.drop, got, c.want)
+		}
+		if got := r.legs[0].Offset(); got != -0.2 {
+			t.Errorf("PelvisDrop %v: the lower foot's correction is %v, want -0.2", c.drop, got)
+		}
+	}
+}

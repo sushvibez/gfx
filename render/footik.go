@@ -139,6 +139,18 @@ type GroundQuery func(p core.Vec3, down float32) (y float32, normal core.Vec3, o
 // exported fields are read at every pose and may be changed between
 // ticks; lengths and speeds are in model units and are scaled by the
 // transform given to IKRig.SetTransform.
+//
+// No value of a field reaches the pose, or what the placer reports, as
+// something that is not a number. A field that is NaN counts as the 0 of
+// its kind: no weight, no drop, no tilt, no hold, a contact band of no
+// width, no bound for a rate; a NaN GroundY, StepUp, StepDown or leg's
+// Height leaves no ground under the foot (the clip's pose), and a NaN
+// GroundY or Height no contact either. An infinite value is taken as it
+// reads where that means something (a rate without bound, a drop without
+// limit, a contact band or a hold without end; Weight is held to 0..1)
+// and as no ground for those four. A negative one is what each field
+// says of "0 or less"; a StepUp and StepDown that sum to less than 0
+// leave nothing to look in, and the ground is not asked.
 type FootIK struct {
 	// Ground answers for the world. nil leaves the clip's pose.
 	Ground GroundQuery
@@ -160,7 +172,8 @@ type FootIK struct {
 	// the ground under a foot is looked for and followed.
 	StepUp, StepDown float32
 	// PelvisDrop is how far the pelvis may go below what the highest foot
-	// asks for, to let the lowest reach.
+	// asks for, to let the lowest reach. 0 or less, or not a number: it
+	// stays with the highest foot. Infinite: no limit.
 	PelvisDrop float32
 	// FootSpeed bounds how fast a foot's vertical correction changes, per
 	// second, and PelvisSpeed how fast the pelvis' rises. The pelvis comes
@@ -324,7 +337,8 @@ func (l *FootLeg) Goal() *IKGoal { return l.goal }
 // the clip holds its sole within ContactHeight of the clip's ground plane
 // and it moves over the ground slower than ContactSpeed. It falls to 0 at
 // twice either figure. Both are read from the animated foot before any
-// correction.
+// correction. It is always a number from 0 to 1: 0 where GroundY, Height
+// or the foot's place is not a finite number.
 func (l *FootLeg) Contact() float32 { return l.contact }
 
 // Grounded reports whether the last pose found ground under the foot.
@@ -483,7 +497,7 @@ func (f *FootIK) advance(dt float32, snap bool) {
 			base := place.MulPoint(core.V3(clip.X, f.GroundY, clip.Z))
 			from := core.V3(ask.X, base.Y+f.StepUp*s, ask.Z)
 			down := (f.StepUp + f.StepDown) * s
-			if finite3(from) && finite32(down) {
+			if finite3(from) && finite32(down) && down >= 0 {
 				y, gn, ok := f.Ground(from, down)
 				if ok && finite32(y) && y <= from.Y && y >= from.Y-down {
 					grounded = true
@@ -537,7 +551,12 @@ func (f *FootIK) advance(dt float32, snap bool) {
 	}
 	var tp float32
 	if any {
-		tp = max(lo, hi-max(f.PelvisDrop, 0)*s)
+		// Not a positive number (0, negative, NaN): no drop at all.
+		drop := f.PelvisDrop
+		if !(drop > 0) {
+			drop = 0
+		}
+		tp = max(lo, hi-drop*s)
 	}
 	// Down with the foot that needs it, at the foot's rate; up at its own.
 	rate := f.PelvisSpeed
@@ -547,8 +566,14 @@ func (f *FootIK) advance(dt float32, snap bool) {
 	f.offset = approach(f.kept, tp, rate*s*dt, snap || rate <= 0)
 }
 
-// band is 1 while v is within limit, falling to 0 at twice the limit.
+// band is 1 while v is within limit, falling to 0 at twice the limit. It
+// is 0 for a v that is not a number or is infinite either way (a plane or
+// a foot height that is no height: no contact), and a limit that is not a
+// positive number is a band of no width.
 func band(v, limit float32) float32 {
+	if !finite32(v) {
+		return 0
+	}
 	if !(limit > 0) {
 		if v <= 0 {
 			return 1
