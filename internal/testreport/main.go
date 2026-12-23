@@ -183,6 +183,9 @@ var (
 	position  = regexp.MustCompile(`:\d+(:\d+)?:( |$)`)
 	testFail  = regexp.MustCompile(`^(\s*)--- FAIL: (\S+) \(([^)]*)\)`)
 	testOther = regexp.MustCompile(`^\s*(--- (PASS|SKIP|BENCH): |=== )`)
+	// testGlued is a test's own verdict after something the test printed
+	// without a newline ("progress 99%--- FAIL: TestX (0.00s)").
+	testGlued = regexp.MustCompile(`^\S.*--- FAIL: (\S+) \(([^)]*)\)\s*$`)
 )
 
 // compilerLine reports whether s can be a line of build or vet output
@@ -322,6 +325,16 @@ func (p *pkgResult) read(block []string) {
 				top = m[2]
 			}
 			p.tests = append(p.tests, failed{name: m[2], took: m[3]})
+			cur = len(p.tests) - 1
+			continue
+		}
+		// A verdict glued to a print that had no newline is at the end of
+		// a line that does not start with a space: the test's own, and the
+		// parent of the indented ones after it. (A message that quotes a
+		// verdict is a test's log line, and those are indented.)
+		if m := testGlued.FindStringSubmatch(s); m != nil {
+			top = m[1]
+			p.tests = append(p.tests, failed{name: m[1], took: m[2]})
 			cur = len(p.tests) - 1
 			continue
 		}

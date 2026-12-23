@@ -99,10 +99,19 @@ Open (2026-12-23):
   failed or been cut off: the summary page of a failing run and the
   `check-linux` and `check-windows` artifacts; a job that is cancelled or
   runs out of time (that its upload and its "cut off" summary then run,
-  under `cancelled()`); a pull request from a `task/**` branch (that its
-  jobs are skipped and the push's run stands for it); and the actions at
-  their current major versions (checkout, setup-go and upload-artifact v7,
-  on Node 24).
+  under `cancelled()`); and any pull request at all (one from a
+  `board/**` or `task/**` branch runs twice, by its push and as a pull
+  request: skipping the second left a branch cut before this workflow
+  with no run, so it is not skipped). The actions at their current major
+  versions (checkout, setup-go and upload-artifact v7, on Node 24) ran
+  clean in run 51255773219.
+- The report's summary, not its status, is still wrong in two cases a
+  review found on real output: a parent's message printed after its
+  subtests is listed under the last subtest, and an example's `got:` and
+  `want:` lines are missing. On Windows the gofmt
+  stage of `scripts/check.sh` does not leave out `build/` (`gofmt -l`
+  prints `build\…` there). `TestStats` in `audio` with `GOMAXPROCS=1`
+  cannot tell a mixer that spins before a block from a late machine.
 - The build cache goes stale. `setup-go` keys it on the two `go.sum` files
   and saves it once a key, so it holds what the first run with that
   `go.sum` built until `go.sum` changes (the builds took 57 s, 61 s and

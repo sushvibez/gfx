@@ -257,3 +257,230 @@ func TestReviewCI334BuildOutputTakesTheNextPackagesLinesFinding(t *testing.T) {
 		t.Errorf("failnonl is left with nothing it printed:\n%s", md)
 	}
 }
+
+// Round 2 (the fix round: 792b7e9, 225a4e2). The command is now run(), so
+// these call it without a process.
+
+// reviewRun2 is the command on input, with go test's status in a file
+// when gostatus is not "" ("missing" names a file that is not there).
+func reviewRun2(t *testing.T, input, hide, gostatus string) (stdout string, status int, summary string) {
+	t.Helper()
+	dir := t.TempDir()
+	sum, st := filepath.Join(dir, "sum.md"), ""
+	switch gostatus {
+	case "":
+	case "missing":
+		st = filepath.Join(dir, "no such file")
+	default:
+		st = filepath.Join(dir, "status")
+		if err := os.WriteFile(st, []byte(gostatus), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errs bytes.Buffer
+	status = run(strings.NewReader(input), &out, &errs, "review", "", sum, hide, st)
+	s, _ := os.ReadFile(sum)
+	return out.String(), status, string(s)
+}
+
+// The changed exit statuses: a run that passed is never red, a run that
+// failed never green, with and without go test's own status. Passes today.
+func TestReviewCI334R2ExitStatus(t *testing.T) {
+	const ok = "ok  \ta/a\t0.100s\n?   \ta/c\t[no test files]\nok  \ta/b\t0.200s\n"
+	cases := []struct {
+		name, in, gostatus string
+		status             int
+		heading            string // the summary's first line has this
+	}{
+		{"passed, no status file", ok, "", 0, "2 packages passed"},
+		{"passed, status 0", ok, "0\n", 0, "2 packages passed"},
+		{"passed, status file missing", ok, "missing", 0, "2 packages passed"},
+		{"passed, status file empty", ok, "\n", 0, "2 packages passed"},
+		{"passed, status file is not a number", ok, "exit status 1\n", 0, "2 packages passed"},
+		// A linker's warning after the last result is build output, and a
+		// notice of go's own is a line with no result: neither is a failure.
+		{"passed, then a linker warning", ok + "# a/z.test\nld: warning: -no_pie is deprecated when targeting new OS versions\n", "0", 0, "build output, and no failing package"},
+		{"passed, then a notice", ok + "go: some notice of its own\n", "0", 0, "2 packages passed, and the output goes on"},
+		{"passed, then a heading-like line and no more", ok + "# Title\n", "", 0, "2 packages passed, and the output goes on"},
+		{"passed by its lines, go test failed", ok, "1\n", 1, "go test failed (exit status 1)"},
+		{"passed by its lines, go test killed", ok, "137", 1, "go test failed (exit status 137)"},
+		{"nothing read, go test failed", "", "2", 1, "go test failed (exit status 2)"},
+		{"nothing read, no status", "", "", 0, "0 packages passed"},
+		{"a FAIL line, status 0", ok + "FAIL\ta/d\t0.1s\nFAIL\n", "0", 1, "1 of 3 packages failed"},
+		{"a FAIL line, status file missing", "FAIL\ta/d [build failed]\nFAIL\n", "missing", 1, "1 of 1 packages failed"},
+		{"go test's closing FAIL alone", ok + "FAIL\n", "", 1, "failed without a package's result line"},
+		{"a verdict and no result line", ok + "--- FAIL: TestX (0.00s)\n    x_test.go:1: bad\n", "", 1, "failed without a package's result line"},
+		{"a panic and no result line", ok + "panic: test timed out after 5m0s\n\trunning tests:\n\t\tTestSleeps (5m0s)\n", "", 1, "failed without a package's result line"},
+		{"a go.mod that does not parse, no status", "go: errors parsing go.mod:\ngo.mod:4: unknown directive: bogus\n", "", 0, "no package has a result line"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, status, sum := reviewRun2(t, c.in, "no test files", c.gostatus)
+			first, _, _ := strings.Cut(sum, "\n")
+			if status != c.status || !strings.Contains(first, c.heading) {
+				t.Errorf("status %d and %q, want %d and %q", status, first, c.status, c.heading)
+			}
+			// No summary of a run that is red says only that packages passed.
+			if status != 0 && strings.HasSuffix(first, "passed") {
+				t.Errorf("status %d under the heading %q", status, first)
+			}
+		})
+	}
+}
+
+// -hide takes go test's own "?" lines and nothing a test printed. Passes
+// today.
+func TestReviewCI334R2Hide(t *testing.T) {
+	in := "?   \ta/c\t[no test files]\n--- FAIL: TestScan (0.00s)\n    scan_test.go:9: the directory has no test files\nno test files here either\nFAIL\nFAIL\ta/b\t0.1s\nFAIL\n"
+	out, status, _ := reviewRun2(t, in, "no test files", "")
+	if status != 1 || strings.Contains(out, "a/c") || !strings.Contains(out, "scan_test.go:9: the directory has no test files") || !strings.Contains(out, "no test files here either") {
+		t.Errorf("status %d, passed on:\n%s", status, out)
+	}
+}
+
+// reviewNames is the failing tests the report lists for the one failing
+// package of text.
+func reviewNames(t *testing.T, text string) (string, string) {
+	t.Helper()
+	r, md := reviewReport(text)
+	if len(r.failed) != 1 {
+		t.Fatalf("%d failing packages, want 1:\n%s", len(r.failed), md)
+	}
+	var names []string
+	for _, f := range r.failed[0].tests {
+		names = append(names, f.name)
+	}
+	return strings.Join(names, " "), md
+}
+
+// The narrowed rule for an indented verdict still takes every real
+// subtest: four levels deep, names with spaces, parentheses, slashes,
+// accents, an empty name and a repeated one, parallel subtests finishing
+// out of order, parallel tests, a test whose name starts with another's, a
+// fuzz seed and an example. Real output of go 1.27.4 (2026-12-23). Passes
+// today.
+func TestReviewCI334R2RealSubtestsAreKept(t *testing.T) {
+	got, md := reviewNames(t, `--- FAIL: TestTop (0.00s)
+    --- FAIL: TestTop/has_spaces_and_(parens) (0.00s)
+        a_test.go:9: spaces
+    --- FAIL: TestTop/a/b/c (0.00s)
+        --- FAIL: TestTop/a/b/c/deep_one (0.00s)
+            --- FAIL: TestTop/a/b/c/deep_one/#00 (0.00s)
+                a_test.go:12: empty name, four levels down
+    --- FAIL: TestTop/ünï/cödé (0.00s)
+        a_test.go:15: unicode
+    --- FAIL: TestTop/dup (0.00s)
+        a_test.go:17: first dup
+    --- FAIL: TestTop/dup#01 (0.00s)
+        a_test.go:18: second dup
+--- FAIL: TestParallel (0.00s)
+    --- FAIL: TestParallel/p0 (0.00s)
+        a_test.go:26: parallel 0 fails
+    --- FAIL: TestParallel/p4 (0.00s)
+        a_test.go:26: parallel 4 fails
+    --- FAIL: TestParallel/p2 (0.00s)
+        a_test.go:26: parallel 2 fails
+--- FAIL: TestPrefix (0.00s)
+    a_test.go:35: TestPrefix itself
+--- FAIL: TestPrefixLonger (0.00s)
+    --- FAIL: TestPrefixLonger/sub (0.00s)
+        a_test.go:36: under TestPrefixLonger
+--- FAIL: TestParTopA (0.00s)
+    --- FAIL: TestParTopA/x (0.00s)
+        a_test.go:32: A/x
+--- FAIL: TestParTopB (0.00s)
+    --- FAIL: TestParTopB/x (0.00s)
+        a_test.go:33: B/x
+--- FAIL: FuzzThing (0.00s)
+    --- FAIL: FuzzThing/seed#0 (0.00s)
+        a_test.go:40: fuzz seed fails
+--- FAIL: Example (0.00s)
+got:
+got this
+want:
+wanted that
+FAIL
+FAIL	example.test/hostile/nested	1.060s
+FAIL
+`)
+	want := "TestTop/has_spaces_and_(parens) TestTop/a/b/c/deep_one/#00 TestTop/ünï/cödé TestTop/dup TestTop/dup#01 " +
+		"TestParallel/p0 TestParallel/p4 TestParallel/p2 TestPrefix TestPrefixLonger/sub TestParTopA/x TestParTopB/x FuzzThing/seed#0 Example"
+	if got != want {
+		t.Errorf("failing tests listed:\n%s\nwant:\n%s\n%s", got, want, md)
+	}
+	for _, line := range []string{"empty name, four levels down", "second dup", "parallel 2 fails", "under TestPrefixLonger", "fuzz seed fails"} {
+		if !strings.Contains(md, line) {
+			t.Errorf("the summary lacks the message %q", line)
+		}
+	}
+}
+
+// The narrowed rule for the compiler's heading still files real build
+// output under its package, and what it does not know as the compiler's
+// (an import cycle, two packages in a directory) stays with the package
+// whose result line follows. Real output of go 1.27.4. Passes today.
+func TestReviewCI334R2RealBuildOutputIsKept(t *testing.T) {
+	r, md := reviewReport(`# example.test/hostile/cyclea
+package example.test/hostile/cyclea
+	imports example.test/hostile/cycleb from a.go
+	imports example.test/hostile/cyclea from b.go: import cycle not allowed
+FAIL	example.test/hostile/cyclea [setup failed]
+# example.test/hostile/twopkgs
+found packages one (a.go) and two (b.go) in C:\temp\hostile\twopkgs
+FAIL	example.test/hostile/twopkgs [setup failed]
+# example.test/hostile/linkbad [example.test/hostile/linkbad.test]
+linkbad\a.go:3:6: missing function body
+# example.test/hostile/manyerrs [example.test/hostile/manyerrs.test]
+manyerrs\a_test.go:14:2: undefined: undefined9
+manyerrs\a_test.go:15:2: too many errors
+# example.test/hostile/vetcopy
+# [example.test/hostile/vetcopy]
+vetcopy\a_test.go:12:12: (*testing.common).Errorf format %d has arg "x" of wrong type string
+# example.test/hostile/asmbad
+# [example.test/hostile/asmbad]
+asmbad\a_amd64.s:4: unrecognized instruction "BOGUSOP"
+asm: assembly of asmbad\a_amd64.s failed
+FAIL	example.test/hostile/asmbad [build failed]
+FAIL	example.test/hostile/linkbad [build failed]
+FAIL	example.test/hostile/manyerrs [build failed]
+ok  	example.test/hostile/okplain	0.757s
+FAIL	example.test/hostile/vetcopy [build failed]
+FAIL
+`)
+	if len(r.failed) != 6 || len(r.passed) != 1 || len(r.other) != 0 {
+		t.Fatalf("%d failed, %d passed, %d lines of build output with no package:\n%s", len(r.failed), len(r.passed), len(r.other), md)
+	}
+	want := map[string]string{
+		"cyclea": "import cycle not allowed", "twopkgs": "found packages one (a.go) and two (b.go)", "linkbad": "missing function body",
+		"manyerrs": "too many errors", "vetcopy": "wrong type string", "asmbad": "asm: assembly of",
+	}
+	for _, p := range r.failed {
+		name := p.path[strings.LastIndex(p.path, "/")+1:]
+		all := strings.Join(append(append([]string{}, p.build...), p.tail...), "\n")
+		if !strings.Contains(all, want[name]) {
+			t.Errorf("%s is left without %q:\n%s", name, want[name], md)
+		}
+	}
+}
+
+// Finding (nit, new in the fix round). An indented verdict now counts
+// only under a parent whose own verdict started a line. A test that
+// prints without a newline just before it ends has its verdict glued to
+// that print, and then its failing subtests are real and are not listed:
+// with another failing test before it, the summary names that test alone.
+// Real output of go 1.27.4 for
+//
+//	func TestGlued(t *testing.T) {
+//		t.Run("sub", func(t *testing.T) { t.Error("the real failure in a subtest") })
+//		fmt.Print("progress 99%")
+//	}
+//
+// At 21d7481 TestGlued/sub was listed. Failed at 82ad7e9; passes since
+// the report reads a glued verdict as the test's own (after round 2).
+func TestReviewCI334R2GluedVerdictLosesItsSubtestFinding(t *testing.T) {
+	got, md := reviewNames(t, "--- FAIL: TestFirst (0.00s)\n    a_test.go:8: first fails properly\nprogress 99%--- FAIL: TestGlued (0.00s)\n"+
+		"    --- FAIL: TestGlued/sub (0.00s)\n        a_test.go:13: the real failure in a subtest\nFAIL\nFAIL\texample.test/hostile/glued\t0.912s\nFAIL\n")
+	if !strings.Contains(got, "TestGlued/sub") && !strings.Contains(md, "the real failure in a subtest") {
+		t.Errorf("failing tests listed: %q; TestGlued/sub failed too, and nothing of it is in the summary:\n%s", got, md)
+	}
+}

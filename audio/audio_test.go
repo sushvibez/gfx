@@ -252,9 +252,29 @@ func (r statsRun) String() string {
 // statsTries is how many half seconds a test of the clock may take to get
 // one that can be judged: a machine can hold up any thread at any moment,
 // the mixer's in the middle of a block too, and no measurement taken in
-// the same half second accounts for all of it. What a mixer does wrong it
-// does in every half second.
+// the same half second accounts for all of it.
 const statsTries = 3
+
+// judgeStats takes half seconds from run until one is as it should be,
+// statsTries at most, and says what was wrong with the last. It goes on
+// to another only when the machine itself was late in the one at fault
+// (the device or the control device overran something): a fault in a
+// half second where nothing overran is the mixer's by the test's own
+// measurements, and stands. (For a day any faulty half second was taken
+// again, and a mixer late in two of three passed.)
+func judgeStats(t *testing.T, run func(try int) statsRun) (r statsRun, faults []string) {
+	for try := 1; try <= statsTries; try++ {
+		r = run(try)
+		if faults = r.faults(); len(faults) == 0 {
+			return r, nil
+		}
+		t.Logf("half second %d of %d: %v: %s", try, statsTries, r, strings.Join(faults, "; "))
+		if r.overran+r.control == 0 {
+			break
+		}
+	}
+	return r, faults
+}
 
 // Stats counts the blocks the mixer hands over and times them: half a
 // second through the null backend is about 94 blocks, each mixed in far
@@ -293,17 +313,9 @@ const statsTries = 3
 // judgement from both sides; that the ring is never late on its own
 // account is TestStatsLate, which uses no clock.
 func TestStats(t *testing.T) {
-	var r statsRun
-	var faults []string
-	for try := 1; try <= statsTries; try++ {
-		r = runStats(nil, 0)
-		if faults = r.faults(); len(faults) == 0 {
-			break
-		}
-		t.Logf("half second %d of %d: %v: %s", try, statsTries, r, strings.Join(faults, "; "))
-	}
+	r, faults := judgeStats(t, func(int) statsRun { return runStats(nil, 0) })
 	for _, f := range faults {
-		t.Errorf("in each of %d half seconds something was wrong; in the last, %v: %s", statsTries, r, f)
+		t.Errorf("no half second was as it should be (at most %d are taken, and another only when the machine itself ran late); in the last, %v: %s", statsTries, r, f)
 	}
 	if len(faults) == 0 && r.Late > 2 {
 		t.Logf("this machine's threads run late (the device overran %d blocks, worst write %v where a block is %v; the control device overran %d): its %d late blocks are within what that accounts for, and a mixer late by as little would not show here", r.overran, r.WorstWrite, blockTime, r.control, r.Late)
@@ -321,17 +333,9 @@ func TestStatsSlowDevice(t *testing.T) {
 		}
 		return 0
 	}
-	var r statsRun
-	var faults []string
-	for try := 1; try <= statsTries; try++ {
-		r = runStats(slow, 0)
-		if faults = r.faults(); len(faults) == 0 {
-			break
-		}
-		t.Logf("half second %d of %d: %v: %s", try, statsTries, r, strings.Join(faults, "; "))
-	}
+	r, faults := judgeStats(t, func(int) statsRun { return runStats(slow, 0) })
 	if len(faults) > 0 {
-		t.Fatalf("a healthy mixer behind a device that overruns fails TestStats's judgement in each of %d half seconds; in the last, %v: %s", statsTries, r, strings.Join(faults, "; "))
+		t.Fatalf("a healthy mixer behind a device that overruns fails TestStats's judgement (%d half seconds at most); in the last, %v: %s", statsTries, r, strings.Join(faults, "; "))
 	}
 	if r.overran < 4 {
 		t.Errorf("%v: the device was slowed by 25 ms four times and overran %d blocks, want four or more counted", r, r.overran)

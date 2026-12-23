@@ -151,7 +151,7 @@ would have passed, so they do change the result:
 |---|---|
 | `GFX_TEST_TIMEOUT` | `go test`'s `-timeout` for the framework module, which is one package's time, not the run's. 900s by default, for a real GPU: `render`, the slowest package by far, takes about ten minutes there (591 s on an idle laptop with an integrated GPU, 2026-12-23) and about 35 on software Vulkan, so the workflow sets 50m. |
 | `GFX_TEST_TIMEOUT_EXAMPLES` | The same for the examples module. Unset, it is `GFX_TEST_TIMEOUT` when that is set, else 300s (the slowest examples package takes 99 s on software Vulkan). The workflow sets 10m. |
-| `GFX_SMOKE_TIMEOUT` | The time one program of the screenshot smoke gets (a number with `s` or `m`; 300s by default; they take seconds). `timeout` ends the program together with its `go run`, and the stage fails naming it. |
+| `GFX_SMOKE_TIMEOUT` | The time one program of the screenshot smoke gets (a number with `s` or `m`; 300s by default; they take seconds). `timeout` ends the program together with its `go run`, and the stage fails naming it. Where coreutils' `timeout` is not on the path (macOS without coreutils, a Windows shell that finds `timeout.exe` first) the programs run unbounded. |
 
 Two more make a record of the run. They change nothing that is printed,
 and a run passes or fails as it would without them, with one exception: a
@@ -183,10 +183,9 @@ out.log`.
 `task/**`, on every pull request, and by hand (Actions, check, Run
 workflow, on any branch). A newer push to a `task/**` branch or a pull
 request cancels the run before it; on `main` and `board/**` every push
-keeps its run, so each merge has a verdict. A pull request from a branch
-that pushes already check (`main`, `board/**`, `task/**` of this
-repository) skips both jobs: the push's run is on the same commit and
-stands for it. Two jobs:
+keeps its run, so each merge has a verdict. A pull request from a
+`board/**` or `task/**` branch is checked twice, by its push and as a
+pull request (on its merge with the base). Two jobs:
 
 | Job | What it runs |
 |---|---|

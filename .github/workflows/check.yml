@@ -37,16 +37,11 @@ concurrency:
 
 jobs:
   linux:
-    # A pull request from a branch the push trigger already checks (main,
-    # board/**, task/** of this repository) is not checked a second time:
-    # every push to such a branch started this workflow by itself, and that
-    # run's result is on the same commit, where the pull request shows it.
-    # The push run is the one kept because it is there with or without a
-    # pull request. Pull requests from forks and from any other branch run.
-    if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name != github.repository ||
-      !(github.head_ref == 'main' || startsWith(github.head_ref, 'board/') || startsWith(github.head_ref, 'task/'))
+    # A pull request from a board/** or task/** branch is checked twice, by
+    # its push and as a pull request (on its merge with the base, which the
+    # push's run does not test). Skipping the second was tried for a day and
+    # taken out: a branch cut before this workflow has no push trigger of
+    # its own, so its pull request would have had no run at all.
     runs-on: ubuntu-24.04
     # The full run is to take an hour at most. Measured on this runner
     # (run 51227984700, 2026-12-23; 51109333460 the same within three
@@ -62,7 +57,8 @@ jobs:
     #           needs 35; if it ever needs 50 the job is at 55 and the hour
     #           is gone, so that is a failure too.
     #   10 min  GFX_TEST_TIMEOUT_EXAMPLES, the same for the examples
-    #           (six times the slowest).
+    #           (three to six times the slowest: examples/fps took 208 s
+    #           and 99 s).
     #    5 min  each program of the smoke (check.sh's GFX_SMOKE_TIMEOUT);
     #           the first that fails ends the smoke.
     #   80 min  the job. The worst case that the limits above still end
@@ -129,11 +125,6 @@ jobs:
           fi
 
   windows:
-    # As for linux: not a second time for a branch that a push checks.
-    if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name != github.repository ||
-      !(github.head_ref == 'main' || startsWith(github.head_ref, 'board/') || startsWith(github.head_ref, 'task/'))
     runs-on: windows-2022
     # Measured 2 minutes (60 s and 23 s of tests). go test ends a package
     # after 5, in each module, long before this.

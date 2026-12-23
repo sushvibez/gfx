@@ -141,3 +141,106 @@ func TestReviewCI334LateJudgedByLongWrites(t *testing.T) {
 		t.Errorf("neither: %d late, and the device overran %d blocks", s.Late, owed)
 	}
 }
+
+// Round 2 (the fix round, 61fda90): what TestStats's new judgement does
+// with mixers the round-1 test did not make.
+
+// reviewRunHeld is reviewRun with the mixer held up n times for stall,
+// every period, and the control device beside it that TestStats runs.
+func reviewRunHeld(stall, period time.Duration, n int) statsRun {
+	be := &probeBackend{backend: newNullBackend()}
+	d := newDevice(be)
+	stop := startControl()
+	d.run()
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		for i := 0; i < n; i++ {
+			d.startMu.Lock()
+			time.Sleep(stall)
+			d.startMu.Unlock()
+			time.Sleep(period - stall)
+		}
+	}()
+	time.Sleep(500 * time.Millisecond)
+	r := statsRun{Stats: d.Stats()}
+	r.control = stop()
+	d.Close()
+	r.overran = int(be.overran.Load())
+	return r
+}
+
+// A mixer held up for less than the ring's length, more often (7 ms,
+// eleven times in the half second: under the bound on its longest block
+// and on its mean), is caught by the late count on a machine that ran on
+// time. Passes today.
+func TestReviewCI334R2ShortStallsOftenAreCaught(t *testing.T) {
+	for try := 1; try <= 3; try++ {
+		r := reviewRunHeld(7*time.Millisecond, 40*time.Millisecond, 11)
+		if r.overran+r.control > 0 {
+			t.Logf("half second %d: this machine ran late (%v): not judged", try, r)
+			continue
+		}
+		if r.Late <= 2 {
+			t.Skipf("the mixer was not held up as meant: %v", r)
+		}
+		t.Logf("%v", r)
+		if len(r.faults()) == 0 {
+			t.Errorf("TestStats's judgement passes a mixer held up for 7 ms eleven times: %v", r)
+		}
+		return
+	}
+	t.Skip("this machine did not run on time in three half seconds: nothing to judge")
+}
+
+// Finding (minor). TestStats passes when one half second in three is
+// clean, whatever was wrong with the other two. A mixer held up for 20 ms
+// four times in each of the first two half seconds and not in the third
+// passes, on a machine that overran nothing in any of them: the two
+// faulty half seconds were the mixer's and nothing else's by the test's
+// own measurements, and they are logged and forgotten. The loop below was
+// a copy of TestStats's, with the fault put into the first two tries.
+// Failed at 82ad7e9.
+//
+// (Adapted after round 2, when TestStats's loop became judgeStats and
+// stops at a fault with nothing overrun: the copy of the loop is replaced
+// by a call of judgeStats itself, so this tests the loop TestStats uses.
+// It is the mixer's fault that must stand: the test is judged when the
+// first half second, which has the fault, overran nothing, and skipped
+// when the machine was late in it. The assertion is the reviewer's.)
+func TestReviewCI334R2ThreeTriesForgiveAFaultFinding(t *testing.T) {
+	const stall = 20 * time.Millisecond
+	held := []time.Duration{stall, stall, 0}
+	mixers := 0 // half seconds at fault with nothing overrun by the machine
+	_, faults := judgeStats(t, func(try int) statsRun {
+		r := runStats(nil, held[try-1])
+		if len(r.faults()) > 0 && r.overran+r.control == 0 {
+			mixers++
+		}
+		return r
+	})
+	if mixers < 1 {
+		t.Skipf("this machine ran late in the half seconds that were to show the mixer's fault (none clean of it): nothing to judge")
+	}
+	if len(faults) == 0 {
+		t.Errorf("TestStats's three tries pass a mixer that was late in two half seconds of three, in both of which the device and the control device overran nothing")
+	}
+}
+
+// What a narrower rule would cost: take a half second again only when the
+// machine was late in it (the device or the control device overran
+// something), and let a fault in a half second where nothing overran
+// stand. Here a healthy mixer is run for six half seconds; the rule costs
+// something only if one of them is at fault with nothing overrun. On the
+// reviewer's laptop none was, idle or with 16, 32 and 64 busy threads on
+// 16 cores (72 faulty half seconds of a healthy mixer, every one with
+// blocks overrun). Passes today; a failure here is evidence against the
+// narrower rule on that machine, not against the mixer.
+func TestReviewCI334R2AFaultWithNothingOverrunIsNotTheMachine(t *testing.T) {
+	for i := 1; i <= 6; i++ {
+		r := runStats(nil, 0)
+		f := r.faults()
+		if len(f) > 0 && r.overran+r.control == 0 {
+			t.Errorf("half second %d: a healthy mixer at fault with nothing overrun: %v: %v", i, r, f)
+		}
+	}
+}

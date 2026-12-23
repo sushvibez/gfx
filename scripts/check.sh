@@ -188,7 +188,7 @@ stage_smoke() {
     # has another program of that name) the programs run unbounded, as
     # they did.
     bound=""
-    if timeout -k 1 5 true 2>/dev/null; then bound="timeout -k 10 $SMOKE_TIMEOUT"; fi
+    if timeout -k 1 5s true 2>/dev/null; then bound="timeout -k 10 $SMOKE_TIMEOUT"; fi
     tmp=$(mktemp -d)
     shot go run $TF ./settings -screenshot "$tmp/settings.png"
     shot go run $TF ./kitchensink -screenshot "$tmp/kitchensink.png"
