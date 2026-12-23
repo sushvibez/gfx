@@ -1,5 +1,8 @@
 # The framework's checks: on every push to main and to the work branches
-# (board/**, task/**), on every pull request, and by hand (Run workflow).
+# (board/**, task/**), on every pull request, by hand (Run workflow), and
+# once a day on main. Every run is the full bucket (docs/headless-and-ci.md,
+# "Test buckets"): the smoke and regression buckets are run on a developer's
+# machine, with a GPU.
 #
 # linux: the full sweep (scripts/check.sh): gofmt, build+vet for linux,
 #   windows and js/wasm in both modules, the layering test, every test, and
@@ -22,6 +25,15 @@ on:
     branches: [main, 'board/**', 'task/**']
   pull_request:
   workflow_dispatch:
+  # The daily full run, of main as it stands (a schedule runs the default
+  # branch's newest commit): 21:17 UTC, which is 02:47 in India. It is there
+  # so that the full set runs at least once a day whatever was pushed, and
+  # so that what changes under a commit that stays the same (the runner's
+  # image, Mesa, the actions) is seen within a day. The minute is off the
+  # hour because GitHub starts scheduled runs late when many are due, and
+  # it stops scheduling them in a repository with no activity for 60 days.
+  schedule:
+    - cron: '17 21 * * *'
 
 permissions:
   contents: read
@@ -30,9 +42,15 @@ permissions:
 # it: only the newest commit there is of interest. On main and board/**
 # every push is a merge that needs its own verdict (which merge broke it),
 # so each commit is a group of its own: nothing is cancelled, and nothing
-# waits in a queue where a third push would replace the second.
+# waits in a queue where a third push would replace the second. The daily
+# run is a group of its own, by its run's id: on main it would otherwise
+# share its commit's group with the push that made the commit, and wait
+# behind that push's run where the next run to arrive would replace it. So
+# it is never cancelled and never waits, and it cancels nothing: the second
+# line is false for it (the event is not a pull request and the branch is
+# main).
 concurrency:
-  group: check-${{ github.ref }}-${{ (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/task/')) && 'newest' || github.sha }}
+  group: check-${{ github.ref }}-${{ github.event_name == 'schedule' && format('daily-{0}', github.run_id) || (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/task/')) && 'newest' || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/task/') }}
 
 jobs:
