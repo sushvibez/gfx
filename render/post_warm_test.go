@@ -210,7 +210,8 @@ func TestPostLazyPipelinesSamePicture(t *testing.T) {
 // One WGSL source is compiled once on a device: the skinned material
 // variants are pipelines of the module the static ones compiled, and a
 // second renderer compiles nothing. WarmMaterials builds every skinned
-// variant before a draw needs it.
+// variant before a draw needs it. (Long; modulesSharedOnDevice is its
+// short, in TestPostWarmDefaultLook.)
 func TestShaderModulesCompileOnce(t *testing.T) {
 	long(t)
 	g := freshPostRig(t, 16, 16)
@@ -266,10 +267,71 @@ func TestShaderModulesCompileOnce(t *testing.T) {
 	}
 }
 
+// modulesSharedOnDevice is the short of TestShaderModulesCompileOnce,
+// which is long (four skinned variants, WarmAll): the module cache
+// (shaderModule) from both of its sides, on the device of a rig that has
+// one renderer and one Post, warmed for the default look, which built
+// warmed. TestPostWarmDefaultLook calls it, because a device of its own
+// with nothing in its caches is most of what such a test costs (2 s of
+// 2.5) and that test has one.
+//
+// A second renderer of the device compiles no module, nor do skinned
+// variants on it that the first has warmed; the default look's passes with
+// two entry points are one module each, so Warm compiled fewer modules
+// than it built pipelines; and a second Post of the device builds nothing
+// at all. With shaderModuleLocked made to miss its cache the first two
+// fail (7 modules for the second renderer, 7 for Warm's 7 pipelines); the
+// third is the pipeline cache's, which is asked first. The long test holds
+// the exact counts, WarmMaterials' pipelines and WarmAll.
+func modulesSharedOnDevice(t *testing.T, g *postRig, warmed pipeCount) {
+	t.Helper()
+	skinned := []MaterialVariant{{Skinned: true}, {Skinned: true, Blend: true}}
+	c0 := pipeCounts()
+	if err := g.r3.WarmMaterials(skinned...); err != nil {
+		t.Fatal(err)
+	}
+	first := pipeCounts().since(c0)
+	if first.modules == 0 || first.pipelines == 0 {
+		t.Errorf("warming two skinned variants compiled %d modules and built %d pipelines: nothing is tested", first.modules, first.pipelines)
+	}
+	c0 = pipeCounts()
+	r2, err := New3D(g.dev, g.q, gpu.FormatRGBA16Float)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Release()
+	if err := r2.WarmMaterials(skinned...); err != nil {
+		t.Fatal(err)
+	}
+	if made := pipeCounts().since(c0); made.modules != 0 {
+		t.Errorf("a second renderer of the device compiled %d shader modules, want none", made.modules)
+	}
+	if warmed.modules >= warmed.pipelines {
+		t.Errorf("Warm compiled %d modules for %d pipelines, want fewer modules than pipelines: the default look has passes with two entry points, and each is one source", warmed.modules, warmed.pipelines)
+	}
+	post2, err := NewPost(g.dev, g.q, gpu.FormatRGBA8Unorm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer post2.Release()
+	c0 = pipeCounts()
+	if err := post2.Warm(post2.Settings, post2.Atmosphere); err != nil {
+		t.Fatal(err)
+	}
+	if made := pipeCounts().since(c0); made != (pipeCount{}) {
+		t.Errorf("a second Post of the device compiled %d modules and built %d pipelines, want none", made.modules, made.pipelines)
+	}
+}
+
 // The short of TestPostWarmLeavesNothingToBuild, which is long (four
-// devices, both looks): one device of its own and the default look. Warm
-// and WarmTraced build the look's pipelines, and the frames after them
-// build nothing.
+// devices, both looks): one device of its own and the default look, whose
+// frames after Warm build nothing. That is as much of Warm as the default
+// look uses: the bloom chain, the eye and ambient occlusion, two of Warm's
+// nine branches, and none of WarmTraced's, since the rig's frame has no
+// traced term (with the motion pass taken out of Warm, or the sheen out of
+// WarmTraced, this still passes). The other branches are the long test's.
+//
+// It also holds the shader-module cache, on its device: modulesSharedOnDevice.
 func TestPostWarmDefaultLook(t *testing.T) {
 	look := postWarmLooks[0]
 	g := freshPostRig(t, 192, 120)
@@ -306,6 +368,7 @@ func TestPostWarmDefaultLook(t *testing.T) {
 	if err := post.Err(); err != nil {
 		t.Error(err)
 	}
+	modulesSharedOnDevice(t, g, warmed)
 	if n := gpu.ErrorCount(); n != errs {
 		t.Errorf("%s: %d GPU errors", look.name, n-errs)
 	}

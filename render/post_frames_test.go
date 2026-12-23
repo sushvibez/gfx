@@ -399,7 +399,7 @@ func TestTAAFramesTranslucent(t *testing.T) {
 // hold 48 and 40 frames to, at both sizes. What each was written for shows
 // by then: with the resolve as it was before it knew of movers the figure
 // leaves 95 to 290 stray pixels in each of these frames, and without
-// motion vectors the cards leave 44 to 129 at half the size (2026-12-23).
+// motion vectors the cards leave 40 to 129 at half the size (2026-12-23).
 // What builds up later, and the other cases (the box, the pan, the wires
 // in a pan, the translucent things), are the long tests'.
 func TestTAAFramesFirstFrames(t *testing.T) {
