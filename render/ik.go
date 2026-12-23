@@ -149,7 +149,7 @@ type IKGoal struct {
 	orig    []core.Vec3 // chain: sampled positions
 	lens    []float32   // chain: bone lengths
 	sampled core.Vec3
-	feet    *FootIK // ikFeet: the placer this goal stands for
+	feet    *FootIK // the placer this goal belongs to: its place in the solve order (ikFeet) or one of its legs
 }
 
 // Sampled is where the clip had the goal's end joint (the aimed joint for
@@ -345,8 +345,24 @@ func (k *IKRig) add(kind ikKind, joints []int) (*IKGoal, error) {
 	return g, nil
 }
 
-// Remove takes a goal off the rig.
+// Remove takes a goal off the rig. A FootIK's goals are the placer's own,
+// so they go through it: its pelvis goal takes the whole placer off the
+// rig, as FootIK.Remove does (without posing the model again), and a
+// leg's goal takes that leg off the placer. Neither can leave the other
+// half behind: leg goals held on their last targets with nothing to drive
+// them, or a leg the pelvis still waits for.
 func (k *IKRig) Remove(g *IKGoal) {
+	if g == nil {
+		return
+	}
+	if f := g.feet; f != nil {
+		f.drop(g)
+		return
+	}
+	k.remove(g)
+}
+
+func (k *IKRig) remove(g *IKGoal) {
 	for i, o := range k.goals {
 		if o == g {
 			k.goals = append(k.goals[:i], k.goals[i+1:]...)
@@ -357,7 +373,10 @@ func (k *IKRig) Remove(g *IKGoal) {
 
 // Goals returns the goals in the order they are solved. A FootIK's goals
 // are among them: one on its pelvis, which has no inputs of its own, and
-// the two-bone goal of each leg.
+// the two-bone goal of each leg. They belong to the placer, which writes
+// the leg goals' Weight, Space, Target, End and Rotation at every pose
+// (FootLeg.Goal says what is left to the caller); Remove on one of them
+// takes the placer, or that leg, with it.
 func (k *IKRig) Goals() []*IKGoal { return append([]*IKGoal(nil), k.goals...) }
 
 // SetTransform gives the rig the transform the model is drawn with, which

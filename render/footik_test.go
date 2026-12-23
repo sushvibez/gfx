@@ -1375,4 +1375,163 @@ func TestFootIKFieldValues(t *testing.T) {
 			t.Errorf("PelvisDrop %v: the lower foot's correction is %v, want -0.2", c.drop, got)
 		}
 	}
+	// It is not a limit on the pelvis itself: with the ground further down
+	// than PelvisDrop under both feet, the pelvis goes all the way.
+	r := newFkRun(t, doc, flat, true)
+	r.feet.Ground = func(core.Vec3, float32) (float32, core.Vec3, bool) { return -0.39, up, true }
+	for tick := 0; tick < 30; tick++ {
+		r.step(0)
+	}
+	if got := r.feet.PelvisOffset(); got != -0.39 || r.feet.PelvisDrop != 0.35 {
+		t.Errorf("ground 0.39 down under both feet, PelvisDrop %v: the pelvis offset is %v, want -0.39", r.feet.PelvisDrop, got)
+	}
+}
+
+// TestFootIKOnePlacerAPelvis: a pelvis has one placer. A second on the
+// same joint is refused and leaves the rig as it was; after Remove the
+// pelvis takes a new one, and the removed placer is at its end: AddLeg is
+// an error, and Step, Reset and Remove change nothing.
+func TestFootIKOnePlacerAPelvis(t *testing.T) {
+	doc := bipedDoc(t)
+	r := newFkRun(t, doc, &fkCourse{}, true)
+	r.feet.Ground = func(core.Vec3, float32) (float32, core.Vec3, bool) { return -0.1, core.Vec3{}, true }
+	for i := 0; i < 10; i++ {
+		r.step(0)
+	}
+	rig := r.m.IK()
+	if _, err := NewFootIK(r.m, "Hips", nil); err == nil {
+		t.Fatal("a second placer on a pelvis that has one was accepted")
+	}
+	if _, err := NewFootIKAt(r.m, bpHips, nil); err == nil {
+		t.Fatal("a second placer on a pelvis that has one was accepted by index")
+	}
+	if n := len(rig.Goals()); n != 3 {
+		t.Fatalf("%d goals on the rig after the refusals, want the placer's 3", n)
+	}
+	r.step(0)
+	if r.feet.PelvisOffset() != -0.1 || math32.Abs(r.clipSole(0)+0.1) > 1e-5 {
+		t.Errorf("after the refusals the pelvis offset is %v and the left sole at %v, want -0.1 and -0.1", r.feet.PelvisOffset(), r.clipSole(0))
+	}
+	// A placer elsewhere on the same model is no second placer of this pelvis.
+	other, err := NewFootIK(r.m, "Spine", nil)
+	if err != nil {
+		t.Fatalf("a placer on another joint was refused: %v", err)
+	}
+	other.Remove()
+
+	old := r.feet
+	old.Remove()
+	if n := len(rig.Goals()); n != 0 {
+		t.Fatalf("%d goals on the rig after Remove", n)
+	}
+	clip := append([]core.Mat4(nil), r.m.worlds...)
+	if _, err := old.AddLeg("LeftUpLeg", "LeftLeg", "LeftFoot"); err == nil {
+		t.Error("AddLeg on a removed placer was accepted")
+	}
+	if _, err := old.AddLegAt(bpThighL, bpShinL, bpFootL); err == nil {
+		t.Error("AddLegAt on a removed placer was accepted")
+	}
+	old.Step(fkDT)
+	old.Reset()
+	old.Remove()
+	if n := len(rig.Goals()); n != 0 || old.PelvisOffset() != 0 || len(old.Legs()) != 0 {
+		t.Errorf("a removed placer: %d goals on the rig, pelvis offset %v, %d legs", n, old.PelvisOffset(), len(old.Legs()))
+	}
+	for i := range clip {
+		if r.m.worlds[i] != clip[i] {
+			t.Fatalf("Step, Reset or Remove on a removed placer moved %s", doc.Nodes[i].Name)
+		}
+	}
+	if _, err := NewFootIK(r.m, "Hips", nil); err != nil {
+		t.Errorf("after Remove a new placer on the pelvis was refused: %v", err)
+	}
+}
+
+// TestFootIKGoalsAreThePlacers: the goals IKRig.Goals hands out for a
+// placer cannot be taken from under it. IKRig.Remove on the pelvis goal
+// takes the whole placer off (no leg goal is left on its last target,
+// which nailed the feet in model space before), and on a leg's goal takes
+// that leg off the placer, which places the other on as before and no
+// longer counts the removed one for the pelvis.
+func TestFootIKGoalsAreThePlacers(t *testing.T) {
+	doc := bipedDoc(t)
+	up := core.V3(0, 1, 0)
+	// The left foot's ground (x > 0) is 0.2 down, the right's 0.05 down.
+	uneven := func(p core.Vec3, _ float32) (float32, core.Vec3, bool) {
+		if p.X > 0 {
+			return -0.2, up, true
+		}
+		return -0.05, up, true
+	}
+	stand := func() (*fkRun, *fkRun) {
+		a, b := newFkRun(t, doc, &fkCourse{}, true), newFkRun(t, doc, &fkCourse{}, false)
+		a.feet.Ground = uneven
+		for i := 0; i < 30; i++ {
+			a.step(0)
+			b.step(0)
+		}
+		if a.feet.PelvisOffset() != -0.2 || a.legs[1].Offset() != -0.05 {
+			t.Fatalf("standing: pelvis offset %v, right foot %v", a.feet.PelvisOffset(), a.legs[1].Offset())
+		}
+		return a, b
+	}
+
+	// The pelvis goal, by hand.
+	a, b := stand()
+	rig := a.m.IK()
+	var pelvis *IKGoal
+	for _, g := range rig.Goals() {
+		if j := g.Joints(); len(j) == 1 && j[0] == bpHips {
+			pelvis = g
+		}
+	}
+	if pelvis == nil {
+		t.Fatal("the placer's pelvis goal is not among the rig's goals")
+	}
+	rig.Remove(pelvis)
+	if n := len(rig.Goals()); n != 0 || len(a.feet.Legs()) != 0 {
+		t.Fatalf("the pelvis goal removed by hand: %d goals left on the rig, %d legs on the placer", n, len(a.feet.Legs()))
+	}
+	for i := 0; i < 5; i++ {
+		a.step(0)
+		b.step(0)
+		if !sameWorlds(a.m, b.m) {
+			t.Fatalf("the pelvis goal removed by hand: %d ticks later the pose is %.2g from the clip's", i+1, worldsApart(a.m, b.m))
+		}
+	}
+	if _, err := a.feet.AddLeg("LeftUpLeg", "LeftLeg", "LeftFoot"); err == nil {
+		t.Error("the pelvis goal removed by hand: AddLeg on the placer was accepted")
+	}
+	rig.Remove(pelvis) // again: nothing
+	rig.Remove(nil)
+
+	// A leg's goal, by hand: the left leg, the one the pelvis was down for.
+	a, b = stand()
+	rig = a.m.IK()
+	rig.Remove(a.legs[0].Goal())
+	if n := len(rig.Goals()); n != 2 || len(a.feet.Legs()) != 1 || a.feet.Legs()[0] != a.legs[1] {
+		t.Fatalf("a leg's goal removed by hand: %d goals on the rig, %d legs on the placer", n, len(a.feet.Legs()))
+	}
+	for i := 0; i < 30; i++ {
+		a.step(0)
+		b.step(0)
+	}
+	if got := a.feet.PelvisOffset(); got != -0.05 {
+		t.Errorf("a leg's goal removed by hand: the pelvis offset is %v, want the other foot's -0.05", got)
+	}
+	if got := a.clipSole(1); math32.Abs(got+0.05) > 1e-5 {
+		t.Errorf("a leg's goal removed by hand: the other sole is at %v, want -0.05", got)
+	}
+	// The removed leg is the clip's, hanging from the pelvis where the
+	// other leg has it.
+	for _, j := range []int{bpThighL, bpShinL, bpFootL} {
+		want := b.m.at(j).Add(core.V3(0, -0.05, 0))
+		if d := dist(a.m.at(j), want); d > 1e-5 {
+			t.Errorf("a leg's goal removed by hand: %s is %.2g from the clip's under the shifted pelvis", doc.Nodes[j].Name, d)
+		}
+	}
+	a.feet.Remove()
+	if n := len(rig.Goals()); n != 0 {
+		t.Errorf("%d goals on the rig after Remove", n)
+	}
 }

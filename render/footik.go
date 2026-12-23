@@ -241,6 +241,11 @@ type FootLeg struct {
 // metres at 60 ticks a second: ContactHeight 0.01, ContactSpeed 0.3, StepUp
 // and StepDown 0.4, PelvisDrop 0.35, FootSpeed 2.5, PelvisSpeed 1.5,
 // TiltSpeed 4, MaxTilt 0.6, GroundHold 0.01.
+//
+// A pelvis has one placer: a second on a joint that has one is an error,
+// since both would shift the pelvis by the whole correction and the feet
+// would end that far under the ground. To set a character up again,
+// Remove the old placer first.
 func NewFootIK(m *Model, pelvis string, ground GroundQuery) (*FootIK, error) {
 	j, ok := m.JointIndex(pelvis)
 	if !ok {
@@ -252,6 +257,11 @@ func NewFootIK(m *Model, pelvis string, ground GroundQuery) (*FootIK, error) {
 // NewFootIKAt is NewFootIK with the pelvis by node index.
 func NewFootIKAt(m *Model, pelvis int, ground GroundQuery) (*FootIK, error) {
 	k := m.IK()
+	for _, o := range k.goals {
+		if o.kind == ikFeet && int(o.joints[0]) == pelvis {
+			return nil, fmt.Errorf("render: foot IK: the pelvis %q already has a placer (Remove it first)", m.nodes[pelvis].Name)
+		}
+	}
 	g, err := k.add(ikFeet, []int{pelvis})
 	if err != nil {
 		return nil, err
@@ -268,7 +278,7 @@ func NewFootIKAt(m *Model, pelvis int, ground GroundQuery) (*FootIK, error) {
 
 // AddLeg adds a leg: its upper joint (below the pelvis), its lower joint
 // and its foot, by name. The leg is a two-bone goal on the rig that this
-// placer drives.
+// placer drives. On a placer that was removed it is an error.
 func (f *FootIK) AddLeg(upper, lower, foot string) (*FootLeg, error) {
 	j, err := f.rig.resolve(upper, lower, foot)
 	if err != nil {
@@ -280,6 +290,9 @@ func (f *FootIK) AddLeg(upper, lower, foot string) (*FootLeg, error) {
 // AddLegAt is AddLeg by node index.
 func (f *FootIK) AddLegAt(upper, lower, foot int) (*FootLeg, error) {
 	k := f.rig
+	if f.goal == nil {
+		return nil, fmt.Errorf("render: foot IK: the placer was removed (make a new one with NewFootIK)")
+	}
 	if upper < 0 || upper >= len(k.at) || !(k.at[upper] > k.at[f.pelvis] && k.at[upper] < k.end[f.pelvis]) {
 		return nil, fmt.Errorf("render: foot IK: the leg's upper joint (node %d) is not below the pelvis %q", upper, k.m.nodes[f.pelvis].Name)
 	}
@@ -287,7 +300,7 @@ func (f *FootIK) AddLegAt(upper, lower, foot int) (*FootLeg, error) {
 	if err != nil {
 		return nil, err
 	}
-	g.Weight = 0
+	g.Weight, g.feet = 0, f
 	if len(k.m.worlds) != len(k.m.nodes) {
 		k.m.updateWorlds()
 	}
@@ -313,14 +326,50 @@ func (f *FootIK) Legs() []*FootLeg { return append([]*FootLeg(nil), f.legs...) }
 func (f *FootIK) PelvisOffset() float32 { return f.offset }
 
 // Remove takes the placer and its legs' goals off the rig and poses the
-// model again without them.
+// model again without them. That is the end of the placer: AddLeg is an
+// error from then on, Step, Reset and a second Remove do nothing, and the
+// pelvis is free for a new one (NewFootIK).
 func (f *FootIK) Remove() {
-	for _, l := range f.legs {
-		f.rig.Remove(l.goal)
+	if f.goal == nil {
+		return
 	}
-	f.rig.Remove(f.goal)
-	f.legs, f.live, f.offset, f.kept = nil, false, 0, 0
+	f.detach()
 	f.rig.Solve()
+}
+
+// detach takes the placer's goals off the rig, without posing the model.
+func (f *FootIK) detach() {
+	if f.goal == nil {
+		return
+	}
+	for _, l := range f.legs {
+		f.rig.remove(l.goal)
+		l.goal.feet = nil
+	}
+	f.rig.remove(f.goal)
+	f.goal.feet, f.goal = nil, nil
+	f.legs, f.live, f.offset, f.kept = nil, false, 0, 0
+}
+
+// drop is IKRig.Remove for a goal of this placer. The goals are the
+// placer's (the pelvis goal is its place in the solve order, a leg's goal
+// its hand on that leg), so neither goes without the placer knowing: the
+// pelvis goal takes the whole placer off, as Remove does, and a leg's goal
+// takes that leg off the placer, which goes on with the legs it has left
+// (the leg is the clip's again, under the pelvis the others place).
+func (f *FootIK) drop(g *IKGoal) {
+	if g == f.goal {
+		f.detach()
+		return
+	}
+	for i, l := range f.legs {
+		if l.goal == g {
+			f.rig.remove(g)
+			g.feet = nil
+			f.legs = append(f.legs[:i], f.legs[i+1:]...)
+			return
+		}
+	}
 }
 
 // Goal is the leg's two-bone goal. The placer writes its Weight, Space,
@@ -357,6 +406,9 @@ func (l *FootLeg) Offset() float32 { return l.now.d }
 // lost. The first pose after NewFootIK takes its targets at once, as
 // Reset does.
 func (f *FootIK) Step(dt float32) {
+	if f.goal == nil {
+		return // removed
+	}
 	if !f.posed {
 		f.rig.Solve()
 	}
@@ -380,6 +432,9 @@ func (f *FootIK) keep() {
 // IKRig.SetTransform first), or a cut in the animation, the pose is the
 // solved one at once, with nothing left to settle.
 func (f *FootIK) Reset() {
+	if f.goal == nil {
+		return // removed
+	}
 	f.live = false
 	f.rig.Solve()
 }
