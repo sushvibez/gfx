@@ -3,7 +3,10 @@ package audio
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -113,63 +116,263 @@ func TestMixClipsAndScales(t *testing.T) {
 	}
 }
 
-// probeBackend is the null backend with every write timed: short counts
-// the writes that took under three quarters of a block, which a device
-// makes only when it is behind its clock and catching up.
+// overrun is how many blocks a device ran over in a write that took this
+// long: none for a write of under a block and a half, and otherwise the
+// time past the first block in whole blocks, rounded up. A device that
+// overran is that far behind its clock when the write returns.
+func overrun(took time.Duration) int {
+	over := took - blockTime
+	if over < blockTime/2 {
+		return 0
+	}
+	return int((over + blockTime - 1) / blockTime)
+}
+
+// probeBackend is the null backend with every write timed: overran is the
+// blocks its own writes ran over. The wait for the mixer is not part of a
+// write, so a device that stood waiting for a block has overrun nothing.
+// pad makes write n take that much longer, as a device does on a machine
+// whose sleeps run long.
 type probeBackend struct {
 	backend
-	short atomic.Int64
+	n       int
+	pad     func(n int) time.Duration
+	overran atomic.Int64
 }
 
 func (p *probeBackend) write(buf []int16) error {
 	t0 := time.Now()
-	err := p.backend.write(buf)
-	if time.Since(t0) < blockTime*3/4 {
-		p.short.Add(1)
+	p.n++
+	if p.pad != nil {
+		if d := p.pad(p.n); d > 0 {
+			time.Sleep(d)
+		}
 	}
+	err := p.backend.write(buf)
+	p.overran.Add(int64(overrun(time.Since(t0))))
 	return err
 }
+
+// startControl runs a second null device beside the one under test, on a
+// thread of its own as the output loop is, with no mixer behind it: it
+// only sleeps to its clock, block after block. The function returned
+// stops it and says how many blocks it overran, which is what this
+// machine did in that time to a thread that asks to be woken, and the
+// mixer's thread is one of those between blocks.
+func startControl() (stop func() int) {
+	quit, done := make(chan struct{}), make(chan int)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		be, buf, overran := newNullBackend(), make([]int16, blockFrames*2), 0
+		for {
+			select {
+			case <-quit:
+				done <- overran
+				return
+			default:
+			}
+			t0 := time.Now()
+			be.write(buf)
+			overran += overrun(time.Since(t0))
+		}
+	}()
+	return func() int {
+		close(quit)
+		return <-done
+	}
+}
+
+// statsRun is what half a second through the null backend measured.
+type statsRun struct {
+	Stats
+	overran int // blocks the device's own writes ran over
+	control int // blocks the control device ran over in the same half second
+}
+
+// runStats runs a device over the null backend for half a second. pad
+// slows the device (probeBackend). With stall, the mixer is held up four
+// times for that long: the lock it takes at the start of every block
+// (takeStarted) is held against it, as a game thread that started sounds
+// slowly would hold it.
+func runStats(pad func(n int) time.Duration, stall time.Duration) statsRun {
+	be := &probeBackend{backend: newNullBackend(), pad: pad}
+	d := newDevice(be)
+	stop := startControl()
+	d.run()
+	if stall > 0 {
+		go func() {
+			time.Sleep(60 * time.Millisecond)
+			for i := 0; i < 4; i++ {
+				d.startMu.Lock()
+				time.Sleep(stall)
+				d.startMu.Unlock()
+				time.Sleep(100*time.Millisecond - stall)
+			}
+		}()
+	}
+	time.Sleep(500 * time.Millisecond)
+	r := statsRun{Stats: d.Stats()}
+	r.control = stop()
+	d.Close()
+	r.overran = int(be.overran.Load())
+	return r
+}
+
+// lateAllowed is how many late blocks the run's own measurements account
+// for without the mixer: one for each block the device overran, one for
+// each the control device overran, and the two the test always allowed.
+func (r statsRun) lateAllowed() int { return r.overran + r.control + 2 }
+
+// faults is TestStats's judgement of one half second: what is wrong with
+// it, and nothing when it is as it should be.
+func (r statsRun) faults() (out []string) {
+	if r.Chunks < 70 || r.Chunks > 110 {
+		out = append(out, fmt.Sprintf("%d blocks in half a second, want about 94", r.Chunks))
+	}
+	if r.Dry != 0 || r.WorstWrite <= 0 {
+		out = append(out, "want none dry and the write timed")
+	}
+	if r.Mix > blockTime/4 {
+		out = append(out, fmt.Sprintf("a block of silence mixed in %v on average, want well under a block's %v", r.Mix, blockTime))
+	}
+	if r.WorstMix > ringBlocks*blockTime {
+		out = append(out, fmt.Sprintf("one block of silence took the mixer %v, longer than the ring's %v: a gap in the sound whatever the device did", r.WorstMix, ringBlocks*blockTime))
+	}
+	if r.Late > r.lateAllowed() {
+		out = append(out, fmt.Sprintf("%d blocks late where the device overran %d blocks and the control device %d, want no more late than those and two", r.Late, r.overran, r.control))
+	}
+	return out
+}
+
+func (r statsRun) String() string {
+	return fmt.Sprintf("stats %+v, the device overran %d blocks, the control device %d", r.Stats, r.overran, r.control)
+}
+
+// statsTries is how many half seconds a test of the clock may take to get
+// one that can be judged: a machine can hold up any thread at any moment,
+// the mixer's in the middle of a block too, and no measurement taken in
+// the same half second accounts for all of it. What a mixer does wrong it
+// does in every half second.
+const statsTries = 3
 
 // Stats counts the blocks the mixer hands over and times them: half a
 // second through the null backend is about 94 blocks, each mixed in far
 // less than a block's time, none of them late.
 //
-// "None late" is a statement about the mixer only while the device takes
-// its blocks evenly. The null backend keeps its pace by sleeping, and on
-// a machine whose sleeps run long it takes its blocks in bursts: one
-// write waits too long, the next ones return at once until it has caught
-// up. A burst longer than the ring asks for a block within microseconds
-// of the last one and finds none, though the mixer did nothing wrong. The
-// hosted Windows runner did that in every run of this test (9 to 23
-// blocks late of 93, the block count on time, a worst write of 35 to
-// 160 ms), and a busy laptop does it too. So a block may be late for each
-// write the device cut short, and two more, which is the bound this test
-// always had: on a machine that sleeps on time no write is short. A mixer
-// that had become slow shows in the mixing time and in the block count,
-// which are held whatever the pace; that the ring is never late on its
-// own account is TestStatsLate, which uses no clock.
+// "None late" is a statement about the mixer only on a machine that runs
+// its threads on time. The null backend keeps its pace by sleeping, and
+// when a sleep runs long it takes its next blocks at once until it has
+// caught up, faster than the mixer's thread can be woken for each: those
+// are counted late though the mixer did nothing wrong. The hosted Windows
+// runner did that in every run of this test (9 to 23 blocks late of 93,
+// the block count on time, a worst write of 35 to 160 ms), and a busy
+// laptop does it too.
+//
+// The device's short writes cannot be the excuse, as they were for a
+// day: a mixer that keeps the device waiting puts it behind its clock too,
+// and causes the same short writes itself. What tells the two apart is
+// which side took too long. So a block may be late for each block the
+// device itself overran (a write is the device's time alone: the wait for
+// the mixer is outside it), for each block a control device overran, which
+// runs beside this one with no mixer and shows what the machine does to a
+// thread that only waits to be woken, as the mixer's does between blocks,
+// and two more, which is the bound this test always had: on a machine
+// that runs on time nothing is overrun and the bound is two. Measured on
+// 4 cores of this laptop (2026-12-23, 16 to 24 half seconds each): idle,
+// 0 late, 0 and 0 overrun; as many busy threads as cores, at most 3 late
+// with 0 to 8 and 0 to 9 overrun; twice as many, 8 to 19 late with 4 to
+// 17 and 14 to 36; four times as many, 36 to 43 late (every other block)
+// with 0 to 3 and 73 to 82, and there the block count itself falls to
+// its lower bound and under it, as it did before this bound. A mixer held
+// up for 20 ms four times on the idle machine: 7 or 8 late, 0 and 0.
+//
+// The mixer is also held to its own clock, which no device explains: the
+// mean time to mix a block, and the longest, which may not pass the
+// ring's length. TestStatsSlowDevice and TestStatsStalledMixer show the
+// judgement from both sides; that the ring is never late on its own
+// account is TestStatsLate, which uses no clock.
 func TestStats(t *testing.T) {
-	be := &probeBackend{backend: newNullBackend()}
-	d := newDevice(be)
-	d.run()
-	time.Sleep(500 * time.Millisecond)
-	s := d.Stats()
-	d.Close()
-	short := int(be.short.Load())
-	if s.Chunks < 70 || s.Chunks > 110 {
-		t.Errorf("%d blocks in half a second, want about 94", s.Chunks)
+	var r statsRun
+	var faults []string
+	for try := 1; try <= statsTries; try++ {
+		r = runStats(nil, 0)
+		if faults = r.faults(); len(faults) == 0 {
+			break
+		}
+		t.Logf("half second %d of %d: %v: %s", try, statsTries, r, strings.Join(faults, "; "))
 	}
-	if s.Dry != 0 || s.WorstWrite <= 0 {
-		t.Errorf("stats %+v: want none dry and the write timed", s)
+	for _, f := range faults {
+		t.Errorf("in each of %d half seconds something was wrong; in the last, %v: %s", statsTries, r, f)
 	}
-	if s.Mix > blockTime/4 {
-		t.Errorf("stats %+v: a block of silence mixed in %v, want well under a block's %v", s, s.Mix, blockTime)
+	if len(faults) == 0 && r.Late > 2 {
+		t.Logf("this machine's threads run late (the device overran %d blocks, worst write %v where a block is %v; the control device overran %d): its %d late blocks are within what that accounts for, and a mixer late by as little would not show here", r.overran, r.WorstWrite, blockTime, r.control, r.Late)
 	}
-	if s.Late > short+2 {
-		t.Errorf("stats %+v: %d blocks late where the device cut %d writes short, want hardly any more late than that", s, s.Late, short)
+}
+
+// A device that is slow by itself passes: every twentieth write takes
+// 25 ms longer, as on a machine whose sleeps run long, and the blocks it
+// then takes at once are late by the count and not held against the
+// mixer.
+func TestStatsSlowDevice(t *testing.T) {
+	slow := func(n int) time.Duration {
+		if n%20 == 0 {
+			return 25 * time.Millisecond
+		}
+		return 0
 	}
-	if short > 2 && !t.Failed() {
-		t.Logf("the device cut %d of %d writes short (worst write %v, a block is %v): this machine's sleeps run long, so its %d late blocks say nothing about the mixer", short, s.Chunks, s.WorstWrite, blockTime, s.Late)
+	var r statsRun
+	var faults []string
+	for try := 1; try <= statsTries; try++ {
+		r = runStats(slow, 0)
+		if faults = r.faults(); len(faults) == 0 {
+			break
+		}
+		t.Logf("half second %d of %d: %v: %s", try, statsTries, r, strings.Join(faults, "; "))
+	}
+	if len(faults) > 0 {
+		t.Fatalf("a healthy mixer behind a device that overruns fails TestStats's judgement in each of %d half seconds; in the last, %v: %s", statsTries, r, strings.Join(faults, "; "))
+	}
+	if r.overran < 4 {
+		t.Errorf("%v: the device was slowed by 25 ms four times and overran %d blocks, want four or more counted", r, r.overran)
+	}
+	if r.Late <= 2 {
+		t.Logf("%v: only %d late, so the allowance was not needed in this half second", r, r.Late)
+	}
+}
+
+// A mixer that is late fails: held up for 20 ms four times in the half
+// second (four gaps anyone would hear, each nearly four blocks long), it
+// fails the judgement in every half second by its own clock, and on a
+// machine that ran on time (nothing overrun) by the late count alone,
+// which is what catches a mixer held up where its own clock does not look.
+func TestStatsStalledMixer(t *testing.T) {
+	const stall = 20 * time.Millisecond
+	held, onTime := false, false
+	for try := 1; try <= statsTries && !onTime; try++ {
+		r := runStats(nil, stall)
+		if r.WorstMix < stall*3/4 {
+			t.Logf("half second %d of %d: the mixer was not held up as meant (%v)", try, statsTries, r)
+			continue
+		}
+		held = true
+		if len(r.faults()) == 0 {
+			t.Fatalf("TestStats's judgement passes a mixer held up for %v four times: %v", stall, r)
+		}
+		if r.overran+r.control > 0 {
+			t.Logf("half second %d of %d: this machine's threads ran late too (%v), so the late count is not judged", try, statsTries, r)
+			continue
+		}
+		onTime = true
+		if r.Late <= r.lateAllowed() {
+			t.Errorf("a mixer held up for %v four times, on a machine that overran nothing, is within the late count's bound: %v", stall, r)
+		}
+	}
+	if !held {
+		t.Skipf("the mixer could not be held up as meant in %d half seconds: nothing to judge", statsTries)
+	}
+	if !onTime {
+		t.Logf("this machine did not run on time in %d half seconds: the late count was not shown to fail a late mixer here, its own clock was", statsTries)
 	}
 }
 
