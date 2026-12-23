@@ -1535,3 +1535,116 @@ func TestFootIKGoalsAreThePlacers(t *testing.T) {
 		t.Errorf("%d goals on the rig after Remove", n)
 	}
 }
+
+// TestFootIKHeldGroundAtAnEdge measures the tolerance's exception that
+// GroundHold makes, and holds it to what the documentation says of it. A
+// standing character is slid over a riser slower than ContactSpeed, so its
+// feet are in contact all the way. A foot keeps the ground of where it
+// came down until it is GroundHold from there and only then ramps, so its
+// sole is outside the tolerance from the tick it crosses the edge for at
+// most GroundHold/speed seconds and a tick, plus the ramp of rise/FootSpeed
+// seconds; on every other tick it is within it. A foot that stops within
+// GroundHold of the edge stands on one of the two heights and stays there
+// (no flicker).
+func TestFootIKHeldGroundAtAnEdge(t *testing.T) {
+	doc := bipedDoc(t)
+	const edgeZ = float32(0.4)
+	slide := func(rise, v, back, stopPast float32) (r *fkRun, out, full, late int, held bool) {
+		c := &fkCourse{risers: []fkRiser{{edgeZ, rise}}}
+		r = newFkRun(t, doc, c, true)
+		r.z = edgeZ - 0.1 - back
+		r.setPlace()
+		f := r.feet
+		window := int(math32.Ceil(f.GroundHold/(v*fkDT))) + 1 + int(math32.Ceil(math32.Abs(rise)/(f.FootSpeed*fkDT)))
+		crossed := [2]int{-1, -1}
+		stopped, level := 0, [2]float32{}
+		for tick := 0; tick < 900 && stopped < 120; tick++ {
+			if stopPast > 0 && r.sole(0).Z >= edgeZ+stopPast {
+				if stopped == 20 { // the ramp is over
+					level = [2]float32{r.legs[0].Offset(), r.legs[1].Offset()}
+				}
+				stopped++
+			} else {
+				r.z += v * fkDT
+			}
+			r.setPlace()
+			r.feet.Step(fkDT)
+			r.st.Step(fkDT)
+			for leg := 0; leg < 2; leg++ {
+				if r.legs[leg].Contact() != 1 {
+					t.Fatalf("rise %v at %v/s, tick %d: foot %d slid out of contact (%v)", rise, v, tick, leg, r.legs[leg].Contact())
+				}
+				if crossed[leg] < 0 && r.sole(leg).Z >= edgeZ {
+					crossed[leg] = tick
+				}
+				off := math32.Abs(r.off(leg))
+				if stopped > 20 {
+					if r.legs[leg].Offset() != level[leg] {
+						t.Fatalf("rise %v, stopped %v past the edge: foot %d's correction went from %v to %v while it stood", rise, stopPast, leg, level[leg], r.legs[leg].Offset())
+					}
+					if off > FootTolerance && math32.Abs(off-math32.Abs(rise)) > FootTolerance {
+						t.Fatalf("rise %v, stopped %v past the edge: foot %d stands %.4f from the ground, on neither height", rise, stopPast, leg, off)
+					}
+					held = held || off > FootTolerance
+					continue
+				}
+				if off <= FootTolerance {
+					continue
+				}
+				out++
+				if off > math32.Abs(rise)-1e-3 {
+					full++
+				}
+				if stopPast == 0 && (crossed[leg] < 0 || tick >= crossed[leg]+window) {
+					late++
+					t.Errorf("rise %v at %v/s: foot %d is %.4f from the ground at tick %d; it crossed the edge at tick %d and the exception is %d ticks", rise, v, leg, off, tick, crossed[leg], window)
+				}
+			}
+			if stopPast == 0 && r.sole(0).Z > edgeZ+0.15 {
+				break
+			}
+		}
+		if crossed[0] < 0 || crossed[1] < 0 {
+			t.Fatalf("rise %v at %v/s: the feet never crossed the edge", rise, v)
+		}
+		return r, out / 2, full / 2, late, held
+	}
+	// The start is moved back a millimetre at a time, so the edge falls
+	// anywhere between the places a foot's ground is held from.
+	for _, rise := range []float32{0.10, -0.10} {
+		for _, v := range []float32{0.25, 0.1, 0.02} {
+			var out, full, hold, ramp int
+			for mm := 0; mm < 12; mm++ {
+				r, o, fl, _, _ := slide(rise, v, float32(mm)*1e-3, 0)
+				out, full = max(out, o), max(full, fl)
+				hold = int(math32.Ceil(r.feet.GroundHold/(v*fkDT))) + 1
+				ramp = int(math32.Ceil(math32.Abs(rise) / (r.feet.FootSpeed * fkDT)))
+			}
+			t.Logf("a contact foot slid at %.2f/s over a riser of %+.2f: outside the tolerance for at most %d ticks, the whole rise out for %d (the hold allows %d, the ramp %d)", v, rise, out, full, hold, ramp)
+			if out == 0 {
+				t.Errorf("rise %v at %v/s: the foot was never outside the tolerance: the slide asked nothing", rise, v)
+			}
+		}
+	}
+	// Stopped a few millimetres past the edge: on one height or the other,
+	// and still.
+	var onOld, places int
+	for back := 0; back < 3; back++ {
+		for mm := 1; mm <= 9; mm += 2 {
+			places++
+			if _, _, _, _, held := slide(0.10, 0.02, float32(back)*4e-3, float32(mm)*1e-3); held {
+				onOld++
+			}
+		}
+	}
+	t.Logf("stopped 1 to 9 mm past a riser of 0.10: in %d of %d places the foot stands on the height it came from, for as long as it stands", onOld, places)
+
+	// The contact band is one-sided: a clip that holds a sole under its own
+	// plane is in contact, and placed that far under the ground.
+	r := newFkRun(t, doc, &fkCourse{}, true)
+	r.feet.GroundY = 0.03
+	for tick := 0; tick < 30; tick++ {
+		r.step(0)
+	}
+	t.Logf("a clip that holds the soles 0.03 under its plane: contact %v, the sole %.4f from the ground", r.legs[0].Contact(), r.off(0))
+}

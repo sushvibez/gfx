@@ -63,13 +63,32 @@ package render
 //
 // Tolerance (FootTolerance): on every tick a foot is in contact, its sole
 // is within FootTolerance (0.02 in model units: the contact band of 0.01
-// plus 0.01) of the ground under it, provided the ground under it has not
-// jumped in the last jump/FootSpeed seconds (a foot that comes down on the
-// edge of a riser it has just crossed is still on its way) and the pelvis
-// can get low enough (PelvisDrop). No pop: per tick a foot joint's
-// correction changes by at most FootSpeed·dt, and the pelvis' by
-// PelvisSpeed·dt on the way up and FootSpeed·dt on the way down, in model
-// units, whatever the ground does. A knee is where the two-bone solve puts
+// plus 0.01) of the ground under it, with four exceptions:
+//   - Ground that jumped under the foot (a riser crossed): for the
+//     jump/FootSpeed seconds of the ramp the foot is on its way (a foot
+//     that comes down on the edge of a riser it has just crossed). 0.06 s
+//     for a riser of 0.15: 4 ticks at 60 a second.
+//   - A held ground (GroundHold): a foot in contact keeps the ground of
+//     where it came down until it is GroundHold from there, so one that
+//     slides over an edge (a stop with a crossfade) is out by the whole
+//     rise for up to GroundHold/its speed seconds and a tick before that
+//     ramp starts, and one that stops past an edge while it is still
+//     within GroundHold of where it came down stands on the height it
+//     came from for as long as it stands.
+//     Measured at 60 ticks a second over a riser of 0.10
+//     (TestFootIKHeldGroundAtAnEdge): slid at 0.25 a second, outside the
+//     tolerance for at most 3 ticks; at 0.10, 6 ticks; at 0.02, 29 ticks.
+//   - A pelvis that cannot get low enough (PelvisDrop: the second
+//     fallback below).
+//   - A clip that holds the sole under its own plane: the contact band is
+//     one-sided, so that foot is in contact, and it keeps the clip's
+//     height over the ground like any other: a sole the clip has 0.03
+//     under its plane is 0.03 under the ground.
+//
+// No pop: per tick a foot joint's correction changes by at most
+// FootSpeed·dt, and the pelvis' by PelvisSpeed·dt on the way up and
+// FootSpeed·dt on the way down, in model units, whatever the ground does
+// and in every one of those exceptions. A knee is where the two-bone solve puts
 // it between its hip and its foot: while the leg is bent as a walk bends
 // it, the knee moves about as far as the two together, and faster only
 // where a leg is pulled straight (the unreachable case below).
@@ -106,7 +125,8 @@ package render
 //     it while its correction rises.
 //   - A planted foot is not locked in place: where the clip slides it
 //     (a stop with a crossfade), it slides, and across a riser it is off
-//     the ground for the rise/FootSpeed seconds the ramp takes.
+//     the ground for the time its ground is held and the rise/FootSpeed
+//     seconds the ramp takes (the tolerance's first two exceptions).
 //   - The rate limit is linear (constant speed, then stop), not a spring.
 //   - A player that is stopped poses nothing, so its feet take a tick's
 //     step at the Step after (one tick late).
