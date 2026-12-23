@@ -87,12 +87,16 @@ buckets"): point, a ticket's own tests by name, every round; smoke and
 regression, `scripts/check.sh smoke` and `scripts/check.sh regression`, on
 a developer's GPU when the reviewer has passed the ticket, five minutes
 each at most; full, `scripts/check.sh`, which is what CI runs. A test of
-5 s or more starts with its package's `long(t)` and is skipped under
-`-short`, which is how the regression bucket runs: 19 of `render`'s, one
-of `audio`'s, two of `examples/fps`'s. Measured on the laptop (integrated
-GPU, 16 logical cores): smoke 1 min 14 s and 1 min 39 s, regression
-2 min 29 s to 3 min 12 s (`render -short` alone 114 s, against 358 to
-390 s whole).
+5 s or more (the median of three runs of its package on a quiet machine;
+under 4 s it is not long, and between the two it keeps what it has)
+starts with its package's `long(t)` and is skipped under `-short`, which
+is how the regression bucket runs: 19 of `render`'s, one of `audio`'s,
+three of `examples/fps`'s, two of `examples/slice`'s. Smoke and
+regression do not start without the wgpu-native library
+(`GFX_ALLOW_NO_GPU=1` where there is no GPU). Measured on the laptop (integrated
+GPU, 16 logical cores): smoke 1 min 14 s to 2 min 15 s, regression
+2 min 27 s to 3 min 15 s (`render -short` alone 107 to 122 s, against
+358 to 390 s whole).
 Open (2026-12-23):
 - The long tests run on CI's Linux only, on software Vulkan: the Windows
   runner has no GPU. On Windows with a real GPU they run when someone runs
@@ -101,19 +105,68 @@ Open (2026-12-23):
 - Nothing fails when a test that is not marked long grows past 5 s, or
   when the regression bucket grows past its five minutes: `check.sh`
   prints the bucket's time and says when it is over, and that is all.
-- `script/cmd/package` has no test in the regression bucket: its three
-  tests build and launch a program and have always skipped under `-short`.
-  Translucent things under temporal anti-aliasing (glass, smoke) and the
-  fps report's determinism are held by long tests only.
+  A guard for it, proposed and not built (#339):
+  - What it would measure: each test's own time in the regression
+    bucket's run, the figure `go test -v` prints, for the tests that ran
+    under `-short`; and each package's time, which the report has.
+  - First part, on the developer's machine, a report that cannot fail
+    the run: `internal/testreport` gets `-slow 4s` and `check.sh
+    regression` runs `go test -v` through it. The report prints what it
+    prints today (the `=== RUN` and `--- PASS` lines and a passing test's
+    own lines left out) and, after the packages, the tests of 4 s or
+    more: "render TestX 5.6 s, not marked long: time it by the rule".
+    It names candidates; the rule's three runs decide. It must not fail
+    the run: one test is 4.6 s in one run and 6 in the next, and beside
+    another program on the GPU anything is slow. Needed first: five test
+    files of `render` write debug images under `testing.Verbose()`, which
+    has to become a variable of its own before `check.sh` can pass `-v`.
+  - Second part, in the daily run on `main` only, the one place where
+    nothing else uses the machine: after the full bucket, the regression
+    bucket's own command with `-v` (its cost on lavapipe has to be
+    measured first: `render -short` is estimated at ten minutes there,
+    and the job has 80), the times kept as an artifact (package, test,
+    seconds) and compared with the last daily run's. The scheduled run,
+    which no merge waits for, fails when a test that is not marked took
+    half as long again and 5 s more than the day before, or a package's
+    `-short` time grew by a quarter. Lavapipe's times are not a GPU's
+    (`render` is five times as slow there, and unevenly), so this holds
+    growth and not the 5 s line; the hosted runner varies by a fifth
+    from run to run (`render` 28 to 35 minutes), hence a half and a
+    quarter.
+  - Set aside: counting work in place of time (frames times pixels a
+    test renders, from the test rigs, with a budget for an unmarked
+    test). It could not flake, but it sees only what the rigs count and
+    nothing of shader compiles, which are most of a short test's time.
+- Held by long tests only (the table is in docs/headless-and-ci.md,
+  "What the regression bucket keeps of a long test"): packaging
+  (`script/cmd/package`'s three tests build and launch a program and have
+  always skipped under `-short`); translucent things under temporal
+  anti-aliasing (glass, smoke); the fps report's determinism, and that
+  the bench's captures decode; the nod and the culled picture on the
+  slice's route; seven of `Post.Warm`'s nine branches and all of
+  `WarmTraced`'s (`TestPostWarmDefaultLook` warms the default look
+  only); that a toggled effect gives the picture of one that was always
+  on, effect by effect (`TestPostTogglesEverything` holds lazy against
+  eager, and its comparison with "always on" sees auto exposure alone).
+- `audio`'s `TestWinmmRecoversFromAStall` runs nowhere on CI as far as
+  anyone has shown: it is Windows-only and needs a sound device, so not
+  on the Linux job, and the Windows runner is not known to have one. It
+  is long, and fails beside other packages (board issue #338): it runs
+  where someone runs the full bucket, or it by name, on a Windows machine
+  with sound.
 - The regression bucket tests four packages at a time because sixteen at
-  once fail tests on the laptop that pass alone (`audio`'s
-  `TestReviewCI334LateJudgedByLongWrites`, `gpu`'s
-  `TestWriteTextureBandsChunks`, whose `bandDevice` drops
-  `RequestDevice`'s error). The full bucket run by hand on such a machine
-  still tests one package a core (`GFX_TEST_FLAGS=-p=4` there). The audio
-  test failed once at four too, so it is skipped under `-short`
-  (`alone(t)`) until board issue #338 is closed, with
-  `TestWinmmRecoversFromAStall`, which is long as well.
+  once failed tests on the laptop that pass alone (`audio`'s
+  `TestReviewCI334LateJudgedByLongWrites`, since judged beside a control
+  device as `TestStats` is, 20 of 20 at the start of such a run; `gpu`'s
+  `TestWriteTextureBandsChunks`, whose helpers now say why a device did
+  not open, which is still not known). The full bucket run by hand on
+  such a machine still tests one package a core (`GFX_TEST_FLAGS=-p=4`
+  there).
+- The bucket's times and its verdict assume a GPU nothing else is using.
+  Beside a program that draws, `gpu`'s `TestTimestampPasses` fails (16 of
+  38 runs for the reviewer, 2 of 20 starts of a regression run here) and
+  every time is longer (`render -short` 371 s against 122). Nothing in
+  `check.sh` looks at the GPU's use.
 - `render` on lavapipe is 35 of the job's 40 minutes, and 15 minutes from
   its timeout: a suite that grows by two fifths fails there. On 4 cores in
   WSL (2026-12-22, a run stopped after an hour) fourteen tests took over a
@@ -763,8 +816,9 @@ Kept as one line each so the next person does not reopen them.
 ## Rules that apply to everything here
 - Bounded runs only: `scripts/bounded.sh`, `scripts/qml-perf.sh`,
   foreground, short `-frames`. Two unfenced runs took a desktop down.
-- Gates before a commit: `scripts/check.sh smoke` (linux/windows/js
-  build+vet, the layering test, the screenshot smoke) and
-  `scripts/check.sh regression` (the tests not marked long; the whole
+- Gates: every round of a ticket, its own tests by name; when the
+  reviewer has passed it and before its merge, `scripts/check.sh smoke`
+  (linux/windows/js build+vet, the layering test, the screenshot smoke)
+  and `scripts/check.sh regression` (the tests not marked long; the whole
   sweep, `scripts/check.sh`, is CI's), the warning sweep prints 0, and
   the corpus renders unchanged.

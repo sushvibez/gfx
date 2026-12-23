@@ -16,8 +16,8 @@ One Go module (`github.com/sushvibez/gfx`) at the repo root, plus `examples/`, a
 scripts/check.sh                      # the full CI sweep: gofmt, build+vet for
                                       # GOOS=linux/windows/js, layering test, all tests,
                                       # headless screenshot smoke (Git Bash on Windows)
-scripts/check.sh smoke                # that sweep without the test suites (under 2 min)
-scripts/check.sh regression           # go test -short, both modules, on a GPU: every test not marked long(t) (about 3 min)
+scripts/check.sh smoke                # that sweep without the test suites (about 2 min); needs wgpu-native, as the next does
+scripts/check.sh regression           # go test -short, both modules, on a GPU nothing else uses: every test not marked long(t) (about 3 min)
 go test -run 'TestA|TestB' ./render   # a ticket's own tests each round; the four buckets: docs/headless-and-ci.md
 
 go test ./...                         # every framework test
