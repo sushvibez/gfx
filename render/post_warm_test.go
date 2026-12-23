@@ -71,6 +71,7 @@ func (a pipeCount) since(b pipeCount) pipeCount {
 // on a device of its own each time, so nothing comes from this package's
 // caches (the driver's own shader cache is whatever the machine has).
 func TestPostWarmLeavesNothingToBuild(t *testing.T) {
+	long(t)
 	for _, look := range postWarmLooks {
 		var built [2]pipeCount // by the frames: lazy, warmed
 		for wi, warm := range []bool{false, true} {
@@ -211,6 +212,7 @@ func TestPostLazyPipelinesSamePicture(t *testing.T) {
 // second renderer compiles nothing. WarmMaterials builds every skinned
 // variant before a draw needs it.
 func TestShaderModulesCompileOnce(t *testing.T) {
+	long(t)
 	g := freshPostRig(t, 16, 16)
 	defer g.dev.Release()
 	defer g.release()
@@ -262,4 +264,53 @@ func TestShaderModulesCompileOnce(t *testing.T) {
 	if made.modules >= made.pipelines {
 		t.Errorf("WarmAll compiled %d modules for %d pipelines: the two-entry sources were compiled twice", made.modules, made.pipelines)
 	}
+}
+
+// The short of TestPostWarmLeavesNothingToBuild, which is long (four
+// devices, both looks): one device of its own and the default look. Warm
+// and WarmTraced build the look's pipelines, and the frames after them
+// build nothing.
+func TestPostWarmDefaultLook(t *testing.T) {
+	look := postWarmLooks[0]
+	g := freshPostRig(t, 192, 120)
+	errs := gpu.ErrorCount()
+	post, err := NewPost(g.dev, g.q, gpu.FormatRGBA8Unorm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	look.tune(post, g)
+	c0 := pipeCounts()
+	if err := post.Warm(post.Settings, post.Atmosphere); err != nil {
+		t.Fatal(err)
+	}
+	if err := post.WarmTraced(g.fs); err != nil {
+		t.Fatal(err)
+	}
+	warmed := pipeCounts().since(c0)
+	if warmed.pipelines == 0 {
+		t.Error("Warm and WarmTraced built no pipeline: nothing was tested")
+	}
+	post.Resize(192, 120)
+	c0 = pipeCounts()
+	for f := 0; f < 3; f++ {
+		look.tune(post, g)
+		g.r3.SetCloudShadow(post.CloudShadow())
+		g.frame(t, post)
+		g.read(t)
+	}
+	made := pipeCounts().since(c0)
+	t.Logf("%s: Warm and WarmTraced built %d modules and %d pipelines, three frames after them %d and %d", look.name, warmed.modules, warmed.pipelines, made.modules, made.pipelines)
+	if made != (pipeCount{}) {
+		t.Errorf("%s: after Warm the frames built %d modules and %d pipelines, want none", look.name, made.modules, made.pipelines)
+	}
+	if err := post.Err(); err != nil {
+		t.Error(err)
+	}
+	if n := gpu.ErrorCount(); n != errs {
+		t.Errorf("%s: %d GPU errors", look.name, n-errs)
+	}
+	g.detach()
+	post.Release()
+	g.release()
+	g.dev.Release()
 }

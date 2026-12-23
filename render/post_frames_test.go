@@ -89,6 +89,7 @@ func moverFramesHeld(t *testing.T, name string, cfg moverCfg, frames int, bounds
 // on: frame by frame no trail, no drift, and the wall and the floor they
 // have not reached do not flicker.
 func TestTAAFramesMovers(t *testing.T) {
+	long(t)
 	// The right of the picture, which neither reaches in 48 frames, above
 	// the floor's far edge and below the wall's top.
 	quiet := [4]int{300, 120, 470, 300}
@@ -102,6 +103,7 @@ func TestTAAFramesMovers(t *testing.T) {
 // about a pixel and a half a frame, and the same posts under a still
 // camera: frame by frame no trail in the turn, and no flicker at rest.
 func TestTAAFramesPan(t *testing.T) {
+	long(t)
 	moverFramesHeld(t, "a camera pan", moverCfg{still: true, velocity: true, pan: 0.004}, 48,
 		[2]frameBound{{2, 1.7, 0}, {3, 2.5, 0}}, [4]int{}, 0)
 	moverFramesHeld(t, "still posts", moverCfg{still: true, velocity: true}, 48,
@@ -114,6 +116,13 @@ func TestTAAFramesPan(t *testing.T) {
 // motion target as in the picture (the same fragment stage discards
 // them), so what shows through keeps the wall's motion.
 func TestTAAFramesCutout(t *testing.T) {
+	long(t)
+	moverFramesHeld(t, "swaying cut-out cards", cutoutCards(), 40, [2]frameBound{{40, 3, 3}, {40, 4, 3}}, [4]int{}, 0)
+}
+
+// cutoutCards is the mover scene with TestTAAFramesCutout's cards in the
+// walker's place, and motion vectors on.
+func cutoutCards() moverCfg {
 	var leaf *Material
 	var holes *Image3D
 	cfg := moverCfg{still: true, noPosts: true, velocity: true}
@@ -148,7 +157,7 @@ func TestTAAFramesCutout(t *testing.T) {
 			leaf, holes = nil, nil
 		}
 	}
-	moverFramesHeld(t, "swaying cut-out cards", cfg, 40, [2]frameBound{{40, 3, 3}, {40, 4, 3}}, [4]int{}, 0)
+	return cfg
 }
 
 // wireFrames draws taaScene (the sub-pixel wires) from each view with TAA,
@@ -221,6 +230,7 @@ func TestTAAFramesWire(t *testing.T) {
 // the size the reconstruction's dashes are sharper than a stretched
 // frame's, which this measure counts against them.
 func TestTAAFramesWirePan(t *testing.T) {
+	long(t)
 	const w, h, frames, from = 480, 320, 16, 4
 	for _, c := range []struct {
 		name  string
@@ -312,6 +322,7 @@ func translucentCfg(kind string, speed float32, frames int, dark, glass *Materia
 // dark and bright the clip does not hurry it along. It is held to a
 // looser bound, as a record of what it does.
 func TestTAAFramesTranslucent(t *testing.T) {
+	long(t)
 	const frames, from = 32, 8
 	dark := &Material{Color: RGBA{R: 0.06, G: 0.07, B: 0.05, A: 1}, Roughness: 0.8}
 	glass := &Material{Color: RGBA{R: 0.05, G: 0.1, B: 0.3, A: 1}, Alpha: 0.5, Roughness: 0.3}
@@ -380,4 +391,20 @@ func TestTAAFramesTranslucent(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The first sixteen frames of two of the runs above, which are long and so
+// are left out of a -short run: the skinned figure with motion vectors and
+// the cut-out cards, held from frame 8 on to the bounds their own tests
+// hold 48 and 40 frames to, at both sizes. What each was written for shows
+// by then: with the resolve as it was before it knew of movers the figure
+// leaves 95 to 290 stray pixels in each of these frames, and without
+// motion vectors the cards leave 44 to 129 at half the size (2026-12-23).
+// What builds up later, and the other cases (the box, the pan, the wires
+// in a pan, the translucent things), are the long tests'.
+func TestTAAFramesFirstFrames(t *testing.T) {
+	const frames = 16
+	moverFramesHeld(t, "a skinned figure", moverCfg{velocity: true}, frames,
+		[2]frameBound{{8, 0.6, 1.1}, {8, 0.7, 1.1}}, [4]int{300, 120, 470, 300}, 12)
+	moverFramesHeld(t, "swaying cut-out cards", cutoutCards(), frames, [2]frameBound{{40, 3, 3}, {40, 4, 3}}, [4]int{}, 0)
 }

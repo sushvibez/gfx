@@ -319,6 +319,7 @@ func postToggleRun(t *testing.T, e postEffect, eager, always bool) [][]byte {
 // Post that had the effect on from the start (to the bit, but for the
 // effects that remember earlier frames, which are held near it).
 func TestPostTogglesEffects(t *testing.T) {
+	long(t)
 	diff := func(a, b []byte) (worst int, mean float64) {
 		sum := 0
 		for i := range a {
