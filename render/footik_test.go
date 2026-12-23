@@ -1488,6 +1488,11 @@ func TestFootIKGoalsAreThePlacers(t *testing.T) {
 	if pelvis == nil {
 		t.Fatal("the placer's pelvis goal is not among the rig's goals")
 	}
+	// Another model's rig has no say over it.
+	bipedBare(doc).IK().Remove(pelvis)
+	if n := len(rig.Goals()); n != 3 || len(a.feet.Legs()) != 2 {
+		t.Fatalf("Remove on another model's rig left %d goals on this one and %d legs on the placer", n, len(a.feet.Legs()))
+	}
 	rig.Remove(pelvis)
 	if n := len(rig.Goals()); n != 0 || len(a.feet.Legs()) != 0 {
 		t.Fatalf("the pelvis goal removed by hand: %d goals left on the rig, %d legs on the placer", n, len(a.feet.Legs()))

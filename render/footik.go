@@ -88,10 +88,10 @@ package render
 // No pop: per tick a foot joint's correction changes by at most
 // FootSpeed·dt, and the pelvis' by PelvisSpeed·dt on the way up and
 // FootSpeed·dt on the way down, in model units, whatever the ground does
-// and in every one of those exceptions. A knee is where the two-bone solve puts
-// it between its hip and its foot: while the leg is bent as a walk bends
-// it, the knee moves about as far as the two together, and faster only
-// where a leg is pulled straight (the unreachable case below).
+// and in every one of those exceptions. A knee is where the two-bone
+// solve puts it between its hip and its foot: while the leg is bent as a
+// walk bends it, the knee moves about as far as the two together, and
+// faster only where a leg is pulled straight (the unreachable case below).
 //
 // Fallbacks, all at the same bounded rates:
 //   - No ground under a foot (the query says so, or answers above StepUp

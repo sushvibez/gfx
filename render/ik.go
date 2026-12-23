@@ -350,12 +350,13 @@ func (k *IKRig) add(kind ikKind, joints []int) (*IKGoal, error) {
 // rig, as FootIK.Remove does (without posing the model again), and a
 // leg's goal takes that leg off the placer. Neither can leave the other
 // half behind: leg goals held on their last targets with nothing to drive
-// them, or a leg the pelvis still waits for.
+// them, or a leg the pelvis still waits for. A goal of another rig is not
+// this rig's to remove, and nothing happens.
 func (k *IKRig) Remove(g *IKGoal) {
 	if g == nil {
 		return
 	}
-	if f := g.feet; f != nil {
+	if f := g.feet; f != nil && f.rig == k {
 		f.drop(g)
 		return
 	}
