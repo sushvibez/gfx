@@ -35,7 +35,7 @@ func strView(b []byte) stringView {
 	if len(b) == 0 {
 		return stringView{}
 	}
-	return stringView{data: uintptr(unsafe.Pointer(&b[0])), length: uintptr(len(b))}
+	return stringView{data: ffi.Ptr(unsafe.Pointer(&b[0])), length: uintptr(len(b))}
 }
 
 // reqCallbackInfo mirrors WGPURequest{Adapter,Device}CallbackInfo (40 bytes):
@@ -241,8 +241,8 @@ func Probe(libPaths ...string) (*ProbeInfo, error) {
 		featureLevel:    featureLevelCore,
 		powerPreference: powerPreferenceHighPerformance,
 	}
-	adapter, err := await(instance, func(cb reqCallbackInfo) {
-		issueRequestAdapter(instance, uintptr(unsafe.Pointer(adapterOpts)), cb)
+	adapter, err := await(instance, func(cb *reqCallbackInfo) {
+		issueRequestAdapter(instance, ffi.Ptr(unsafe.Pointer(adapterOpts)), cb)
 	}, "request adapter")
 	runtime.KeepAlive(adapterOpts)
 	if err != nil {
@@ -260,7 +260,7 @@ func Probe(libPaths ...string) (*ProbeInfo, error) {
 	info.VendorID = ai.vendorID
 	info.DeviceID = ai.deviceID
 
-	device, err := await(instance, func(cb reqCallbackInfo) {
+	device, err := await(instance, func(cb *reqCallbackInfo) {
 		issueRequestDevice(adapter, 0, cb)
 	}, "request device")
 	if err != nil {
@@ -279,11 +279,11 @@ func Probe(libPaths ...string) (*ProbeInfo, error) {
 
 // await issues a wgpu request with a spontaneous-mode callback and returns
 // the produced handle. ProcessEvents flushes the native backend's resolution.
-func await(instance uintptr, issue func(cb reqCallbackInfo), what string) (uintptr, error) {
+func await(instance uintptr, issue func(cb *reqCallbackInfo), what string) (uintptr, error) {
 	request.Lock()
 	defer request.Unlock()
 	request.status, request.handle, request.message = ^uintptr(0), 0, ""
-	issue(reqCallbackInfo{mode: callbackModeAllowSpontaneous, callback: requestCallback()})
+	issue(&reqCallbackInfo{mode: callbackModeAllowSpontaneous, callback: requestCallback()})
 	wgpuInstanceProcessEvents(instance)
 	if request.status == ^uintptr(0) {
 		return 0, fmt.Errorf("gpu: %s: callback never fired", what)

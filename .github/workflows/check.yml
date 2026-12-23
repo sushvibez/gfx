@@ -1,4 +1,8 @@
-# The framework's checks on every push to main and every pull request.
+# The framework's checks: on every push to main and to the work branches
+# (board/**, task/**), on every pull request, by hand (Run workflow), and
+# once a day on main. Every run is the full bucket (docs/headless-and-ci.md,
+# "Test buckets"): the smoke and regression buckets are run on a developer's
+# machine, with a GPU.
 #
 # linux: the full sweep (scripts/check.sh): gofmt, build+vet for linux,
 #   windows and js/wasm in both modules, the layering test, every test, and
@@ -6,27 +10,91 @@
 #   software Vulkan driver (lavapipe) through the pinned wgpu-native.
 # windows: every test of both modules natively (GPU tests skip without a
 #   wgpu-native library; the Windows-only code paths still run).
+#
+# A failing job says what failed on the run's summary page: each failing
+# package and test with the lines it printed (internal/testreport), or the
+# stage of check.sh that failed with its last lines. The whole output is in
+# the job's artifact (check-linux, check-windows), which a job that fails,
+# is cancelled or runs out of time uploads: the log is written as the
+# output comes, so it holds everything up to the moment the job stopped. A
+# passing job's summary has one line a module and its slowest packages.
 name: check
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'board/**', 'task/**']
   pull_request:
+  workflow_dispatch:
+  # The daily full run, of main as it stands (a schedule runs the default
+  # branch's newest commit): 21:17 UTC, which is 02:47 in India. It is there
+  # so that the full set runs at least once a day whatever was pushed, and
+  # so that what changes under a commit that stays the same (the runner's
+  # image, Mesa, the actions) is seen within a day. The minute is off the
+  # hour because GitHub starts scheduled runs late when many are due, and
+  # it stops scheduling them in a repository with no activity for 60 days.
+  schedule:
+    - cron: '17 21 * * *'
 
 permissions:
   contents: read
 
+# A newer push to a task branch or a pull request cancels the run before
+# it: only the newest commit there is of interest. On main and board/**
+# every push is a merge that needs its own verdict (which merge broke it),
+# so each commit is a group of its own: nothing is cancelled, and nothing
+# waits in a queue where a third push would replace the second. The daily
+# run is a group of its own, by its run's id: on main it would otherwise
+# share its commit's group with the push that made the commit, and wait
+# behind that push's run where the next run to arrive would replace it. So
+# it is never cancelled and never waits, and it cancels nothing: the second
+# line is false for it (the event is not a pull request and the branch is
+# main).
 concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: true
+  group: check-${{ github.ref }}-${{ github.event_name == 'schedule' && format('daily-{0}', github.run_id) || (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/task/')) && 'newest' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/task/') }}
 
 jobs:
   linux:
+    # A pull request from a board/** or task/** branch is checked twice, by
+    # its push and as a pull request (on its merge with the base, which the
+    # push's run does not test). Skipping the second was tried for a day and
+    # taken out: a branch cut before this workflow has no push trigger of
+    # its own, so its pull request would have had no run at all.
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    # The full run is to take an hour at most. Measured on this runner
+    # (run 51227984700, 2026-12-23; 51109333460 the same within three
+    # minutes): the job 40 min, of which 46 s before check.sh, 104 s of
+    # check.sh before its tests, the framework's tests 35 min 27 s (render
+    # alone 2,111 s, and 2,117 s in the other run), the examples' 101 s
+    # (examples/fps 99 s), the smoke 13 s.
+    #
+    # The limits, innermost first, so that whatever hangs is ended by the
+    # one that can say what it was:
+    #   50 min  GFX_TEST_TIMEOUT: go test ends a package of the framework
+    #           that runs this long, with every goroutine's stack. render
+    #           needs 35; if it ever needs 50 the job is at 55 and the hour
+    #           is gone, so that is a failure too.
+    #   10 min  GFX_TEST_TIMEOUT_EXAMPLES, the same for the examples
+    #           (three to six times the slowest: examples/fps took 208 s
+    #           and 99 s).
+    #    5 min  each program of the smoke (check.sh's GFX_SMOKE_TIMEOUT);
+    #           the first that fails ends the smoke.
+    #   80 min  the job. The worst case that the limits above still end
+    #           themselves, a hung package in each module: 4 min to the
+    #           tests (measured 2.5), 52 for the framework (a package is
+    #           ended 50 minutes after it starts, and they start early:
+    #           render began 16 s into the tests and the tests ended 16 s
+    #           after it, so nothing waits for it), 11 for the examples,
+    #           then check.sh stops and the log is uploaded, 1: 68 min, 73
+    #           with nothing cached. Tests that pass and a smoke program
+    #           that hangs: 4 + 36 + 2 + 5 = 47 min.
+    # Past 80 minutes the job is cancelled; GitHub gives the steps that
+    # then still run (the upload, the summary) five minutes at most, so
+    # nothing runs past 85.
+    timeout-minutes: 80
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache-dependency-path: |
@@ -41,30 +109,91 @@ jobs:
       - name: Check
         env:
           GFX_ARTIFACTS: ${{ runner.temp }}/gfx-artifacts
-        run: bash scripts/check.sh
-      # Failing parity and replay checks write the actual result and the
-      # diff, named by fixture and checkpoint (roadmap UI-05).
-      - name: Upload failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
+          GFX_TEST_LOG: ${{ runner.temp }}/gfx-artifacts/check-linux.log
+          # go test's timeout for one package, by module: the arithmetic is
+          # at timeout-minutes above. check.sh's own defaults (900s, 300s)
+          # are for a real GPU, where render takes ten minutes.
+          GFX_TEST_TIMEOUT: 50m
+          GFX_TEST_TIMEOUT_EXAMPLES: 10m
+        run: |
+          mkdir -p "$GFX_ARTIFACTS"
+          bash scripts/check.sh
+      # The whole output of check.sh, and what failing parity and replay
+      # checks write: the actual result and the diff, named by fixture and
+      # checkpoint (roadmap UI-05). Also from a job that was cancelled or
+      # ran out of time, which failure() alone leaves out.
+      - name: Upload the log and failure artifacts
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7
         with:
-          name: gfx-check-artifacts
+          name: check-linux
           path: ${{ runner.temp }}/gfx-artifacts
           if-no-files-found: ignore
+      # A job that is cancelled is stopped where it stands: the runner
+      # signals the step's shell and nothing below it, so check.sh and the
+      # report get no chance to sum up. The log has everything up to there,
+      # and the same report reads it back.
+      - name: Summary of a run that was cut off
+        if: ${{ cancelled() }}
+        run: |
+          log="$RUNNER_TEMP/gfx-artifacts/check-linux.log"
+          if [ -s "$log" ]; then
+            go build -o "$RUNNER_TEMP/testreport" ./internal/testreport
+            "$RUNNER_TEMP/testreport" -name "linux: cut off before the end; in its log" -summary "$GITHUB_STEP_SUMMARY" < "$log" > /dev/null || true
+          fi
 
   windows:
     runs-on: windows-2022
+    # Measured 2 minutes (60 s and 23 s of tests). go test ends a package
+    # after 5, in each module, long before this.
     timeout-minutes: 30
+    defaults:
+      run:
+        # Git Bash, which the runner starts with -eo pipefail: a failing
+        # go test fails its step through the pipe to the report.
+        shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache-dependency-path: |
             go.sum
             examples/go.sum
+      - name: Test report tool
+        run: |
+          mkdir -p "$RUNNER_TEMP/gfx-artifacts"
+          go build -o "$RUNNER_TEMP/testreport.exe" ./internal/testreport
+      # go test's status fails the step through the pipe (pipefail), and
+      # is also handed to the report in a file, so that a go test that
+      # fails with no package's FAIL line (a go.mod it cannot read) is not
+      # summed up as packages that passed. The || keeps -e from ending the
+      # subshell before the file is written.
       - name: Test (framework)
-        run: go test -count=1 -timeout 300s ./...
+        run: |
+          (s=0; go test -count=1 -timeout 300s ./... 2>&1 || s=$?; echo "$s" > "$RUNNER_TEMP/go-test-framework.status"; exit "$s") |
+            "$RUNNER_TEMP/testreport.exe" -name "tests (framework)" -hide "no test files" -gostatus "$RUNNER_TEMP/go-test-framework.status" -log "$RUNNER_TEMP/gfx-artifacts/check-windows.log" -summary "$GITHUB_STEP_SUMMARY"
+      # The examples are tested whether or not the framework's tests
+      # passed: one run should say everything that is wrong.
       - name: Test (examples)
+        if: ${{ !cancelled() }}
         working-directory: examples
-        run: go test -count=1 -timeout 300s ./...
+        run: |
+          (s=0; go test -count=1 -timeout 300s ./... 2>&1 || s=$?; echo "$s" > "$RUNNER_TEMP/go-test-examples.status"; exit "$s") |
+            "$RUNNER_TEMP/testreport.exe" -name "tests (examples)" -hide "no test files" -gostatus "$RUNNER_TEMP/go-test-examples.status" -log "$RUNNER_TEMP/gfx-artifacts/check-windows.log" -summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload the log
+        if: ${{ failure() || cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: check-windows
+          path: ${{ runner.temp }}/gfx-artifacts
+          if-no-files-found: ignore
+      # As on linux. Here the runner's Ctrl+C reaches every process of the
+      # step, the report included, and ends it before the input does.
+      - name: Summary of a run that was cut off
+        if: ${{ cancelled() }}
+        run: |
+          log="$RUNNER_TEMP/gfx-artifacts/check-windows.log"
+          if [ -s "$log" ] && [ -x "$RUNNER_TEMP/testreport.exe" ]; then
+            "$RUNNER_TEMP/testreport.exe" -name "windows: cut off before the end; in its log" -summary "$GITHUB_STEP_SUMMARY" < "$log" > /dev/null || true
+          fi

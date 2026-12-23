@@ -13,6 +13,7 @@ import (
 )
 
 func TestReviewG05CheckpointCapturesAreDecodable(t *testing.T) {
+	long(t) // 4.1 to 6.6 s in eight runs; TestBenchRendered keeps the rendered bench in the regression bucket
 	rp, cps, err := loadBenchRoute("replay")
 	if err != nil {
 		t.Fatal(err)

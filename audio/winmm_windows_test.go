@@ -81,6 +81,11 @@ func TestWinmmDeviceCloseDuringPlayback(t *testing.T) {
 // sound became a helicopter). A write paces itself on the device, so the
 // chunks written in a time measure it.
 func TestWinmmRecoversFromAStall(t *testing.T) {
+	// Long by the rule (six seconds of playing to the real device), and for
+	// a second reason while board issue #338 is open: it fails when other
+	// packages are tested beside it, which is how the regression bucket
+	// runs (four packages at a time).
+	long(t)
 	b := realWinmm(t)
 	defer b.close()
 	silence := make([]int16, blockFrames*2)

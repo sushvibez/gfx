@@ -319,6 +319,45 @@ func postToggleRun(t *testing.T, e postEffect, eager, always bool) [][]byte {
 // Post that had the effect on from the start (to the bit, but for the
 // effects that remember earlier frames, which are held near it).
 func TestPostTogglesEffects(t *testing.T) {
+	long(t)
+	none, noneTurned := postToggleNone(t)
+	for _, e := range append(postEffects[:len(postEffects):len(postEffects)], postEverything()) {
+		postToggleHeld(t, e, none, noneTurned)
+	}
+}
+
+// The short of TestPostTogglesEffects, which is long (every effect by
+// itself, three runs each): all of them toggled at once, for what they
+// share, held as each is there.
+func TestPostTogglesEverything(t *testing.T) {
+	none, noneTurned := postToggleNone(t)
+	postToggleHeld(t, postEverything(), none, noneTurned)
+}
+
+// postToggleNone is the last frame of postToggleRun with no effect on,
+// the camera still and turning.
+func postToggleNone(t *testing.T) (none, noneTurned []byte) {
+	t.Helper()
+	last := postToggleFrames - 1
+	none = postToggleRun(t, postEffect{name: "none", on: func(*Post, *postRig) {}}, false, false)[last]
+	noneTurned = postToggleRun(t, postEffect{name: "none", on: func(_ *Post, g *postRig) { g.turn = true }}, false, false)[last]
+	return none, noneTurned
+}
+
+// postEverything is every effect of postEffects at once.
+func postEverything() postEffect {
+	return postEffect{name: "everything", near: 8, turn: true, on: func(p *Post, g *postRig) {
+		for _, e := range postEffects {
+			e.on(p, g)
+		}
+	}}
+}
+
+// postToggleHeld toggles effect e (postToggleRun) and holds the frames to
+// what TestPostTogglesEffects says of them; none and noneTurned are
+// postToggleNone's.
+func postToggleHeld(t *testing.T, e postEffect, none, noneTurned []byte) {
+	t.Helper()
 	diff := func(a, b []byte) (worst int, mean float64) {
 		sum := 0
 		for i := range a {
@@ -330,36 +369,26 @@ func TestPostTogglesEffects(t *testing.T) {
 		return worst, float64(sum) / float64(len(a))
 	}
 	last := postToggleFrames - 1
-	none := postToggleRun(t, postEffect{name: "none", on: func(*Post, *postRig) {}}, false, false)[last]
-	noneTurned := postToggleRun(t, postEffect{name: "none", on: func(_ *Post, g *postRig) { g.turn = true }}, false, false)[last]
-	// And all of them at once, for what they share.
-	all := postEffect{name: "everything", near: 8, turn: true, on: func(p *Post, g *postRig) {
-		for _, e := range postEffects {
-			e.on(p, g)
+	lazy := postToggleRun(t, e, false, false)
+	eager := postToggleRun(t, e, true, false)
+	always := postToggleRun(t, e, false, true)
+	for i := range lazy {
+		if worst, _ := diff(lazy[i], eager[i]); worst != 0 {
+			t.Errorf("%s: frame %d differs by up to %d/255 from a Post with every target made by Resize", e.name, i, worst)
+			break
 		}
-	}}
-	for _, e := range append(postEffects[:len(postEffects):len(postEffects)], all) {
-		lazy := postToggleRun(t, e, false, false)
-		eager := postToggleRun(t, e, true, false)
-		always := postToggleRun(t, e, false, true)
-		for i := range lazy {
-			if worst, _ := diff(lazy[i], eager[i]); worst != 0 {
-				t.Errorf("%s: frame %d differs by up to %d/255 from a Post with every target made by Resize", e.name, i, worst)
-				break
-			}
-		}
-		worst, mean := diff(lazy[last], always[last])
-		off := none
-		if e.turn {
-			off = noneTurned
-		}
-		moved, _ := diff(lazy[last], off)
-		t.Logf("%s: the last frame differs from one with the effect always on by up to %d/255 (mean %.3f); the effect changes the picture by up to %d/255", e.name, worst, mean, moved)
-		if mean > e.near || (e.near == 0 && worst != 0) {
-			t.Errorf("%s: the last frame is not the picture of a Post with the effect on from the start: it differs by up to %d/255, mean %.3f (allowed: %.1f)", e.name, worst, mean, e.near)
-		}
-		if moved == 0 {
-			t.Errorf("%s: the effect does not change the picture: nothing was tested", e.name)
-		}
+	}
+	worst, mean := diff(lazy[last], always[last])
+	off := none
+	if e.turn {
+		off = noneTurned
+	}
+	moved, _ := diff(lazy[last], off)
+	t.Logf("%s: the last frame differs from one with the effect always on by up to %d/255 (mean %.3f); the effect changes the picture by up to %d/255", e.name, worst, mean, moved)
+	if mean > e.near || (e.near == 0 && worst != 0) {
+		t.Errorf("%s: the last frame is not the picture of a Post with the effect on from the start: it differs by up to %d/255, mean %.3f (allowed: %.1f)", e.name, worst, mean, e.near)
+	}
+	if moved == 0 {
+		t.Errorf("%s: the effect does not change the picture: nothing was tested", e.name)
 	}
 }

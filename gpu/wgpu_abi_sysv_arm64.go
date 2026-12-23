@@ -15,7 +15,7 @@ import (
 func callWithStruct(fn uintptr, regs []uintptr, st unsafe.Pointer, size uintptr) uint64 {
 	var a [6]uintptr
 	n := copy(a[:], regs)
-	a[n] = uintptr(st)
+	a[n] = ffi.Ptr(st) // read by the callee: not from this goroutine's stack
 	r := ffi.Call(fn, a[0], a[1], a[2], a[3], a[4], a[5])
 	runtime.KeepAlive(st)
 	return uint64(r)

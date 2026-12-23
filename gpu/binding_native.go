@@ -5,6 +5,8 @@ package gpu
 import (
 	"runtime"
 	"unsafe"
+
+	"github.com/sushvibez/gfx/ffi"
 )
 
 // Samplers, bind groups and texture uploads — the gpu surface area for
@@ -126,20 +128,35 @@ func (q *Queue) writeTextureBands(t *Texture, mip, x, y, z, width, height, rowBy
 	if len(data) < rowBytes*height {
 		rowsPer = height
 	}
+	// The three blocks wgpu reads are borrowed, not locals: nothing a
+	// native call reads may be on the goroutine's stack (ffi/call.go), and
+	// an upload should not allocate them either.
+	w, slot := textureWrites.Get()
+	defer textureWrites.Put(slot)
 	for r := 0; r < height; r += rowsPer {
 		n := min(rowsPer, height-r)
 		band := data[r*rowBytes:]
 		if len(band) > n*rowBytes {
 			band = band[:n*rowBytes]
 		}
-		dst := imageCopyTexture{texture: t.h, mipLevel: uint32(mip), aspect: aspectAll, origin: origin3D{uint32(x), uint32(y + r), uint32(z)}}
-		layout := textureDataLayout{bytesPerRow: uint32(rowBytes), rowsPerImage: uint32(n)}
-		ext := extent3D{uint32(width), uint32(n), 1}
-		wgpuQueueWriteTexture(q.h, &dst, unsafe.Pointer(&band[0]), uintptr(len(band)), &layout, &ext)
+		w.dst = imageCopyTexture{texture: t.h, mipLevel: uint32(mip), aspect: aspectAll, origin: origin3D{uint32(x), uint32(y + r), uint32(z)}}
+		w.layout = textureDataLayout{bytesPerRow: uint32(rowBytes), rowsPerImage: uint32(n)}
+		w.ext = extent3D{uint32(width), uint32(n), 1}
+		wgpuQueueWriteTexture(q.h, &w.dst, unsafe.Pointer(&band[0]), uintptr(len(band)), &w.layout, &w.ext)
 		q.noteStaging(len(band))
 	}
 	runtime.KeepAlive(data)
 }
+
+// textureWrite is what one wgpuQueueWriteTexture call reads besides the
+// texels.
+type textureWrite struct {
+	dst    imageCopyTexture
+	layout textureDataLayout
+	ext    extent3D
+}
+
+var textureWrites ffi.Pool[textureWrite]
 
 // Sampler describes texture filtering and addressing.
 type Sampler struct{ h uintptr }
@@ -222,7 +239,7 @@ func (d *Device) CreateBindGroup(layout *BindGroupLayout, entries ...BindGroupEn
 		entryCount: uintptr(len(raw)),
 	}
 	if len(raw) > 0 {
-		desc.entries = uintptr(unsafe.Pointer(&raw[0]))
+		desc.entries = ffi.Ptr(unsafe.Pointer(&raw[0]))
 	}
 	h := wgpuDeviceCreateBindGroup(d.h, &desc)
 	runtime.KeepAlive(raw)

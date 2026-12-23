@@ -172,7 +172,7 @@ func (r *Renderer2D) msdfParamSlot() int {
 		for k, v := range r.msdfParams {
 			binary.LittleEndian.PutUint32(buf[4*k:], math.Float32bits(v))
 		}
-		r.queue.WriteBuffer(r.msdfSlots[i], 0, buf[:])
+		r.queue.WriteBlock(r.msdfSlots[i], 0, buf[:])
 		r.msdfSlotVals[i] = r.msdfParams
 	}
 	r.msdfSlot = i

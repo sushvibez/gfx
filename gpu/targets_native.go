@@ -2,11 +2,6 @@
 
 package gpu
 
-import (
-	"runtime"
-	"unsafe"
-)
-
 // FormatRG16Float is two half floats a texel: a pair of signed values at
 // more than eight bits each, such as a pixel's motion across the screen.
 const FormatRG16Float TextureFormat = 0x15 // WGPUTextureFormat_RG16Float
@@ -52,29 +47,20 @@ func (e *CommandEncoder) BeginRenderPassTargets(colors []PassColor, depth *PassD
 			clearValue: wgpuColor{c.Clear.R, c.Clear.G, c.Clear.B, c.Clear.A},
 		}
 	}
-	desc := renderPassDescriptor{
-		colorAttachmentCount: uintptr(n),
-		colorAttachments:     uintptr(unsafe.Pointer(&atts[0])),
+	if depth == nil {
+		return e.beginPass(atts[:n], nil)
 	}
-	var depthAtt renderPassDepthStencilAttachment
-	if depth != nil {
-		depthAtt = renderPassDepthStencilAttachment{
-			view:            depth.View.h,
-			depthLoadOp:     loadOpClear,
-			depthStoreOp:    storeOpDiscard,
-			depthClearValue: 1,
-		}
-		if depth.Load {
-			depthAtt.depthLoadOp = loadOpLoad
-		}
-		if depth.Store {
-			depthAtt.depthStoreOp = storeOpStore
-		}
-		desc.depthStencilAttachment = uintptr(unsafe.Pointer(&depthAtt))
+	depthAtt := renderPassDepthStencilAttachment{
+		view:            depth.View.h,
+		depthLoadOp:     loadOpClear,
+		depthStoreOp:    storeOpDiscard,
+		depthClearValue: 1,
 	}
-	desc.timestampWrites = e.stamp() // GPU pass timing (timestamps.go)
-	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
-	runtime.KeepAlive(&atts)
-	runtime.KeepAlive(&depthAtt)
-	return e.pass(h)
+	if depth.Load {
+		depthAtt.depthLoadOp = loadOpLoad
+	}
+	if depth.Store {
+		depthAtt.depthStoreOp = storeOpStore
+	}
+	return e.beginPass(atts[:n], &depthAtt)
 }

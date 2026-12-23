@@ -245,7 +245,7 @@ func (p *PathTracer) Render(enc *gpu.CommandEncoder, r *Renderer3D, target *gpu.
 		p.frames = 0
 	}
 	u.P.X = float32(p.frames)
-	p.queue.WriteBuffer(p.uni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+	p.queue.WriteBlock(p.uni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 	next := 1 - p.cur
 	rp := enc.BeginRenderPass(p.acc[next].view, gpu.Color{})
 	rp.SetPipeline(pl)

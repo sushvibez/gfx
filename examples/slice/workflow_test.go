@@ -110,6 +110,10 @@ func TestSliceRoute(t *testing.T) {
 // machine's again from the tick each action is due to be gone, and the
 // frames of a nod differ from the same frames without it.
 func TestSliceRouteNod(t *testing.T) {
+	// Long (4.6 to 8 s in eight runs, 2026-12-23). The route itself stays
+	// in the regression bucket with TestSliceRoute, and animation layers
+	// with render's own tests of them.
+	long(t)
 	needGPU(t)
 	c, err := cookTo(t, "content")
 	if err != nil {
@@ -294,6 +298,10 @@ func wgpuLib() string {
 // culling and without gives the same picture at every checkpoint, and
 // culling leaves draws out of the main pass.
 func TestSliceCullRoute(t *testing.T) {
+	// Long (4.3 to 6.8 s in eight runs, 2026-12-23). The route itself stays
+	// in the regression bucket with TestSliceRoute, and frustum culling
+	// with render's own tests of it.
+	long(t)
 	needGPU(t)
 	c, err := cookTo(t, "content")
 	if err != nil {

@@ -492,7 +492,7 @@ func (p *Post) taaSetup(cam postCamera) {
 	if t.valid && cam.ok {
 		u.M.X = 1
 	}
-	p.queue.WriteBuffer(t.uni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+	p.queue.WriteBlock(t.uni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 }
 
 // taaRender records the resolve of frame k (p.pre and the history into
