@@ -224,10 +224,14 @@ func runStats(pad func(n int) time.Duration, stall time.Duration) statsRun {
 // each the control device overran, and the two the test always allowed.
 func (r statsRun) lateAllowed() int { return r.overran + r.control + 2 }
 
+// A half second at the device's pace is about 94 blocks; between these two
+// counts it is taken for one.
+const statsFewestBlocks, statsMostBlocks = 70, 110
+
 // faults is TestStats's judgement of one half second: what is wrong with
 // it, and nothing when it is as it should be.
 func (r statsRun) faults() (out []string) {
-	if r.Chunks < 70 || r.Chunks > 110 {
+	if r.Chunks < statsFewestBlocks || r.Chunks > statsMostBlocks {
 		out = append(out, fmt.Sprintf("%d blocks in half a second, want about 94", r.Chunks))
 	}
 	if r.Dry != 0 || r.WorstWrite <= 0 {

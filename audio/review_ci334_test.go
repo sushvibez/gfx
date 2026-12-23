@@ -110,7 +110,6 @@ func TestReviewCI334StatsPassesAStalledMixerFinding(t *testing.T) {
 // mixer has none. So "late <= blocks the device overran + 2" excuses the
 // runner and not the mixer. Passes today: it is the alternative, measured.
 func TestReviewCI334LateJudgedByLongWrites(t *testing.T) {
-	alone(t) // failed in two of four regression runs on the laptop, 2026-12-23
 	// The runner's case: every twentieth write takes 25 ms longer.
 	slowDevice := func(n int) time.Duration {
 		if n%20 == 0 {
@@ -129,7 +128,7 @@ func TestReviewCI334LateJudgedByLongWrites(t *testing.T) {
 	// demonstration takes each half second once. A half second in which
 	// the machine could not keep the device's pace is not judged here;
 	// TestStatsSlowDevice judges the same device with TestStats's tries.)
-	if s.Chunks < 70 {
+	if s.Chunks < statsFewestBlocks {
 		t.Logf("this machine did not keep the device's pace in this half second (%d blocks of about 94): TestStats's conditions are not judged on it", s.Chunks)
 	} else if !reviewStatsVerdict(s, owed) {
 		t.Errorf("a device that sleeps long fails TestStats's conditions: stats %+v, %d short", s, short)
@@ -144,10 +143,30 @@ func TestReviewCI334LateJudgedByLongWrites(t *testing.T) {
 		t.Errorf("a mixer that stalls: %d late and the device overran nothing, yet within the bound", s.Late)
 	}
 
-	s, short, owed = reviewRun(nil, 0)
-	t.Logf("neither: %d late, %d short writes, %d blocks overrun, worst write %v", s.Late, short, owed, s.WorstWrite)
-	if s.Late > owed+2 {
-		t.Errorf("neither: %d late, and the device overran %d blocks", s.Late, owed)
+	// (Adapted in the fix round of #339. As written this part took one
+	// half second and allowed the blocks the device itself overran and two
+	// more. On a busy machine it failed twice in four runs of the tests of
+	// every package, four packages at a time (18 late with 8 overrun, 25
+	// with 19): what holds up the mixer's own thread between blocks is in
+	// no write of the device, which is what round 2 of #334 found and gave
+	// TestStats a control device for. So it is judged as TestStats is: a
+	// control device runs beside it (startControl), its overruns are allowed
+	// too, and a half second that fails is taken again, statsTries at most,
+	// only when the machine itself ran late in it. On a machine that ran on
+	// time nothing is overrun, and the bound is the two it was, in the
+	// first half second.)
+	for try := 1; ; try++ {
+		stop := startControl()
+		s, short, owed = reviewRun(nil, 0)
+		control := stop()
+		t.Logf("neither: %d late, %d short writes, %d blocks overrun, the control device %d, worst write %v", s.Late, short, owed, control, s.WorstWrite)
+		if s.Late <= owed+control+2 {
+			break
+		}
+		if owed+control == 0 || try == statsTries {
+			t.Errorf("neither: %d late, and the device overran %d blocks, the control device %d (half second %d of at most %d)", s.Late, owed, control, try, statsTries)
+			break
+		}
 	}
 }
 
