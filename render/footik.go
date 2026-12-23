@@ -86,6 +86,13 @@ package render
 //     clip's pose. Where every correction is exactly zero (flat ground at
 //     the clip's plane) the goals are skipped and the pose is the clip's
 //     bit for bit.
+//   - A leg whose goal the caller gave a pole or a soft zone (FootLeg.Goal)
+//     is the exception to "the clip's pose": it is solved at every pose,
+//     to the clip's own foot while nothing is corrected, so its knee is
+//     where the pole puts it on flat ground and at Weight 0 as on a step,
+//     and does not jump to the pole's side at the tick a correction
+//     starts. The foot stays the clip's; the knee is the clip's only as
+//     far as the pole lies in the plane the clip bends the leg in.
 //
 // Limits:
 //   - The transform is taken as upright (its up is the world's +Y, any
@@ -306,7 +313,11 @@ func (f *FootIK) Remove() {
 // Goal is the leg's two-bone goal. The placer writes its Weight, Space,
 // Target, End and Rotation at every pose; PoleMode, Pole and Soft are the
 // caller's (a pole keeps the knee forward where a clip holds the leg
-// straight).
+// straight). The pole is read in model space (the Space the placer
+// writes). With a pole or a Soft set the leg is solved at every pose, to
+// the clip's own foot while there is nothing to correct, so the knee
+// stays on the pole's side and does not jump when a correction starts;
+// with neither, a leg with nothing to correct is the clip's bit for bit.
 func (l *FootLeg) Goal() *IKGoal { return l.goal }
 
 // Contact is 1 while the foot is in contact, as the last pose found it:
@@ -374,16 +385,14 @@ func (f *FootIK) pose() bool {
 		f.live = true
 		f.keep()
 	}
-	if !k.hasInv {
-		for _, l := range f.legs {
-			l.goal.Weight = 0
-		}
-		return false
-	}
-	// The world's up as a displacement in model space.
-	up := k.inv.MulDir(core.V3(0, 1, 0))
+	// The world's up as a displacement in model space. Without it (a
+	// transform that cannot be inverted) nothing is corrected.
+	var up core.Vec3
 	moved := false
-	if f.offset != 0 {
+	if k.hasInv {
+		up = k.inv.MulDir(core.V3(0, 1, 0))
+	}
+	if k.hasInv && f.offset != 0 {
 		shift := up.Scale(f.offset)
 		for i := k.at[f.pelvis]; i < k.end[f.pelvis]; i++ {
 			n := k.order[i]
@@ -395,7 +404,19 @@ func (f *FootIK) pose() bool {
 	}
 	for _, l := range f.legs {
 		g := l.goal
-		if f.offset == 0 && l.now.d == 0 && !l.tilted {
+		// A leg the caller gave a pole or a soft zone is solved at every
+		// pose, to the clip's own foot while nothing is corrected: its
+		// knee is where the pole puts it before a correction starts as
+		// after, so it does not jump when one does.
+		shaped := g.PoleMode != IKPoleNone || g.Soft > 0
+		if !k.hasInv {
+			g.Weight = 0
+			if shaped {
+				g.Weight, g.Space, g.Target, g.End = 1, IKModel, matPos(worlds[l.foot]), IKEndKeep
+			}
+			continue
+		}
+		if f.offset == 0 && l.now.d == 0 && !l.tilted && !shaped {
 			g.Weight = 0 // nothing to correct: the clip's leg, bit for bit
 			continue
 		}

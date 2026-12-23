@@ -1216,3 +1216,72 @@ func benchLegs(m *Model, pelvis int) (legs [][3]int) {
 	walk(pelvis)
 	return legs
 }
+
+// TestFootIKPoleAtEveryPose: a leg the caller gave a pole is solved at
+// every pose, so its knee is on the pole's side where nothing is corrected
+// (flat ground, Weight 0, a transform that cannot be inverted) as it is on
+// a step, and does not jump there when a correction starts or ends. The
+// foot stays the clip's, and the leg without a pole is the clip's bit for
+// bit.
+func TestFootIKPoleAtEveryPose(t *testing.T) {
+	doc := bipedDoc(t)
+	flat := &fkCourse{}
+	pole := core.V3(0.34, 0, 0.94) // 20 degrees off the plane the clip bends the knee in
+	a, p, b := newFkRun(t, doc, flat, true), newFkRun(t, doc, flat, true), newFkRun(t, doc, flat, false)
+	for _, r := range []*fkRun{a, p} {
+		r.legs[0].Goal().PoleMode, r.legs[0].Goal().Pole = IKPoleDir, pole
+	}
+	// a stands with its left foot (x > 0) on ground 8 cm down, then is
+	// taken off the ground (Weight 0); p stands on flat ground throughout.
+	a.feet.Ground = func(q core.Vec3, _ float32) (float32, core.Vec3, bool) {
+		if q.X > 0 {
+			return -0.08, core.V3(0, 1, 0), true
+		}
+		return 0, core.V3(0, 1, 0), true
+	}
+	run := func(n int) {
+		for i := 0; i < n; i++ {
+			a.step(0)
+			p.step(0)
+			b.step(0)
+		}
+	}
+	run(60)
+	if a.legs[0].Offset() != -0.08 {
+		t.Fatalf("on the step the left foot's correction is %v", a.legs[0].Offset())
+	}
+	a.feet.Weight = 0
+	run(60)
+	if a.feet.PelvisOffset() != 0 || a.legs[0].Offset() != 0 || a.legs[1].Offset() != 0 {
+		t.Fatalf("at Weight 0 the corrections are %v, %v and %v", a.feet.PelvisOffset(), a.legs[0].Offset(), a.legs[1].Offset())
+	}
+	// Flat ground: the pole's knee, the clip's foot, the other leg untouched.
+	if p.legs[0].Goal().Weight != 1 || p.legs[1].Goal().Weight != 0 {
+		t.Errorf("on flat ground the goals' weights are %v with a pole and %v without", p.legs[0].Goal().Weight, p.legs[1].Goal().Weight)
+	}
+	if d := dist(p.m.at(bpShinL), b.m.at(bpShinL)); d < 0.01 {
+		t.Errorf("on flat ground the knee with a pole is %.4f from the clip's: the pole is not applied", d)
+	}
+	if d := dist(p.m.at(bpFootL), b.m.at(bpFootL)); d > 1e-5 {
+		t.Errorf("on flat ground the foot of the leg with a pole is %.2g from the clip's", d)
+	}
+	for _, j := range []int{bpHips, bpSpine, bpHead, bpThighR, bpShinR, bpFootR} {
+		if p.m.worlds[j] != b.m.worlds[j] {
+			t.Errorf("on flat ground %s is not the clip's bit for bit", doc.Nodes[j].Name)
+		}
+	}
+	// Weight 0: the same pose as on flat ground, so the knee did not go
+	// back to the clip's side when the corrections ran out.
+	if d := worldsApart(a.m, p.m); d > 1e-5 {
+		t.Errorf("at Weight 0 the pose is %.2g from the pose on flat ground with the same pole", d)
+	}
+	// No inverse: the same again.
+	a.m.IK().SetTransform(core.Mat4Scale(core.V3(0, 0, 0)))
+	a.feet.Step(fkDT)
+	a.st.Step(fkDT)
+	p.step(0)
+	finite(t, a.m)
+	if d := worldsApart(a.m, p.m); d > 1e-5 {
+		t.Errorf("under a transform with no inverse the pose is %.2g from the pose on flat ground with the same pole", d)
+	}
+}
