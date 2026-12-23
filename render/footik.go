@@ -450,7 +450,11 @@ func (f *FootIK) keep() {
 // Reset snaps every correction to its target for the pose and the
 // transform as they stand, and poses the model: after a teleport (call
 // IKRig.SetTransform first), or a cut in the animation, the pose is the
-// solved one at once, with nothing left to settle.
+// solved one at once, with nothing left to settle. Nothing of the place
+// before is kept: the corrections, the ground normal the feet followed, a
+// planted foot's held ground and the foot's speed all start again, so the
+// ticks that follow are those of a placer made here and now. Where the
+// feet had settled it changes nothing.
 func (f *FootIK) Reset() {
 	if f.goal == nil {
 		return // removed

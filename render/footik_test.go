@@ -1648,3 +1648,98 @@ func TestFootIKHeldGroundAtAnEdge(t *testing.T) {
 	}
 	t.Logf("a clip that holds the soles 0.03 under its plane: contact %v, the sole %.4f from the ground", r.legs[0].Contact(), r.off(0))
 }
+
+// TestFootIKResetForgetsTheOldPlace: the camera cut that moves the
+// character. After a teleport and Reset nothing of the old place is left
+// in the placer: not the corrections, not the ground normal the feet
+// followed, not a planted foot's held ground, not the foot's speed (the
+// teleport's distance is not read as a foot that moved). From the first
+// pose on, through the walk up the slope, a stop on it and a start, the
+// poses and what the placer reports are bit for bit those of a character
+// whose placer was made at the new place at that tick, so there is no
+// slide from the old place over the frames after the cut.
+func TestFootIKResetForgetsTheOldPlace(t *testing.T) {
+	doc := bipedDoc(t)
+	c := fkAcceptCourse(t, doc)
+	const at = 160 // ticks: on the stairs, mid stride
+	walkTo := func(ik bool) *fkRun {
+		r := newFkRun(t, doc, c, ik)
+		for tick := 0; tick < at; tick++ {
+			r.step(fkWalk.speed(tick))
+		}
+		return r
+	}
+	dest := c.slopes[0].z0 + 1.1
+
+	// The placer that has been somewhere: corrections at work, a planted
+	// foot holding its ground, level treads under it where the slope leans.
+	r := walkTo(true)
+	planted := -1
+	for leg, l := range r.legs {
+		if l.Contact() == 1 && l.kept.held {
+			planted = leg
+		}
+	}
+	if r.feet.PelvisOffset() == 0 || planted < 0 || r.legs[0].now.n != core.V3(0, 1, 0) {
+		t.Fatalf("before the teleport: pelvis offset %v, planted foot %d, normal %v", r.feet.PelvisOffset(), planted, r.legs[0].now.n)
+	}
+	r.z = dest
+	r.setPlace()
+	r.feet.Reset()
+
+	// The one that starts there: the same clip state, no placer until now.
+	fresh := walkTo(false)
+	fresh.z = dest
+	feet, err := NewFootIK(fresh.m, "Hips", fresh.query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.feet = feet
+	for i, names := range fkLegNames {
+		if fresh.legs[i], err = feet.AddLeg(names[0], names[1], names[2]); err != nil {
+			t.Fatal(err)
+		}
+		fresh.legs[i].Height = bipedAnkle // added mid stride, where a foot is in the air
+	}
+	fresh.setPlace()
+	fresh.m.IK().Solve()
+
+	same := func(when string) {
+		t.Helper()
+		if !sameWorlds(r.m, fresh.m) {
+			t.Fatalf("%s: the pose is %.2g from that of a placer that started at the new place", when, worldsApart(r.m, fresh.m))
+		}
+		if a, b := r.feet.PelvisOffset(), fresh.feet.PelvisOffset(); a != b {
+			t.Fatalf("%s: pelvis offset %v, a placer that started there has %v", when, a, b)
+		}
+		for leg := 0; leg < 2; leg++ {
+			a, b := r.legs[leg], fresh.legs[leg]
+			if a.Offset() != b.Offset() || a.Contact() != b.Contact() || a.Grounded() != b.Grounded() || a.now != b.now {
+				t.Fatalf("%s, leg %d: offset %v contact %v grounded %v state %+v; a placer that started there has %v, %v, %v, %+v",
+					when, leg, a.Offset(), a.Contact(), a.Grounded(), a.now, b.Offset(), b.Contact(), b.Grounded(), b.now)
+			}
+		}
+	}
+	same("at the Reset")
+	if r.legs[0].now.n == core.V3(0, 1, 0) || r.feet.PelvisOffset() == 0 {
+		t.Fatalf("the slope asks nothing: normal %v, pelvis offset %v", r.legs[0].now.n, r.feet.PelvisOffset())
+	}
+	script := fkScript{{0, 1}, {100, 0}, {170, 1}}
+	contacts := 0
+	for tick := 0; tick < 260; tick++ {
+		r.step(script.speed(tick))
+		fresh.step(script.speed(tick))
+		same(fmt.Sprintf("%d ticks after the Reset (%s)", tick+1, r.st.State()))
+		for leg := 0; leg < 2; leg++ {
+			if r.legs[leg].Contact() == 1 {
+				contacts++
+				if off := math32.Abs(r.off(leg)); off > FootTolerance {
+					t.Fatalf("%d ticks after the Reset: foot %d in contact is %.4f from the slope", tick+1, leg, off)
+				}
+			}
+		}
+	}
+	if contacts < 150 {
+		t.Errorf("only %d contact foot ticks after the Reset", contacts)
+	}
+}
