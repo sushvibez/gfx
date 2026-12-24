@@ -402,7 +402,12 @@ func TestShadowBudgetHoldsSunVolume(t *testing.T) {
 			n, worst := pixelDiff(held.pix[f], ref.pix[f], 0)
 			t.Errorf("frame %d: the picture with the sun's pass deferred differs from the held volume's in %d pixels (by up to %d)", f, n, worst)
 		}
-		if n, _ := pixelDiff(loose.pix[f], ref.pix[f], 8); n > 50 {
+		// Without the hold the four frames are 92, 133, 137 and 3,428 pixels
+		// off (the laptop's GPU; the held ones are 0 off, above): 50 is
+		// about half the least of them.
+		n, _ := pixelDiff(loose.pix[f], ref.pix[f], 8)
+		t.Logf("frame %d: read with the frame's own matrix the deferred map is %d pixels off the held volume's picture", f, n)
+		if n > 50 {
 			differs++
 		}
 	}
@@ -458,6 +463,10 @@ func TestShadowBudgetHoldsSkyMap(t *testing.T) {
 	if deferred < 3 {
 		t.Fatalf("the sky map's pass was deferred in %d frames", deferred)
 	}
+	// Measured: 0 pixels off with the hold, 2,969 without, over the four
+	// frames. 200 asks that the frame's own matrix be visibly wrong at all,
+	// an eighth that the hold take nearly all of that away; both are far
+	// from the figures, and neither is derived from anything finer.
 	if looseDiff < 200 || heldDiff*8 > looseDiff {
 		t.Errorf("the dry patch moved: %d pixels off with the map's own matrix, %d with the frame's", heldDiff, looseDiff)
 	}
@@ -552,7 +561,10 @@ func TestShadowSkinnedCaster(t *testing.T) {
 	}
 	open := run(false, skinnedBarDoc(), false)
 	inShadow := core.V3(budgetLampX[1]+3.2, 0, 0)
-	if lit, dark := at(open.pix[1], inShadow), at(cached.pix[1], inShadow); dark > 0.8*lit { // (the sun and the ambient light it still)
+	// Measured: 90 in the lamp's shadow against 132 without (0.68; the sun
+	// and the ambient light it still). 0.8 is between that and 1, no
+	// shadow at all.
+	if lit, dark := at(open.pix[1], inShadow), at(cached.pix[1], inShadow); dark > 0.8*lit {
 		t.Errorf("the lamp casts no shadow of the skinned figure: the floor behind it reads %.0f, %.0f with the lamps' shadows off", dark, lit)
 	} else {
 		t.Logf("the floor behind the figure: %.0f in its lamp's shadow, %.0f with the lamps' shadows off", dark, lit)
@@ -861,5 +873,108 @@ func TestShadowBudgetTwoRenders(t *testing.T) {
 	}
 	if n, worst := pixelDiff(s.pix[len(s.pix)-1], ref.pix[1], 0); n > 0 {
 		t.Errorf("after InvalidateShadows the picture differs from the frame's own volume's in %d pixels (by up to %d): the held matrix was left in the frame block", n, worst)
+	}
+}
+
+// A depth pass is redrawn for what is in its light's volume and nothing
+// else: a caster that appears far outside every volume, queued before all
+// the others so that every later draw changes places in the frame's lists
+// and (its material being another) in the draw order, redraws no pass; nor
+// do the same draws queued in another order, or lines drawn before the
+// plain casters. A caster that appears under one lamp redraws that lamp's
+// pass, the sun's and the sky map's. The frame has single draws, an
+// instanced draw, a figure skinned on the GPU and a plain draw, and every
+// picture is the one with every pass drawn.
+func TestShadowCasterElsewhere(t *testing.T) {
+	t.Cleanup(swapGPUSkinning(true))
+	type step struct {
+		name                        string
+		far, reversed, lines, under bool
+		drawn                       uint8
+	}
+	steps := []step{
+		{name: "the first frame", drawn: setAll},
+		{name: "nothing changed"},
+		{name: "a caster appears 1.2 km away, queued first", far: true},
+		{name: "it stays", far: true},
+		{name: "it leaves"},
+		{name: "the same draws in another order", reversed: true},
+		{name: "and back"},
+		{name: "lines before the plain caster", lines: true},
+		{name: "the far caster and the other order at once", far: true, reversed: true},
+		{name: "a caster appears under lamp 2", under: true, drawn: setSun | setSpot(2) | setSky},
+		{name: "it leaves again", drawn: setSun | setSpot(2) | setSky},
+		{name: "nothing changed at the end"},
+	}
+	run := func(everyPass bool) (*cacheScene, []ShadowStats) {
+		s := newBudgetScene(t)
+		s.r.noShadowCache = everyPass
+		s.r.ModelMaterials = true
+		m, err := s.r.BuildModel(skinnedBarDoc())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(m.Release)
+		seg := s.r.NewSegments([]core.Vec3{{X: -3, Y: 1}, {X: 3, Y: 1}})
+		t.Cleanup(seg.Release)
+		cube := s.r.CubeMesh()
+		// A row of posts under lamp 3, one instanced draw.
+		var posts []core.Mat4
+		for i := 0; i < 5; i++ {
+			posts = append(posts, core.Mat4Translate(core.V3(budgetLampX[3]-2+float32(i), 1, 2)).Mul(core.Mat4Scale(core.V3(0.2, 2, 0.2))))
+		}
+		parts := []func(){
+			func() { s.field() },
+			func() { s.r.DrawInstanced(cube, posts, s.red) },
+			func() {
+				m.Draw(s.r, core.Mat4Translate(core.V3(budgetLampX[1]+2, 0, 0)).Mul(core.Mat4Scale(core.V3(2, 2, 2))))
+			},
+			func() { s.slabs([MaxSpotShadows]int{}) },
+		}
+		var stats []ShadowStats
+		for _, st := range steps {
+			s.begin()
+			if st.lines {
+				s.r.DrawLines(seg, core.Mat4Identity(), RGBA{R: 1, G: 1, B: 1, A: 1})
+			}
+			// A plain draw: in the sun's pass alone.
+			s.r.Draw(cube, core.Mat4Translate(core.V3(0, 0.5, 6)), RGBA{R: 0.3, G: 0.5, B: 0.8, A: 1})
+			if st.far {
+				s.r.DrawMaterial(cube, core.Mat4Translate(core.V3(900, 0, 900)), s.red)
+			}
+			for i := range parts {
+				if st.reversed {
+					i = len(parts) - 1 - i
+				}
+				parts[i]()
+			}
+			if st.under {
+				s.r.DrawMaterial(cube, core.Mat4Translate(core.V3(budgetLampX[2]+1, 2, -1)), s.red)
+			}
+			s.shoot()
+			stats = append(stats, s.r.ShadowStats())
+		}
+		return s, stats
+	}
+	plain, _ := run(true)
+	cached, stats := run(false)
+	for i, st := range steps {
+		got := stats[i]
+		t.Logf("%-44s %v", st.name+":", got)
+		if got.Passes != shadowPasses || got.RedrawnSet != st.drawn {
+			t.Errorf("%s: redrew [%s] of %d passes, want [%s] of %d", st.name, ShadowPassNames(got.RedrawnSet), got.Passes, ShadowPassNames(st.drawn), shadowPasses)
+		}
+		if !bytes.Equal(plain.pix[i], cached.pix[i]) {
+			n, worst := pixelDiff(plain.pix[i], cached.pix[i], 0)
+			t.Errorf("%s: the picture differs from every pass drawn in %d pixels (by up to %d)", st.name, n, worst)
+		}
+	}
+	// The far caster and the new order are no change of picture either:
+	// what was left out was not needed.
+	for _, i := range []int{2, 5, 8} {
+		if !bytes.Equal(cached.pix[i], cached.pix[1]) {
+			n, worst := pixelDiff(cached.pix[i], cached.pix[1], 0)
+			t.Errorf("%s: the picture differs from the frame before any of it in %d pixels (by up to %d)", steps[i].name, n, worst)
+		}
 	}
 }

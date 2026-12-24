@@ -18,13 +18,26 @@ import (
 // the pass's culling its mesh (which one, and how often its vertices have
 // been rewritten; of a model with levels of detail the mesh of the level
 // its shadow is cast from, so a change of that level redraws the passes it
-// is in, once), its place and length in the instance buffer, the model
-// matrices its vertex stage reads there, for a caster skinned on the GPU
-// the joint matrices the frame holds for it (shadowskin.go), and for a
-// masked caster its material's record and its base colour map (a sea is in
-// no pass, and so in no signature). When that equals the signature of what
-// the map holds, the pass is left out: it is not begun, so nothing clears
-// the map, and the main pass reads the image the last drawn pass left.
+// is in, once), how many instances it has and the model matrices its
+// vertex stage reads for them, for a caster skinned on the GPU the joint
+// matrices the frame holds for it (shadowskin.go), and for a masked caster
+// its material's record and its base colour map (a sea is in no pass, and
+// so in no signature). When that equals the signature of what the map
+// holds, the pass is left out: it is not begun, so nothing clears the map,
+// and the main pass reads the image the last drawn pass left.
+//
+// A signature says what is drawn into the map, not where the frame keeps
+// it or in which order: a depth map is the nearest of its fragments, so it
+// is the same for any order of the same draws, and a draw reads its
+// matrices by content wherever they lie in the instance buffer. So a
+// material draw's hash holds nothing of its place (its base in the
+// instance buffer, its index among the items), and a pass's signature adds
+// its material draws' hashes up (sigMatItems), which no order changes.
+// A caster that appears, leaves or changes places in the frame's list
+// therefore redraws the passes whose volume holds it and no other: one
+// queued far outside every light's volume redraws nothing. (The plain
+// Draw* items of the sun's pass are folded in their order, which only a
+// plain draw coming or going changes, and each of those is in the pass.)
 //
 // The signature belongs to the map, not to a view: a renderer serving two
 // cameras redraws the sun's map whenever the other camera's volume was the
@@ -155,7 +168,7 @@ func (r *Renderer3D) shadowSignatures() {
 			continue
 		}
 		h := sigMesh(0x9e3779b97f4a7c15, shadowMesh(it.mesh, it.caster))
-		h = sigMix(h, uint64(it.base)<<32|uint64(uint32(it.count)))
+		h = sigMix(h, uint64(uint32(it.count))) // how many, not where (see above)
 		insts := r.minst[it.base : it.base+it.count]
 		if it.mask {
 			// The mask's fragment stage reads the material's colour, cutoff
@@ -184,7 +197,6 @@ func (r *Renderer3D) shadowSignatures() {
 			continue
 		}
 		h = sigMesh(h, shadowMesh(it.mesh, it.caster))
-		h = sigMix(h, uint64(i))
 		h = sigFloats(h, it.model[:])
 		if it.spal != nil {
 			h = sigMix(h, r.sigLegacyPalette(i, it.spal))
@@ -240,12 +252,28 @@ func (r *Renderer3D) sigPass(pass, size int, vp *core.Mat4) uint64 {
 	return sigFloats(sigMix(h, how), vp[:])
 }
 
+// sigSpread scatters a hash over all 64 bits (murmur3's last step, one to
+// one), for hashes that are added up: sigMix's product is linear in its
+// last word, and two draws that each changed a little must not cancel.
+func sigSpread(h uint64) uint64 {
+	h ^= h >> 33
+	h *= 0xff51afd7ed558ccd
+	h ^= h >> 33
+	h *= 0xc4ceb9fe1a85ec53
+	return h ^ h>>33
+}
+
 // sigMatItems folds into a pass's signature h the opaque material items
 // inside the volume of the light whose view-projection is vp, marks the
 // ones outside it, and adds to n how many draws the pass records for them.
-// A skinned item's marks are made already (sigSkinned).
+// A skinned item's marks are made already (sigSkinned). The items' hashes
+// are added up, so the result is the same for any order of them and
+// whatever else the frame's list holds: what the map shows does not
+// depend on either.
 func (r *Renderer3D) sigMatItems(h uint64, n int, order []int, pass int, vp *core.Mat4) (uint64, int) {
 	sc := &r.sc
+	var sum uint64
+	in := 0
 	for _, i := range order {
 		it := &r.mitems[i]
 		switch {
@@ -259,8 +287,8 @@ func (r *Renderer3D) sigMatItems(h uint64, n int, order []int, pass int, vp *cor
 			sc.out[i] |= 1 << pass
 			continue
 		}
-		h = sigMix(h, sc.item[i])
-		n++
+		sum += sigSpread(sc.item[i])
+		in++
 	}
-	return h, n
+	return sigMix(sigMix(h, uint64(in)), sum), n + in
 }

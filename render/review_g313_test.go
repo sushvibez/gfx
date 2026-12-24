@@ -622,6 +622,10 @@ func TestReviewG313PostRenderTakesHeldMatrices(t *testing.T) {
 // moves their places in the instance buffer, which are in the signatures:
 // every pass is redrawn though no map changes. (So "only affected lights"
 // holds for a caster that moves, not for the frame's list changing.)
+//
+// Fix round (m5): the signatures no longer hold a draw's place or order,
+// so both lines now log nothing redrawn. The test is left the observation
+// it was; TestShadowCasterElsewhere asserts it.
 func TestReviewG313UnrelatedCasterAppears(t *testing.T) {
 	s := newBudgetScene(t)
 	frame := func(extra bool) ShadowStats {

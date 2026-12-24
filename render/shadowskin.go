@@ -80,7 +80,7 @@ func (r *Renderer3D) sigSkinned(it *matItem) (h uint64, out uint8) {
 	pal := r.pickPalette(it.spal, int(inst.palette))
 	mesh := shadowMesh(it.mesh, it.caster)
 	h = sigMesh(0xd6e8feb86659fd93, mesh)
-	h = sigMix(h, uint64(it.base)<<32|uint64(uint32(it.count)))
+	h = sigMix(h, uint64(uint32(it.count))) // how many, not where (shadowcache.go)
 	h = sigFloats(h, inst.rows[:])
 	h = sigMix(h, r.sc.sigPalette(it.spal, int(inst.palette), pal))
 	out = 1 << maskSky

@@ -1177,7 +1177,9 @@ camera. Measured (400 cubes, sun, two
 lamps, sky map): 966 depth-pass draws a frame become 0 when nothing moves,
 and one lamp's pass is saved when a caster moves under the other.
 `Renderer3D.InvalidateShadows` is for a caller that discards an encoder
-after `Render`.
+after `Render`. (2026-12-24: a draw's range in the draw buffer is no
+longer in its hash, only its length, and a pass's material draws are
+added up instead of folded in order; see the next note.)
 
 *Status (2026-12-22), shadow budget and character shadows (roadmap
 G3-13)*: a caster skinned on the GPU is in the signatures by the joint
@@ -1213,12 +1215,24 @@ written back.
 `ShadowStats` reports each Render: passes, reused, redrawn, deferred,
 forced, the limit, the longest wait and its bound, the depth draws
 recorded and left, and which passes. Nothing of it allocates, the write
-of a held matrix included (`Queue.WriteBlock`). Open: the
+of a held matrix included (`Queue.WriteBlock`). A signature holds what
+is drawn into a map and nothing of where the frame keeps it (2026-12-24):
+a material draw's hash has its mesh, instance count, matrices, palette
+and mask material but not its base in the instance buffer, and a pass
+sums the hashes of the draws in its volume, since a depth map is the
+same for any order of the same draws. A caster that appears or leaves
+therefore redraws the passes whose volume holds it and no other (it
+redrew every pass, by moving the later draws' places). Open: the
 limit counts passes, not their cost; maps are not split into a static and
 a moving layer, so one moving caster still redraws the rest of its maps
 (in the slice the walker never stands still, so the sun's pass and its
 lamp's are dirty every tick, and a limit of 1 makes them take turns); no
-quality tier sets a limit; point lights cast no shadows.
+quality tier sets a limit; point lights cast no shadows; a lamp that
+moves every frame is outside the limit every frame (its slot's matrix
+changed), so lamps would need an identity beyond their place in the
+frame's list for a budget to reach them; a skinned caster's posed bounds
+are worked out per draw per frame (3.3 to 3.5 µs a draw of a 64-joint
+figure, docs/3d.md).
 
 *Status (2026-11-23):* `Material.Splat` (a `SplatLayer`) blends a second
 texture set — albedo, normal, ARM and their factors — over the material by the
