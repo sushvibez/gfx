@@ -6,7 +6,8 @@
 // skinned walker with an idle/walk state machine; player settings; all
 // read from cooked content — a development cook of content/, or the
 // package the game ships — with the material pipelines warmed from the
-// manifest before play, everything drawn through the material path.
+// manifest before play, everything drawn through the material path. The
+// yard has a particle emitter, a cooked resource too (emitter.go).
 //
 // The workflow it is the end of: a designer edits a prop under content/,
 // reimports (an incremental cook rebuilds that prop alone), previews it
@@ -57,8 +58,10 @@ type levelDoc struct {
 	} `json:"cells"`
 	Enter, Leave float64
 	// Light is the level's baked indirect light (light.go).
-	Light  lightDoc `json:"light"`
-	Walker struct {
+	Light lightDoc `json:"light"`
+	// Emitter is the level's particle emitter (emitter.go; nil: none).
+	Emitter *emitterDoc `json:"emitter"`
+	Walker  struct {
 		Mesh string     `json:"mesh"`
 		Pos  [3]float32 `json:"pos"`
 		Near float32    `json:"near"`
@@ -126,7 +129,7 @@ func openContent() (*cooked, string, error) {
 		return nil, "", fmt.Errorf("slice: no package and no content/ directory to cook")
 	}
 	out := filepath.Join(os.TempDir(), "gfx-slice-cooked")
-	if _, _, err := content.CookReport(src, out, content.Options{NoMetaWrite: true}); err != nil {
+	if _, _, err := content.CookReport(src, out, cookOptions()); err != nil {
 		return nil, "", err
 	}
 	p, err := content.OpenPack(out)
@@ -266,7 +269,8 @@ type slice struct {
 	x, z     float64
 	yaw      float64
 	boxMat   map[int]*render.Material
-	probes   *render.ProbeSet // the level's baked light, as the renderer holds it (nil: none)
+	probes   *render.ProbeSet  // the level's baked light, as the renderer holds it (nil: none)
+	emitter  *render.Emitter3D // the level's particle emitter (nil: none)
 }
 
 func newSlice(c *cooked, r3 *render.Renderer3D) (*slice, error) {
@@ -287,6 +291,10 @@ func newSlice(c *cooked, r3 *render.Renderer3D) (*slice, error) {
 	}
 	// The level's baked indirect light, if it has one.
 	if err := s.loadProbes(); err != nil {
+		return nil, err
+	}
+	// The level's particle emitter, if it has one.
+	if err := s.loadEmitter(); err != nil {
 		return nil, err
 	}
 	// The walker is always present: built now, animated by its machine.
@@ -455,6 +463,7 @@ func (s *slice) step() {
 	}
 	s.stream.pump()
 	s.tick++
+	s.stepEmitter()
 	s.place()
 }
 

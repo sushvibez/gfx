@@ -34,7 +34,7 @@
 //
 //	go run ./sceneeditor                       # edit the built-in scene
 //	go run ./sceneeditor -scene in.json -save out.json
-//	go run ./sceneeditor -emitter ../slice/content/fx/sparks.emitter.json
+//	go run ./sceneeditor -emitter slice/content/fx/sparks.emitter.json
 //	go run ./sceneeditor -screenshot out.png
 package main
 

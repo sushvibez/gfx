@@ -226,6 +226,13 @@ func runCheck(tracePath string, fov float32) error {
 	if sliceLamps || shadowBudget > 0 {
 		fmt.Println(o.shadows.String())
 	}
+	if s.emitter != nil {
+		line, err := s.emitterReport()
+		if err != nil {
+			return err
+		}
+		fmt.Println(line)
+	}
 	if n := s.nod; n != nil {
 		if n.err != nil {
 			return n.err

@@ -177,7 +177,7 @@ func TestSliceRouteNod(t *testing.T) {
 func cookTo(t *testing.T, src string) (*cooked, error) {
 	t.Helper()
 	out := t.TempDir()
-	if _, err := content.Cook(src, out, content.Options{NoMetaWrite: true}); err != nil {
+	if _, err := content.Cook(src, out, cookOptions()); err != nil {
 		return nil, err
 	}
 	return openCooked(out)
@@ -196,7 +196,7 @@ func TestSliceDesignerWorkflow(t *testing.T) {
 	tmp := t.TempDir()
 	src, cookedDir := filepath.Join(tmp, "content"), filepath.Join(tmp, "cooked")
 	copyTree(t, "content", src)
-	if _, _, err := content.CookReport(src, cookedDir, content.Options{NoMetaWrite: true}); err != nil {
+	if _, _, err := content.CookReport(src, cookedDir, cookOptions()); err != nil {
 		t.Fatal(err)
 	}
 	preview := func() [3]float64 {
@@ -222,7 +222,7 @@ func TestSliceDesignerWorkflow(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "props", "crate.gltf"), js, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, rep, err := content.CookReport(src, cookedDir, content.Options{NoMetaWrite: true})
+	_, rep, err := content.CookReport(src, cookedDir, cookOptions())
 	if err != nil {
 		t.Fatal(err)
 	}

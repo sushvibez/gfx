@@ -328,7 +328,7 @@ func TestReviewG316R2WorkflowLevels(t *testing.T) {
 	src, cookedDir := filepath.Join(tmp, "content"), filepath.Join(tmp, "cooked")
 	copyTree(t, "content", src)
 	preview := func() [3]float64 {
-		if _, _, err := content.CookReport(src, cookedDir, content.Options{NoMetaWrite: true}); err != nil {
+		if _, _, err := content.CookReport(src, cookedDir, cookOptions()); err != nil {
 			t.Fatal(err)
 		}
 		c, err := openCooked(cookedDir)

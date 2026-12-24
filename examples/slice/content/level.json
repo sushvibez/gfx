@@ -27,6 +27,7 @@
        "fadeMin": [0.1, 0.1, 0.1], "fadeMax": [3, 0.1, 0.1]}
     ]
   },
+  "emitter": {"name": "sparks", "source": "fx/sparks.emitter.json", "pos": [16, 0, 4]},
   "enter": 4,
   "leave": 8,
   "walker": {"mesh": "chars/walker.gltf", "pos": [-2, 0, 1], "near": 4}

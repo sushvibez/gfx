@@ -8,3 +8,11 @@ the level's baked indirect light (`level.json`'s `light` says where its
 probes stand): `go run ./slice -bake` writes it, and it wants baking again
 after the level's boxes, a prop's place or colour, or the sun change
 (`go test ./slice -run TestSliceLightUpToDate` says when).
+
+`fx/sparks.emitter.json` is the yard's particle emitter (an emitter file,
+`docs/3d.md`), which `level.json`'s `emitter` names and places. It is
+kept in the form an editor's save writes (`go run ./sceneeditor -emitter
+slice/content/fx/sparks.emitter.json` edits its rate and bounds), and it
+needs `render.EmitterCooker` in the cook (the slice's `cookOptions`): a
+cook with the built-in cookers alone takes it as plain data, which the
+slice refuses.
