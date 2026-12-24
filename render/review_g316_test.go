@@ -875,8 +875,28 @@ func TestReviewG316OverlapSteps(t *testing.T) {
 	if jump > 3*1.5/fade*dx {
 		t.Errorf("a millimetre moves the light by %.5f: a step", jump)
 	}
-	if worst > bound*1.03 {
-		t.Errorf("where two fades overlap the light moves %.4f a metre, %.2f times the documented 1.5/F of the difference between the volume's light and the frame's (%.4f)", worst, worst/bound, bound)
+	// Reworded in the fix round (the review: "should be reworded or dropped
+	// once the docs are fixed"). As written by the reviewer this held the
+	// docs' sentence "no more than 1.5/F of the difference between the
+	// volume's light and the frame's", with
+	//
+	//	if worst > bound*1.03 { t.Errorf(...) }
+	//
+	// and failed at 1.14 of it: the sentence is not true where two fades
+	// overlap. docs/3d.md and ProbeVolume's comment now say what is: one
+	// volume's fade alone keeps that bound; where the fades of several
+	// overlap the light moves by no more than the sum of their 1.5/F times
+	// the largest difference between the lights that meet there (the
+	// volumes' and the frame's); and they give this case as the example,
+	// 0.4265 a metre, 1.14 of what one fade alone allows. Held here: that
+	// figure, from both sides (so that the sentence stays a measurement),
+	// and the corrected bound. TestProbeOverlapBound holds the bound on
+	// sets made at random.
+	if r := worst / bound; r < 1.13 || r > 1.15 {
+		t.Errorf("where two fades overlap the light moves %.4f a metre, %.3f times 1.5/F of a volume's difference from the frame's (%.4f); the docs say 0.4265 and 1.14", worst, r, bound)
+	}
+	if sum := (1.5/fade + 1.5/fade) * 1.0; worst > sum*1.001 {
+		t.Errorf("where two fades overlap the light moves %.4f a metre, over the documented bound: the sum of the two volumes' 1.5/F times the largest difference between the lights meeting there, %.4f", worst, sum)
 	}
 	// Continuity in the whole of a messy set: rvG316Set along lines through
 	// its overlaps, a tenth of a millimetre a step. The steepest fade there
@@ -927,8 +947,30 @@ func TestReviewG316LatticeDiagonal(t *testing.T) {
 	a, b := v.Ambient(core.V3(1.5, 1, 1.5), up), v.Ambient(core.V3(2.5, 1, 2.5), up)
 	diag := float64(b[0]-a[0]) / math.Sqrt2
 	t.Logf("neighbours along an axis differ by %.3f a metre; along the cell's diagonal the light moves %.3f a metre (%.2f times)", axis, diag, diag/axis)
-	if diag > axis*1.001 {
-		t.Errorf("inside a volume the light moves %.3f a metre along a cell's diagonal, more than the %.3f two neighbouring probes differ by over their spacing (the docs' bound)", diag, axis)
+	// Reworded in the fix round (the review: "should be reworded or dropped
+	// once the docs are fixed"). As written by the reviewer this held the
+	// docs' sentence "inside, by no more than the difference between two
+	// neighbouring probes over their spacing" in every direction, with
+	//
+	//	if diag > axis*1.001 { t.Errorf(...) }
+	//
+	// and failed: 0.707 against 0.5. docs/3d.md and ProbeVolume.Ambient's
+	// comment now say that the bound is along an axis, and that between
+	// the axes the three slopes add as a box's sides add to its diagonal:
+	// up to √2 times one axis's across a cell's face (this case, which the
+	// docs quote) and √3 through a cell. Held here: the axis's bound along
+	// each axis, the figure across the face from both sides, and the
+	// corrected bound. TestProbeLatticeSlope holds the bound on lattices
+	// made at random, and the √3.
+	ax, az := v.Ambient(core.V3(2.5, 1, 1.5), up), v.Ambient(core.V3(1.5, 1, 2.5), up)
+	if sx, sz := float64(ax[0]-a[0]), float64(az[0]-a[0]); sx > axis*1.001 || sz > axis*1.001 {
+		t.Errorf("along x the light moves %.3f a metre and along z %.3f, more than the %.3f two neighbouring probes differ by over their spacing", sx, sz, axis)
+	}
+	if r := diag / axis; math.Abs(r-math.Sqrt2) > 0.01 {
+		t.Errorf("across a cell's face the light moves %.3f a metre, %.3f times the axis's %.3f; the docs say 0.707 and √2", diag, r, axis)
+	}
+	if diag > axis*math.Sqrt2*1.001 {
+		t.Errorf("across a cell's face the light moves %.3f a metre, over the documented bound: √2 times the %.3f of an axis", diag, axis)
 	}
 }
 
@@ -1077,8 +1119,36 @@ func TestReviewG316AmbientCubeError(t *testing.T) {
 		faces := max(p[0][0], p[2][0], p[4][0]) - min(p[0][0], p[2][0])
 		t.Logf("a small light %s: the face turned to it is given %.5f where %.5f is due (%.0f%%); the two faces it stands between hold %.5f and %.5f, so an eighth of their difference is %.5f",
 			c.what, got, due, 100*got/due, p[0][0], p[2][0], (p[0][0]-p[2][0])/8)
-		if d := math32.Abs(got - due); d > faces/8+1e-6 && c.what == "between two axes" {
-			t.Errorf("%s: the ambient cube is off by %.5f (%.0f%% of the light due), more than an eighth of the difference between the two faces (%.5f)", c.what, d, 100*d/due, (p[0][0]-p[2][0])/8)
+		// Reworded in the fix round (the review: "should be reworded or
+		// dropped once the docs are fixed"). As written by the reviewer
+		// this held the docs' sentence "off by up to an eighth of the
+		// difference between two faces", with
+		//
+		//	if d := math32.Abs(got - due); d > faces/8+1e-6 && c.what == "between two axes" { t.Errorf(...) }
+		//
+		// and failed: the faces are alike, their difference nothing, and
+		// the cube is off by 29% of the light due. docs/3d.md and
+		// Probe.Ambient's comment no longer give a bound in the faces'
+		// difference. They say: under a sky lit evenly from above the cube
+		// is an eighth of that sky's light off at worst (the dome's
+		// figure, TestProbeAmbient); a face turned squarely to a small
+		// light that stands between two axes is given 71% of what is due,
+		// between three 58%; and whatever the light, the error is no more
+		// than 42.3% of all the light arriving at the point. Held here:
+		// the two figures from both sides, that the faces the light stands
+		// between do hold the same (so no bound in their difference could
+		// be true), and the corrected bound. TestProbeAmbientError finds
+		// the 42.3% over every pair of directions.
+		want := map[string]float64{"between two axes": 1 / math.Sqrt2, "between three axes": 1 / math.Sqrt(3)}[c.what]
+		if r := float64(got) / due; math.Abs(r-want) > 0.005 {
+			t.Errorf("%s: the face turned to a small light is given %.1f%% of what is due; the docs say %.1f%%", c.what, 100*r, 100*want)
+		}
+		if faces > 1e-6 {
+			t.Errorf("%s: the faces the light stands between differ by %.6f; they are to hold the same", c.what, faces)
+		}
+		// All the light arriving at the point is the small light's: due.
+		if d := math.Abs(float64(got) - due); d > 0.4227*due {
+			t.Errorf("%s: the ambient cube is off by %.5f, %.1f%% of the light arriving, over the documented 42.3%%", c.what, d, 100*d/due)
 		}
 	}
 }

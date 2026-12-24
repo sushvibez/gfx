@@ -2,8 +2,11 @@ package render
 
 import (
 	"bytes"
+	"encoding/binary"
+	"math"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -46,8 +49,13 @@ func probeTestRoom() ([]TraceInstance, []ProbeVolume, ProbeBake) {
 
 // A probe gives a matt surface the light the sky does: all of an even sky
 // whichever way it faces, and of a sky that is lit above the horizon alone
-// all facing up, half facing sideways, none facing down. Turned between
-// two axes it is off by no more than an eighth of the difference.
+// all facing up, half facing sideways, none facing down; a face tilted
+// under that dome is off by an eighth of the dome's light at worst (the
+// dome's figure, not a bound for other light: TestProbeAmbientError). And
+// a face takes light by the cosine to its own direction, which an even sky
+// and a dome cannot tell from an even weight: a small light 30° off
+// overhead gives the face under it cos 30° of itself and the face it leans
+// toward half.
 func TestProbeAmbient(t *testing.T) {
 	const n = 8192
 	var even, dome Probe
@@ -85,11 +93,134 @@ func TestProbeAmbient(t *testing.T) {
 	if worst > 0.13 {
 		t.Errorf("a tilted face under a dome is off by %.3f, more than an eighth", worst)
 	}
+	// The cosine. A small light of radiance 1, 2, 4 over a solid angle of
+	// π/50 is 0.02, 0.04, 0.08 on a face turned squarely to it.
+	var small Probe
+	small.Add(core.V3(0.5, 0.8660254, 0), [3]float32{1, 2, 4}, math32.Pi/50)
+	for f, want := range []float32{0.5, 0, 0.8660254, 0, 0, 0} {
+		for c, l := range []float32{0.02, 0.04, 0.08} {
+			if got := small[f][c]; math32.Abs(got-want*l) > 1e-6 {
+				t.Errorf("a small light 30° off overhead, leaning to +x: face %d channel %d holds %.5f, want %.5f (the cosine to the face's direction, %.3f, of %.2f)", f, c, got, want*l, want, l)
+			}
+		}
+	}
 	// ProbeBake.SkyLight is that gathering for the bake's own sky: an even
 	// one gives itself.
 	if s := (ProbeBake{SkyTop: [3]float32{0.3, 0.4, 0.5}, SkyHorizon: [3]float32{0.3, 0.4, 0.5}}).SkyLight(); s != (RGBA{0.3, 0.4, 0.5, 1}) {
 		t.Errorf("SkyLight of an even sky is %v", s)
 	}
+}
+
+// How far the ambient cube can be from the light a surface is due when the
+// surface is turned between the axes (docs/3d.md, "What a probe is"; the
+// first round's review found the bound written there, an eighth of the
+// difference between two faces, untrue). For one small light the error is
+// the light's strength times a number that depends on where the light is
+// and how the surface is turned only: found here over every pair of
+// directions, it runs from -0.423 (a face turned squarely to a light that
+// stands evenly between three axes is given 1/√3 of what is due: 58%;
+// between two axes 71%) to +0.385 (a face a light just fails to reach is
+// given up to 2/(3√3) of the light's strength). Any light is a sum of
+// small ones, so for any probe the error is no more than 42.3% of all the
+// light arriving at the point, which the probe's six faces added together
+// are never less than: held on probes of several lights at random.
+func TestProbeAmbientError(t *testing.T) {
+	// The error for a small light from d on a surface facing n, over the
+	// light's strength (what a face turned squarely to it takes).
+	kernel := func(n, d core.Vec3) float64 {
+		var p Probe
+		p.Add(d, [3]float32{1, 1, 1}, math32.Pi) // strength 1
+		return float64(p.Ambient(n)[0]) - float64(max(n.Dot(d), 0))
+	}
+	rng := probeRNG(11)
+	dir := func() core.Vec3 {
+		for {
+			v := core.V3(rng.float()*2-1, rng.float()*2-1, rng.float()*2-1)
+			if l := v.Length(); l > 0.1 && l <= 1 {
+				return v.Scale(1 / l)
+			}
+		}
+	}
+	lo, hi := 0.0, 0.0
+	var loN, loD, hiN, hiD core.Vec3
+	try := func(n, d core.Vec3) {
+		if k := kernel(n, d); k < lo {
+			lo, loN, loD = k, n, d
+		} else if k > hi {
+			hi, hiN, hiD = k, n, d
+		}
+	}
+	for i := 0; i < 400000; i++ {
+		try(dir(), dir())
+	}
+	// From the best found, nearer and nearer: the search is not left to
+	// luck at the corners.
+	for _, sign := range []float64{-1, 1} {
+		for step := float32(0.05); step > 1e-5; step *= 0.9 {
+			for i := 0; i < 400; i++ {
+				n, d := loN, loD
+				if sign > 0 {
+					n, d = hiN, hiD
+				}
+				try(n.Add(dir().Scale(step)).Normalize(), d.Add(dir().Scale(step)).Normalize())
+			}
+		}
+	}
+	t.Logf("one small light: the cube's error runs from %.4f of the light's strength (the surface facing %v, the light at %v) to %+.4f (facing %v, the light at %v)", lo, loN, loD, hi, hiN, hiD)
+	if math.Abs(lo+(1-1/math.Sqrt(3))) > 0.002 {
+		t.Errorf("the worst shortfall is %.4f of the light's strength; the docs say 42.3%% (1 - 1/√3)", -lo)
+	}
+	if math.Abs(hi-2/(3*math.Sqrt(3))) > 0.002 {
+		t.Errorf("the worst excess is %.4f of the light's strength; the docs say 38.5%% (2/(3√3))", hi)
+	}
+	// The cases the docs name.
+	for _, c := range []struct {
+		what    string
+		n, d    core.Vec3
+		given   float64 // the cube's light over the light's strength
+		of, tol float64
+	}{
+		{"square to a light between two axes", core.V3(1, 1, 0).Normalize(), core.V3(1, 1, 0).Normalize(), 1 / math.Sqrt2, 1, 1e-4},
+		{"square to a light between three axes", core.V3(1, 1, 1).Normalize(), core.V3(1, 1, 1).Normalize(), 1 / math.Sqrt(3), 1, 1e-4},
+		{"square to a light on an axis", core.V3(0, 0, -1), core.V3(0, 0, -1), 1, 1, 1e-6},
+		{"edge on to a light, which it just fails to reach", core.V3(math32.Sqrt(2.0/3), math32.Sqrt(1.0/3), 0), core.V3(math32.Sqrt(1.0/3), -math32.Sqrt(2.0/3), 0), 2 / (3 * math.Sqrt(3)), 0, 1e-4},
+	} {
+		if got := kernel(c.n, c.d) + float64(max(c.n.Dot(c.d), 0)); math.Abs(got-c.given) > c.tol || math.Abs(float64(max(c.n.Dot(c.d), 0))-c.of) > 1e-4 {
+			t.Errorf("%s: the cube gives %.4f of the light's strength where %.4f is due; want %.4f of %.0f", c.what, got, max(c.n.Dot(c.d), 0), c.given, c.of)
+		}
+	}
+	// Any light: probes of one to six lights of any size and colour.
+	var worst float64
+	for i := 0; i < 20000; i++ {
+		var p Probe
+		type light struct {
+			d core.Vec3
+			e float32
+		}
+		var lights []light
+		var arriving float32
+		for k := 1 + int(rng.next()%6); k > 0; k-- {
+			l := light{dir(), 0.01 + rng.float()}
+			p.Add(l.d, [3]float32{l.e, l.e, l.e}, math32.Pi)
+			lights = append(lights, l)
+			arriving += l.e
+		}
+		n := dir()
+		var due float32
+		for _, l := range lights {
+			due += l.e * max(n.Dot(l.d), 0)
+		}
+		six := p[0][0] + p[1][0] + p[2][0] + p[3][0] + p[4][0] + p[5][0]
+		e := math.Abs(float64(p.Ambient(n)[0] - due))
+		worst = max(worst, e/float64(arriving))
+		if e > 0.4227*float64(arriving)+1e-5 {
+			t.Fatalf("a probe of %d lights, a surface facing %v: the cube is off by %.4f, more than 42.3%% of the %.4f arriving", len(lights), n, e, arriving)
+		}
+		if six < arriving*(1-1e-4) {
+			t.Fatalf("a probe's six faces add to %.4f, less than the %.4f arriving at it", six, arriving)
+		}
+	}
+	t.Logf("20000 probes of one to six lights: the cube is off by at most %.1f%% of the light arriving", 100*worst)
 }
 
 // The tracer in Go meets what the shapes are: a box's face, its normal and
@@ -305,6 +436,36 @@ func TestProbeFileRoundTrip(t *testing.T) {
 	many := append([]byte(nil), data...)
 	many[12] = MaxProbeVolumes + 1
 	bad("nine volumes", many)
+	// What only the count of volumes in the head can refuse: a head that
+	// claims volumes by the hundred thousand must be turned away before
+	// room is made for them (9.6 MB here; a head can claim four thousand
+	// million), and as what it is, not as a file cut short.
+	claims := append([]byte(nil), data[:16]...)
+	binary.LittleEndian.PutUint32(claims[12:], 100000)
+	var m0, m1 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	_, err = DecodeProbeSet(claims)
+	runtime.ReadMemStats(&m1)
+	if err == nil || !strings.Contains(err.Error(), "100000 volumes") {
+		t.Errorf("a head that claims 100000 volumes: %v; want it refused for the count", err)
+	}
+	if grew := m1.TotalAlloc - m0.TotalAlloc; grew > 1<<16 {
+		t.Errorf("refusing a head that claims 100000 volumes allocated %d bytes", grew)
+	}
+	// What only the check of the whole set can refuse (each volume passes
+	// by itself and the file is whole): two volumes of 4096 probes, which
+	// is twice a set's budget; and a probe that is not a light.
+	full := ProbeVolume{Min: core.V3(0, 0, 0), Max: core.V3(1, 1, 1), Counts: [3]int{16, 16, 16}, Probes: make([]Probe, 4096)}
+	if _, err := DecodeProbeSet((&ProbeSet{Volumes: []ProbeVolume{full}}).Encode()); err != nil {
+		t.Errorf("one volume of 4096 probes: %v", err)
+	}
+	bad("two volumes of 4096 probes", (&ProbeSet{Volumes: []ProbeVolume{full, full}}).Encode())
+	notLight := append([]byte(nil), data...)
+	binary.LittleEndian.PutUint32(notLight[16+60+100*72+8:], math32.Float32bits(math32.NaN()))
+	bad("a probe of NaN", notLight)
+	if _, err := DecodeProbeSet(data); err != nil {
+		t.Errorf("the file the damaged ones were made from no longer reads: %v", err)
+	}
 }
 
 // The budgets: nine volumes, too many probes, a volume without its probes
@@ -609,6 +770,179 @@ func probeRampSet(vols ...ProbeVolume) *ProbeSet {
 		set.Volumes = append(set.Volumes, v)
 	}
 	return set
+}
+
+// Inside a volume the light moves no faster along an axis than
+// neighbouring probes along that axis differ over their spacing, and in a
+// direction between the axes no faster than those three slopes together,
+// as the sides of a box add to its diagonal (docs/3d.md, "No step at the
+// edge"; the first round's review found the bound written there, the
+// axis's for every direction, untrue). Held on lattices made at random
+// with cells of three sizes, and at its worst: a lattice whose light rises
+// evenly along all three axes moves √3 times as fast through a cell as
+// along an axis.
+func TestProbeLatticeSlope(t *testing.T) {
+	rng := probeRNG(5)
+	up := core.V3(0, 1, 0)
+	const d = 0.002
+	var worstAxis, worstAll float64
+	for trial := 0; trial < 200; trial++ {
+		v := ProbeVolume{Min: core.V3(-3, 0, 1), Max: core.V3(3, 2, 10), Counts: [3]int{2 + int(rng.next()%4), 2 + int(rng.next()%3), 2 + int(rng.next()%4)}}
+		v.Probes = make([]Probe, v.Count())
+		for i := range v.Probes {
+			v.Probes[i][2] = [3]float32{rng.float(), 0, 0}
+		}
+		size := v.Max.Sub(v.Min)
+		spacing := [3]float64{float64(size.X) / float64(v.Counts[0]), float64(size.Y) / float64(v.Counts[1]), float64(size.Z) / float64(v.Counts[2])}
+		// The largest difference between neighbours along each axis, a metre.
+		var axis [3]float64
+		for k := 0; k < v.Counts[2]; k++ {
+			for j := 0; j < v.Counts[1]; j++ {
+				for i := 0; i < v.Counts[0]; i++ {
+					here := v.Probes[v.Index(i, j, k)][2][0]
+					if i+1 < v.Counts[0] {
+						axis[0] = max(axis[0], math.Abs(float64(v.Probes[v.Index(i+1, j, k)][2][0]-here))/spacing[0])
+					}
+					if j+1 < v.Counts[1] {
+						axis[1] = max(axis[1], math.Abs(float64(v.Probes[v.Index(i, j+1, k)][2][0]-here))/spacing[1])
+					}
+					if k+1 < v.Counts[2] {
+						axis[2] = max(axis[2], math.Abs(float64(v.Probes[v.Index(i, j, k+1)][2][0]-here))/spacing[2])
+					}
+				}
+			}
+		}
+		all := math.Sqrt(axis[0]*axis[0] + axis[1]*axis[1] + axis[2]*axis[2])
+		for i := 0; i < 300; i++ {
+			p := core.V3(v.Min.X+size.X*rng.float(), v.Min.Y+size.Y*rng.float(), v.Min.Z+size.Z*rng.float())
+			var g [3]float64
+			for a, e := range []core.Vec3{{X: d}, {Y: d}, {Z: d}} {
+				g[a] = float64(v.Ambient(p.Add(e), up)[0]-v.Ambient(p.Sub(e), up)[0]) / (2 * d)
+				worstAxis = max(worstAxis, math.Abs(g[a])/axis[a])
+				if math.Abs(g[a]) > axis[a]*1.01+1e-3 {
+					t.Fatalf("lattice %v: at %v the light moves %.4f a metre along axis %d; neighbouring probes along it differ by %.4f a metre at most", v.Counts, p, g[a], a, axis[a])
+				}
+			}
+			slope := math.Sqrt(g[0]*g[0] + g[1]*g[1] + g[2]*g[2])
+			worstAll = max(worstAll, slope/all)
+			if slope > all*1.01+1e-3 {
+				t.Fatalf("lattice %v: at %v the light moves %.4f a metre; the three axes' slopes together are %.4f", v.Counts, p, slope, all)
+			}
+		}
+	}
+	t.Logf("60000 points in 200 lattices: along an axis the light moves at most %.3f of that axis's bound, in all at most %.3f of the three together", worstAxis, worstAll)
+	if worstAxis < 0.95 {
+		t.Errorf("no point came within 5%% of an axis's bound (%.3f): the bound, or the walk, is slack", worstAxis)
+	}
+	// The worst case: light rising evenly along x, y and z, a probe a metre.
+	v := ProbeVolume{Min: core.V3(0, 0, 0), Max: core.V3(3, 3, 3), Counts: [3]int{3, 3, 3}, Probes: make([]Probe, 27)}
+	for k := 0; k < 3; k++ {
+		for j := 0; j < 3; j++ {
+			for i := 0; i < 3; i++ {
+				v.Probes[v.Index(i, j, k)][2] = [3]float32{float32(i + j + k), 0, 0}
+			}
+		}
+	}
+	a, b := v.Ambient(core.V3(1, 1, 1), up), v.Ambient(core.V3(2, 2, 2), up)
+	through := float64(b[0]-a[0]) / math.Sqrt(3)
+	along := float64(v.Ambient(core.V3(2, 1, 1), up)[0] - a[0])
+	t.Logf("light rising 1 a metre along each axis: %.3f a metre along x, %.3f a metre through a cell from corner to corner", along, through)
+	if math.Abs(along-1) > 1e-4 || math.Abs(through-math.Sqrt(3)) > 1e-3 {
+		t.Errorf("light rising 1 a metre along each axis moves %.4f a metre along x and %.4f through a cell; want 1 and √3", along, through)
+	}
+}
+
+// Where the fades of several volumes overlap (docs/3d.md, "No step at the
+// edge"; the first round's review found the bound written there, one
+// fade's, untrue of two at once): the light moves by no more than the sum,
+// over the volumes fading at the point, of 1.5 over each one's fade, times
+// the largest difference between the lights that meet there, the volumes'
+// and the frame's. Held on sets of two and three volumes of one probe each
+// made at random, boxes that overlap, touch and stand apart, at every kind
+// of point; and where one volume fades alone, on the bound of one.
+func TestProbeOverlapBound(t *testing.T) {
+	rng := probeRNG(9)
+	up := core.V3(0, 1, 0)
+	const d = 0.002
+	fades := []float32{0.25, 0.5, 1, 2, 3}
+	var worstOne, worstMany float64
+	one, many := 0, 0
+	for trial := 0; trial < 300; trial++ {
+		set := &ProbeSet{}
+		outdoor := [3]float32{rng.float(), 0, 0}
+		for k := 2 + int(rng.next()%2); k > 0; k-- {
+			c := core.V3(4*rng.float()-2, 0, 4*rng.float()-2)
+			l := [3]float32{rng.float(), 0, 0}
+			f := func() float32 { return fades[rng.next()%uint64(len(fades))] }
+			set.Volumes = append(set.Volumes, ProbeVolume{Min: c.Sub(core.V3(1, 1, 1)), Max: c.Add(core.V3(1+rng.float(), 1, 1+rng.float())), Counts: [3]int{1, 1, 1},
+				FadeMin: core.V3(f(), f(), f()), FadeMax: core.V3(f(), f(), f()), Probes: []Probe{{l, l, l, l, l, l}}})
+		}
+	points:
+		for i := 0; i < 400; i++ {
+			p := core.V3(12*rng.float()-6, 3*rng.float()-1.5, 12*rng.float()-6)
+			// The lights meeting at p, the volumes fading there and how fast
+			// each one's weight may move: 1.5 over the shortest of the fades
+			// of the faces p is past (TestReviewG316FadeCorners).
+			lo, hi := outdoor[0], outdoor[0]
+			var rate float64
+			fading := 0
+			for vi := range set.Volumes {
+				v := &set.Volumes[vi]
+				w := v.Weight(p)
+				if w <= 0 {
+					continue
+				}
+				lo, hi = min(lo, v.Probes[0][0][0]), max(hi, v.Probes[0][0][0])
+				if w >= 1 {
+					continue
+				}
+				shortest := float32(1e9)
+				pc, mn, mx := [3]float32{p.X, p.Y, p.Z}, [3]float32{v.Min.X, v.Min.Y, v.Min.Z}, [3]float32{v.Max.X, v.Max.Y, v.Max.Z}
+				fmn, fmx := [3]float32{v.FadeMin.X, v.FadeMin.Y, v.FadeMin.Z}, [3]float32{v.FadeMax.X, v.FadeMax.Y, v.FadeMax.Z}
+				for a := 0; a < 3; a++ {
+					// A point within the difference's reach of a face is on
+					// both sides of it: left out.
+					if math32.Abs(pc[a]-mn[a]) < 2*d || math32.Abs(pc[a]-mx[a]) < 2*d {
+						continue points
+					}
+					if pc[a] < mn[a] {
+						shortest = min(shortest, fmn[a])
+					}
+					if pc[a] > mx[a] {
+						shortest = min(shortest, fmx[a])
+					}
+				}
+				rate += 1.5 / float64(shortest)
+				fading++
+			}
+			if fading == 0 {
+				continue
+			}
+			var g [3]float64
+			for a, e := range []core.Vec3{{X: d}, {Y: d}, {Z: d}} {
+				g[a] = float64(set.Light(p.Add(e), up, outdoor)[0]-set.Light(p.Sub(e), up, outdoor)[0]) / (2 * d)
+			}
+			slope := math.Sqrt(g[0]*g[0] + g[1]*g[1] + g[2]*g[2])
+			bound := rate * float64(hi-lo)
+			if slope > bound*1.03+1e-4 {
+				t.Fatalf("trial %d: at %v, where %d volumes fade, the light moves %.4f a metre; the bound is %.4f (the sum of 1.5/F, %.3f, times the lights' largest difference, %.4f)", trial, p, fading, slope, bound, rate, hi-lo)
+			}
+			if bound > 1e-3 {
+				if fading == 1 {
+					one, worstOne = one+1, max(worstOne, slope/bound)
+				} else {
+					many, worstMany = many+1, max(worstMany, slope/bound)
+				}
+			}
+		}
+	}
+	t.Logf("%d points where one volume fades: the light moves at most %.3f of the bound; %d where two or three do: at most %.3f", one, worstOne, many, worstMany)
+	if one < 5000 || many < 5000 {
+		t.Errorf("%d points in one fade and %d in several: the sets do not cover the cases", one, many)
+	}
+	if worstOne < 0.9 {
+		t.Errorf("no point in one fade came within a tenth of the bound (%.3f): the bound, or the walk, is slack", worstOne)
+	}
 }
 
 // Reading the probes on the CPU allocates nothing.

@@ -45,6 +45,13 @@ func probeHalf(b []byte) float64 {
 	return sign * math.Ldexp(1024+man, exp-25)
 }
 
+// probeHalfUlp is the spacing of 16-bit floats at v: a pixel read back is
+// within half of it of what was written.
+func probeHalfUlp(v float64) float64 {
+	_, e := math.Frexp(math.Abs(v)) // |v| = f·2^e, f in [0.5, 1)
+	return math.Ldexp(1, max(e-11, -24))
+}
+
 // probeView is a renderer drawing to a 16-bit float target, whose pixels
 // read back as linear radiance.
 type probeView struct {
@@ -282,8 +289,32 @@ func TestProbeAgainstPathTracer(t *testing.T) {
 	// The tolerances asserted: every place in shade within shadeTol of the
 	// tracer's luminance, their mean error within meanTol, and the sunlit
 	// floor (the sun's direct light, which the probes only add to) within
-	// litTol.
-	const shadeTol, meanTol, litTol = 0.30, 0.18, 0.05
+	// litTol. Where each comes from (2026-12-24; they were 0.30, 0.18 and
+	// 0.05, stated without a reason):
+	//
+	// What is measured here is the probes against the tracer: 19.9% at the
+	// worst place (the red wall above the sun's patch), 9.0% on average,
+	// 0.1% on the sunlit floor, the same in every run on one machine (the
+	// bake and the tracer's 48 frames are both deterministic). Neither side
+	// is the truth. The first round's review measured both against probes
+	// of 8192 rays baked on the surface under every third pixel of each
+	// patch (TestReviewG316ReferenceTruth): the room's probes are off that
+	// by 8.0% on average and 16.8% at worst, the tracer's 48-frame mean by
+	// 4.1% and 7.8%. So with every error pulling the same way the two
+	// would be 12.1% apart on average and 24.6% at one place.
+	//
+	//	meanTol 0.14: those 12.1%, and two points for a GPU that rounds
+	//	  the tracer's 16-bit float mean another way.
+	//	shadeTol 0.26: those 24.6%, and the same.
+	//	litTol 0.05: the indirect light is a ninth of what this patch
+	//	  sends back (11%, logged below), so 5% is under half of it: the
+	//	  probes' share lost, or half as much again, fails.
+	//
+	// What they are for: a bake that drops its last bounce reads 19.7% on
+	// average, 30% on the floor by the red wall and 35% on the red wall
+	// (the review's mutant, run again): refused by 5.7 points on the mean
+	// and at both places, where 0.18 refused it by 1.7.
+	const shadeTol, meanTol, litTol = 0.26, 0.14, 0.05
 	scene, _, bake := probeTestRoom()
 	set, st := probeRoomBake()
 	v := newProbeView(t, w, h)
@@ -340,6 +371,8 @@ func TestProbeAgainstPathTracer(t *testing.T) {
 			t.Fatalf("%s: the sun's own light on the patch is %.5f", pl.name, d)
 		}
 		if pl.direct {
+			d := probeLum(probePatch(t, direct, w, h, vp, pl.at, rx, ry))
+			t.Logf("%-36s of its %.4f the sun's direct light is %.4f and the probes' %.4f (%.0f%%)", pl.name, probeLum(a), d, probeLum(a)-d, 100*(probeLum(a)-d)/probeLum(a))
 			if e > litTol {
 				t.Errorf("%s: off the reference by %.0f%% (tolerance %.0f%%)", pl.name, 100*e, 100*litTol)
 			}
@@ -394,9 +427,11 @@ func probeWalkScene(fade float32) ([]TraceInstance, []ProbeVolume, ProbeBake) {
 // out through its open side and 8 m on, seen from above with the sun off,
 // so a pixel is the ground's colour times its indirect light. Along it
 // the shader's light is the CPU reading's; indoors it moves no faster
-// than neighbouring probes differ over their spacing; across the fade no
-// faster than 1.5/fade of the difference between the room's light at its
-// face and the sky's, a metre; and nowhere is there a step.
+// than neighbouring probes along the route differ over their spacing;
+// across the fade no faster than 1.5/fade of the difference between the
+// room's light at its face and the sky's, a metre; and nowhere is there a
+// step. The pixels are 16-bit floats: each bound is held with the rounding
+// of the two pixels compared added and nothing else (see the loop).
 func TestProbeWalkGPU(t *testing.T) {
 	const fade = 3
 	const w, h = 400, 16 // 20 m of route at 5 cm a pixel
@@ -453,46 +488,74 @@ func TestProbeWalkGPU(t *testing.T) {
 		}
 	}
 	edge := set.Light(core.V3(6, 0, 0), up, outdoor)
-	var worstErr, worstIn, worstFade float64
-	var prev [3]float64
+	// A row of readings, and what each could be off by: a pixel is a 16-bit
+	// float, the nearest one to what the shader worked out, so half the
+	// spacing of such floats at its value (probeHalfUlp), over the ground's
+	// colour.
+	got := make([][3]float64, w)
+	half := make([][3]float64, w)
+	var worstErr float64
 	for px := 0; px < w; px++ {
 		p := at(px)
 		want := set.Light(p, up, outdoor)
-		var got [3]float64
 		for c := 0; c < 3; c++ {
-			got[c] = rad[(row*w+px)*3+c] / float64(albedo[c])
+			raw := rad[(row*w+px)*3+c]
+			got[px][c], half[px][c] = raw/float64(albedo[c]), probeHalfUlp(raw)/2/float64(albedo[c])
 			wc := float64(want[c])
-			worstErr = max(worstErr, math.Abs(got[c]-wc)/wc)
-			if math.Abs(got[c]-wc) > 0.01*wc+1e-4 {
-				t.Fatalf("at x %.2f channel %d: the shader's indirect light is %.5f, ProbeSet.Light %.5f", p.X, c, got[c], wc)
+			worstErr = max(worstErr, math.Abs(got[px][c]-wc)/wc)
+			if math.Abs(got[px][c]-wc) > 0.01*wc+1e-4 {
+				t.Fatalf("at x %.2f channel %d: the shader's indirect light is %.5f, ProbeSet.Light %.5f", p.X, c, got[px][c], wc)
 			}
-			if px == 0 {
-				continue
-			}
-			// The steps, in the bounds' units. Half-float pixels round at
-			// one part in 2048, which the 5 cm between pixels magnifies.
-			step := math.Abs(got[c]-prev[c]) / 0.05
-			round := (got[c] / 1024) / 0.05
-			switch {
-			case p.X < 6:
-				worstIn = max(worstIn, step/lattice[c])
-				if step > lattice[c]*1.02+round {
-					t.Errorf("indoors at x %.2f channel %d the light moves %.4f a metre; neighbouring probes differ by %.4f a metre", p.X, c, step, lattice[c])
+		}
+	}
+	// The steps, in the bounds' units, between neighbouring pixels (5 cm)
+	// and between pixels eight apart (40 cm). What is allowed over a bound
+	// is a five-hundredth of it for the shader's arithmetic against Go's,
+	// and what the two pixels compared may have been rounded by, no more:
+	// at 5 cm that rounding can be 2% of the light itself a metre (1/1024
+	// of it over 0.05 m), which is a large part of a bound where the light
+	// is bright beside its slope, so the 40 cm reading, an eighth as
+	// coarse, is held too. (A slope from one pixel to another is no more
+	// than the steepest metre between them, so either is held to the same
+	// bound.)
+	var worstIn, worstFade, worstOver [2]float64 // by the distance compared: 1 pixel, 8
+	var allowed [2]float64                       // the rounding allowed at most, over its bound
+	for di, dpx := range []int{1, 8} {
+		for px := dpx; px < w; px++ {
+			x0, x1 := at(px-dpx).X, at(px).X
+			dist := float64(x1 - x0)
+			for c := 0; c < 3; c++ {
+				fadeBound := 1.5 / fade * math.Abs(float64(edge[c]-outdoor[c]))
+				bound, where := lattice[c], "indoors"
+				switch {
+				case x0 >= 6:
+					bound, where = fadeBound, "across the fade"
+				case x1 >= 6:
+					bound, where = max(lattice[c], fadeBound), "at the open side"
 				}
-			default:
-				bound := 1.5 / fade * math.Abs(float64(edge[c]-outdoor[c]))
-				worstFade = max(worstFade, step/bound)
-				if step > bound*1.02+round {
-					t.Errorf("across the fade at x %.2f channel %d the light moves %.4f a metre; the bound is %.4f (1.5/%d of %.4f)", p.X, c, step, bound, fade, math.Abs(float64(edge[c]-outdoor[c])))
+				step := math.Abs(got[px][c]-got[px-dpx][c]) / dist
+				round := (half[px][c] + half[px-dpx][c]) / dist
+				allowed[di] = max(allowed[di], round/bound)
+				if x1 < 6 {
+					worstIn[di] = max(worstIn[di], step/bound)
+				} else {
+					worstFade[di] = max(worstFade[di], step/bound)
+				}
+				worstOver[di] = max(worstOver[di], (step-round)/bound)
+				if step > bound*1.002+round {
+					t.Errorf("%s at x %.2f channel %d the light moves %.5f a metre over %.0f cm; the bound is %.5f and the pixels' rounding %.5f", where, x1, c, step, 100*dist, bound, round)
 				}
 			}
 		}
-		prev = got
 	}
 	in, door, out := set.Light(core.V3(-4, 0, 0), up, outdoor), edge, set.Light(core.V3(12, 0, 0), up, outdoor)
 	t.Logf("%d probes (%d bytes) baked in %v; the ground's indirect light: back of the room %.3f %.3f %.3f, at the open side %.3f %.3f %.3f, outdoors %.3f %.3f %.3f",
 		st.Probes, st.Bytes, st.Time.Round(time.Millisecond), in[0], in[1], in[2], door[0], door[1], door[2], out[0], out[1], out[2])
-	t.Logf("shader against ProbeSet.Light: off by at most %.2f%%; steepest step indoors %.2f of the probes' bound, across the %d m fade %.2f of 1.5/fade", 100*worstErr, worstIn, fade, worstFade)
+	t.Logf("shader against ProbeSet.Light: off by at most %.2f%%", 100*worstErr)
+	for di, cm := range []int{5, 40} {
+		t.Logf("over %2d cm: the steepest step indoors reads %.3f of the probes' bound, across the %d m fade %.3f of 1.5/fade; less the rounding of the two pixels compared, at most %.3f of a bound (that rounding is allowed for, and is up to %.3f of a bound here)",
+			cm, worstIn[di], fade, worstFade[di], worstOver[di], allowed[di])
+	}
 	if out != outdoor {
 		t.Errorf("8 m past the room the light is %v, want the frame's own %v", out, outdoor)
 	}

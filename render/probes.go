@@ -69,10 +69,17 @@ func (p *Probe) Add(dir core.Vec3, radiance [3]float32, solidAngle float32) {
 
 // Ambient is the light the probe puts on a matt surface facing the unit
 // vector n: the three faces n is turned toward, weighted by the squares of
-// its components. Exact for a surface square to an axis; turned between
-// two axes it is off by up to an eighth of the difference between the
-// light of the two faces (under a sky that lights from above alone, a face
-// tilted 60° from level takes 0.625 of the sky's light where 0.75 is due).
+// its components. Exact for a surface square to an axis. Turned between
+// axes it is an approximation, and how good depends on the light, not on
+// how far the faces differ: under a sky that lights evenly from above
+// alone a face tilted 60° from level takes 0.625 of the sky's light where
+// 0.75 is due, an eighth of that light, which is the worst tilt
+// (TestProbeAmbient); a face turned squarely to a small light that stands
+// between two axes takes 71% of what is due and between three 58%, the
+// faces it stands between holding the same; and a face such a light just
+// fails to reach takes up to 38% of it. Whatever the light, the error is
+// no more than 42.3% of all the light arriving at the point, which the
+// six faces added together are never less than (TestProbeAmbientError).
 // A face that would give less than a thousandth of its light
 // (probeFaceMin) is left out, as the shader leaves it unread.
 func (p *Probe) Ambient(n core.Vec3) [3]float32 {
@@ -115,8 +122,11 @@ const probeFloats = 24
 // one at the centre of each cell of the box cut that many ways along x, y
 // and z. Inside the box a surface takes the volume's light whole; past a
 // face the light fades out over that face's fade distance (FadeMin for the
-// faces at Min, FadeMax for those at Max; a smoothstep, so the blend moves
-// by at most 1.5/fade of the difference between the two lights a metre).
+// faces at Min, FadeMax for those at Max; a smoothstep, so where this
+// volume fades alone the blend moves by at most 1.5/fade of the difference
+// between its light and the frame's a metre, the shortest fade's past an
+// edge or a corner; ProbeSet.Light says what holds where the fades of
+// several volumes overlap).
 // Give a face behind a wall a fade no longer than the wall is thick, so
 // the room's light does not show on the wall's far side, and the face
 // across an opening a few metres.
@@ -205,7 +215,12 @@ func (v *ProbeVolume) Weight(p core.Vec3) float32 {
 
 // Ambient is the volume's light at p on a matt surface facing the unit
 // vector n, in the units of FrameSettings.Ambient: the eight probes round
-// p, blended along each axis by where p lies between them.
+// p, blended along each axis by where p lies between them. So along an
+// axis it moves no faster than two neighbouring probes along that axis
+// differ over their spacing, and in a direction between the axes no faster
+// than the three axes' slopes together, as a box's sides add to its
+// diagonal: up to √2 times one axis's across a cell's face and √3 through
+// a cell (TestProbeLatticeSlope).
 func (v *ProbeVolume) Ambient(p, n core.Vec3) [3]float32 {
 	if len(v.Probes) != v.Count() || len(v.Probes) == 0 {
 		return [3]float32{}
@@ -308,6 +323,16 @@ func (s *ProbeSet) Weight(p core.Vec3) float32 {
 // overlap they share the point by their weights. It is what the material
 // shader computes a pixel; a caller lighting something itself (a particle,
 // a sprite) can ask it the same.
+//
+// It has no step in it. Where one volume fades over F metres the light
+// moves by no more than 1.5/F of the difference between that volume's
+// light and the frame's a metre. Where the fades of several overlap each
+// is under way at once: the light moves by no more than the sum of their
+// 1.5/F times the largest difference between the lights that meet there,
+// the volumes' and the frame's (TestProbeOverlapBound; two rooms a metre
+// apart that fade over 2 m each, one holding 1 and the other 0 under a
+// frame's 0.5, move it 0.4265 a metre between them, 1.14 times what
+// either fade alone allows).
 func (s *ProbeSet) Light(p, n core.Vec3, outdoor [3]float32) [3]float32 {
 	if s == nil {
 		return outdoor
