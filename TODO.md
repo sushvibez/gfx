@@ -434,6 +434,16 @@ recorded here (2026-12-11).
     time"). The set's head has three free words: a coarse grid of bits
     over that box (4×4×4, "a volume reaches this cell") would answer
     most of a yard in one test;
+  - a frame with both probes and `TracedBounce` loops over the volumes
+    twice (`probe_light`, then `probe_share` for the bounce): ×1.63
+    between eight volumes where the probes alone are ×1.33, ×1.86 inside
+    one of eight for ×1.53 (review r2's measurement, docs/3d.md). One
+    loop that returns the light and the share when the bounce is on
+    would take the second away;
+  - nothing ties `MaxProbes` to the volume record's 16-bit packing of
+    its counts and first probe: raising it past 65,535 would wrap
+    without an error; and `Check` has no upper bound on a probe's value
+    (two overlapping volumes of 3e38 sum to infinite pixels);
   - only the material pipelines read probes: not particles, emitters,
     rain, haze or the plain `Draw*` family, and not a model on the plain
     path (one without maps under an LDR camera, unless
