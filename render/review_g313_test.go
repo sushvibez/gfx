@@ -1559,8 +1559,9 @@ func TestReviewG313R2LostEncoderWritesBothBack(t *testing.T) {
 
 // Two views share one renderer under a limit, a Begin each in turn, each
 // with a sun volume of its own (shadowcache.go: "a renderer serving two
-// cameras"; docs/3d.md: "views with a Begin each take turns at the sun's
-// map as its volume changes hands"). View A's volume holds nothing that
+// cameras"; docs/3d.md said then: "views with a Begin each take turns at
+// the sun's map as its volume changes hands", a sentence 2711338 took
+// out). View A's volume holds nothing that
 // moves; view B's holds two lamps with a slab moving under each, so three
 // passes are dirty in B's Renders and two in A's whenever the map is A's.
 //
@@ -1632,8 +1633,9 @@ func TestReviewG313R2TwoViewsOneStarves(t *testing.T) {
 // Several views share one renderer under a limit, a Begin each, each with
 // a sun volume and a camera of its own, and something moves under every
 // lamp, so every pass is dirty in every Render. shadowbudget.go and
-// docs/3d.md say the view a map is stale for "is put off by at most
-// MaxWait of its own Renders, then has it drawn".
+// docs/3d.md said of every such view, until 2711338, that it "is put off
+// by at most MaxWait of its own Renders, then has it drawn"; they say it
+// now of the case where the other view's Render finds the map clean.
 //
 // With every pass dirty the passes are drawn in turn, and the order of the
 // turns repeats. Where its period is a multiple of the views' own cycle
@@ -1704,6 +1706,11 @@ func TestReviewG313R3ViewsInTurn(t *testing.T) {
 			maxWait, passes = st.MaxWait, st.Passes
 			if st.Reused != 0 && f > 0 {
 				t.Fatalf("%s, limit %d: Render %d found a pass clean: the case is not of every pass dirty: %v", c.order, c.limit, f, st)
+			}
+			// (Round 4.) The stats show nothing of a view that starves:
+			// no wait is past the bound in any Render of any case.
+			if st.OldestDeferred > st.MaxWait {
+				t.Errorf("%s, limit %d: Render %d: OldestDeferred past MaxWait: %v", c.order, c.limit, f, st)
 			}
 			if f < warm {
 				continue
@@ -1830,4 +1837,95 @@ func TestReviewG313R3KeptWaitStaysInsideTheLimit(t *testing.T) {
 			t.Errorf("limit %d: a pass was clean with a wait kept only %d times: the walk does not exercise it", limit, keptClean)
 		}
 	}
+}
+
+// ---------------------------------------------------------------------
+// Round 4: 2711338 (the docs no longer promise views a turn).
+// ---------------------------------------------------------------------
+
+// What docs/3d.md and shadowbudget.go say now of the view that starves:
+// it "reads that view's volume (old map, old matrix: its shadows are
+// right where that volume covers them) and never its own, and
+// OldestDeferred shows nothing, because the pass is drawn on time".
+//
+// Two views, A and B, a Begin each in turn, no sky map, a limit of 2: the
+// case of five passes in which the sun's map is never drawn for A
+// (TestReviewG313R3ViewsInTurn). Beside it a renderer under the same
+// limit whose camera goes the same way but whose sun volume is B's in
+// every Begin. Every pass is dirty in every Render of both, so both draw
+// the same passes in the same Renders. In A's Renders the first reads the
+// sun's map with B's matrix, held, and its picture is the second's bit
+// for bit: A sees what a view with B's volume sees, no more and no less.
+// In no Render of either is OldestDeferred past MaxWait.
+func TestReviewG313R4StarvedViewReadsTheOtherVolume(t *testing.T) {
+	volumes := [2]core.Vec3{{X: -3}, {X: 3}} // A, B
+	two, one := newBudgetScene(t), newBudgetScene(t)
+	for _, s := range []*cacheScene{two, one} {
+		fs := s.r.FrameSettingsOf()
+		fs.Wetness = 0
+		s.r.SetFrameSettings(fs)
+		s.r.SetShadowBudget(2)
+	}
+	queue := func(s *cacheScene, f int, area core.Vec3) {
+		at := volumes[f%2]
+		s.area = area
+		s.beginFrom(s.eye.Add(at), at)
+		s.field()
+		s.slabs([MaxSpotShadows]int{f, f, f, f})
+		s.render()
+	}
+	const renders, warm = 40, 12
+	var wantB core.Mat4
+	compared, differs, oldest := 0, 0, 0
+	for f := 0; f < renders; f++ {
+		view := f % 2
+		queue(two, f, volumes[view])
+		queue(one, f, volumes[1])
+		st, ref := two.r.ShadowStats(), one.r.ShadowStats()
+		if st.OldestDeferred > st.MaxWait || ref.OldestDeferred > ref.MaxWait {
+			t.Errorf("Render %d: OldestDeferred past MaxWait: %v; %v", f, st, ref)
+		}
+		oldest = max(oldest, st.OldestDeferred)
+		if view == 1 {
+			wantB = two.r.lastLightVP
+			if one.r.lastLightVP != wantB {
+				t.Fatalf("Render %d: the second renderer's sun volume is not view B's", f)
+			}
+		}
+		if f < warm {
+			continue
+		}
+		if st.RedrawnSet != ref.RedrawnSet || st.DeferredSet != ref.DeferredSet || st.Reused != 0 || ref.Reused != 0 {
+			t.Fatalf("Render %d: the two renderers did not draw the same passes: %v; %v", f, st, ref)
+		}
+		if view == 1 {
+			continue
+		}
+		// View A's Render.
+		if two.r.lastLightVP == wantB {
+			t.Fatalf("Render %d: the views' sun volumes are the same: nothing is held", f)
+		}
+		held, _ := two.r.shadowMatrices()
+		if st.DeferredSet&(1<<maskSun) == 0 || two.r.sc.vp[maskSun] != wantB || held != wantB {
+			t.Errorf("Render %d (view A): the sun's map is not view B's, read with B's matrix: %v", f, st)
+		}
+		compared++
+		if n, worst := pixelDiff(two.pixels(), one.pixels(), 0); n > 0 {
+			differs++
+			t.Errorf("Render %d (view A): the picture differs from that of a view with B's sun volume in %d pixels (by up to %d)", f, n, worst)
+		}
+	}
+	// And the volume matters to the picture: A with its own volume, from
+	// a renderer with no limit, is another picture (else the comparison
+	// above says nothing).
+	own := newBudgetScene(t)
+	fs := own.r.FrameSettingsOf()
+	fs.Wetness = 0
+	own.r.SetFrameSettings(fs)
+	last := renders - 2 // view A's last Render
+	queue(own, last, volumes[0])
+	queue(two, last, volumes[0])
+	n, worst := pixelDiff(two.pixels(), own.pixels(), 0)
+	t.Logf("%d of view A's Renders compared, %d differ from a view with B's volume; the longest wait the stats showed: %d of at most %d; against A's own volume with no limit the starved picture differs in %d pixels (by up to %d)",
+		compared, differs, oldest, two.r.ShadowStats().MaxWait, n, worst)
 }
