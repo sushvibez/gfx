@@ -155,7 +155,7 @@ func (p *Post) motionSetup(cam postCamera) bool {
 		M:      core.V4(min(0.5, p.Settings.MotionBlur*motionShutter/dt), motionMaxLen, motionCut, max(p.RideRadius, 0)),
 		Ride:   cam.ride,
 	}
-	p.queue.WriteBuffer(p.motion.uni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+	p.queue.WriteBlock(p.motion.uni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 	return true
 }
 

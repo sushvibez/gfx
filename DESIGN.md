@@ -7,7 +7,9 @@ with no C toolchain required to build.
 Status (2026-07-03): living design document, no longer a draft — phases 0–3 of
 the roadmap (§12) are implemented and verified by `scripts/check.sh` (gofmt,
 build+vet for linux/windows/js, the layering test, all tests, headless
-screenshot smoke),
+screenshot smoke; since 2026-12-23 also by bucket, `scripts/check.sh smoke`
+and `scripts/check.sh regression`, the second without the tests marked
+long: docs/headless-and-ci.md),
 and the QML interlude (`script/gml`) is delivered well beyond its original
 scope. Sections below carry *Status* notes where the implementation deviates
 from or hasn't reached the design. The notable gaps: the `mem` module is still
@@ -387,6 +389,35 @@ any more; Windows keeps `SetViewport` there. A by-value struct differs per
 architecture — amd64 copies it onto the stack, arm64 passes a pointer —
 which `gpu` handles per arch. Verified on an Adreno 740 phone and the
 x86_64 emulator (2026-10-15).
+*Status (2026-12-22, the exception for upload bytes removed
+2026-12-23):* nothing native code reads or writes is on a goroutine's
+stack any more. The runtime moves a stack at any Go function's prologue,
+by growth or by a collector's shrink, and a pointer that has become a
+`uintptr` does not follow. That happens on the way into a native call
+(`Call` is an ordinary function) and, inside one, while a Go callback
+runs (wgpu's error, log and buffer-map callbacks are ordinary Go code on
+the calling goroutine); the native side kept the old
+addresses, and on SysV the trampoline wrote the call's result into the
+stack the goroutine had left (`Call` returned 0 on linux/amd64 in the
+experiment that is now `ffi/callback_stack_test.go`). So the argument
+block is no longer "on the Go stack" as the paragraph above says: it is
+borrowed from a fixed array in `ffi` for the call (still 0 allocs; about
+20 ns more per call on linux/amd64, 31 to 52 ns for `labs`; Windows,
+where the runtime keeps its block in the thread's structure, is
+unchanged). `Call`, `CallStack` and `CallF` are `go:uintptrescapes` on
+every platform, Windows included, so a pointer argument's object is on
+the heap by construction; addresses nested in a descriptor go through
+`ffi.Ptr`, and `gpu` keeps the blocks of its per-frame calls in
+long-lived objects or an `ffi.Pool` (a small upload built in a local
+goes through `Queue.WriteBlock`, which copies it there), so the frame
+guards in
+`render/allocs_test.go` hold with one set of budgets on Windows and
+Linux (0 allocations in a warm 3D frame, 2 through Post). That
+supersedes the note of the same day that removed the directive on SysV
+to get those budgets: the budgets now come from where the blocks live.
+docs/gpu.md ("Stacks, callbacks and what a call may be given") has the
+runtime evidence, the wgpu entry points that call back, and what is
+left (TODO.md). arm64 is built and vetted, not run.
 This is the same shape as Rust's FFI — a static stub per symbol with the
 calling convention fixed at compile time — minus what Go's runtime must
 still do on every crossing (stack switch to g0, scheduler hand-off), which
@@ -934,6 +965,13 @@ quads, Gaussian shadows, clip stack, **linear/radial gradients** (originally
 deferred), glyph-atlas text with LCD subpixel rendering, CPU path tessellation,
 and SVG. 3D matches the Phase 3 exit: Cook-Torrance PBR, one directional light,
 2048px PCF shadow map, glTF (GLB + .gltf, base-color/metallic-roughness).
+*(2026-12-22)* Foot placement: `render.FootIK` keeps a character's
+feet on the ground a caller's query reports (pelvis offset, foot tilt,
+bounded per-tick rates, contact from the animated foot's height and
+speed) as a goal on the model's IK rig, so `render` still knows nothing
+of `physics` (`render/footik.go`, roadmap G3-28). A pelvis has one
+placer, and the placer's goals on the rig stay its own: removing one by
+hand removes the placer or that leg with it.
 *(2026-12-22)* Animation layers: `AnimationPlayer.Layers()` blends
 ordered layers with joint masks over the base pose, by override or
 additively (`render/animlayers.go`, roadmap G3-26).
@@ -1145,16 +1183,68 @@ vertex rewrites: CPU skinning, a dissolve), its range in the draw buffer,
 its model matrices and sea flag, and for a masked caster its whole record
 and base colour map. Equal to what the map holds: the pass is not begun,
 so the map is not cleared. The signature belongs to the map, so a renderer
-serving several views redraws where the last view left something else. A
-pass holding a GPU-skinned caster is drawn every frame (its palette is not
-read; only the sun's pass draws them), and so is the sun's whenever its
-texel-snapped volume moves with the camera. Measured (400 cubes, sun, two
+serving several views redraws where the last view left something else.
+The sun's pass is drawn whenever its texel-snapped volume moves with the
+camera. Measured (400 cubes, sun, two
 lamps, sky map): 966 depth-pass draws a frame become 0 when nothing moves,
-and one lamp's pass is saved when a caster moves under the other. Open:
-maps split into a static and a moving layer, so that one moving caster
-does not redraw the rest of the sun's map; a version on the skin palette.
+and one lamp's pass is saved when a caster moves under the other.
 `Renderer3D.InvalidateShadows` is for a caller that discards an encoder
-after `Render`.
+after `Render`. (2026-12-24: a draw's range in the draw buffer is no
+longer in its hash, only its length, and a pass's material draws are
+added up instead of folded in order; see the next note.)
+
+*Status (2026-12-22), shadow budget and character shadows (roadmap
+G3-13)*: a caster skinned on the GPU is in the signatures by the joint
+matrices the frame holds for it (`render/shadowskin.go`), so a figure
+that stands as it stood costs no depth pass, and one that moves redraws
+the passes its posed bounds (each joint's vertices' box carried by the
+joint) lie in and no other. The spot lights' passes now draw the skinned
+material casters (the sun's alone did); the sky map's pass and the plain
+`Draw*` path's skinned draws are as before, and `Renderer3D.ModelMaterials`
+sends models without maps down the material path so that lamps light them
+and they cast in the lamps' maps. `SetShadowBudget(n)` limits the dirty
+passes one `Render` redraws to n (`render/shadowbudget.go`; 0, the
+default, is no limit): the longest-waiting first, among equals the sun's,
+then the spots' in slot order, then the sky map's, so with P passes in
+the frame none waits more than ceil(P/n) − 1 Renders in a row, five at
+most. A map that holds nothing, a spot slot whose light changed (a slot
+is a place in the frame's list, so a lamp that moved cannot be told from
+another lamp taking the slot), a pass the Render before did not have and
+a pass at that bound when the frame's passes have become fewer are drawn
+at once, outside the limit. A deferred sun's or sky map is read
+with the matrix it was drawn with: `Render` writes that over the frame
+block's light matrix and shadow texel and the lights block's sky matrix
+for the frame, and `Post` takes the same for its shafts and rain, so
+deferred shadows stay where they belong and only the covered area lags.
+(`Post` records whose the sun's map is, `Post.sunFrom`: the renderer
+`UseShadow` named until `UseSunShadow` gives another map, whose matrix is
+then the caller's and is left alone by `Post.Render`.) The frame block is
+one buffer for every `Render` of a `Begin`, so a held matrix lasts for
+the frame: a later `Render` of the same `Begin` keeps a pass an earlier
+one holds put off and reads the same map, and only a map declared lost
+in between (`InvalidateShadows`) is drawn, with the frame's own matrix
+written back.
+`ShadowStats` reports each Render: passes, reused, redrawn, deferred,
+forced, the limit, the longest wait and its bound, the depth draws
+recorded and left, and which passes. Nothing of it allocates, the write
+of a held matrix included (`Queue.WriteBlock`). A signature holds what
+is drawn into a map and nothing of where the frame keeps it (2026-12-24):
+a material draw's hash has its mesh, instance count, matrices, palette
+and mask material but not its base in the instance buffer, and a pass
+sums the hashes of the draws in its volume, since a depth map is the
+same for any order of the same draws. A caster that appears or leaves
+therefore redraws the passes whose volume holds it and no other (it
+redrew every pass, by moving the later draws' places). Open: the
+limit counts passes, not their cost; maps are not split into a static and
+a moving layer, so one moving caster still redraws the rest of its maps
+(in the slice the walker never stands still, so the sun's pass and its
+lamp's are dirty every tick, and a limit of 1 makes them take turns); no
+quality tier sets a limit; point lights cast no shadows; a lamp that
+moves every frame is outside the limit every frame (its slot's matrix
+changed), so lamps would need an identity beyond their place in the
+frame's list for a budget to reach them; a skinned caster's posed bounds
+are worked out per draw per frame (3.3 to 3.5 µs a draw of a 64-joint
+figure, docs/3d.md).
 
 *Status (2026-11-23):* `Material.Splat` (a `SplatLayer`) blends a second
 texture set — albedo, normal, ARM and their factors — over the material by the

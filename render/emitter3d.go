@@ -280,7 +280,7 @@ func (e *Emitter3D) simulate(enc *gpu.CommandEncoder) int {
 		r.queue.WriteBuffer(e.state, 0, unsafe.Slice((*byte)(unsafe.Pointer(&e.cpu.Parts[0])), e.state.Size()))
 	} else {
 		blk := e.p.SimBlock(e.tick, n, e.clear)
-		r.queue.WriteBuffer(e.sim, 0, unsafe.Slice((*byte)(unsafe.Pointer(&blk)), unsafe.Sizeof(blk)))
+		r.queue.WriteBlock(e.sim, 0, unsafe.Slice((*byte)(unsafe.Pointer(&blk)), unsafe.Sizeof(blk)))
 		enc.PassLabel(PassParticleSim)
 		cp := enc.BeginComputePass()
 		cp.SetPipeline(r.em.simPL)
@@ -532,7 +532,7 @@ func (r *Renderer3D) prepareEmitters() {
 			}
 		}
 		blk := e.p.DrawBlock(e.tick, [3]float32{o.X, o.Y, o.Z})
-		r.queue.WriteBuffer(e.draw, 0, unsafe.Slice((*byte)(unsafe.Pointer(&blk)), unsafe.Sizeof(blk)))
+		r.queue.WriteBlock(e.draw, 0, unsafe.Slice((*byte)(unsafe.Pointer(&blk)), unsafe.Sizeof(blk)))
 		e.drawn = true
 		em.draws++
 	}

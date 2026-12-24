@@ -243,11 +243,11 @@ func TestShadowSignatureCost(t *testing.T) {
 		for k := range s.r.mitems {
 			it := &s.r.mitems[k]
 			h := sigMesh(1, it.mesh)
-			h = sigMix(h, uint64(it.base))
+			h = sigMix(h, uint64(it.count))
 			h = sigFloats(h, s.r.minst[it.base].rows[:])
 			h = sigMix(h, 0)
 			for p := 0; p < 4; p++ {
-				sink = sigMix(sink, h)
+				sink += sigSpread(h)
 			}
 		}
 	}
@@ -274,6 +274,106 @@ func TestShadowSignatureCost(t *testing.T) {
 			}
 		}
 		t.Logf("Render and Submit, cache off=%v: %v a frame", off, total/frames)
+	}
+}
+
+// What the signatures cost with casters skinned on the GPU, which they do
+// at the default (no budget set): 600 draws of a figure of 64 joints
+// against 600 unskinned draws, six passes. A skinned draw's posed bounds
+// (meshPick.posedBounds: a box for every joint, each carried by its
+// matrix) are worked out for every draw in every frame, also where the
+// palette's hash comes from the memo; the test times that part by itself.
+// Nothing is allocated. The times are the fastest of five batches, so
+// that a burst of other work on the machine does not decide them, and the
+// one bound is generous: 60 µs a skinned draw, seventeen times the 3.3 to
+// 3.5 µs measured on the laptop (Core Ultra 7 356H, 2026-12-24, an editor
+// open beside the test: CPU at 10 to 32 %, the GPU's 3D engines at 4 to
+// 10 %). It is there for a gross regression only: with the posed bounds
+// worked out sixty times a draw the test fails (104 µs a draw), with
+// thirty times it still passes (51 µs). It passed on CI's Linux runner
+// (run 51532876289; the log has no figure for it).
+func TestShadowSignatureCostSkinned(t *testing.T) {
+	t.Cleanup(swapGPUSkinning(true))
+	const draws, batches, runs = 600, 5, 20
+	fastest := func(f func()) time.Duration {
+		best := time.Duration(1 << 62)
+		for b := 0; b < batches; b++ {
+			start := time.Now()
+			for i := 0; i < runs; i++ {
+				f()
+			}
+			best = min(best, time.Since(start)/runs)
+		}
+		return best
+	}
+	per := func(skinned bool) (sigs, bounds time.Duration, allocs float64) {
+		s := newBudgetScene(t)
+		s.r.ModelMaterials = true
+		m, err := s.r.BuildModel(reviewChainDoc(64))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(m.Release)
+		queue := func() {
+			s.begin()
+			s.field()
+			for i := 0; i < draws; i++ {
+				at := core.Mat4Translate(core.V3(float32(i%30)-15, 0, float32(i/30)-10))
+				if skinned {
+					m.Draw(s.r, at)
+				} else {
+					s.r.DrawMaterial(s.r.CubeMesh(), at, s.grey)
+				}
+			}
+		}
+		for f := 0; f < 3; f++ {
+			queue()
+			s.render()
+		}
+		queue()
+		s.r.orderDraws()
+		sigs = fastest(s.r.shadowSignatures)
+		allocs = testing.AllocsPerRun(20, s.r.shadowSignatures)
+		// The posed bounds and the tests against the lights' volumes alone,
+		// as sigSkinned makes them.
+		skinnedItems, out := 0, 0
+		bounds = fastest(func() {
+			skinnedItems = 0
+			for k := range s.r.mitems {
+				it := &s.r.mitems[k]
+				if it.spal == nil {
+					continue
+				}
+				skinnedItems++
+				inst := &s.r.minst[it.base]
+				mesh := shadowMesh(it.mesh, it.caster)
+				lo, hi := mesh.pickState().posedBounds(mesh, s.r.pickPalette(it.spal, int(inst.palette)))
+				model := inst.model()
+				if outsideLight(&s.r.lastLightVP, lo, hi, &model) {
+					out++
+				}
+				for k := 0; k < s.r.spotShadows; k++ {
+					if outsideLight(&s.r.lights.SpotVP[k], lo, hi, &model) {
+						out++
+					}
+				}
+			}
+		})
+		if skinned && skinnedItems != draws {
+			t.Fatalf("%d of the %d figures are skinned material draws: the measure is not of skinned casters", skinnedItems, draws)
+		}
+		s.render()
+		return sigs, bounds, allocs
+	}
+	plain, _, pa := per(false)
+	skin, bounds, sa := per(true)
+	t.Logf("shadowSignatures, six passes, %d draws: unskinned %v (%.0f allocs); a 64-joint figure %v (%.0f allocs), %.1f×, of which the posed bounds and the volume tests %v; %.1f µs a skinned draw",
+		draws, plain, pa, skin, sa, float64(skin)/float64(plain), bounds, float64(skin.Microseconds())/draws)
+	if pa != 0 || sa != 0 {
+		t.Errorf("the signatures allocate: %.0f a frame unskinned, %.0f skinned", pa, sa)
+	}
+	if limit := draws * 60 * time.Microsecond; skin > limit {
+		t.Errorf("the signatures of %d skinned draws took %v, over the generous bound of %v", draws, skin, limit)
 	}
 }
 
@@ -432,10 +532,12 @@ func TestShadowCacheIdentity(t *testing.T) {
 					s.shoot()
 				}
 			}},
-		// A skinned caster on the GPU: its palette is not in the signature,
-		// so the sun's pass is drawn every frame, the held pose included.
-		{name: "a skinned caster, GPU, plain path", frames: 5, want: []string{all, "S", "S", "S", "S"}, setup: skinned(true, false)},
-		{name: "a skinned caster, GPU, material path", frames: 5, want: []string{all, "S", "S", "S", "S"}, setup: skinned(true, true)},
+		// A skinned caster on the GPU: its palette is in the signature, so
+		// the frame that holds the pose draws nothing. On the plain path it
+		// is in the sun's pass alone; on the material path the bar also
+		// stands in a corner of both lamps' (square) volumes.
+		{name: "a skinned caster, GPU, plain path", frames: 5, want: []string{all, "S", "S", "", "S"}, setup: skinned(true, false)},
+		{name: "a skinned caster, GPU, material path", frames: 5, want: []string{all, "S01", "S01", "", "S01"}, setup: skinned(true, true)},
 		// On the CPU its vertices are rewritten when the pose moves.
 		{name: "a skinned caster, CPU", frames: 5, want: []string{all, "S", "S", "", "S"}, setup: skinned(false, false)},
 		{name: "a masked caster whose material changes", frames: 7, want: []string{all, "", "S0K", "", "S0K", "", "S0K"},

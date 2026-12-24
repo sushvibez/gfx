@@ -300,7 +300,7 @@ func (r *Renderer3D) velPrepare() bool {
 		u.Prev = v.prevVP
 	}
 	if !v.uniSet || u != v.uniHeld {
-		r.queue.WriteBuffer(v.uni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+		r.queue.WriteBlock(v.uni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 		v.uniHeld, v.uniSet = u, true
 		v.stats.Bytes += int(unsafe.Sizeof(u))
 	}

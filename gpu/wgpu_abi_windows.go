@@ -17,20 +17,23 @@ import (
 func bindABI(lib *ffi.Lib) {
 }
 
-func issueRequestAdapter(instance, opts uintptr, cb reqCallbackInfo) uint64 {
-	r := rawRequestAdapter(instance, opts, uintptr(unsafe.Pointer(&cb)))
-	runtime.KeepAlive(&cb)
+// The callback-info block is the caller's, by pointer, and ffi.Ptr keeps
+// it off the stack: opts and desc are words the caller made with ffi.Ptr.
+
+func issueRequestAdapter(instance, opts uintptr, cb *reqCallbackInfo) uint64 {
+	r := rawRequestAdapter(instance, opts, ffi.Ptr(unsafe.Pointer(cb)))
+	runtime.KeepAlive(cb)
 	return r
 }
 
-func issueRequestDevice(adapter, desc uintptr, cb reqCallbackInfo) uint64 {
-	r := rawRequestDevice(adapter, desc, uintptr(unsafe.Pointer(&cb)))
-	runtime.KeepAlive(&cb)
+func issueRequestDevice(adapter, desc uintptr, cb *reqCallbackInfo) uint64 {
+	r := rawRequestDevice(adapter, desc, ffi.Ptr(unsafe.Pointer(cb)))
+	runtime.KeepAlive(cb)
 	return r
 }
 
-func issueBufferMapAsync(buffer uintptr, mode uint64, offset, size uintptr, cb bufferMapCallbackInfo) uint64 {
-	r := rawBufferMapAsync(buffer, mode, offset, size, uintptr(unsafe.Pointer(&cb)))
-	runtime.KeepAlive(&cb)
+func issueBufferMapAsync(buffer uintptr, mode uint64, offset, size uintptr, cb *bufferMapCallbackInfo) uint64 {
+	r := rawBufferMapAsync(buffer, mode, offset, size, ffi.Ptr(unsafe.Pointer(cb)))
+	runtime.KeepAlive(cb)
 	return r
 }

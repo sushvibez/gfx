@@ -63,12 +63,21 @@ type ComputePass struct{ h uintptr }
 // nothing: an encoder has one pass open at a time.
 func (e *CommandEncoder) BeginComputePass() *ComputePass {
 	if tw := e.stamp(); tw != 0 {
-		desc := computePassDescriptor{timestampWrites: tw}
-		e.cp.h = wgpuCommandEncoderBeginComputePass(e.h, unsafe.Pointer(&desc))
+		e.cp.h = beginTimedComputePass(e.h, tw)
 	} else {
 		e.cp.h = wgpuCommandEncoderBeginComputePass(e.h, nil)
 	}
 	return &e.cp
+}
+
+// beginTimedComputePass begins a compute pass that writes timestamps. Its
+// descriptor is borrowed, not a local (see passBlocks), and given back on
+// every way out.
+func beginTimedComputePass(encoder, timestampWrites uintptr) uintptr {
+	pb, slot := passBlockPool.Get()
+	defer passBlockPool.Put(slot)
+	pb.compute = computePassDescriptor{timestampWrites: timestampWrites}
+	return wgpuCommandEncoderBeginComputePass(encoder, unsafe.Pointer(&pb.compute))
 }
 
 func (c *ComputePass) SetPipeline(p *ComputePipeline) { wgpuComputePassEncoderSetPipeline(c.h, p.h) }
@@ -108,7 +117,7 @@ func (d *Device) ReadBuffer(q *Queue, b *Buffer, size int) ([]byte, error) {
 	defer mapResult.Unlock()
 	mapResult.fired = false
 	issueBufferMapAsync(staging.h, mapModeRead, 0, uintptr(n),
-		bufferMapCallbackInfo{mode: callbackModeAllowSpontaneous, callback: mapCallback()})
+		&bufferMapCallbackInfo{mode: callbackModeAllowSpontaneous, callback: mapCallback()})
 	wgpuDevicePoll(d.h, 1, nil)
 	if !mapResult.fired || mapResult.status != 1 {
 		return nil, fmt.Errorf("gpu: buffer map failed (fired=%v status=%d)", mapResult.fired, mapResult.status)

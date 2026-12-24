@@ -20,6 +20,7 @@
 //	go run ./slice -check [-trace out.jsonl] # the fixed route, headless
 //	go run ./slice -screenshot out.png -at 150
 //	go run ./slice -check -nod               # with an animation layer on the walker
+//	go run ./slice -check -lamps -shadow-budget 1   # four lamps, one shadow map redrawn a frame
 package main
 
 import (
@@ -258,8 +259,9 @@ type slice struct {
 	props    []prop
 	walker   *render.Model
 	anims    *render.AnimStates
-	steps    int  // walker footsteps heard (clip events)
-	nod      *nod // -nod: the walker's head nods on a layer (nil without)
+	steps    int                // walker footsteps heard (clip events)
+	nod      *nod               // -nod: the walker's head nods on a layer (nil without)
+	lamps    []render.SpotLight // -lamps: the level's shadow-casting lamps (shadows.go)
 	tick     int
 	x, z     float64
 	yaw      float64
@@ -322,6 +324,12 @@ func newSlice(c *cooked, r3 *render.Renderer3D) (*slice, error) {
 				world: core.Mat4TRS(core.V3(p.Pos[0], p.Pos[1], p.Pos[2]), core.QuatIdentity(), core.V3(p.Scale[0], p.Scale[1], p.Scale[2]))})
 		}
 		s.cells.add(cell.Name, cell.Min, cell.Max, ids)
+	}
+	if sliceLamps {
+		// The lamps light what the material pipelines draw, and only that
+		// casts into their maps: the models go that way too.
+		s.lamps = lampLights(s.level)
+		r3.ModelMaterials = true
 	}
 	s.place()
 	return s, nil
@@ -459,6 +467,9 @@ func (s *slice) camera(w, h int) (core.Mat4, core.Vec3) {
 func (s *slice) draw(w, h int) {
 	vp, eye := s.camera(w, h)
 	sun := s.level.Sun
+	if s.lamps != nil {
+		s.r3.SetSpotLights(s.lamps)
+	}
 	s.r3.Begin(vp, core.V3(sun[0], sun[1], sun[2]), eye)
 	for i, b := range s.level.Boxes {
 		m := s.boxMat[i]

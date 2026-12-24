@@ -996,6 +996,15 @@ func (q *Queue) Submit(bufs ...*CommandBuffer) {
 	destroyDoomed()
 }
 
+// WriteBlock is WriteBuffer for a small block its caller builds on the
+// spot. On the web the two are the same; natively this one copies the
+// block off the caller's stack first (resources_native.go).
+func (q *Queue) WriteBlock(b *Buffer, offset int, data []byte) { q.WriteBuffer(b, offset, data) }
+
+// WriteBlockMax is the largest block WriteBlock passes on without
+// allocating, natively.
+const WriteBlockMax = 1024
+
 // WriteBuffer schedules a copy of data into b at offset.
 func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
 	countUpload(len(data))

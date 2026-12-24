@@ -176,6 +176,14 @@ func (p *Post) UseReflection(r *Reflection) {
 // and the lamps' beams, and names the renderer whose movers (the skinned
 // models it draws, Renderer3D.Mover) temporal anti-aliasing must not trail:
 // those are read at Render, after the frame's draws. View3D calls it.
+//
+// The sun's matrix and the sky map's stay the renderer's: Render takes
+// them again as the renderer's own Render left them, which under a shadow
+// budget (Renderer3D.SetShadowBudget) are the ones a deferred map was
+// drawn with. UseSunShadow after it takes the sun's map and matrix over
+// (the sky map's stay the renderer's); UseShadow after UseSunShadow gives
+// both back to the renderer. The maps themselves are the ones the
+// renderer had at this call: call it again after SetShadowMapSize.
 func (p *Post) UseShadow(r *Renderer3D) {
 	if r == nil {
 		if p.shadowView != nil || p.lightBuf != nil || p.skyView != nil {
@@ -186,10 +194,11 @@ func (p *Post) UseShadow(r *Renderer3D) {
 		p.traceNodes, p.traceInsts, p.traceTris, p.bounceOn, p.reflectTraced = nil, nil, nil, false, false
 		p.hazeTraced, p.sheenReach = false, 0
 		p.spotViews = [MaxSpotShadows]*gpu.TextureView{}
-		p.taa.from = nil
+		p.taa.from, p.sunFrom = nil, nil
 		return
 	}
 	p.taa.from = r // its movers, read when the frame is rendered
+	p.sunFrom = r  // its sun's map and matrix, until UseSunShadow
 	if p.shadowView != r.shadowView || p.lightBuf != r.lightBuf || p.skyView != r.skyView || p.spotViews != r.spotViews {
 		p.shadowView, p.lightBuf, p.skyView, p.spotViews = r.shadowView, r.lightBuf, r.skyView, r.spotViews
 		p.atmosDirty = true
@@ -229,13 +238,16 @@ func (p *Post) UseShadow(r *Renderer3D) {
 // camera of) to its clip space, x and y −1…1, z 0…1. The renderer must
 // have drawn it before Render, in the same encoder or earlier. Call it
 // every frame the matrix moves; nil turns the map off again (the air is
-// then lit everywhere). It replaces what UseShadow gave.
+// then lit everywhere). It replaces what UseShadow gave of the sun: the
+// map and the matrix are the caller's from here, through Render, until
+// the next UseShadow (whose lights, sky map and movers stay as given).
 func (p *Post) UseSunShadow(shadow *gpu.TextureView, lightVP core.Mat4) {
 	if p.shadowView != shadow {
 		p.shadowView = shadow
 		p.atmosDirty = true
 	}
 	p.lightVP = lightVP
+	p.sunFrom = nil
 }
 
 // shaftPipelines makes sure the light shafts' passes are built: the march
@@ -538,7 +550,7 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView, skipId
 		// afresh, not the last one left from when they were on before.
 		p.cloud.shadowMap = CloudShadowMap{}
 	}
-	p.queue.WriteBuffer(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+	p.queue.WriteBlock(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 
 	pass := func(view *gpu.TextureView, pl *gpu.RenderPipeline, bg *gpu.BindGroup, clear gpu.Color) {
 		rp := enc.BeginRenderPass(view, clear)
@@ -566,7 +578,7 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView, skipId
 			// writes land before this frame's passes run, so every pass
 			// reads this one.
 			u.Lamps.W = 0
-			p.queue.WriteBuffer(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+			p.queue.WriteBlock(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 		}
 	}
 	// The combine's own conditions (postAtmosWGSL): reflections, the sky,

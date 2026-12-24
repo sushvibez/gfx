@@ -49,6 +49,13 @@ type Renderer3D struct {
 	// number, takes other triangles), and triangles of one primitive at
 	// exactly equal depth may swap which is seen.
 	OptimizeModels bool
+	// ModelMaterials sends every model primitive through the material
+	// pipelines, as an HDR camera does (FrameSettings.Tonemap =
+	// TonemapHDR). A primitive without maps otherwise takes the plain
+	// path, which point and spot lights do not light and which casts into
+	// no spot's shadow map; a CPU-skinned primitive keeps the plain path
+	// either way. Off by default: the two paths shade differently.
+	ModelMaterials bool
 
 	// LODBias multiplies the projected size of every model with levels of
 	// detail before it is compared with the model's thresholds
@@ -1246,7 +1253,7 @@ func (r *Renderer3D) SetRenderSize(w, h int) {
 	// Into the frame block as it stands, so a frame already begun sees it
 	// (the size alone: the lanes after it are the frame's settings).
 	v := [2]float32{float32(w), float32(h)}
-	r.queue.WriteBuffer(r.frame, int(unsafe.Offsetof(frameUniforms{}.View)), unsafe.Slice((*byte)(unsafe.Pointer(&v)), unsafe.Sizeof(v)))
+	r.queue.WriteBlock(r.frame, int(unsafe.Offsetof(frameUniforms{}.View)), unsafe.Slice((*byte)(unsafe.Pointer(&v)), unsafe.Sizeof(v)))
 }
 
 // SetShadowMapSize sets the sun's shadow map to n texels a side (2048 by
@@ -1411,7 +1418,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 		CloudSun:   cloudSun,
 		Glow:       core.V4(max(fs.GlowSkyLight, 0), min(max(fs.SkyView, 0), 1), viewReach, skyMapDepth),
 	}
-	r.queue.WriteBuffer(r.frame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+	r.queue.WriteBlock(r.frame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 	r.viewProj = viewProj
 	r.sunDir = ld.Scale(-1)
 	// Each shadow-casting spot renders its map through the same depth-only
@@ -1419,12 +1426,12 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	for i := 0; i < r.spotShadows; i++ {
 		su := u
 		su.LightVP = r.lights.SpotVP[i]
-		r.queue.WriteBuffer(r.spotFrames[i], 0, unsafe.Slice((*byte)(unsafe.Pointer(&su)), unsafe.Sizeof(su)))
+		r.queue.WriteBlock(r.spotFrames[i], 0, unsafe.Slice((*byte)(unsafe.Pointer(&su)), unsafe.Sizeof(su)))
 	}
 	if r.skyOn {
 		su := u
 		su.LightVP = r.lights.RainVP
-		r.queue.WriteBuffer(r.skyFrame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&su)), unsafe.Sizeof(su)))
+		r.queue.WriteBlock(r.skyFrame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&su)), unsafe.Sizeof(su)))
 	}
 	r.items = r.items[:0]
 	r.data = r.data[:0]
@@ -1445,7 +1452,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 // calls it when its Post has TAA on.
 func (r *Renderer3D) Jitter(dx, dy float32) {
 	vp := JitterProjection(r.viewProj, dx, dy)
-	r.queue.WriteBuffer(r.frame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&vp)), unsafe.Sizeof(vp)))
+	r.queue.WriteBlock(r.frame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&vp)), unsafe.Sizeof(vp)))
 }
 
 // DrawMaterial queues a mesh shaded by a full Material: albedo, normal, ARM
@@ -2057,7 +2064,7 @@ const (
 // the index of its masked twin (matMaskBinds), which is also the pass's
 // number: a draw that shadowSignatures found wholly outside the light's
 // volume (by outsideLight: a single instance's bounds, an instanced draw's
-// union box) is skipped.
+// union box) is skipped. A spot's pass takes the skinned ones after them.
 func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, mask int) {
 	masked := false
 	var lastMask *gpu.BindGroup // the masked pipeline's group 1
@@ -2095,6 +2102,7 @@ func (r *Renderer3D) drawMatShadows(pass *gpu.RenderPass, frame *gpu.BindGroup, 
 		}
 		pass.DrawIndexedInstanced(cm.indices, it.count, it.base)
 	}
+	r.drawSkinnedShadows(pass, mask) // a spot's pass: the skinned casters (shadowskin.go)
 }
 
 // outsideLight reports whether a mesh's bounds, placed by model, lie

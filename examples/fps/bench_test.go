@@ -69,6 +69,11 @@ func TestBenchLevelGenerated(t *testing.T) {
 
 // A rendered run (needs wgpu-native; skips without it) reaches the same
 // checkpoints, writes one frame per checkpoint and a trace.
+//
+// At the 5 s line and not marked long (3.5 to 5.6 s in eleven runs of the
+// package, 2026-12-23, their median 4.7): it is what keeps the rendered
+// bench in the regression bucket, now that
+// TestReviewG05CheckpointCapturesAreDecodable is long.
 func TestBenchRendered(t *testing.T) {
 	dir := t.TempDir()
 	if err := runBench("replay", filepath.Join(dir, "trace.jsonl"), filepath.Join(dir, "shots"), "test"); err != nil {

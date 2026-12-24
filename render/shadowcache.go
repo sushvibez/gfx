@@ -18,19 +18,36 @@ import (
 // the pass's culling its mesh (which one, and how often its vertices have
 // been rewritten; of a model with levels of detail the mesh of the level
 // its shadow is cast from, so a change of that level redraws the passes it
-// is in, once), its place and length in the instance buffer, the model
-// matrices its vertex stage reads there, and for a masked caster its
-// material's record and its base colour map (a sea is in no pass, and so
-// in no signature). When that equals
-// the signature of what the map holds, the pass is left out: it is not
-// begun, so nothing clears the map, and the main pass reads the image the
-// last drawn pass left.
+// is in, once), how many instances it has and the model matrices its
+// vertex stage reads for them, for a caster skinned on the GPU the joint
+// matrices the frame holds for it (shadowskin.go), and for a masked caster
+// its material's record and its base colour map (a sea is in no pass, and
+// so in no signature). When that equals the signature of what the map
+// holds, the pass is left out: it is not begun, so nothing clears the map,
+// and the main pass reads the image the last drawn pass left.
+//
+// A signature says what is drawn into the map, not where the frame keeps
+// it or in which order: a depth map is the nearest of its fragments, so it
+// is the same for any order of the same draws, and a draw reads its
+// matrices by content wherever they lie in the instance buffer. So a
+// material draw's hash holds nothing of its place (its base in the
+// instance buffer, its index among the items), and a pass's signature adds
+// its material draws' hashes up (sigMatItems), which no order changes.
+// A caster that appears, leaves or changes places in the frame's list
+// therefore redraws the passes whose volume holds it and no other: one
+// queued far outside every light's volume redraws nothing. (The plain
+// Draw* items of the sun's pass are folded in their order, which only a
+// plain draw coming or going changes, and each of those is in the pass.)
 //
 // The signature belongs to the map, not to a view: a renderer serving two
 // cameras redraws the sun's map whenever the other camera's volume was the
-// last one drawn into it. A skinned caster's vertices are placed by its
-// palette, which this does not read, so a pass that holds one is drawn
-// every frame (only the sun's pass draws them).
+// last one drawn into it. (Without a budget. Under one the pass can be put
+// off, and views are not promised a turn at the map: shadowbudget.go.)
+//
+// A pass whose signature differs is dirty. Without a budget every dirty
+// pass is drawn; with one (SetShadowBudget, shadowbudget.go) only so many
+// a Render, and the rest keep the map they have for a bounded number of
+// Renders more.
 //
 // It assumes what Render records is submitted: a caller that throws an
 // encoder away after Render calls InvalidateShadows.
@@ -48,8 +65,20 @@ type shadowCache struct {
 	// indexed as mitems.
 	item []uint64
 	out  []uint8
-	// How many passes were drawn and left out since the renderer was made.
-	drawn, skipped [shadowPasses]int
+	// How many passes were drawn, left out because their maps were good,
+	// and put off by the budget since the renderer was made.
+	drawn, skipped, deferred [shadowPasses]int
+
+	// This Render's passes, as shadowSignatures found them (shadowWant):
+	// which the frame has, the signature and the light's matrix each would
+	// be drawn with, and how many draws it would record.
+	used   [shadowPasses]bool
+	want   [shadowPasses]uint64
+	wantVP [shadowPasses]core.Mat4
+	draws  [shadowPasses]int
+
+	shadowBudget // the limit and what it keeps (shadowbudget.go)
+	shadowSkin   // skinned casters (shadowskin.go)
 }
 
 // sigIDs numbers meshes and images for the signatures: a pointer would
@@ -112,6 +141,8 @@ func (r *Renderer3D) InvalidateShadows() {
 // read both. Called once the draw order is known.
 func (r *Renderer3D) shadowSignatures() {
 	sc := &r.sc
+	sc.used = [shadowPasses]bool{}
+	sc.palOf = nil
 	var order []int
 	if len(r.mitems) > 0 {
 		order = r.order[:r.opaque]
@@ -125,7 +156,10 @@ func (r *Renderer3D) shadowSignatures() {
 		it := &r.mitems[i]
 		sc.out[i] = 0
 		if it.spal != nil {
-			continue // its pass is drawn whatever it hashes to
+			// Skinned on the GPU: its pose is in its hash, and the passes
+			// its posed bounds lie outside of are marked here.
+			sc.item[i], sc.out[i] = r.sigSkinned(it)
+			continue
 		}
 		if it.noCast {
 			// A sea casts nothing: out of every pass and every signature
@@ -135,7 +169,7 @@ func (r *Renderer3D) shadowSignatures() {
 			continue
 		}
 		h := sigMesh(0x9e3779b97f4a7c15, shadowMesh(it.mesh, it.caster))
-		h = sigMix(h, uint64(it.base)<<32|uint64(uint32(it.count)))
+		h = sigMix(h, uint64(uint32(it.count))) // how many, not where (see above)
 		insts := r.minst[it.base : it.base+it.count]
 		if it.mask {
 			// The mask's fragment stage reads the material's colour, cutoff
@@ -157,45 +191,34 @@ func (r *Renderer3D) shadowSignatures() {
 
 	// The sun: the legacy draws, unculled, then the material draws.
 	h := r.sigPass(maskSun, r.shadowSize, &r.lastLightVP)
-	volatile := false
+	n := 0
 	for i := range r.items {
 		it := &r.items[i]
 		if it.lines {
 			continue
 		}
-		if it.spal != nil {
-			volatile = true
-			continue
-		}
 		h = sigMesh(h, shadowMesh(it.mesh, it.caster))
-		h = sigMix(h, uint64(i))
 		h = sigFloats(h, it.model[:])
-	}
-	for _, i := range order {
-		it := &r.mitems[i]
 		if it.spal != nil {
-			volatile = true
-			continue
+			h = sigMix(h, r.sigLegacyPalette(i, it.spal))
 		}
-		if it.noCast {
-			continue
+		n++
+	}
+	h, n = r.sigMatItems(h, n, order, maskSun, &r.lastLightVP)
+	sc.shadowWant(maskSun, h, &r.lastLightVP, n)
+	if len(r.mitems) > 0 { // the other maps are drawn from the material draws alone
+		for s := 0; s < r.spotShadows; s++ {
+			vp := &r.lights.SpotVP[s]
+			h, n := r.sigMatItems(r.sigPass(maskSpot+s, spotShadowSize, vp), 0, order, maskSpot+s, vp)
+			sc.shadowWant(maskSpot+s, h, vp, n)
 		}
-		if r.outsidePass(it, &r.lastLightVP) {
-			sc.out[i] |= 1 << maskSun
-			continue
+		if r.skyOn {
+			h, n := r.sigMatItems(r.sigPass(maskSky, skyMapSize, &r.lastRainVP), 0, order, maskSky, &r.lastRainVP)
+			sc.shadowWant(maskSky, h, &r.lastRainVP, n)
 		}
-		h = sigMix(h, sc.item[i])
 	}
-	r.shadowDecide(maskSun, h, volatile)
-	if len(r.mitems) == 0 {
-		return // the other maps are drawn from the material draws alone
-	}
-	for s := 0; s < r.spotShadows; s++ {
-		r.shadowDecide(maskSpot+s, r.sigMatPass(order, maskSpot+s, spotShadowSize, &r.lights.SpotVP[s]), false)
-	}
-	if r.skyOn {
-		r.shadowDecide(maskSky, r.sigMatPass(order, maskSky, skyMapSize, &r.lastRainVP), false)
-	}
+	sc.palOf = nil
+	r.shadowDecide()
 }
 
 // outsidePass reports whether a material item casts nothing into the depth
@@ -230,37 +253,43 @@ func (r *Renderer3D) sigPass(pass, size int, vp *core.Mat4) uint64 {
 	return sigFloats(sigMix(h, how), vp[:])
 }
 
-// sigMatPass is the signature of a spot's or the sky's pass, which draws
-// the unskinned material items inside the light's volume, and marks the
-// ones outside it.
-func (r *Renderer3D) sigMatPass(order []int, pass, size int, vp *core.Mat4) uint64 {
+// sigSpread scatters a hash over all 64 bits (murmur3's last step, one to
+// one), for hashes that are added up: sigMix's product is linear in its
+// last word, and two draws that each changed a little must not cancel.
+func sigSpread(h uint64) uint64 {
+	h ^= h >> 33
+	h *= 0xff51afd7ed558ccd
+	h ^= h >> 33
+	h *= 0xc4ceb9fe1a85ec53
+	return h ^ h>>33
+}
+
+// sigMatItems folds into a pass's signature h the opaque material items
+// inside the volume of the light whose view-projection is vp, marks the
+// ones outside it, and adds to n how many draws the pass records for them.
+// A skinned item's marks are made already (sigSkinned). The items' hashes
+// are added up, so the result is the same for any order of them and
+// whatever else the frame's list holds: what the map shows does not
+// depend on either.
+func (r *Renderer3D) sigMatItems(h uint64, n int, order []int, pass int, vp *core.Mat4) (uint64, int) {
 	sc := &r.sc
-	h := r.sigPass(pass, size, vp)
+	var sum uint64
+	in := 0
 	for _, i := range order {
 		it := &r.mitems[i]
-		if it.spal != nil || it.noCast {
+		switch {
+		case it.noCast:
 			continue
-		}
-		if r.outsidePass(it, vp) {
+		case it.spal != nil:
+			if sc.out[i]&(1<<pass) != 0 {
+				continue
+			}
+		case r.outsidePass(it, vp):
 			sc.out[i] |= 1 << pass
 			continue
 		}
-		h = sigMix(h, sc.item[i])
+		sum += sigSpread(sc.item[i])
+		in++
 	}
-	return h
-}
-
-// shadowDecide sets whether a pass is drawn: when its map does not hold
-// what sig describes, or when what it would hold is not all in sig
-// (volatile).
-func (r *Renderer3D) shadowDecide(pass int, sig uint64, volatile bool) {
-	sc := &r.sc
-	same := sc.valid[pass] && !volatile && sc.sig[pass] == sig
-	sc.draw[pass] = !same || r.noShadowCache
-	if sc.draw[pass] {
-		sc.drawn[pass]++
-	} else {
-		sc.skipped[pass]++
-	}
-	sc.sig[pass], sc.valid[pass] = sig, !volatile
+	return sigMix(sigMix(h, uint64(in)), sum), n + in
 }

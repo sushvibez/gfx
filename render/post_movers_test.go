@@ -326,6 +326,7 @@ func moverPNG(t *testing.T, name string, z int, frames ...[]byte) {
 // hundreds of pixels a frame show light or dark that is nowhere near in
 // the frame as it is; with them the count is what TAAMovers leaves.
 func TestPostTAAMovers(t *testing.T) {
+	long(t)
 	const frames, from = 48, 16
 	off := func(s *PostSettings) { s.TAA = false }
 	for _, c := range []struct {

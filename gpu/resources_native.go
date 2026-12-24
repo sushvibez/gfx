@@ -257,7 +257,13 @@ func (d *Device) CreateBuffer(usage BufferUsage, size int) *Buffer {
 	return &Buffer{h: wgpuDeviceCreateBuffer(d.h, &desc), size: size, acct: d.mem.add(int64(size))}
 }
 
-// WriteBuffer schedules a copy of data into b at offset.
+// WriteBuffer schedules a copy of data into b at offset. The bytes are
+// handed to wgpu where they are, and like everything a native call reads
+// they may not be on a goroutine's stack (ffi/call.go), so the compiler
+// puts them on the heap: a caller that builds a small block in a local
+// (`var u [64]byte`) pays an allocation on every write. A caller on a
+// per-frame path writes such a block with WriteBlock instead, as render's
+// do, or keeps it in a long-lived object.
 func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
 	countUpload(len(data))
 	if len(data) == 0 {
@@ -285,6 +291,29 @@ func (q *Queue) WriteBuffer(b *Buffer, offset int, data []byte) {
 	}
 	runtime.KeepAlive(data)
 }
+
+// WriteBlock is WriteBuffer for a small block its caller builds on the
+// spot: a uniform struct, a few parameters in a local array. data is
+// copied into a block of gpu's own before wgpu is given it, so data does
+// not escape: the caller's local stays a local, and writing it every
+// frame allocates nothing. A block larger than WriteBlockMax is copied to
+// the heap instead; use WriteBuffer for those, from memory that is
+// already there.
+func (q *Queue) WriteBlock(b *Buffer, offset int, data []byte) {
+	if len(data) > WriteBlockMax {
+		q.WriteBuffer(b, offset, append([]byte(nil), data...))
+		return
+	}
+	blk, slot := writeBlocks.Get()
+	defer writeBlocks.Put(slot)
+	q.WriteBuffer(b, offset, blk[:copy(blk[:], data)])
+}
+
+// WriteBlockMax is the largest block WriteBlock passes on without
+// allocating.
+const WriteBlockMax = 1024
+
+var writeBlocks ffi.Pool[[WriteBlockMax]byte]
 
 // writeChunk is the largest single staging write we issue (buffer or
 // texture band).
@@ -423,7 +452,7 @@ func (d *Device) readTextureAt(q *Queue, t *Texture, mip, layer, width, height i
 	defer mapResult.Unlock()
 	mapResult.fired = false
 	issueBufferMapAsync(staging.h, mapModeRead, 0, uintptr(size),
-		bufferMapCallbackInfo{mode: callbackModeAllowSpontaneous, callback: mapCallback()})
+		&bufferMapCallbackInfo{mode: callbackModeAllowSpontaneous, callback: mapCallback()})
 	wgpuDevicePoll(d.h, 1, nil)                    // wait=true: blocks until queue is empty
 	if !mapResult.fired || mapResult.status != 1 { // 1 = MapAsyncStatus_Success
 		return nil, fmt.Errorf("gpu: buffer map failed (fired=%v status=%d)", mapResult.fired, mapResult.status)

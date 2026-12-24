@@ -22,6 +22,7 @@ import (
 // are compared, never times, so load on the machine cannot fail it. Needs
 // wgpu-native; skips without it.
 func TestFPSReportDeterministic(t *testing.T) {
+	long(t)
 	const frames = 320 // the corridor, the door and the first steps into the yard
 	var reps [2]*report
 	for i := range reps {
@@ -133,6 +134,7 @@ func checkReportGPU(t *testing.T, name, timing string, p *reportPass, frames int
 // and counts exactly what the timed report counts: the timing adds no
 // draw, upload, submit, encoder or pass.
 func TestFPSReportGPUTimingOff(t *testing.T) {
+	long(t)
 	const frames = 40
 	run := func() *report {
 		rep, err := buildReport("replay/bench.json", "test", frames, offW, offH)

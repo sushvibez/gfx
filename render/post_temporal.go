@@ -156,7 +156,7 @@ func (p *Post) temporalRender(enc *gpu.CommandEncoder) {
 	if p.histValid {
 		u.P.Y = 1
 	}
-	p.queue.WriteBuffer(p.temporalUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+	p.queue.WriteBlock(p.temporalUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 	k := p.tframe & 1
 	pass := func(view *gpu.TextureView, pl *gpu.RenderPipeline, bg *gpu.BindGroup) {
 		rp := enc.BeginRenderPass(view, gpu.Color{})

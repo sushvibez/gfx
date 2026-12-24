@@ -137,7 +137,8 @@ func TestPassTimerLabels(t *testing.T) {
 	t.Logf("passes of a frame: %v; main %v a frame", got[first], time.Duration(mainNs/n))
 }
 
-// A timed frame allocates nothing a frame without the timer does not,
+// A timed frame allocates nothing a frame without the timer does not
+// (but what the platform's ffi allocates to deliver the map's callback),
 // and with timing off (no timer: a device without the feature, or the
 // switch) every call is a no-op inside the same budget.
 func TestPassTimerAllocs(t *testing.T) {
@@ -175,7 +176,10 @@ func TestPassTimerAllocs(t *testing.T) {
 	})
 	timer.Flush(10*time.Second, nil)
 	t.Logf("frame through Post: %.0f allocs untimed, %.0f timed", off, on)
-	if on > off {
-		t.Errorf("a timed frame allocates %.0f, an untimed one %.0f", on, off)
+	// A timed frame takes delivery of one finished buffer map, which is a
+	// call from wgpu into Go: what that costs is the platform's ffi, not
+	// the timer (callbackAllocs).
+	if on > off+callbackAllocs {
+		t.Errorf("a timed frame allocates %.0f, an untimed one %.0f, and the map's callback accounts for %d", on, off, callbackAllocs)
 	}
 }

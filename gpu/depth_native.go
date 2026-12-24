@@ -2,11 +2,6 @@
 
 package gpu
 
-import (
-	"runtime"
-	"unsafe"
-)
-
 // Depth testing and indexed drawing — the gpu surface 3D rendering needs.
 
 // FormatDepth32Float is the depth texture format 3D passes use.
@@ -93,13 +88,7 @@ func (e *CommandEncoder) BeginShadowPass(depth *TextureView) *RenderPass {
 		depthStoreOp:    storeOpStore,
 		depthClearValue: 1,
 	}
-	desc := renderPassDescriptor{
-		depthStencilAttachment: uintptr(unsafe.Pointer(&depthAtt)),
-	}
-	desc.timestampWrites = e.stamp()
-	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
-	runtime.KeepAlive(&depthAtt)
-	return e.pass(h)
+	return e.beginPass(nil, &depthAtt)
 }
 
 // BeginRenderPassDepth starts a pass with a color attachment (cleared to
@@ -137,29 +126,20 @@ func beginDepthPassStore(e *CommandEncoder, view, depth *TextureView, clear Colo
 	if clearColor {
 		load = loadOpClear
 	}
-	att := renderPassColorAttachment{
+	att := [1]renderPassColorAttachment{{
 		view:       view.h,
 		depthSlice: depthSliceUndefined,
 		loadOp:     load,
 		storeOp:    storeOpStore,
 		clearValue: wgpuColor{clear.R, clear.G, clear.B, clear.A},
-	}
+	}}
 	depthAtt := renderPassDepthStencilAttachment{
 		view:            depth.h,
 		depthLoadOp:     loadOpClear,
 		depthStoreOp:    depthStore,
 		depthClearValue: 1,
 	}
-	desc := renderPassDescriptor{
-		colorAttachmentCount:   1,
-		colorAttachments:       uintptr(unsafe.Pointer(&att)),
-		depthStencilAttachment: uintptr(unsafe.Pointer(&depthAtt)),
-	}
-	desc.timestampWrites = e.stamp()
-	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
-	runtime.KeepAlive(&att)
-	runtime.KeepAlive(&depthAtt)
-	return e.pass(h)
+	return e.beginPass(att[:], &depthAtt)
 }
 
 // SetIndexBuffer binds a uint32 index buffer.
@@ -199,25 +179,16 @@ func (r *RenderPass) DrawIndexedBase(indexCount, instanceCount, firstIndex, base
 // by it: particles added after the scene's own passes, an overlay that the
 // geometry occludes.
 func (e *CommandEncoder) BeginRenderPassOver(view, depth *TextureView) *RenderPass {
-	att := renderPassColorAttachment{
+	att := [1]renderPassColorAttachment{{
 		view:       view.h,
 		depthSlice: depthSliceUndefined,
 		loadOp:     loadOpLoad,
 		storeOp:    storeOpStore,
-	}
+	}}
 	depthAtt := renderPassDepthStencilAttachment{
 		view:         depth.h,
 		depthLoadOp:  loadOpLoad,
 		depthStoreOp: storeOpStore,
 	}
-	desc := renderPassDescriptor{
-		colorAttachmentCount:   1,
-		colorAttachments:       uintptr(unsafe.Pointer(&att)),
-		depthStencilAttachment: uintptr(unsafe.Pointer(&depthAtt)),
-	}
-	desc.timestampWrites = e.stamp()
-	h := wgpuCommandEncoderBeginRenderPass(e.h, &desc)
-	runtime.KeepAlive(&att)
-	runtime.KeepAlive(&depthAtt)
-	return e.pass(h)
+	return e.beginPass(att[:], &depthAtt)
 }

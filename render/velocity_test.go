@@ -549,6 +549,7 @@ func velStray(t *testing.T, cfg moverCfg, ref [][]byte, from int) float64 {
 // motion vectors (and the hundreds of the resolve with neither are gone);
 // a box moving by itself, which no rectangle ever covered, leaves no trail.
 func TestPostTAAVelocity(t *testing.T) {
+	long(t)
 	const frames, from = 48, 16
 	off := func(s *PostSettings) { s.TAA = false }
 	defer func() { taaNoMovers, taaNoVelocity, taaKeepMovers, taaNoGone = false, false, false, false }()

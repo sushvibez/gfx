@@ -177,6 +177,7 @@ func sameBits(a, b []core.Vec2) bool {
 // triangles the old one did — the same ones, in the same order, bit for
 // bit — over the whole corpus, with one scratch carried from path to path.
 func TestTessellationIdentical(t *testing.T) {
+	long(t)
 	paths := identityPaths()
 	var s tessScratch
 	var buf []core.Vec2
@@ -210,6 +211,7 @@ func TestTessellationIdentical(t *testing.T) {
 // tessellation's on every frame: before a path is kept, when it is, and
 // after it changes.
 func TestPathCacheIdentical(t *testing.T) {
+	long(t)
 	paths := identityPaths()
 	r := &Renderer2D{}
 	for frame := 0; frame < 4; frame++ {

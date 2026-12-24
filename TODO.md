@@ -50,6 +50,7 @@ the baseline before setting content and memory limits.
    *Status (2026-12-14), mesh LODs:* `render.Model` holds levels per primitive (`SetLODs` for the caller's geometry, `GenerateLODs` by vertex clustering, `SetCookedLODs` from `lods.bin`) and `Draw` chooses one per draw by projected size (pixels of the bounding sphere, perspective or orthographic) with hysteresis, `Renderer3D.LODBias` (a tier's `QualityBudget.LODBias`), a model bias and `ForceLOD`; shadows are cast from the drawn level (the shadow cache redraws once at a change and not otherwise; `ShadowLODBias` 1 casts from the next coarser), skinned levels share the skeleton on the GPU and CPU skinning paths, picking tests the level drawn ([docs/3d.md](docs/3d.md#levels-of-detail)). Open: hierarchical proxies; a cross-fade or dither between levels (a change is a swap in one frame); levels for instanced draws (`DrawInstanced` callers choose from `ModelPrimitive.LODs` themselves); a real consumer (no example and no model of the FPS slice has levels); a simplifier with an error per level (the cook and `GenerateLODs` cluster vertices, and the cook writes one merged mesh without materials, joints or tangents, so cooked levels serve single-primitive unskinned models only).
    *Status (2026-12-14), motion vectors:* the main pass writes them for material draws while TAA is on (`Post.UseVelocity`, `render/velocity.go`: rigid, instanced and GPU-skinned draws matched to the frame before by the renderer; RG16Float) and the resolve reprojects by them and never holds what moved; the walking figure's stray pixels are at or under the mover rectangles' with the rectangles left out ([DESIGN.md §9](DESIGN.md), [docs/3d.md](docs/3d.md#motion-vectors)). Open: the plain `Draw*` path and CPU skinning (camera-only, rectangles), motion blur from the same target, history rejection by motion beyond the neighbourhood clip, and the main pass's GPU cost while writing them (+40 to 50% measured).
    *Status (2026-12-22), clustered lights:* done for material draws (roadmap G3-12). Point and spot lights are assigned on the CPU in `Begin` to 16×9×24 clusters (tiles × log slices of eye distance; `render/lightcluster.go`) and the material shader reads its cluster's list from one storage buffer; 256 lights a frame by default (`SetLightClusters`, up to 4096; 32 a cluster), overflow by the caller's order and counted in `LightStats`, `Heat` and `Plain` views for diagnosis. The picture is identical to the old 16-light loop on the test scenes; on an integrated GPU 16 lights are about 20% faster and 256 cost 2.3 to 3.1 ms against 8.6 to 11.7 ms unculled. Open: particles, rain and the haze's lamps still read only the first 16 lights; no depth-bounds tightening (there is no pre-pass); point-light shadows and more than 4 spot shadow maps; the assignment's scratch memory never shrinks (about 39 MB after the finest grid); not yet run in a browser.
+   *Status (2026-12-22), cached shadows:* done (roadmap G3-13). A depth pass (the sun's, each spot slot's, the sky map's) is drawn only when its light or a caster in its volume changed (`render/shadowcache.go`), a GPU-skinned figure by its joint matrices and posed bounds (`render/shadowskin.go`; the spots' maps now hold skinned material casters); `SetShadowBudget(n)` redraws at most n dirty passes a `Render`, longest-waiting first, none put off more than ceil(P/n) − 1 Renders in a row, with maps that hold nothing and spot slots whose light changed drawn at once outside the limit, and `ShadowStats` reports each Render ([docs/3d.md](docs/3d.md#shadow-maps-what-is-redrawn-and-a-budget)). `examples/slice -check -lamps -shadow-budget 1` runs the route under it. Open: a static and a moving layer per map; a limit by cost; point-light shadows; lamps that move every frame are outside the limit (a slot is a place in the frame's list, not a lamp); a skinned caster's posed bounds are worked out per draw per frame (measured in docs/3d.md, not cached with the palette's hash); `Post` keeps the sun map's view `UseShadow` gave it across `SetShadowMapSize` until `UseShadow` is called again.
    *Status (2026-12-22), temporal history and reconstruction:* done (roadmap G3-15 and the rest of G3-14). `Post.ResetHistory` and `Renderer3D.Teleported` invalidate history on a cut or a jump. The TAA resolve drops history by depth where a thing left or a solid thing arrived, and blended draws keep the motion of what is behind them (`gpu.RenderPipelineDesc.ExtraKeep`). `Post.SetOutputSize` / `View3D.Reconstruct` reconstruct an output size from a smaller jittered scene (half size: error 13.5 against 23.8 stretched; the history survives a change of scene size). Resolve at 1080p on the integrated GPU: 1.84 ms at one size, 2.34 ms reconstructing from half; the whole frame 5.0 ms reconstructed against 6.3 ms at full size. Open: where no motion says a thing moved (no `UseVelocity`, or a plain `Draw*` thing not named with `Mover`) a band of one to three scene pixels behind a mover is left to the colour clip, worse under reconstruction (a far-side history test fixed it but made still fences flicker, and was taken out); no reactive mask, so particles drawn into the main pass lag on a patterned wall (1.3×); sub-pixel wires still flash between still frames; an output size smaller than the scene is accepted and is worse than none; not run in a browser.
 4. **Harden the shipping profile.** Add packaged-build replay, crash
    and GPU diagnostics, device recovery, and soak tests on named
@@ -59,13 +60,151 @@ the baseline before setting content and memory limits.
 ## Release maintenance (2026-10-31)
 
 ### Continuous integration
-`.github/workflows/check.yml` (2026-11-06): ubuntu runs `scripts/check.sh`
-whole (gofmt, build+vet for linux/windows/js, layering, every test, the
-screenshot smoke) on Mesa lavapipe with the pinned wgpu-native; windows
-runs both modules' tests. Open until its first green run on GitHub. The
-scripts are committed without the executable bit, so the workflow calls
-them through `bash`. The one timing test that flaked in a loaded sweep
-(`gpu` upload cliff) now takes the best of three measurements.
+`.github/workflows/check.yml` (2026-11-06; branches, the failure record
+and the baseline 2026-12-22; the timeouts, the record of a run that is
+cut off, the buckets and the daily run 2026-12-23): on pushes to `main`,
+`board/**` and `task/**`, on pull requests, by hand and once a day on
+`main` (21:17 UTC), ubuntu runs `scripts/check.sh` whole (gofmt,
+build+vet for linux/windows/js, layering, every test, the screenshot
+smoke) on Mesa lavapipe with the pinned wgpu-native; windows runs both
+modules' tests. A failing run's summary names the failing packages and
+tests with their messages (`internal/testreport`) and its artifact holds
+the whole output. It is green on GitHub: run 51109333460 on `f94471e` and
+run 51227984700 on `21d7481`. The three things that had failed every run
+on `main` are dealt with (the render suite's timeout, the frame allocation
+guards on Linux, the audio stats test on the Windows runner).
+Measured on the hosted runners (run 51227984700; the other within three
+minutes of it): the Linux job 40 minutes, of which `render` 2,111 s
+(2,117 s in the other run), the examples 101 s, `check.sh` before its
+tests 104 s and the smoke 13 s; the Windows job 2 minutes. On a GPU
+`render` takes about ten minutes (591 s on an idle laptop with an
+integrated GPU, 2026-12-23, 504 tests), which is why `check.sh`'s default
+timeout for a framework package is 900 s and no longer 300. The full run
+is to take an hour at most: on CI `go test` ends a framework package after
+50 minutes and an examples package after 10, each program of the smoke is
+ended after 5, and the job after 80 (the arithmetic is in the workflow).
+The checks are in four buckets (2026-12-23; docs/headless-and-ci.md, "Test
+buckets"): point, a ticket's own tests by name, every round; smoke and
+regression, `scripts/check.sh smoke` and `scripts/check.sh regression`, on
+a developer's GPU when the reviewer has passed the ticket, five minutes
+each at most; full, `scripts/check.sh`, which is what CI runs. A test of
+5 s or more (the median of three runs of its package on a quiet machine;
+under 4 s it is not long, and between the two it keeps what it has)
+starts with its package's `long(t)` and is skipped under `-short`, which
+is how the regression bucket runs: 19 of `render`'s, one of `audio`'s,
+three of `examples/fps`'s, two of `examples/slice`'s. Smoke and
+regression do not start without the wgpu-native library
+(`GFX_ALLOW_NO_GPU=1` where there is no GPU). Measured on the laptop (integrated
+GPU, 16 logical cores): smoke 1 min 14 s to 2 min 15 s, regression
+2 min 27 s to 3 min 15 s (`render -short` alone 107 to 122 s, against
+358 to 390 s whole).
+Open (2026-12-23):
+- The long tests run on CI's Linux only, on software Vulkan: the Windows
+  runner has no GPU. On Windows with a real GPU they run when someone runs
+  the full bucket, or the long tests by name, on such a machine, and not
+  otherwise.
+- Nothing fails when a test that is not marked long grows past 5 s, or
+  when the regression bucket grows past its five minutes: `check.sh`
+  prints the bucket's time and says when it is over, and that is all.
+  A guard for it, proposed and not built (#339):
+  - What it would measure: each test's own time in the regression
+    bucket's run, the figure `go test -v` prints, for the tests that ran
+    under `-short`; and each package's time, which the report has.
+  - First part, on the developer's machine, a report that cannot fail
+    the run: `internal/testreport` gets `-slow 4s` and `check.sh
+    regression` runs `go test -v` through it. The report prints what it
+    prints today (the `=== RUN` and `--- PASS` lines and a passing test's
+    own lines left out) and, after the packages, the tests of 4 s or
+    more: "render TestX 5.6 s, not marked long: time it by the rule".
+    It names candidates; the rule's three runs decide. It must not fail
+    the run: one test is 4.6 s in one run and 6 in the next, and beside
+    another program on the GPU anything is slow. Needed first: five test
+    files of `render` write debug images under `testing.Verbose()`, which
+    has to become a variable of its own before `check.sh` can pass `-v`.
+  - Second part, in the daily run on `main` only, the one place where
+    nothing else uses the machine: after the full bucket, the regression
+    bucket's own command with `-v` (its cost on lavapipe has to be
+    measured first: `render -short` is estimated at ten minutes there,
+    and the job has 80), the times kept as an artifact (package, test,
+    seconds) and compared with the last daily run's. The scheduled run,
+    which no merge waits for, fails when a test that is not marked took
+    half as long again and 5 s more than the day before, or a package's
+    `-short` time grew by a quarter. Lavapipe's times are not a GPU's
+    (`render` is five times as slow there, and unevenly), so this holds
+    growth and not the 5 s line; the hosted runner varies by a fifth
+    from run to run (`render` 28 to 35 minutes), hence a half and a
+    quarter.
+  - Set aside: counting work in place of time (frames times pixels a
+    test renders, from the test rigs, with a budget for an unmarked
+    test). It could not flake, but it sees only what the rigs count and
+    nothing of shader compiles, which are most of a short test's time.
+- Held by long tests only (the table is in docs/headless-and-ci.md,
+  "What the regression bucket keeps of a long test"): packaging
+  (`script/cmd/package`'s three tests build and launch a program and have
+  always skipped under `-short`); translucent things under temporal
+  anti-aliasing (glass, smoke); the fps report's determinism, and that
+  the bench's captures decode; the nod and the culled picture on the
+  slice's route; seven of `Post.Warm`'s nine branches and all of
+  `WarmTraced`'s (`TestPostWarmDefaultLook` warms the default look
+  only); that a toggled effect gives the picture of one that was always
+  on, effect by effect (`TestPostTogglesEverything` holds lazy against
+  eager, and its comparison with "always on" sees auto exposure alone).
+- `audio`'s `TestWinmmRecoversFromAStall` runs nowhere on CI as far as
+  anyone has shown: it is Windows-only and needs a sound device, so not
+  on the Linux job, and the Windows runner is not known to have one. It
+  is long, and fails beside other packages (board issue #338): it runs
+  where someone runs the full bucket, or it by name, on a Windows machine
+  with sound.
+- The regression bucket tests four packages at a time because sixteen at
+  once failed tests on the laptop that pass alone (`audio`'s
+  `TestReviewCI334LateJudgedByLongWrites`, since judged beside a control
+  device as `TestStats` is, 20 of 20 at the start of such a run; `gpu`'s
+  `TestWriteTextureBandsChunks`, whose helpers now say why a device did
+  not open, which is still not known). The full bucket run by hand on
+  such a machine still tests one package a core (`GFX_TEST_FLAGS=-p=4`
+  there).
+- The bucket's times and its verdict assume a GPU nothing else is using.
+  Beside a program that draws, `gpu`'s `TestTimestampPasses` fails (16 of
+  38 runs for the reviewer, 2 of 20 starts of a regression run here) and
+  every time is longer (`render -short` 371 s against 122). Nothing in
+  `check.sh` looks at the GPU's use.
+- `render` on lavapipe is 35 of the job's 40 minutes, and 15 minutes from
+  its timeout: a suite that grows by two fifths fails there. On 4 cores in
+  WSL (2026-12-22, a run stopped after an hour) fourteen tests took over a
+  minute each and about half the hour between them:
+  `TestPostTogglesEffects` 195 s, `TestMaterialARMGateNeutral` 166,
+  `TestReviewG315UncoverAndCover` 164, `TestInstanceLightCull` 158,
+  `TestTAAFramesTranslucent` 152,
+  `TestReviewG315R2StillThingsWithoutVectors` 142, `TestPostTAAMovers`
+  138, `TestTAAFramesMovers` 114, `TestPostSkipsIdlePasses` 106,
+  `TestPostTargetBytes` 96, `TestTAAFramesPan` 81, `TestMaterialIdentity`
+  71, `TestReviewG315R2SlowPanWithoutVectors` 70,
+  `TestEmitter3DUnderReconstruction` 62. Either those draw less on a
+  software adapter, or the suite is split over parallel jobs.
+- Not yet seen on GitHub, because no run of the workflow as it now is has
+  failed or been cut off: the summary page of a failing run and the
+  `check-linux` and `check-windows` artifacts; a job that is cancelled or
+  runs out of time (that its upload and its "cut off" summary then run,
+  under `cancelled()`); and any pull request at all (one from a
+  `board/**` or `task/**` branch runs twice, by its push and as a pull
+  request: skipping the second left a branch cut before this workflow
+  with no run, so it is not skipped). The actions at their current major
+  versions (checkout, setup-go and upload-artifact v7, on Node 24) ran
+  clean in run 51255773219.
+- The report's summary, not its status, is still wrong in two cases a
+  review found on real output: a parent's message printed after its
+  subtests is listed under the last subtest, and an example's `got:` and
+  `want:` lines are missing. On Windows the gofmt
+  stage of `scripts/check.sh` does not leave out `build/` (`gofmt -l`
+  prints `build\…` there). `TestStats` in `audio` with `GOMAXPROCS=1`
+  cannot tell a mixer that spins before a block from a late machine.
+- The build cache goes stale. `setup-go` keys it on the two `go.sum` files
+  and saves it once a key, so it holds what the first run with that
+  `go.sum` built until `go.sum` changes (the builds took 57 s, 61 s and
+  39 s in a green run). Correct, and less useful with time.
+The scripts are committed without the executable bit, so the workflow
+calls them through `bash`. The one timing test that flaked in a loaded
+sweep (`gpu` upload cliff) now takes the best of three measurements.
 
 ### Licence audit (2026-11-06)
 GPUI (Apache-2.0), Microsoft Terminal (MIT), Evan Wallace's shadow
@@ -103,6 +242,74 @@ Mixamo-style character under `GFX_FBX_ASSETS` and skip without one. Find
 a CC0/CC-BY rigged FBX and add it to `scripts/fetch-assets.sh`.
 
 ## Next
+
+### ffi: what is left of "a Go callback moves the stack inside a native call" (2026-12-22)
+Closed on 2026-12-22, and without an exception since 2026-12-23: nothing
+native code reads or writes is on a goroutine's stack (docs/gpu.md,
+"Stacks, callbacks and what a call may be given", has the evidence, the
+wgpu entry points that call back and the rule; `ffi/callback_stack_test.go`,
+`ffi/escape_test.go`, `gpu/writeblock_test.go` and `gpu`'s
+`TestNativePointersGoThroughFFI` hold it). A stack moves at any Go
+function's prologue, by growth and by a collector's shrink: inside a
+callback, and also on the way into a call, before the native function
+has run. So no amount of room left on it was ever a fix, and neither is
+knowing that the native function is done with some memory early (the
+first version left upload bytes on the caller's stack on that ground;
+they now escape, and small per-frame blocks go through
+`gpu.Queue.WriteBlock`, which copies them). Left open:
+- **arm64 has not been run.** The block pool is one Go file for amd64
+  and arm64 and the arm64 trampoline is untouched, but the tests that
+  move the stack under a call have only run on linux/amd64 and
+  windows/amd64. Run `go test ./ffi` on an Android or other arm64
+  device (the tests need only libc).
+- **A call costs about 20 to 25 ns more on the SysV platforms** (31 to
+  52 ns for libc `labs` on linux/amd64, and about 3 ns more since the
+  block is returned with a `defer`; Windows is unchanged): two atomic
+  operations to borrow and return the block the trampoline writes the
+  result into. cgo's way has no such cost: the block stays on the stack
+  and the trampoline finds it again after the call from the top of the
+  stack (`_cgo_topofstack`). That ties both trampolines to a runtime
+  symbol and needs an arm64 device to verify.
+- **`ffi.Callback` is still purego's off Windows**: three allocations a
+  callback (`render`'s `callbackAllocs`: a frame that collects GPU pass
+  times allocates three times on Linux and never on Windows). A
+  trampoline of its own removes them.
+- **Setup calls allocate their descriptors**, as the price of the
+  compiler keeping them off the stack: one or two small objects for
+  each resource, pipeline, view with a descriptor or bind group
+  created. Nothing in a warm frame (`render/allocs_test.go`); a renderer
+  that makes bind groups every frame pays two more allocations for
+  each. `gpu.Device.CreateBindGroup` could borrow its entries from an
+  `ffi.Pool` if that shows up.
+- **`WriteBuffer` of a local allocates it.** The framework's own
+  per-frame writers of small blocks use `Queue.WriteBlock`; code outside
+  this repository that builds a uniform block in a local and calls
+  `WriteBuffer` every frame now pays one allocation a write until it
+  does the same. The setup-time writes in `render` that still do so
+  (the clip mask's identity block, the cloud noise bake, placeholder
+  images) were left as they are.
+- **`app` and `audio` were read, not converted.** On Windows the calls
+  that run the window procedure inside them are given their pointers
+  either as typed pointer parameters of `Lib.Bind` function values (an
+  indirect call: the argument escapes, and purego keeps it alive) or in
+  `LazyProc.Call`'s argument list (`go:uintptrescapes`), and no nested
+  address of a stack object was found. That does not hold for a
+  `uintptr` parameter of a bound function: a pointer converted for one
+  neither escapes nor is kept alive, and purego's reflection path lies
+  between the conversion and the native code. The X11 layer's
+  `xChangeProperty` calls are written that way, with stack locals
+  (`app/x11_linux.go`, `app/clipboard_x11_linux.go`,
+  `app/icon_x11_linux.go`): open, a ticket of its own. Xlib is given no
+  Go callback there, but none is needed for a stack to move before the
+  call. The two packages have 34 plain `uintptr(unsafe.Pointer(...))`
+  conversions and no test like `gpu`'s.
+- **The source test sees spelling**, not types: `gpu`'s
+  `TestNativePointersGoThroughFFI` lists what it misses in its comment
+  (a pointer reaching the conversion through a field or a call result,
+  a punned word, the elements of `CallStack`'s and `CallF`'s slices,
+  a missing `KeepAlive`). A check on types (`go/types`, per platform)
+  would close the first; nor is a block a native library keeps after
+  the call returns covered (wgpu keeps none).
 
 ### Android: recreate the surface when the window comes back (2026-10-15)
 A locked screen destroys the activity's window; the GPU surface belongs
@@ -170,9 +377,19 @@ recorded here (2026-12-11).
   on the development machine: only what moved could be drawn into the
   second target). Add
   a specular environment (diffuse indirect light is baked into probes,
-  see the next row), and budget shadow updates (a map whose light
-  and casters are unchanged is already left alone; static and moving
-  casters still share one map). Evaluate temporal
+  see the next row). Shadow updates are cached and budgeted (roadmap
+  G3-13: a map whose light and casters are unchanged is left alone,
+  GPU-skinned casters included; `SetShadowBudget` limits the passes
+  redrawn a frame and `ShadowStats` reports them; the spots' maps hold
+  skinned material casters). Open there: static and moving casters
+  still share one map, so one moving caster redraws all of the maps it
+  is in; the limit counts passes, not their cost; no quality tier sets
+  one; a lamp that moves every frame is drawn outside the limit every
+  frame; views that share a renderer under a limit, a `Begin` each, are
+  not promised a turn at the sun's map or the sky map (with every pass
+  dirty the order of the turns can fall on one view every time:
+  `TestReviewG313R3ViewsInTurn`), which wants the renderer to know its
+  views. Evaluate temporal
   filtering for raster AO and volumetrics, planar reflections
   against the slice (GPU particle simulation is in, see the GPU
   particles row below). Lens flare is in
@@ -245,10 +462,37 @@ recorded here (2026-12-11).
   targets, solved in hierarchy order on the world matrices after the
   clip is sampled (`render/ik.go`, `docs/3d.md`). Open: per-joint angle
   limits and hinge axes (FABRIK and the pole are unconstrained), twist
-  spread over twist bones, a pelvis offset and ground query for foot
-  placement on a locomotion fixture (roadmap G3-28), an example. Tested
-  on synthetic rigs and the chain fixture only: no run on a real rigged
-  character yet (`GFX_FBX_ASSETS`).
+  spread over twist bones, an example. Tested on synthetic rigs and the
+  chain fixture only: no run on a real rigged character yet
+  (`GFX_FBX_ASSETS`).
+- **`render` foot placement** (2026-12-22, roadmap G3-28): `FootIK`
+  puts a character's feet on the ground a caller's `GroundQuery`
+  reports, lowers the pelvis for the lowest foot and turns the feet to
+  the ground's normal, at bounded per-tick rates, inside the rig's one
+  hierarchy pass; contact is the animated foot's height and speed; a
+  contact foot is within `FootTolerance` (0.02) of the ground
+  (`render/footik.go`, `docs/3d.md`). The legged fixture is
+  `render/testdata/biped.glb` (idle and walk, generated by
+  `render/biped_fixture_test.go`). A pelvis has one placer, and a
+  leg with a pole is solved at every pose. Open: a planted foot is not
+  locked (a crossfade slides it, and a foot that lands on a riser's
+  edge is out by up to the rise for its ramp or, within `GroundHold`
+  of the edge, for as long as it stands there); contact is one-sided
+  (a sole the clip holds under its own plane counts as planted, and
+  stands that far under the ground); a pole or `Soft` on a leg is
+  switched on at once, not eased in, and is not blended by `Weight`; a
+  `Soft` on a leg pulls the foot short of the clip's own wherever the
+  clip holds the leg near straight, on level ground too (the tolerance's
+  fifth exception; a soft zone measured from the clip's own reach would
+  not);
+  placers on two pelvises of one model, one below the other, are not
+  tested; a foot is a point under its joint (no toe or heel, and a
+  swinging foot is not steered around a step's nose); the rate limit is
+  linear, not a spring; the character's transform is taken as upright
+  and must move smoothly in height; the ground is asked again at every
+  pose of a tick (twice where a transition starts); `examples/slice`'s
+  walker has no legs and stands in place, so foot placement is not in an
+  example yet; no run on a real rigged character (`GFX_FBX_ASSETS`).
 - **`app`** (§8): native Wayland, macOS/iOS windowing and input, and a
   GPU-free headless backend. Native child windows already work on X11
   and Win32. [Platform support matrix](docs/platforms.md)
@@ -637,6 +881,9 @@ Kept as one line each so the next person does not reopen them.
 ## Rules that apply to everything here
 - Bounded runs only: `scripts/bounded.sh`, `scripts/qml-perf.sh`,
   foreground, short `-frames`. Two unfenced runs took a desktop down.
-- Gates before a commit: `scripts/check.sh` (linux/windows/js build+vet,
-  the layering test, tests, smoke), the warning sweep prints 0, and the
-  corpus renders unchanged.
+- Gates: every round of a ticket, its own tests by name; when the
+  reviewer has passed it and before its merge, `scripts/check.sh smoke`
+  (linux/windows/js build+vet, the layering test, the screenshot smoke)
+  and `scripts/check.sh regression` (the tests not marked long; the whole
+  sweep, `scripts/check.sh`, is CI's), the warning sweep prints 0, and
+  the corpus renders unchanged.

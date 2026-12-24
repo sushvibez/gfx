@@ -748,6 +748,7 @@ func (r *Renderer3D) releaseSkin() {
 	rel(r.skinPL)
 	rel(r.skinShadowPL)
 	rel(r.matSkinShadowBind)
+	r.sc.releaseBinds() // the spots' passes' (shadowskin.go)
 	rel(r.matSkinShLayout)
 	rel(r.matSkinShPalLayout)
 	rel(r.matSkinShadowPL)
