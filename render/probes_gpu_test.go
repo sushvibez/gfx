@@ -591,6 +591,19 @@ func TestProbesOffUnchanged(t *testing.T) {
 	if !bytes.Equal(with, shot()) {
 		t.Error("a refused set changed the picture")
 	}
+	// So is a set with a probe that is not a light (ProbeSet.Check reads
+	// the values): NaN, an infinity, a negative number.
+	for what, val := range map[string]float32{"NaN": float32(math.NaN()), "+Inf": float32(math.Inf(1)), "a negative light": -0.5} {
+		worse := &ProbeSet{Volumes: []ProbeVolume{set.Volumes[0]}}
+		worse.Volumes[0].Probes = append([]Probe(nil), set.Volumes[0].Probes...)
+		worse.Volumes[0].Probes[worse.Volumes[0].Index(3, 1, 2)][2][1] = val
+		if err := r3.SetProbes(worse); err == nil {
+			t.Errorf("the renderer took a set with a probe of %s", what)
+		}
+		if !bytes.Equal(with, shot()) {
+			t.Errorf("a set refused for a probe of %s changed the picture", what)
+		}
+	}
 }
 
 // A warm frame with probes set allocates what one without does: nothing.

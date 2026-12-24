@@ -19,6 +19,7 @@ package render
 // volumes matters).
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/chewxy/math32"
@@ -83,14 +84,55 @@ func (b ProbeBake) normalized() ProbeBake {
 	return b
 }
 
+// check says what is wrong with the bake's light, if anything: a sun or a
+// sky that is not a light (a number, finite, zero or more), or a sun's
+// direction that is not a direction.
+func (b ProbeBake) check() error {
+	if !finite3(b.SunDir) {
+		return fmt.Errorf("render: a probe bake's sun shines along %v", b.SunDir)
+	}
+	for _, l := range []struct {
+		what string
+		v    [3]float32
+	}{{"sun", b.Sun}, {"sky overhead", b.SkyTop}, {"sky at the horizon", b.SkyHorizon}} {
+		for _, x := range l.v {
+			if !(finite32(x) && x >= 0) {
+				return fmt.Errorf("render: a probe bake's %s is %v: not a light (finite numbers, zero or more)", l.what, l.v)
+			}
+		}
+	}
+	return nil
+}
+
 // BakeProbes bakes the light of a trace scene (the shapes
 // Renderer3D.SetTraceScene takes) into the given volumes: it returns a set
 // holding a copy of each with its probes filled. It needs no GPU. The
 // volumes' boxes, counts and fades are the caller's; the budgets of
 // ProbeSet.Check apply.
+//
+// What cannot be baked is an error, not a set of bad probes: a sun or a
+// sky that is not finite or is negative, a shape whose place or colour is
+// not finite, and a result ProbeSet.Check refuses (the set is checked
+// before it is returned, so what BakeProbes returns, Renderer3D.SetProbes
+// takes).
 func BakeProbes(scene []TraceInstance, vols []ProbeVolume, cfg ProbeBake) (*ProbeSet, ProbeBakeStats, error) {
 	start := time.Now()
 	cfg = cfg.normalized()
+	if err := cfg.check(); err != nil {
+		return nil, ProbeBakeStats{}, err
+	}
+	for i := range scene {
+		for _, x := range scene[i].Model {
+			if !finite32(x) {
+				return nil, ProbeBakeStats{}, fmt.Errorf("render: shape %d of a probe bake's scene is placed by a matrix that is not finite", i)
+			}
+		}
+		for _, x := range scene[i].Color {
+			if !finite32(x) {
+				return nil, ProbeBakeStats{}, fmt.Errorf("render: shape %d of a probe bake's scene has the colour %v", i, scene[i].Color)
+			}
+		}
+	}
 	set := &ProbeSet{Volumes: make([]ProbeVolume, len(vols))}
 	if len(vols) > MaxProbeVolumes {
 		return nil, ProbeBakeStats{}, (&ProbeSet{Volumes: vols}).Check()
@@ -125,6 +167,12 @@ func BakeProbes(scene []TraceInstance, vols []ProbeVolume, cfg ProbeBake) (*Prob
 				}
 			}
 		}
+	}
+	// The gate every set passes on its way to a renderer, here too: light
+	// that overflowed on its way round the scene is an error now, not a
+	// black patch later.
+	if err := set.Check(); err != nil {
+		return nil, ProbeBakeStats{}, fmt.Errorf("render: the bake's result is not a probe set: %w", err)
 	}
 	return set, ProbeBakeStats{Volumes: len(vols), Probes: total, Rays: b.rays, Bytes: set.Bytes(), Time: time.Since(start)}, nil
 }

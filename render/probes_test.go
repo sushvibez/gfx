@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -354,6 +355,76 @@ func TestProbeSetCheck(t *testing.T) {
 	}
 	if _, _, err := BakeProbes(nil, []ProbeVolume{flat}, ProbeBake{Rays: 1}); err == nil {
 		t.Error("the bake took a flat box")
+	}
+}
+
+// A probe's values are light: a set holding one that is not a number, not
+// finite or negative is refused by Check wherever in the set it is, and so
+// by DecodeProbeSet; zero and the largest float are light. And the bake
+// makes no such set: a sun, a sky or a shape that is not finite is an
+// error, and so is a result that came out negative.
+func TestProbeValuesChecked(t *testing.T) {
+	fresh := func() *ProbeSet {
+		s := probeWalkSet(3, [3]float32{0.1, 0.2, 0.3})
+		s.Volumes = append(s.Volumes, probeWalkSet(1, [3]float32{0.3, 0.2, 0.1}).Volumes[0])
+		return s
+	}
+	ok := fresh()
+	ok.Volumes[0].Probes[3][1][2], ok.Volumes[1].Probes[47][5][0] = 0, math32.MaxFloat32
+	if err := ok.Check(); err != nil {
+		t.Errorf("zero and the largest float are light: %v", err)
+	}
+	if _, err := DecodeProbeSet(ok.Encode()); err != nil {
+		t.Errorf("zero and the largest float are light: %v", err)
+	}
+	for what, val := range map[string]float32{"NaN": math32.NaN(), "+Inf": math32.Inf(1), "-Inf": math32.Inf(-1), "a small negative light": -1e-6} {
+		// The first value of the set, its last, and one in the middle of each volume.
+		for _, at := range [][4]int{{0, 0, 0, 0}, {1, 47, 5, 2}, {0, 20, 3, 1}, {1, 7, 2, 1}} {
+			set := fresh()
+			set.Volumes[at[0]].Probes[at[1]][at[2]][at[3]] = val
+			err := set.Check()
+			if err == nil {
+				t.Errorf("Check passes %s at volume %d, probe %d, face %d, channel %d", what, at[0], at[1], at[2], at[3])
+			} else if want := "probe " + strconv.Itoa(at[1]) + " "; !strings.Contains(err.Error(), want) {
+				t.Errorf("%s at probe %d: the error does not say which probe: %v", what, at[1], err)
+			}
+			if _, err := DecodeProbeSet(set.Encode()); err == nil {
+				t.Errorf("DecodeProbeSet reads a file with %s at volume %d, probe %d", what, at[0], at[1])
+			}
+		}
+	}
+	// The bake.
+	vol := []ProbeVolume{{Min: core.V3(-1, 0, -1), Max: core.V3(1, 2, 1), Counts: [3]int{1, 1, 1}}}
+	floor := []TraceInstance{{Model: core.Mat4Translate(core.V3(0, -0.5, 0)).Mul(core.Mat4Scale(core.V3(40, 1, 40))), Color: [3]float32{0.5, 0.5, 0.5}}}
+	good := ProbeBake{SunDir: core.V3(-0.3, -1, 0.2), Sun: [3]float32{2, 2, 2}, SkyTop: [3]float32{0.2, 0.3, 0.5}, SkyHorizon: [3]float32{0.4, 0.4, 0.4}, Rays: 64}
+	if set, _, err := BakeProbes(floor, vol, good); err != nil || set.Check() != nil {
+		t.Fatalf("the plain bake: %v", err)
+	}
+	nan, inf := math32.NaN(), math32.Inf(1)
+	for what, edit := range map[string]func(b *ProbeBake, s []TraceInstance){
+		"a sky of NaN overhead":          func(b *ProbeBake, s []TraceInstance) { b.SkyTop[0] = nan },
+		"an infinite sky at the horizon": func(b *ProbeBake, s []TraceInstance) { b.SkyHorizon[2] = inf },
+		"a negative sky":                 func(b *ProbeBake, s []TraceInstance) { b.SkyTop[1] = -0.1 },
+		"a sun of NaN":                   func(b *ProbeBake, s []TraceInstance) { b.Sun[1] = nan },
+		"an infinite sun":                func(b *ProbeBake, s []TraceInstance) { b.Sun[2] = inf },
+		"a negative sun":                 func(b *ProbeBake, s []TraceInstance) { b.Sun[0] = -1 },
+		"a sun shining along NaN":        func(b *ProbeBake, s []TraceInstance) { b.SunDir.Y = nan },
+		"a shape placed at NaN":          func(b *ProbeBake, s []TraceInstance) { s[0].Model[13] = nan },
+		"a shape of infinite size":       func(b *ProbeBake, s []TraceInstance) { s[0].Model[0] = inf },
+		"a shape whose colour is NaN":    func(b *ProbeBake, s []TraceInstance) { s[0].Color[1] = nan },
+		// Finite going in, not a light coming out: the floor sends back the
+		// sun's light with its sign turned. Only the check of the result
+		// can refuse this one.
+		"a shape of negative colour (a negative result)": func(b *ProbeBake, s []TraceInstance) { s[0].Color = [3]float32{-0.5, -0.5, -0.5} },
+	} {
+		b, s := good, append([]TraceInstance(nil), floor...)
+		edit(&b, s)
+		set, _, err := BakeProbes(s, vol, b)
+		if err == nil {
+			t.Errorf("%s: the bake returns a set and no error (Check on it: %v)", what, set.Check())
+		} else if set != nil {
+			t.Errorf("%s: the bake returns an error and a set", what)
+		}
 	}
 }
 

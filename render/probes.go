@@ -150,7 +150,8 @@ func (v *ProbeVolume) Position(i, j, k int) core.Vec3 {
 }
 
 // check says what is wrong with the volume's shape, if anything. filled
-// asks for the probes too.
+// asks for the probes too: that there are as many as the lattice has and
+// that every value of theirs is a light (finite, zero or more).
 func (v *ProbeVolume) check(filled bool) error {
 	for a := 0; a < 3; a++ {
 		if v.Counts[a] < 1 || v.Counts[a] > MaxProbes {
@@ -167,8 +168,23 @@ func (v *ProbeVolume) check(filled bool) error {
 	if v.Count() > MaxProbes {
 		return fmt.Errorf("render: a probe volume of %d probes (at most %d)", v.Count(), MaxProbes)
 	}
-	if filled && len(v.Probes) != v.Count() {
+	if !filled {
+		return nil
+	}
+	if len(v.Probes) != v.Count() {
 		return fmt.Errorf("render: a probe volume of %d×%d×%d holds %d probes", v.Counts[0], v.Counts[1], v.Counts[2], len(v.Probes))
+	}
+	// Every value is a light: a number, finite, not negative. One that is
+	// not would be a black or a blown patch in the picture round its probe,
+	// with nothing to say why.
+	for i := range v.Probes {
+		for f := range v.Probes[i] {
+			for c, x := range v.Probes[i][f] {
+				if !(finite32(x) && x >= 0) {
+					return fmt.Errorf("render: probe %d of a volume holds %v on face %d, channel %d: not a light (a finite number, zero or more)", i, x, f, c)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -250,7 +266,11 @@ func (s *ProbeSet) Count() int {
 func (s *ProbeSet) Bytes() int { return probeHeadBytes + s.Count()*probeFloats*4 }
 
 // Check says whether a renderer can take the set: at most MaxProbeVolumes
-// volumes and MaxProbes probes, every volume a box with its probes.
+// volumes and MaxProbes probes, every volume a box with its probes, and
+// every probe's values finite and not negative (a NaN, an infinity or a
+// negative light is refused: DecodeProbeSet and Renderer3D.SetProbes call
+// this, so neither a damaged file nor a bad bake reaches the shader). It
+// reads every value, 18 a probe: a load's work, not a frame's.
 func (s *ProbeSet) Check() error {
 	if s == nil {
 		return nil
