@@ -415,8 +415,12 @@ recorded here (2026-12-11).
     time"). The set's head has three free words: a coarse grid of bits
     over that box (4×4×4, "a volume reaches this cell") would answer
     most of a yard in one test;
-  - only material draws read probes (not particles, rain, haze or the
-    legacy `Draw*` family), and moving objects give the probes nothing;
+  - only the material pipelines read probes: not particles, emitters,
+    rain, haze or the plain `Draw*` family, and not a model on the plain
+    path (one without maps under an LDR camera, unless
+    `Renderer3D.ModelMaterials` is set, which a level with a bake should
+    do and `examples/slice` does; a CPU-skinned model never), and moving
+    objects give the probes nothing;
   - the material fragment stage is at WebGPU's default limits: 8 of 8
     storage buffers and 16 of 16 sampled textures
     (`TestProbeBindingBudget`). The next thing it reads has to share a

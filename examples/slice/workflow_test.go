@@ -230,7 +230,12 @@ func TestSliceDesignerWorkflow(t *testing.T) {
 		t.Fatalf("the reimport cooked %v, want the crate alone (reused %v)", rep.Cooked, rep.Reused)
 	}
 	after := preview()
-	if !(after[1] > before[1]+10 && after[0] < before[0]) {
+	// Greener: more green by three tenths and less red by three tenths,
+	// and more green than red where it was more red than green. (The
+	// crate stands in the room and takes its baked light, G3-16, which is
+	// dim: about 15 of 255. Before the models read the probes this test
+	// asked for ten levels more green, of a crate lit as if outdoors.)
+	if !(after[1] > 1.3*before[1] && after[0] < 0.7*before[0] && after[1] > after[0] && before[0] > before[1]) {
 		t.Fatalf("the preview's crate went from %v to %v; want it greener", before, after)
 	}
 

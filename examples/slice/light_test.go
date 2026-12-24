@@ -275,3 +275,95 @@ func TestSliceLightRoute(t *testing.T) {
 		t.Errorf("pipelines: %d warmed, %d built on the render path", warm, onPath)
 	}
 }
+
+// TestSliceLightModels: the things standing in the room take its baked
+// light as its walls do. The crate (a prop) and the walker (a skinned
+// character) are models, which the renderer draws down its plain path
+// unless told otherwise, and that path reads no probes: the slice sends
+// them down the material pipelines when the level has a bake
+// (Renderer3D.ModelMaterials). Read at the pixels: from the open side,
+// looking west into the room, the crate's top and the walker are darker
+// with the bake than under the frame's constant ambient light, as the
+// wall behind them is; in the yard, the room behind the viewer, the lamp
+// post and the second crate are the same to the byte with the bake and
+// without.
+func TestSliceLightModels(t *testing.T) {
+	needGPU(t)
+	c, err := cookTo(t, "content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, s, err := startWith(c, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !o.r3.ModelMaterials {
+		t.Error("the level has baked light and the slice's models are on the plain path, which reads no probes")
+	}
+	shot := func(tick int, probes *render.ProbeSet) []byte {
+		if err := o.r3.SetProbes(probes); err != nil {
+			t.Fatal(err)
+		}
+		pix, err := frameAt(o, s, tick)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append([]byte(nil), pix...)
+	}
+	// The yard first (tick 300: the viewer 9 m past the open side looking
+	// east, the lamp post and the second crate ahead, the room behind):
+	// outside every volume, models included.
+	yardOn, yardOff := shot(300, s.probes), shot(300, nil)
+	if !bytes.Equal(yardOn, yardOff) {
+		t.Error("in the yard, the room behind, the bake changes the picture")
+	}
+	ready := 0
+	for _, p := range s.props {
+		if _, ok := s.propModel(p); ok && p.cell == "exterior" {
+			ready++
+		}
+	}
+	if ready != 2 {
+		t.Fatalf("%d of the yard's two props are drawn at tick %d: the yard's picture holds no models to compare", ready, s.tick)
+	}
+	// Tick 1100: the viewer at x 4.9 on the way back, looking west.
+	with, without := shot(1100, s.probes), shot(1100, nil)
+	vp, _ := s.camera(shotW, shotH)
+	lum := func(pix []byte, at core.Vec3) float64 {
+		cp := vp.MulVec4(core.V4(at.X, at.Y, at.Z, 1))
+		x, y := int((cp.X/cp.W*0.5+0.5)*shotW), int((0.5-cp.Y/cp.W*0.5)*shotH)
+		if cp.W <= 0 || x < 1 || y < 1 || x >= shotW-1 || y >= shotH-1 {
+			t.Fatalf("the point %v is not in the picture", at)
+		}
+		var sum float64
+		for dy := -1; dy <= 1; dy++ {
+			for dx := -1; dx <= 1; dx++ {
+				i := ((y+dy)*shotW + x + dx) * 4
+				sum += (0.2126*float64(pix[i]) + 0.7152*float64(pix[i+1]) + 0.0722*float64(pix[i+2])) / 9
+			}
+		}
+		return sum
+	}
+	wp := s.level.Walker.Pos
+	crate := s.level.Cells[0].Props[0]
+	for _, pl := range []struct {
+		name string
+		at   core.Vec3
+	}{
+		{"the west wall (a level box)", core.V3(-6, 1.6, 0)},
+		{"the crate's top (a prop)", core.V3(crate.Pos[0], crate.Pos[1]+0.5*crate.Scale[1], crate.Pos[2])},
+		{"the walker, 1 m up (a skinned model)", core.V3(wp[0], wp[1]+1, wp[2])},
+	} {
+		a, b := lum(without, pl.at), lum(with, pl.at)
+		t.Logf("%-38s %.1f of 255 under the frame's ambient light, %.1f with the bake", pl.name, a, b)
+		// In the room's shade the bake holds 0.005 to 0.025 where the
+		// frame's ambient term is 0.055: everything there is darker by a
+		// fifth at the very least.
+		if !(b < 0.8*a) {
+			t.Errorf("%s reads %.1f with the bake and %.1f without: it does not take the room's baked light", pl.name, b, a)
+		}
+	}
+	if warm, onPath := o.r3.PipelineCounts(); warm == 0 || onPath != 0 {
+		t.Errorf("pipelines: %d warmed, %d built on the render path", warm, onPath)
+	}
+}

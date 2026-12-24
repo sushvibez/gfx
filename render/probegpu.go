@@ -160,7 +160,11 @@ type probeState struct {
 // (BakeProbes, DecodeProbeSet): from the next frame, material draws inside
 // a probe volume take its light in place of the frame's ambient term
 // (FrameSettings.Ambient, SkyAmbient, SkyLight and what dims it), and
-// blend into that term across the volume's fades. The material's own
+// blend into that term across the volume's fades. Material draws only:
+// a model's primitives without maps go down the plain path under an LDR
+// camera, which reads no probes, unless ModelMaterials is set (set it
+// for a scene with baked light), and the plain Draw* family, particles
+// and emitters never read them. The material's own
 // occlusion and traced occlusion dim it as they dim the ambient term.
 // nil, or a set with no volumes, takes the probes away, and the picture is
 // what it was without them. The set is copied to the GPU here and now, so

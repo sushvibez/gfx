@@ -326,11 +326,15 @@ func newSlice(c *cooked, r3 *render.Renderer3D) (*slice, error) {
 		s.cells.add(cell.Name, cell.Min, cell.Max, ids)
 	}
 	if sliceLamps {
-		// The lamps light what the material pipelines draw, and only that
-		// casts into their maps: the models go that way too.
 		s.lamps = lampLights(s.level)
-		r3.ModelMaterials = true
 	}
+	// The models go down the material pipelines, as the level's boxes do,
+	// whenever there is light only those pipelines read: the level's baked
+	// light (a crate or a walker on the plain path would stand in the dark
+	// room lit as if it were outdoors) or the lamps (which light what the
+	// material pipelines draw, and only that casts into their maps). A
+	// level with neither keeps its models on the plain path.
+	r3.ModelMaterials = s.probes != nil || sliceLamps
 	s.place()
 	return s, nil
 }

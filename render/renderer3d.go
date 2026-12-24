@@ -52,9 +52,11 @@ type Renderer3D struct {
 	// ModelMaterials sends every model primitive through the material
 	// pipelines, as an HDR camera does (FrameSettings.Tonemap =
 	// TonemapHDR). A primitive without maps otherwise takes the plain
-	// path, which point and spot lights do not light and which casts into
-	// no spot's shadow map; a CPU-skinned primitive keeps the plain path
-	// either way. Off by default: the two paths shade differently.
+	// path, which point and spot lights do not light, which reads no
+	// baked light (SetProbes) and which casts into no spot's shadow map;
+	// a CPU-skinned primitive keeps the plain path either way. Off by
+	// default: the two paths shade differently. A scene with lamps or
+	// with probes wants it on.
 	ModelMaterials bool
 
 	// LODBias multiplies the projected size of every model with levels of

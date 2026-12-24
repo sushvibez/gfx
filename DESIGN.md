@@ -1155,8 +1155,11 @@ volumes of ambient-cube probes (six colours a probe, 8 volumes and 4096
 probes a set), `ProbeSet.Encode`/`DecodeProbeSet` carry them as content, and
 `Renderer3D.SetProbes` gives them to the material shader, which blends
 the eight round a pixel in place of the ambient term and fades a volume
-into that term past its faces. It is diffuse, static and leaks through
-thin walls; there is still no specular environment (no IBL or reflection
+into that term past its faces. Only the material pipelines read them: a
+model without maps under an LDR camera does when
+`Renderer3D.ModelMaterials` is set (2026-12-24: `examples/slice` sets it
+for its baked room). It is diffuse, static and leaks through thin
+walls; there is still no specular environment (no IBL or reflection
 probe). The probes took the last storage buffer the material fragment
 stage may read under WebGPU's default limits (8 of 8, and 16 of 16
 sampled textures): see docs/3d.md, "Baked indirect light".
