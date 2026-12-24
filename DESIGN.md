@@ -91,7 +91,8 @@ that neither shows, and none of them has a section below:
   element.
 - `content` (beside `gpu`, importing only `core`): content IDs in `.meta`
   sidecars, cook manifests with dependency hashes, the image, glTF, data
-  and blob cookers, packs and packages; `content/stream` loads by ID
+  and blob cookers (a cooker that needs `render`'s types is `render`'s:
+  `LODCooker`, `EmitterCooker`), packs and packages; `content/stream` loads by ID
   through bounded read, decode and upload stages. `script/cmd/cook` and
   `script/cmd/package` are its tools.
 - `physics` (beside `app`, importing only `core`): `physics/p3` is 3D
@@ -283,7 +284,9 @@ with instances of other scenes and per-node overrides; `Doc.Instantiate`
 loads one into a `scene.Tree`, and `Live` adds and removes documents with
 `Create`/`Ready`/`Destroy` hooks. `examples/sceneeditor` is its one user:
 nothing in the framework yet draws a `mesh` component or makes a body of
-a `collider`. The tree's own nodes are still untyped, unnamed and without
+a `collider`. (Since 2026-12-24 the editor registers an `emitter`
+component of its own, a node that runs an emitter file: §9's status
+note.) The tree's own nodes are still untyped, unnamed and without
 signals.
 
 ## 5. GPU layer — WebGPU and nothing else
@@ -701,6 +704,17 @@ the CPU rule in `render/particles` (`Emitter`) is both the oracle the
 tests read the buffer back against and the fallback on a device without
 compute pipelines. The `Pool` above stays the path for the few lit puffs
 a game places by hand.
+
+*Status (2026-12-24):* an emitter's description has a saved form (roadmap
+G3-30, `render/emitterfile.go`): a JSON source a designer edits
+(`<name>.emitter.json`: a version and `particles.EmitterParams`' own
+fields), read whole or refused by `DecodeEmitter`, written one way by
+`EncodeEmitter`, and cooked by `EmitterCooker`, a `content.Cooker` that
+lives in `render` as `LODCooker` does, since `content` imports `core`
+alone and the type and its limits are `render`'s. `examples/sceneeditor`
+edits the rate and the bounds of one and previews it; `examples/slice`
+ships one and runs it from its package. There is no effect graph, no
+curve and no library: one emitter, one file.
 
 *Status (2026-11-13):* `Post.LogDepth` lets the ambient occlusion read a
 logarithmic depth buffer (d = log2(1 + z) · LogDepth), so a planet-scale

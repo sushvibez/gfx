@@ -497,6 +497,27 @@ recorded here (2026-12-11).
   the forces are gravity, drag and wind, the tick counter wraps after
   2^32 ticks, at most 64 pending steps are kept, and it has not been run
   in a browser or on a discrete GPU.
+- **Emitter resources** (2026-12-24, roadmap G3-30): an emitter's
+  description is a file (`<name>.emitter.json`, `render.DecodeEmitter`,
+  `EncodeEmitter`, `ValidateEmitter`), cooked by `render.EmitterCooker`
+  into the package; `examples/sceneeditor` edits its rate and bounds in
+  the inspector with undo and runs it in the viewport, and
+  `examples/slice` ships one and runs it from the installed package
+  (`docs/3d.md`, "Emitter files"). Open: the inspector has the rate and
+  the bounds only (the other 21 fields are edited in the file, and the
+  capacity cannot change in a running editor); one emitter a level in the
+  slice and no library of effects; no curves over a particle's life
+  beyond the two ends the type has; the emitter is not picked in the
+  viewport and its bounds are not drawn there; nothing checks that the
+  particles stay inside the bounds a designer types (the slice's test
+  does for its own file); the `emitter` scene component is the editor's
+  own (`scenefile.Register`), not one of scenefile's, and nothing but the
+  editor reads a scene with one; an emitter on a node an instanced scene
+  brings is not opened; `content.DefaultCookers()` cannot hold the cooker
+  (layering), so every cook that has emitters must name it first and one
+  that forgets cooks the file as plain data (the slice refuses that); no
+  hot reload of a changed source in a running game; not run in a
+  browser.
 - **`render` inverse kinematics** (2026-12-11): `Model.IK()` has
   two-bone, FABRIK and aim goals with weights, model- or world-space
   targets, solved in hierarchy order on the world matrices after the
