@@ -153,6 +153,26 @@ func TestReviewG330HandEditedCook(t *testing.T) {
 // slice then has none, and its report says so); a slice on a new renderer
 // after the first renderer was released works; and the map keeps an entry
 // for every renderer there has been.
+//
+// Changed in the fix round (the implementer, not the reviewer): this
+// test's own finding, m7, asked for the map to go and the slice to own
+// its emitter, and the test read the map, so it could not stand as
+// written. Three lines changed; every other assertion is the reviewer's:
+//
+//   - `before := len(sliceEmitters)` is gone, and the last line,
+//     `t.Logf("sliceEmitters held %d renderers before the test and holds
+//     %d after it: both released ones are still keys", before,
+//     len(sliceEmitters))`, with it: there is no map to count.
+//   - `s1.release()` stands before the second newSlice. The first slice's
+//     emitter is now released by the first slice, not by the making of a
+//     second one, so the two assertions that follow ("the first slice's
+//     emitter is still the renderer's after a second slice", "the first
+//     slice reports on an emitter it no longer has") hold of a slice that
+//     was released, which is what a caller has to do before it starts
+//     another on the same renderer (shadows_test.go does).
+//
+// What two slices alive on one renderer do (each keeps its emitter and
+// both are drawn) is in the implementer's TestSliceOwnsItsEmitter.
 func TestReviewG330TwoSlicesOneRenderer(t *testing.T) {
 	long(t) // three slices on two devices: 6 s
 	needGPU(t)
@@ -160,7 +180,6 @@ func TestReviewG330TwoSlicesOneRenderer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := len(sliceEmitters)
 	o, s1, err := startWith(c, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -169,6 +188,7 @@ func TestReviewG330TwoSlicesOneRenderer(t *testing.T) {
 		t.Fatal(err)
 	}
 	e1 := s1.emitter
+	s1.release()
 	s2, err := newSlice(c, o.r3)
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +234,6 @@ func TestReviewG330TwoSlicesOneRenderer(t *testing.T) {
 		t.Errorf("a slice on a new renderer: %+v", st)
 	}
 	o2.r3.Release()
-	t.Logf("sliceEmitters held %d renderers before the test and holds %d after it: both released ones are still keys", before, len(sliceEmitters))
 }
 
 // TestReviewG330EmitterTickIsTheRoutes: at route tick 300 the emitter is

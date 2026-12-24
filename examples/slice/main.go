@@ -157,6 +157,7 @@ func runCheck(tracePath string, fov float32) error {
 	if err != nil {
 		return err
 	}
+	defer s.release()
 	load := time.Since(loadStart)
 	rec := frametrace.New(frametrace.Options{Build: "slice", Profile: fmt.Sprintf("offscreen-%dx%d", shotW, shotH), Fixture: "examples/slice route.json"})
 	o.r3.OnPipeline = func(e render.PipelineEvent) { rec.Event(e.String()) }
@@ -254,6 +255,7 @@ func screenshot(path string, at int, fov float32) error {
 	if err != nil {
 		return err
 	}
+	defer s.release()
 	pix, err := frameAt(o, s, at)
 	if err != nil {
 		return err
@@ -314,6 +316,7 @@ func runWindow(maxFrames int, fov float32) error {
 	if err != nil {
 		return err
 	}
+	defer s.release()
 	if fov > 0 {
 		s.settings.FOV = fov
 	}

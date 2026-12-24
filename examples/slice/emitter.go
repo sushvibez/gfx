@@ -61,18 +61,12 @@ func (c *cooked) emitterParams(d *emitterDoc) (particles.EmitterParams, error) {
 	return p, nil
 }
 
-// sliceEmitters is the emitter the last slice made on each renderer. An
-// emitter belongs to its renderer and is drawn by it for as long as it
-// lives, so a slice made on a renderer that has had one (a test's second
-// walk on the same device) releases that one first.
-var sliceEmitters = map[*render.Renderer3D]*render.Emitter3D{}
-
-// loadEmitter makes the level's emitter, if it has one.
+// loadEmitter makes the level's emitter, if it has one. The slice owns
+// it: the renderer draws an emitter for as long as it lives, whoever made
+// it, so a slice that is done gives it back (release), and one whose
+// renderer is released first is left with an emitter that ignores every
+// call.
 func (s *slice) loadEmitter() error {
-	if old := sliceEmitters[s.r3]; old != nil {
-		old.Release()
-		delete(sliceEmitters, s.r3)
-	}
 	d := s.level.Emitter
 	if d == nil {
 		return nil
@@ -85,8 +79,21 @@ func (s *slice) loadEmitter() error {
 		return fmt.Errorf("slice: %s: %w", d.Source, err)
 	}
 	s.emitter.SetOrigin(particles.Vec3{X: float64(d.Pos[0]), Y: float64(d.Pos[1]), Z: float64(d.Pos[2])})
-	sliceEmitters[s.r3] = s.emitter
 	return nil
+}
+
+// release ends the slice: what it made that its renderer keeps drawing
+// with no draw call from the slice, which is its emitter, is released.
+// (Its models and materials are drawn only by the slice's own calls and
+// go with the renderer.) Another slice may then be made on the renderer;
+// two slices alive on one renderer would each have their emitter in its
+// picture. A released slice steps and draws without one, and reports
+// none.
+func (s *slice) release() {
+	if s.emitter != nil {
+		s.emitter.Release()
+		s.emitter = nil
+	}
 }
 
 // stepEmitter takes the emitter one tick (step). A frame simulates what
@@ -146,6 +153,9 @@ func stateOf(slots []particles.EmitterParticle) emitterState {
 // now, read back from the GPU.
 func (s *slice) emitterReport() (string, error) {
 	e := s.emitter
+	if e == nil {
+		return "", fmt.Errorf("slice: no emitter to report on (the level has none, or the slice is released)")
+	}
 	slots, err := e.ReadState()
 	if err != nil {
 		return "", err

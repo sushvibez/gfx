@@ -12,7 +12,8 @@ import (
 // shadowStart opens the slice with the four lamps under a limit on the
 // shadow maps redrawn a frame (0: none), as the command's -lamps and
 // -shadow-budget do: on a device of its own, or with o given on that one's
-// renderer, a second walk of the route beside the first.
+// renderer, a second walk of the route after the first, whose slice the
+// caller has released.
 func shadowStart(t *testing.T, c *cooked, limit int, o *offscreen) (*offscreen, *slice) {
 	t.Helper()
 	sliceLamps, shadowBudget = true, limit
@@ -124,6 +125,10 @@ func TestSliceShadowBudgetStart(t *testing.T) {
 	o, s := shadowStart(t, c, 1, nil)
 	got, pix := shadowRun(t, o, s, last)
 	t.Log(got)
+	// The first walk is done: its slice gives back what the renderer would
+	// go on drawing for it (the level's emitter), and the second walk has
+	// the renderer to itself.
+	s.release()
 	_, s = shadowStart(t, c, 0, o)
 	free, want := shadowRun(t, o, s, last)
 	t.Log(free)

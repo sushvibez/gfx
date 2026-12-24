@@ -193,3 +193,63 @@ func TestSliceEmitterNeedsItsCooker(t *testing.T) {
 		t.Fatalf("the emitter from a cook that names its cooker: %+v (%v)", p, err)
 	}
 }
+
+// TestSliceOwnsItsEmitter: the level's emitter is the slice's, made with
+// it and released with it (release), and nothing else keeps it: no
+// package-level record of renderers (roadmap G3-30, review round 1). Two
+// slices alive on one renderer each have their emitter; releasing the
+// first gives its buffers back to the device and leaves the second's
+// running; a released slice steps without an emitter and has none to
+// report; release twice, and release after the renderer is gone, do
+// nothing.
+func TestSliceOwnsItsEmitter(t *testing.T) {
+	needGPU(t)
+	c, err := cookTo(t, "content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, s1, err := startWith(c, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := frameAt(o, s1, 20); err != nil {
+		t.Fatal(err)
+	}
+	e1 := s1.emitter
+	s2, err := newSlice(c, o.r3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2 := s2.emitter
+	if e1 == nil || e2 == nil || e1 == e2 || e1.Stats().Capacity != 2048 || e1.Stats().Tick != 20 || e2.Stats().Capacity != 2048 {
+		t.Fatalf("two slices on one renderer: the first's emitter %+v, the second's %+v", e1.Stats(), e2.Stats())
+	}
+	const slots = 2048 * 48
+	held := o.dev.AllocatedBytes()
+	s1.release()
+	if back := held - o.dev.AllocatedBytes(); back < slots || back > slots+4096 {
+		t.Errorf("releasing a slice gave the device %d bytes back; its emitter's slots are %d", back, slots)
+	}
+	if st := e1.Stats(); s1.emitter != nil || st.Capacity != 0 || st.GPU {
+		t.Errorf("a released slice's emitter: %+v (the slice still has one: %v)", st, s1.emitter != nil)
+	}
+	s1.step() // nothing to step, and nothing to trip on
+	if _, err := s1.emitterReport(); err == nil || !strings.Contains(err.Error(), "released") {
+		t.Errorf("a released slice's report: %v", err)
+	}
+	s1.release()
+	if _, err := frameAt(o, s2, 30); err != nil {
+		t.Fatal(err)
+	}
+	if st := e2.Stats(); st.Tick != 30 || st.Capacity != 2048 || s2.emitter != e2 {
+		t.Errorf("the second slice's emitter after the first was released: %+v", st)
+	}
+	if line, err := s2.emitterReport(); err != nil || !strings.Contains(line, "tick 30,") {
+		t.Errorf("the second slice's report: %q (%v)", line, err)
+	}
+	o.r3.Release()
+	s2.release()
+	if s2.emitter != nil || e2.Stats().Capacity != 0 {
+		t.Errorf("a slice released after its renderer: %+v", e2.Stats())
+	}
+}
