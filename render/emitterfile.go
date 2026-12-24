@@ -40,8 +40,12 @@ import (
 //     emitter's default (EmitterParams). The version is not optional.
 //   - A file is taken whole or not at all. DecodeEmitter refuses, naming
 //     the field: one it does not know, a value of the wrong type or a
-//     vector of the wrong length, a number that is not finite or does not
-//     fit, and whatever ValidateEmitter refuses.
+//     vector of the wrong length, a null anywhere, a number that is not
+//     finite or is too large for its type, and whatever ValidateEmitter
+//     refuses. A number nearer zero than the smallest float32 (1e-50) is
+//     not refused: it is zero, as it would be in any float32.
+//   - A file is small: one whose text, without the space round it, is
+//     over EmitterFileMaxBytes is refused before it is parsed.
 //   - EncodeEmitter writes the one form of a description: decoding it
 //     gives the same EmitterParams to the bit, and two files that differ
 //     in spacing, in field order or in fields left out encode alike.
@@ -55,6 +59,12 @@ import (
 // EmitterFileVersion is the emitter file format DecodeEmitter reads and
 // EncodeEmitter writes.
 const EmitterFileVersion = 1
+
+// EmitterFileMaxBytes is the most text an emitter file may be, not
+// counting space before and after it. A description is under a kilobyte
+// in the one form; the bound keeps a file that is something else (or is
+// hostile) from being parsed at all.
+const EmitterFileMaxBytes = 64 << 10
 
 // What a cook makes of an emitter source: the kind its manifest entry
 // has, the suffix a source file's name ends in and the name of its one
@@ -201,6 +211,12 @@ func DecodeEmitter(b []byte) (particles.EmitterParams, error) {
 }
 
 func decodeEmitter(b []byte) (p particles.EmitterParams, err error) {
+	// The text without the space round it (JSON's own four characters),
+	// so that the bound is on what is parsed.
+	b = bytes.Trim(b, " \t\r\n")
+	if len(b) > EmitterFileMaxBytes {
+		return p, fmt.Errorf("render: emitter: %d bytes of text (an emitter file is at most %d)", len(b), EmitterFileMaxBytes)
+	}
 	// Token by token, so that a field written twice is seen.
 	dec := json.NewDecoder(bytes.NewReader(b))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
@@ -268,20 +284,31 @@ func decodeEmitter(b []byte) (p particles.EmitterParams, err error) {
 }
 
 // decodeEmitterValue reads one field's value into dst, strictly: no null,
-// a vector of exactly its length, a kind by its word.
+// in a vector either (encoding/json takes a null for "leave it as it
+// is", which in a list of numbers is a zero nobody wrote), a vector of
+// exactly its length, a kind by its word.
 func decodeEmitterValue(raw json.RawMessage, dst any) error {
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	null := func(raw json.RawMessage) bool { return bytes.Equal(bytes.TrimSpace(raw), []byte("null")) }
+	if null(raw) {
 		return errors.New("null")
 	}
 	vec := func(raw json.RawMessage, dst []float32) error {
-		var s []float32
+		if null(raw) {
+			return errors.New("null, want a list of numbers")
+		}
+		var s []*float32
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return emitterValueErr(err)
 		}
 		if len(s) != len(dst) {
 			return fmt.Errorf("%d numbers, want %d", len(s), len(dst))
 		}
-		copy(dst, s)
+		for i, v := range s {
+			if v == nil {
+				return fmt.Errorf("null where number %d of %d is wanted", i+1, len(dst))
+			}
+			dst[i] = *v
+		}
 		return nil
 	}
 	switch d := dst.(type) {
@@ -327,6 +354,9 @@ func decodeEmitterValue(raw json.RawMessage, dst any) error {
 func emitterValueErr(err error) error {
 	var te *json.UnmarshalTypeError
 	if errors.As(err, &te) {
+		// A number that the type cannot hold comes as "number 1e40": it is
+		// a number, and the message says what is wrong with it.
+		num, isNum := strings.CutPrefix(te.Value, "number ")
 		want := "a number"
 		switch te.Type.Kind().String() {
 		case "bool":
@@ -337,8 +367,13 @@ func emitterValueErr(err error) error {
 			want = "a list of numbers"
 		case "int", "uint32":
 			want = "a whole number that fits"
-		case "float32":
-			want = "a number that fits"
+			if isNum {
+				return fmt.Errorf("%s is not a whole number this field can hold", num)
+			}
+		case "float32", "ptr":
+			if isNum {
+				return fmt.Errorf("%s is too large for a float32 (at most %g)", num, float32(math.MaxFloat32))
+			}
 		}
 		return fmt.Errorf("%s, want %s", te.Value, want)
 	}

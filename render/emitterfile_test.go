@@ -132,10 +132,18 @@ func TestEmitterFileRefuses(t *testing.T) {
 		{"unknown field", with("rat", "900"), `unknown field "rat"`},
 		{"negative rate", with("rate", "-1"), "rate -1 is negative"},
 		{"inverted bounds", with("boundsLo", "[-4,5,2]"), "the bounds are inverted: boundsLo [-4 5 2] is over boundsHi [4 4 10] on y"},
-		{"bounds that do not fit a float", with("boundsHi", "[4,1e39,10]"), "boundsHi: number 1e39, want a number that fits"},
+		{"bounds that do not fit a float", with("boundsHi", "[4,1e39,10]"), "boundsHi: 1e39 is too large for a float32 (at most 3.4028235e+38)"},
+		{"a rate that does not fit a float", with("rate", "1e40"), "rate: 1e40 is too large for a float32 (at most 3.4028235e+38)"},
+		{"a ground that does not fit a float", with("ground", "-1e40"), "ground: -1e40 is too large for a float32"},
+		{"a null in the bounds", with("boundsLo", "[null,0,2]"), "boundsLo: null where number 1 of 3 is wanted"},
+		{"a null in a life", with("life", "[1,null]"), "life: null where number 2 of 2 is wanted"},
+		{"a null in a colour", with("color", "[[1,null,0.35,1],[1,0.25,0.05,0.1]]"), "color: null where number 2 of 4 is wanted"},
+		{"a null for a colour", with("color", "[null,[1,0.25,0.05,0.1]]"), "color: null, want a list of numbers"},
+		{"a seed over 32 bits", with("seed", "4294967296"), "seed: 4294967296 is not a whole number this field can hold"},
+		{"a file over the size", with("note", `"`+strings.Repeat("a", EmitterFileMaxBytes)+`"`), "bytes of text (an emitter file is at most 65536)"},
 		{"capacity over the limit", with("capacity", "1048577"), "capacity 1048577 is over the most an emitter can have, 1048576"},
 		{"negative capacity", with("capacity", "-1"), "capacity -1 is negative"},
-		{"capacity not whole", with("capacity", "40.5"), "capacity: number 40.5, want a whole number that fits"},
+		{"capacity not whole", with("capacity", "40.5"), "capacity: 40.5 is not a whole number this field can hold"},
 		{"bounds of two numbers", with("boundsLo", "[-4,0]"), "boundsLo: 2 numbers, want 3"},
 		{"bounds of four numbers", with("boundsHi", "[4,4,10,1]"), "boundsHi: 4 numbers, want 3"},
 		{"one colour", with("color", "[[1,1,1,1]]"), "color: 1 colours, want 2"},
@@ -162,6 +170,22 @@ func TestEmitterFileRefuses(t *testing.T) {
 		if p != (particles.EmitterParams{}) {
 			t.Errorf("%s: a refused file gave %+v", c.name, p)
 		}
+	}
+
+	// The size is the text's, not the space round it; and a number nearer
+	// zero than a float32 holds is zero, not refused.
+	padded := strings.Repeat(" \r\n\t", EmitterFileMaxBytes) + with("rate", "1e-50") + strings.Repeat("\n", EmitterFileMaxBytes)
+	if p, err := DecodeEmitter([]byte(padded)); err != nil || p.Rate != 0 || p.Seed != fileSparks().Seed {
+		t.Errorf("a file in %d bytes of space with a rate of 1e-50: rate %v, %v", len(padded), p.Rate, err)
+	}
+	text := func(s string) int { return len(strings.TrimSpace(s)) }
+	atLimit := with("pos", "[0,0,0"+strings.Repeat(" ", EmitterFileMaxBytes-text(with("pos", "[0,0,0]")))+"]")
+	if _, err := DecodeEmitter([]byte(atLimit)); err != nil || text(atLimit) != EmitterFileMaxBytes {
+		t.Errorf("a file of %d bytes of text: %v", text(atLimit), err)
+	}
+	over := strings.Replace(atLimit, "[0,0,0 ", "[0,0,0  ", 1)
+	if _, err := DecodeEmitter([]byte(over)); err == nil || text(over) != EmitterFileMaxBytes+1 {
+		t.Errorf("a file of %d bytes of text was taken (%v)", text(over), err)
 	}
 
 	// What JSON cannot say and a program can: not a number, infinite.
