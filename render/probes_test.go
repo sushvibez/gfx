@@ -507,6 +507,67 @@ func TestProbeWalkStep(t *testing.T) {
 	}
 }
 
+// The box the shader tests before it reads a volume (ProbeVolume.reach) is
+// exact: a point outside it has a weight of exactly nothing, so turning
+// the point away there changes no pixel. Volumes far from the origin with
+// short fades are where rounding would show: a float at 20 km is 2 mm,
+// twice the shortest fade. Walked a float at a time across each of the
+// box's six faces, from four floats inside it to four outside.
+func TestProbeReachExact(t *testing.T) {
+	rng := probeRNG(2)
+	outside, kept := 0, 0
+	for trial := 0; trial < 4000; trial++ {
+		far := []float32{0, 3, 1000, 20000, 250000}[trial%5]
+		c := core.V3(far*(rng.float()*2-1), far*(rng.float()*2-1), far*(rng.float()*2-1))
+		fade := func() float32 { return []float32{0, 0.001, 0.0037, 0.1, 3}[rng.next()%5] }
+		v := ProbeVolume{Min: c, Max: c.Add(core.V3(1+10*rng.float(), 1+10*rng.float(), 1+10*rng.float())), Counts: [3]int{1, 1, 1},
+			FadeMin: core.V3(fade(), fade(), fade()), FadeMax: core.V3(fade(), fade(), fade())}
+		if err := v.check(false); err != nil {
+			t.Fatal(err)
+		}
+		lo, hi := v.reach()
+		mid := v.Min.Add(v.Max).Scale(0.5)
+		for axis := 0; axis < 3; axis++ {
+			for side := 0; side < 2; side++ {
+				edge := [3]float32{lo.X, lo.Y, lo.Z}[axis]
+				out := math32.Inf(-1)
+				if side == 1 {
+					edge, out = [3]float32{hi.X, hi.Y, hi.Z}[axis], math32.Inf(1)
+				}
+				// From four floats inside the box's face to four outside it.
+				x := edge
+				for i := 0; i < 4; i++ {
+					x = math32.Nextafter(x, -out)
+				}
+				for i := 0; i < 9; i++ {
+					p := mid
+					switch axis {
+					case 0:
+						p.X = x
+					case 1:
+						p.Y = x
+					default:
+						p.Z = x
+					}
+					isOut := p.X < lo.X || p.Y < lo.Y || p.Z < lo.Z || p.X > hi.X || p.Y > hi.Y || p.Z > hi.Z
+					if w := v.Weight(p); isOut && w != 0 {
+						t.Fatalf("volume %v…%v fading %v, %v: the point %v is outside its reach %v…%v and has the weight %g", v.Min, v.Max, v.FadeMin, v.FadeMax, p, lo, hi, w)
+					} else if isOut {
+						outside++
+					} else if w > 0 {
+						kept++
+					}
+					x = math32.Nextafter(x, out)
+				}
+			}
+		}
+	}
+	t.Logf("%d points a float or more outside a volume's reach, each with a weight of exactly 0; %d points inside it with a weight", outside, kept)
+	if outside < 90000 {
+		t.Errorf("only %d points were outside: the walk does not cross the faces", outside)
+	}
+}
+
 // Between probes the light is theirs blended along each axis, and past the
 // outermost it is the nearest one's.
 func TestProbeLattice(t *testing.T) {
@@ -529,6 +590,25 @@ func TestProbeLattice(t *testing.T) {
 			}
 		}
 	}
+}
+
+// probeRampSet is a set for reading the shader's arithmetic at the far end
+// of what a volume's record can say: the probes' light runs evenly from
+// one end of each lattice to the other, in a colour of the volume's own,
+// so a count or a first probe read wrongly from the record shows as
+// another light everywhere in the volume.
+func probeRampSet(vols ...ProbeVolume) *ProbeSet {
+	set := &ProbeSet{}
+	for vi, v := range vols {
+		v.Probes = make([]Probe, v.Count())
+		for i := range v.Probes {
+			r := float32(i) / float32(max(len(v.Probes)-1, 1))
+			l := [3]float32{0.1 + 0.8*r, 0.9 - 0.8*r, 0.2 + 0.3*float32(vi)}
+			v.Probes[i] = Probe{l, l, l, l, l, l}
+		}
+		set.Volumes = append(set.Volumes, v)
+	}
+	return set
 }
 
 // Reading the probes on the CPU allocates nothing.

@@ -501,6 +501,76 @@ func TestProbeWalkGPU(t *testing.T) {
 	}
 }
 
+// The volume's record at its limits (probegpu.go packs a volume's three
+// counts and its first probe into 16 bits each): a lattice of 4096 probes
+// in a row along x, then one of 2000 along y beside one of 2096 along z
+// whose first probe is the 2000th. A floor through each, from above: every
+// pixel is ProbeSet.Light at its own point.
+func TestProbeRecordLimits(t *testing.T) {
+	const w, h = 320, 80
+	v := newProbeView(t, w, h)
+	fs := DefaultFrameSettings()
+	fs.Tonemap, fs.Exposure = TonemapHDR, 1
+	fs.Ambient = RGBA{R: 0.30, G: 0.36, B: 0.45, A: 1}
+	fs.Sun = RGBA{R: 1e-6, G: 1e-6, B: 1e-6, A: 1}
+	v.r3.SetFrameSettings(fs)
+	outdoor := [3]float32{0.30, 0.36, 0.45}
+	albedo := [3]float32{0.5, 0.6, 0.7}
+	floor := []TraceInstance{{Model: core.Mat4Translate(core.V3(0, 0.74, 0)).Mul(core.Mat4Scale(core.V3(40, 0.02, 40))), Color: albedo}}
+	eye := core.V3(0, 20, 0)
+	vp := core.Mat4Ortho(-10, 10, -2.5, 2.5, 1, 40).Mul(core.Mat4LookAt(eye, core.V3(0, 0, 0), core.V3(0, 0, -1)))
+	inv, ok := vp.Inverse()
+	if !ok {
+		t.Fatal("no inverse")
+	}
+	up := core.V3(0, 1, 0)
+	for _, c := range []struct {
+		name string
+		set  *ProbeSet
+	}{
+		{"4096 probes along x", probeRampSet(
+			ProbeVolume{Min: core.V3(-8, 0, -2), Max: core.V3(8, 2, 2), Counts: [3]int{4096, 1, 1}, FadeMin: core.V3(1, 1, 0.3), FadeMax: core.V3(1, 1, 0.3)})},
+		{"2000 along y, then 2096 along z", probeRampSet(
+			ProbeVolume{Min: core.V3(-8, 0, -2), Max: core.V3(-1, 2, 2), Counts: [3]int{1, 2000, 1}, FadeMin: core.V3(1, 1, 0.3), FadeMax: core.V3(0.5, 1, 0.3)},
+			ProbeVolume{Min: core.V3(1, 0, -2), Max: core.V3(8, 2, 2), Counts: [3]int{1, 1, 2096}, FadeMin: core.V3(0.5, 1, 0.3), FadeMax: core.V3(1, 1, 0.3)})},
+		{"a volume of one probe whose first is the 4095th", probeRampSet(
+			ProbeVolume{Min: core.V3(-8, 0, -2), Max: core.V3(-1, 2, 2), Counts: [3]int{15, 13, 21}, FadeMin: core.V3(1, 1, 0.3), FadeMax: core.V3(0.5, 1, 0.3)},
+			ProbeVolume{Min: core.V3(1, 0, -2), Max: core.V3(8, 2, 2), Counts: [3]int{1, 1, 1}, FadeMin: core.V3(0.5, 1, 0.3), FadeMax: core.V3(1, 1, 0.3)})},
+	} {
+		if err := v.r3.SetProbes(c.set); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		v.draw(floor, vp, core.V3(-0.3, -1, -0.4), eye)
+		rad := v.read()
+		var worst float64
+		inside, bad := 0, 0
+		for py := 0; py < h; py++ {
+			for px := 0; px < w; px++ {
+				p4 := inv.MulVec4(core.V4((float32(px)+0.5)/w*2-1, 1-(float32(py)+0.5)/h*2, 0.5, 1))
+				p := core.V3(p4.X/p4.W, 0.75, p4.Z/p4.W)
+				want := c.set.Light(p, up, outdoor)
+				if c.set.Weight(p) >= 1 {
+					inside++
+				}
+				for ch := 0; ch < 3; ch++ {
+					got, wc := rad[(py*w+px)*3+ch]/float64(albedo[ch]), float64(want[ch])
+					worst = max(worst, math.Abs(got-wc)/wc)
+					if math.Abs(got-wc) > 0.003*wc+1e-4 {
+						if bad < 6 {
+							t.Errorf("%s: at %v channel %d the shader gives %.5f, ProbeSet.Light %.5f", c.name, p, ch, got, wc)
+						}
+						bad++
+					}
+				}
+			}
+		}
+		t.Logf("%-48s %d of %d pixels inside a volume; the shader is off ProbeSet.Light by at most %.3f%%", c.name, inside, w*h, 100*worst)
+		if inside < w*h/3 || bad > 0 {
+			t.Errorf("%s: %d pixel channels are off (%d pixels inside a volume)", c.name, bad, inside)
+		}
+	}
+}
+
 func probeLumF(c [3]float32) float32 { return 0.2126*c[0] + 0.7152*c[1] + 0.0722*c[2] }
 
 // Without probes the picture is what it was: a renderer given a set and
@@ -630,16 +700,25 @@ func TestAllocsFrame3DProbes(t *testing.T) {
 }
 
 // What the probes cost on the GPU, by the pass timer: the reference room
-// from inside at 1280 by 720, the main pass timed six ways, one frame of
+// from inside at 1280 by 720, the main pass timed ten ways, one frame of
 // each in turn, cycle after cycle:
 //
 //	off     no probes
 //	same    no probes again: the control, which says how far two frames
 //	        of the same work differ
 //	far     probes set, the volume a kilometre away: what a pixel outside
-//	        every volume pays (the box that holds them all, and no more)
+//	        the box that holds every volume pays (that box, and no more)
 //	in      probes set, every pixel inside the volume, every surface
 //	        square to the axes: one face of each of eight probes read
+//	between two, between eight
+//	        two and eight small volumes at the corners of a cube 80 m
+//	        across round the room, none within 20 m of anything drawn:
+//	        every pixel is inside the box that holds them all and outside
+//	        each (the yard between rooms that each have a volume), so it
+//	        pays the loop over the volumes and reads no probe
+//	in, one of two; in, one of eight
+//	        the room's volume and one or seven of those: every pixel inside
+//	        one volume and turned away by the others
 //	turned  the room, the camera and the sun turned together so that no
 //	        surface is square to an axis, inside a volume that holds it:
 //	        the same picture's worth of pixels reading three faces of
@@ -647,7 +726,7 @@ func TestAllocsFrame3DProbes(t *testing.T) {
 //	turned, off  the turned room without probes, which is what "turned"
 //	        is held against
 //
-// A cycle's six frames follow each other within a few tens of
+// A cycle's ten frames follow each other within a few tens of
 // milliseconds, so they share the GPU's clock: an integrated GPU changes
 // it with its load, and the same pass has read 1 ms in one run and 7 ms in
 // another on the development machine, which blocks of a hundred frames a
@@ -690,9 +769,21 @@ func TestProbeMeasure(t *testing.T) {
 	far := &ProbeSet{Volumes: append([]ProbeVolume(nil), set.Volumes...)}
 	far.Volumes[0].Min.X += 1000
 	far.Volumes[0].Max.X += 1000
+	// Small volumes round the room and clear of it: what a pixel pays for
+	// volumes it is outside of.
+	var corners []ProbeVolume
+	for c := 0; c < 8; c++ {
+		at := core.V3(float32(c&1)*80-40, float32(c>>1&1)*80-40, float32(c>>2&1)*80-40)
+		corners = append(corners, ProbeVolume{Min: at.Sub(core.V3(1, 1, 1)), Max: at.Add(core.V3(1, 1, 1)), Counts: [3]int{1, 1, 1},
+			FadeMin: core.V3(1, 1, 1), FadeMax: core.V3(1, 1, 1), Probes: make([]Probe, 1)})
+	}
+	betweenTwo := &ProbeSet{Volumes: []ProbeVolume{corners[0], corners[7]}}
+	betweenEight := &ProbeSet{Volumes: corners}
+	inTwo := &ProbeSet{Volumes: []ProbeVolume{corners[0], set.Volumes[0]}}
+	inEight := &ProbeSet{Volumes: append(append([]ProbeVolume(nil), corners[:7]...), set.Volumes[0])}
 	// Give the renderer the largest set first, so that changing sets from
 	// frame to frame writes into one buffer and rebuilds nothing.
-	if err := v.r3.SetProbes(set); err != nil {
+	if err := v.r3.SetProbes(inEight); err != nil {
 		t.Fatal(err)
 	}
 	// The room turned, in a volume that holds it wherever it turned to
@@ -719,8 +810,10 @@ func TestProbeMeasure(t *testing.T) {
 		shot shot
 		over int // the way it is held against
 	}{{"off", nil, straight, 0}, {"same", nil, straight, 0}, {"far", far, straight, 0}, {"in", set, straight, 0},
-		{"turned", turned, askew, 5}, {"turned, off", nil, askew, 5}}
-	const k = 6 // len(ways)
+		{"turned", turned, askew, 5}, {"turned, off", nil, askew, 5},
+		{"between two", betweenTwo, straight, 0}, {"in, one of two", inTwo, straight, 0},
+		{"between eight", betweenEight, straight, 0}, {"in, one of eight", inEight, straight, 0}}
+	const k = 10 // len(ways)
 	start := v.frame
 	ms := make([][k]float64, warm+cycles)
 	got := make([][k]bool, warm+cycles)
@@ -745,7 +838,7 @@ func TestProbeMeasure(t *testing.T) {
 	}
 	var abs, ratio [k][]float64
 	for c := warm; c < warm+cycles; c++ {
-		if got[c] != [k]bool{true, true, true, true, true, true} {
+		if slices.Contains(got[c][:], false) {
 			continue // a cycle with a frame the timer missed is left out whole
 		}
 		for i := 0; i < k; i++ {
@@ -761,7 +854,7 @@ func TestProbeMeasure(t *testing.T) {
 	for i, way := range ways {
 		slices.Sort(abs[i])
 		slices.Sort(ratio[i])
-		t.Logf("%-11s %.3f ms at the median (%.3f…%.3f, the middle 80%%); over %q in its own cycle ×%.3f (%.3f…%.3f)",
+		t.Logf("%-16s %.3f ms at the median (%.3f…%.3f, the middle 80%%); over %q in its own cycle ×%.3f (%.3f…%.3f)",
 			way.name, abs[i][n/2], abs[i][n/10], abs[i][n*9/10], ways[way.over].name, ratio[i][n/2], ratio[i][n/10], ratio[i][n*9/10])
 	}
 }

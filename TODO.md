@@ -408,6 +408,13 @@ recorded here (2026-12-11).
   - the bake is one goroutine on the CPU, about 1.2 to 2.4 M rays a
     second (a GPU bake on `traceWGSL`, or one goroutine a volume), and
     it holds the sun and the sky only, not the local lights or emission;
+  - a pixel inside the box that holds every volume asks each volume in
+    turn: two vectors read for a volume it is outside of, about 3.5% of
+    a cheap main pass a volume on the integrated GPU, so +30% between
+    eight volumes for pixels that take no baked light (docs/3d.md, "GPU
+    time"). The set's head has three free words: a coarse grid of bits
+    over that box (4×4×4, "a volume reaches this cell") would answer
+    most of a yard in one test;
   - only material draws read probes (not particles, rain, haze or the
     legacy `Draw*` family), and moving objects give the probes nothing;
   - the material fragment stage is at WebGPU's default limits: 8 of 8

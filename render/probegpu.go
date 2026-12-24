@@ -7,6 +7,12 @@ package render
 // used to take the frame's ambient term alone: probe_light below is
 // ProbeSet.Light in WGSL.
 //
+// What a pixel pays (docs/3d.md, "GPU time", has the measurements): outside
+// the box that holds every volume, the head and that box; inside it, two
+// vectors for each volume it is outside of (the volume's own box with its
+// fades, which is why a volume's record begins with it), and the probes
+// only of the volumes it is in.
+//
 // The binding budget (WebGPU's default limits, which a browser holds a
 // page to): the material shader's fragment stage reads 8 storage buffers
 // with this one (the frame block, the materials, the lights, the
@@ -36,11 +42,16 @@ const probeWGSL = `
 // cell; a probe is six vectors: the light on a matt surface facing +x, -x,
 // +y, -y, +z and -z.
 struct ProbeVol {
-    lo : vec4f,        // xyz the box's low corner
-    hi : vec4f,        // xyz its high corner
-    fade_lo : vec4f,   // xyz how far past each low face the volume's light fades out, in metres (never 0)
-    fade_hi : vec4f,   // and past each high face
-    n : vec4u,         // xyz probes along x, y and z (1 or more), w the volume's first probe
+    box_lo : vec3f,    // the low corner of the box and its fades together: a point outside it takes nothing of the volume
+    nxy : u32,         // probes along x (the low 16 bits) and along y (the high): 1 or more each
+    box_hi : vec3f,    // that box's high corner
+    nzf : u32,         // probes along z (the low 16 bits) and the volume's first probe (the high)
+    lo : vec3f,        // the volume's own low corner
+    fade_lo_x : f32,   // how far past its low x face the volume's light fades out, in metres (never 0)
+    hi : vec3f,        // its high corner
+    fade_lo_y : f32,   // and past its low y face
+    fade_hi : vec3f,   // and past each high face
+    fade_lo_z : f32,   // and past its low z face
 }
 struct Probes {
     head : vec4u,                // x how many volumes (0: none, and nothing else is read)
@@ -72,8 +83,10 @@ fn probe_face(at : u32, step : vec3u, f : vec3f) -> vec3f {
 // where the point is inside one, outdoor (the frame's own ambient term
 // there) where it is in none, between the two across a volume's fade.
 fn probe_light(world : vec3f, n : vec3f, outdoor : vec3f) -> vec3f {
-    // Outside every volume and its fades (most of an open level): two
-    // vectors read, and done.
+    // Outside the box that holds every volume and its fades: two vectors
+    // read, and done. (Inside that box and outside each volume, the yard
+    // between two rooms, the loop below turns the point away a volume at a
+    // time.)
     if (any(world < probes.lo.xyz) || any(world > probes.hi.xyz)) { return outdoor; }
     var sum = vec3f(0.0);
     var total = 0.0;
@@ -83,21 +96,27 @@ fn probe_light(world : vec3f, n : vec3f, outdoor : vec3f) -> vec3f {
     let face = vec3u(select(0u, 1u, n.x < 0.0), select(2u, 3u, n.y < 0.0), select(4u, 5u, n.z < 0.0));
     let count = min(probes.head.x, PROBE_VOLUMES);
     for (var v = 0u; v < count; v++) {
+        // A volume the point is outside of, fades and all, costs these two
+        // vectors and no more: the first words of its record, before the
+        // rest is read or a fade worked out. (A point this turns away has
+        // a weight of exactly nothing below: ProbeVolume.reach.)
+        if (any(world < probes.vols[v].box_lo) || any(world > probes.vols[v].box_hi)) { continue; }
         let pv = probes.vols[v];
-        let wv = (1.0 - smoothstep(vec3f(0.0), pv.fade_lo.xyz, pv.lo.xyz - world)) *
-                 (1.0 - smoothstep(vec3f(0.0), pv.fade_hi.xyz, world - pv.hi.xyz));
+        let wv = (1.0 - smoothstep(vec3f(0.0), vec3f(pv.fade_lo_x, pv.fade_lo_y, pv.fade_lo_z), pv.lo - world)) *
+                 (1.0 - smoothstep(vec3f(0.0), pv.fade_hi, world - pv.hi));
         let w = wv.x * wv.y * wv.z;
         if (w <= 0.0) { continue; }
         // The eight probes round the point: a probe stands at the centre of
         // its cell, and past the outermost the nearest one's light holds.
-        let cells = vec3f(pv.n.xyz);
-        let u = clamp((world - pv.lo.xyz) / (pv.hi.xyz - pv.lo.xyz) * cells - 0.5, vec3f(0.0), cells - 1.0);
+        let pn = vec3u(pv.nxy & 0xffffu, pv.nxy >> 16u, pv.nzf & 0xffffu);
+        let cells = vec3f(pn);
+        let u = clamp((world - pv.lo) / (pv.hi - pv.lo) * cells - 0.5, vec3f(0.0), cells - 1.0);
         let fl = floor(u);
         let f = u - fl;
         let i0 = vec3u(fl);
-        let i1 = min(i0 + vec3u(1u), pv.n.xyz - vec3u(1u));
-        let at = (pv.n.w + (i0.z * pv.n.y + i0.y) * pv.n.x + i0.x) * 6u;
-        let step = vec3u(6u, pv.n.x * 6u, pv.n.x * pv.n.y * 6u) * (i1 - i0);
+        let i1 = min(i0 + vec3u(1u), pn - vec3u(1u));
+        let at = ((pv.nzf >> 16u) + (i0.z * pn.y + i0.y) * pn.x + i0.x) * 6u;
+        let step = vec3u(6u, pn.x * 6u, pn.x * pn.y * 6u) * (i1 - i0);
         var e = vec3f(0.0);
         if (sq.x > PROBE_FACE_MIN) { e += probe_face(at + face.x, step, f) * sq.x; }
         if (sq.y > PROBE_FACE_MIN) { e += probe_face(at + face.y, step, f) * sq.y; }
@@ -110,6 +129,19 @@ fn probe_light(world : vec3f, n : vec3f, outdoor : vec3f) -> vec3f {
     return sum / total;
 }
 `
+
+// reach is the box outside which the volume gives a point nothing: its own
+// box and its fades. The shader tests a point against it before it reads
+// anything else of the volume, and the test is exact, rounding included: a
+// point below lo on an axis is a float below the rounded Min - fade, which
+// is no more than Min - fade itself, so Min less the point is the fade or
+// more, rounded too, and the weight (ProbeVolume.Weight, the shader's
+// smoothstep) is exactly zero. TestProbeReachExact walks across the faces
+// a float at a time.
+func (v *ProbeVolume) reach() (lo, hi core.Vec3) {
+	return core.V3(v.Min.X-max(v.FadeMin.X, probeFadeMin), v.Min.Y-max(v.FadeMin.Y, probeFadeMin), v.Min.Z-max(v.FadeMin.Z, probeFadeMin)),
+		core.V3(v.Max.X+max(v.FadeMax.X, probeFadeMin), v.Max.Y+max(v.FadeMax.Y, probeFadeMin), v.Max.Z+max(v.FadeMax.Z, probeFadeMin))
+}
 
 // ProbeStats is the probe set a renderer holds.
 type ProbeStats struct {
@@ -147,7 +179,8 @@ func (r *Renderer3D) SetProbes(set *ProbeSet) error {
 	b := make([]byte, 0, probeHeadBytes+max(set.Count(), 1)*probeFloats*4)
 	u := func(v uint32) { b = binary.LittleEndian.AppendUint32(b, v) }
 	f := func(v float32) { u(math.Float32bits(v)) }
-	v4 := func(v core.Vec3) { f(v.X); f(v.Y); f(v.Z); f(0) }
+	v3 := func(v core.Vec3) { f(v.X); f(v.Y); f(v.Z) }
+	v4 := func(v core.Vec3) { v3(v); f(0) }
 	fade := func(v core.Vec3) core.Vec3 {
 		return core.V3(max(v.X, probeFadeMin), max(v.Y, probeFadeMin), max(v.Z, probeFadeMin))
 	}
@@ -159,8 +192,7 @@ func (r *Renderer3D) SetProbes(set *ProbeSet) error {
 	// reads nothing more. (With no volumes it is never read.)
 	var lo, hi core.Vec3
 	for i := 0; i < volumes; i++ {
-		v := &set.Volumes[i]
-		vlo, vhi := v.Min.Sub(fade(v.FadeMin)), v.Max.Add(fade(v.FadeMax))
+		vlo, vhi := set.Volumes[i].reach()
 		if i == 0 {
 			lo, hi = vlo, vhi
 		}
@@ -175,15 +207,22 @@ func (r *Renderer3D) SetProbes(set *ProbeSet) error {
 			b = append(b, make([]byte, 80)...)
 			continue
 		}
+		// ProbeVol in the shader, 80 bytes: the box the volume reaches
+		// first, which is all a pixel outside it reads. The counts and the
+		// first probe are 16 bits each (a set holds MaxProbes, 4096).
 		v := &set.Volumes[i]
-		v4(v.Min)
-		v4(v.Max)
-		v4(fade(v.FadeMin))
-		v4(fade(v.FadeMax))
-		u(uint32(v.Counts[0]))
-		u(uint32(v.Counts[1]))
-		u(uint32(v.Counts[2]))
-		u(uint32(first))
+		vlo, vhi := v.reach()
+		flo, fhi := fade(v.FadeMin), fade(v.FadeMax)
+		v3(vlo)
+		u(uint32(v.Counts[0]) | uint32(v.Counts[1])<<16)
+		v3(vhi)
+		u(uint32(v.Counts[2]) | uint32(first)<<16)
+		v3(v.Min)
+		f(flo.X)
+		v3(v.Max)
+		f(flo.Y)
+		v3(fhi)
+		f(flo.Z)
 		first += v.Count()
 	}
 	for i := 0; i < volumes; i++ {
