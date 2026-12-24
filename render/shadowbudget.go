@@ -54,11 +54,25 @@ import (
 // The shadows stay where they belong in the world; what lags is the area
 // the map covers.
 //
+// A held matrix lasts for the whole frame. The frame block is one buffer
+// and a queue write lands before every command of the encoders submitted
+// after it, so all the Renders of one Begin read one light matrix: once a
+// Render has put the sun's (or the sky map's) pass off and holds its
+// matrix, a later Render of the same Begin does not draw that pass either
+// (shadowDecide: it is counted as deferred again, and that Render does not
+// count towards its wait, which is of Renders that could have drawn it).
+// The next Begin's Render decides anew. The one exception is a map
+// declared lost in between (InvalidateShadows: the encoder the earlier
+// Render wrote into was thrown away, so nothing reads the held map): it is
+// drawn, and the frame's own matrix written back.
+//
 // A limit counts passes, not their cost: the sun's pass with a city in it
 // and a lamp's with a chair in it are one each (ShadowStats.Draws says
-// what was recorded). A renderer that serves several views with different
-// sun volumes under a limit shares that limit, and the one map, between
-// them.
+// what was recorded). A renderer that serves several views under a limit
+// shares that limit, and the maps, between them: views with a Begin each
+// take turns at the sun's map as its volume changes hands, and several
+// Renders of one Begin (the same frame into several targets) read the maps
+// the first of them left, a held one with its held matrix in all of them.
 
 // The depth passes' numbers, as the bits of ShadowStats' sets.
 const (
@@ -78,7 +92,9 @@ type ShadowStats struct {
 	// Redrawn were drawn.
 	Redrawn int
 	// Deferred were dirty and put off by the limit: their maps hold an
-	// older picture.
+	// older picture. (Also the sun's or the sky map's pass when an earlier
+	// Render of the same Begin put it off and holds its matrix: it stays
+	// put off for the frame.)
 	Deferred int
 	// Forced is how many of Redrawn could not wait and were drawn outside
 	// the limit (see SetShadowBudget), so Redrawn − Forced ≤ Limit.
@@ -87,7 +103,9 @@ type ShadowStats struct {
 	Limit int
 	// OldestDeferred is how many Renders in a row, this one included, the
 	// longest-waiting deferred pass has been put off (0: none waits). It
-	// never exceeds MaxWait.
+	// never exceeds MaxWait. A Render that keeps a pass put off because an
+	// earlier Render of its Begin holds the map is not counted: it could
+	// not have drawn it.
 	OldestDeferred int
 	// MaxWait is the most Renders in a row a pass can be put off under
 	// Limit with this many Passes: ceil(Passes/Limit) − 1 (0 without a
@@ -150,7 +168,9 @@ type shadowBudget struct {
 	radius float32
 	// What shadowHold wrote over the frame's own matrices, and in which
 	// frame (the palettes' stamp: Begin takes a new one and writes the
-	// blocks whole).
+	// blocks whole). While sunHeld or skyHeld is set, a pass recorded in
+	// this frame reads that map with the held matrix, and shadowDecide
+	// keeps the map as it is.
 	patched          uint64
 	sunHeld, skyHeld bool
 	stats            ShadowStats
@@ -170,6 +190,11 @@ type shadowBudget struct {
 // Render before did not have and a pass that has waited that long are
 // drawn at once, outside the limit. ShadowStats reports what each Render
 // did.
+//
+// Several Renders of one Begin share what the first decided about a map it
+// holds: a sun's or sky map that one of them put off and reads with the
+// matrix it was drawn with is not drawn by the later ones, which read it
+// the same way; the next Begin's Render decides again.
 func (r *Renderer3D) SetShadowBudget(passes int) { r.sc.limit = max(passes, 0) }
 
 // ShadowBudget is the limit SetShadowBudget set (0: none).
@@ -191,6 +216,11 @@ func (sc *shadowCache) shadowWant(pass int, sig uint64, vp *core.Mat4, draws int
 func (r *Renderer3D) shadowDecide() {
 	sc := &r.sc
 	sc.frame++
+	if sc.patched != r.pal.stamp {
+		// The first Render of a Begin: Begin wrote the blocks whole, so they
+		// hold the frame's own matrices and no pass reads a held one.
+		sc.patched, sc.sunHeld, sc.skyHeld = r.pal.stamp, false, false
+	}
 	limit := sc.limit
 	st := ShadowStats{Limit: limit}
 	var waits [shadowPasses]bool
@@ -205,6 +235,20 @@ func (r *Renderer3D) shadowDecide() {
 		fresh := sc.seen[p]+1 == sc.frame // the Render before had the pass
 		sc.seen[p] = sc.frame
 		switch {
+		case sc.valid[p] && (p == maskSun && sc.sunHeld || p == maskSky && sc.skyHeld):
+			// An earlier Render of this Begin put the pass off and reads its
+			// map with the matrix the map was drawn with. Drawing it now
+			// would take writing the frame's own matrix back, under that
+			// Render's passes if they are not submitted yet: the map and the
+			// hold stay for the frame, whatever the limit says now. (Before
+			// the test for a clean pass: a held matrix is never left in the
+			// blocks beside a pass that is drawn or reused with the frame's.)
+			sc.held[p] = true
+			sc.deferred[p]++
+			st.Deferred++
+			st.DeferredSet |= 1 << p
+			st.DrawsLeft += sc.draws[p]
+			st.OldestDeferred = max(st.OldestDeferred, sc.age[p])
 		case sc.valid[p] && sc.sig[p] == sc.want[p] && !r.noShadowCache:
 			sc.age[p] = 0
 			sc.skipped[p]++
@@ -279,15 +323,13 @@ func (sc *shadowCache) redraw(r *Renderer3D, p int, st *ShadowStats) {
 // shadowHold makes the main pass read a deferred sun's or sky map with
 // the matrix the map was drawn with: Begin wrote the frame's own into the
 // frame and lights blocks, and where a held one differs it is written
-// over that, for this Render. A later Render of the same frame that draws
-// the pass after all writes the frame's own back (the sun's depth pass
-// reads the same block).
+// over that, for every Render of this Begin (shadowDecide keeps such a
+// pass put off until the next). The frame's own is written back only when
+// a later Render of the same Begin has to draw the pass after all, its
+// map having been declared lost (the sun's depth pass reads the same
+// block). The writes are WriteBlock's: a held frame allocates nothing.
 func (r *Renderer3D) shadowHold() {
 	sc := &r.sc
-	if sc.patched != r.pal.stamp {
-		// Another Begin: the blocks hold the frame's own again.
-		sc.patched, sc.sunHeld, sc.skyHeld = r.pal.stamp, false, false
-	}
 	hold := !sc.noHold && sc.held[maskSun] && (sc.vp[maskSun] != r.lastLightVP || sc.radius != r.shadowRadius)
 	if hold || sc.sunHeld {
 		vp, s := r.lastLightVP, r.shadowRadius
@@ -297,8 +339,8 @@ func (r *Renderer3D) shadowHold() {
 		// The members Begin derives from the volume: its matrix, and the
 		// sun's softness and texel in the map's own units.
 		zw := [2]float32{r.settings.SunSoftness * (4.5*s - 0.1) / (2 * s), 2 * s / float32(r.shadowSize)}
-		r.queue.WriteBuffer(r.frame, int(unsafe.Offsetof(frameUniforms{}.LightVP)), unsafe.Slice((*byte)(unsafe.Pointer(&vp)), unsafe.Sizeof(vp)))
-		r.queue.WriteBuffer(r.frame, int(unsafe.Offsetof(frameUniforms{}.Misc)+unsafe.Offsetof(core.Vec4{}.Z)), unsafe.Slice((*byte)(unsafe.Pointer(&zw)), unsafe.Sizeof(zw)))
+		r.queue.WriteBlock(r.frame, int(unsafe.Offsetof(frameUniforms{}.LightVP)), unsafe.Slice((*byte)(unsafe.Pointer(&vp)), unsafe.Sizeof(vp)))
+		r.queue.WriteBlock(r.frame, int(unsafe.Offsetof(frameUniforms{}.Misc)+unsafe.Offsetof(core.Vec4{}.Z)), unsafe.Slice((*byte)(unsafe.Pointer(&zw)), unsafe.Sizeof(zw)))
 		sc.sunHeld = hold
 	}
 	hold = !sc.noHold && sc.held[maskSky] && sc.vp[maskSky] != r.lastRainVP
@@ -307,7 +349,7 @@ func (r *Renderer3D) shadowHold() {
 		if hold {
 			vp = sc.vp[maskSky]
 		}
-		r.queue.WriteBuffer(r.lightBuf, int(unsafe.Offsetof(lightBlock{}.RainVP)), unsafe.Slice((*byte)(unsafe.Pointer(&vp)), unsafe.Sizeof(vp)))
+		r.queue.WriteBlock(r.lightBuf, int(unsafe.Offsetof(lightBlock{}.RainVP)), unsafe.Slice((*byte)(unsafe.Pointer(&vp)), unsafe.Sizeof(vp)))
 		sc.skyHeld = hold
 	}
 }

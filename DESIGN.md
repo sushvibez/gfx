@@ -1204,10 +1204,16 @@ for the frame, and `Post` takes the same for its shafts and rain, so
 deferred shadows stay where they belong and only the covered area lags.
 (`Post` records whose the sun's map is, `Post.sunFrom`: the renderer
 `UseShadow` named until `UseSunShadow` gives another map, whose matrix is
-then the caller's and is left alone by `Post.Render`.)
+then the caller's and is left alone by `Post.Render`.) The frame block is
+one buffer for every `Render` of a `Begin`, so a held matrix lasts for
+the frame: a later `Render` of the same `Begin` keeps a pass an earlier
+one holds put off and reads the same map, and only a map declared lost
+in between (`InvalidateShadows`) is drawn, with the frame's own matrix
+written back.
 `ShadowStats` reports each Render: passes, reused, redrawn, deferred,
 forced, the limit, the longest wait and its bound, the depth draws
-recorded and left, and which passes. Nothing of it allocates. Open: the
+recorded and left, and which passes. Nothing of it allocates, the write
+of a held matrix included (`Queue.WriteBlock`). Open: the
 limit counts passes, not their cost; maps are not split into a static and
 a moving layer, so one moving caster still redraws the rest of its maps
 (in the slice the walker never stands still, so the sun's pass and its

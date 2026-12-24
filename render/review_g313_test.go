@@ -512,6 +512,15 @@ func TestReviewG313NoGrowth(t *testing.T) {
 // frame's own matrix back. Queue writes land before the encoder's
 // commands, so the first Render's main pass, which comes before the second
 // Render's depth pass, reads the old map with the new matrix.
+//
+// Adapted in the fix round (m3), in one place: the test as written wanted
+// the second Render to draw the sun's pass and the first target still to
+// show the held volume, which one frame block cannot give two Renders of
+// one encoder. The fix is the review's first option (decide once per
+// Begin): a pass an earlier Render of the Begin holds stays put off, so
+// the precondition below now wants the second Render to keep the sun's
+// pass deferred where it wanted it redrawn. What the test holds, the
+// first target's picture, is as written.
 func TestReviewG313TwoRendersOneBegin(t *testing.T) {
 	dry := func(s *cacheScene) *cacheScene {
 		fs := s.r.FrameSettingsOf()
@@ -537,7 +546,8 @@ func TestReviewG313TwoRendersOneBegin(t *testing.T) {
 	s.shoot()
 	// Frame 2: both changed again. The first Render draws lamp 0's pass
 	// (it has waited) and puts the sun's off; the second Render of the
-	// same frame, into the same encoder, draws the sun's.
+	// same frame, into the same encoder, keeps it put off (see above; as
+	// written: "draws the sun's").
 	queue(s, 2, 2)
 	enc := s.dev.CreateCommandEncoder()
 	if err := s.r.Render(enc, s.view, s.dview, gpu.Color{A: 1}); err != nil {
@@ -552,8 +562,8 @@ func TestReviewG313TwoRendersOneBegin(t *testing.T) {
 	got := s.pixels()
 	t.Logf("first Render: %v", first)
 	t.Logf("second Render: %v", second)
-	if first.DeferredSet != setSun || second.RedrawnSet != setSun {
-		t.Fatalf("want the sun's pass put off by the first Render and drawn by the second")
+	if first.DeferredSet != setSun || second.DeferredSet != setSun || second.Redrawn != 0 {
+		t.Fatalf("want the sun's pass put off by the first Render and kept so by the second")
 	}
 	// What the first target should show: the sun's map of frame 1's volume
 	// read with that volume's matrix, lamp 0's map fresh.

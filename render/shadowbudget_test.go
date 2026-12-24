@@ -567,7 +567,11 @@ func TestShadowSkinnedCaster(t *testing.T) {
 
 // What the budget and the skinned casters add to a frame allocates
 // nothing: the signatures and the choice of passes of six depth passes
-// with a walking figure among the casters, and the whole frame.
+// with a walking figure among the casters, and the whole frame. The camera
+// walks, so the sun's volume and the sky map's move every frame and a
+// frame that puts either pass off writes its held matrix over the frame's
+// (shadowHold): the ordinary frame of a budget, and the write that
+// allocated twice a frame while it was Queue.WriteBuffer of a local.
 func TestAllocsShadowBudget(t *testing.T) {
 	t.Cleanup(swapGPUSkinning(true))
 	s := newBudgetScene(t)
@@ -582,30 +586,59 @@ func TestAllocsShadowBudget(t *testing.T) {
 	queue := func() {
 		f++
 		bend(m, 0.05*float32(f%20))
-		s.begin()
+		d := core.V3(0.83*float32(f%40), 0, 0)
+		s.area = d
+		s.beginFrom(s.eye.Add(d), d)
 		s.field()
 		s.slabs([MaxSpotShadows]int{f, f, f, f})
 		m.Draw(s.r, core.Mat4Translate(core.V3(budgetLampX[1]+2, 0, 0)).Mul(core.Mat4Scale(core.V3(2, 2, 2))))
 	}
-	var deferred, forced int
-	whole := frameAllocs(func() {
+	var deferred, forced, heldSun, heldSky, frames int
+	frame := func() {
 		queue()
 		s.render()
 		st := s.r.ShadowStats()
-		deferred, forced = deferred+st.Deferred, forced+st.Forced
+		deferred, forced, frames = deferred+st.Deferred, forced+st.Forced, frames+1
+		// A held frame: the pass is put off and its map's matrix is not the
+		// frame's, so shadowHold wrote it.
+		if s.r.sc.sunHeld {
+			heldSun++
+		}
+		if s.r.sc.skyHeld {
+			heldSky++
+		}
+	}
+	for i := 0; i < 5; i++ {
+		frame() // warm
+	}
+	// Every allocation of 24 frames, not their mean: testing.AllocsPerRun
+	// rounds a mean down, and a write that allocates in the two frames of
+	// three that hold a map would read as 0 a frame.
+	const span = 24
+	whole := testing.AllocsPerRun(1, func() {
+		deferred, forced, heldSun, heldSky, frames = 0, 0, 0, 0, 0 // (of the span that is counted: AllocsPerRun runs one before it)
+		for i := 0; i < span; i++ {
+			frame()
+		}
 	})
 	if deferred == 0 {
 		t.Error("no pass was deferred: the measure is not of a frame under its limit")
+	}
+	// Under a limit of 2 with six dirty passes each waits two frames in
+	// three, so about two frames in three hold each map: a third of the
+	// frames is the least that says the held writes are in the measure.
+	if heldSun < frames/3 || heldSky < frames/3 {
+		t.Errorf("the sun's map was held with its own matrix in %d of %d frames and the sky map in %d: the measure is not of held frames", heldSun, frames, heldSky)
 	}
 	queue()
 	s.r.orderDraws()
 	sigs := testing.AllocsPerRun(50, s.r.shadowSignatures)
 	stats := testing.AllocsPerRun(50, func() { _ = s.r.ShadowStats() })
 	s.render()
-	t.Logf("a frame of six depth passes under a limit of 2 with a skinned caster: %.0f allocs (signatures and choice %.0f, ShadowStats %.0f); %d passes deferred, %d forced",
-		whole, sigs, stats, deferred, forced)
-	if whole > budget3DAnimated || sigs != 0 || stats != 0 {
-		t.Errorf("allocations: the frame %.0f (budget %d), the signatures and choice %.0f, ShadowStats %.0f", whole, budget3DAnimated, sigs, stats)
+	t.Logf("six depth passes under a limit of 2 with a skinned caster and a walking camera: %.0f allocs in %d frames (signatures and choice %.0f a frame, ShadowStats %.0f); %d passes deferred, %d forced; the sun's map held in %d frames, the sky map in %d",
+		whole, span, sigs, stats, deferred, forced, heldSun, heldSky)
+	if whole > span*budget3DAnimated || sigs != 0 || stats != 0 {
+		t.Errorf("allocations: %.0f in %d frames (budget %d a frame), the signatures and choice %.0f a frame, ShadowStats %.0f", whole, span, budget3DAnimated, sigs, stats)
 	}
 }
 
@@ -713,5 +746,120 @@ func TestPostSunShadowOwner(t *testing.T) {
 	p.syncShadowMatrices()
 	if p.lightVP != s.r.lastLightVP || p.lightVP == seen {
 		t.Error("after the renderer's map was resized, Post's sun matrix is not the renderer's any more")
+	}
+}
+
+// Two Renders of one Begin under a limit, recorded into one encoder (the
+// same frame into two targets). The frame block is one buffer, so both
+// read one light matrix: when the first puts the sun's pass off and holds
+// its matrix, the second keeps the pass put off, and both pictures are the
+// held volume's, to the byte. The Render of the next Begin draws the pass.
+// And the one case in which a later Render of the Begin does draw it: the
+// first Render's encoder was thrown away and the maps declared lost, and
+// then the frame's own matrix is written back over the held one.
+func TestShadowBudgetTwoRenders(t *testing.T) {
+	dry := func(s *cacheScene) *cacheScene {
+		fs := s.r.FrameSettingsOf()
+		fs.Wetness = 0 // no sky map: the sun's and the lamps' passes alone
+		s.r.SetFrameSettings(fs)
+		return s
+	}
+	// The sun's volume in frames 0, 1 and 2: over the two lamps on the
+	// right, then moved a little, then over the two in the middle, where a
+	// tower stands between the lamps: it is in frame 2's volume and outside
+	// frame 1's, so its shadow says which of the two a picture was drawn
+	// with.
+	volumes := [3]core.Vec3{{X: 8}, {X: 8.83, Z: 0.47}, {X: -1}}
+	queue := func(c *cacheScene, vol, slab int) {
+		c.area, c.radius = volumes[vol], 7+0.5*float32(vol)
+		c.begin()
+		c.field()
+		c.r.DrawMaterial(c.r.CubeMesh(), core.Mat4Translate(core.V3(-3, 3, -3)).Mul(core.Mat4Scale(core.V3(3, 6, 3))), c.red)
+		c.slab(0, slab)
+	}
+	// Frame 0 draws everything; in frame 1 the sun's volume and lamp 0's
+	// slab both changed, the sun's pass goes first and lamp 0's waits; in
+	// frame 2 both changed again: lamp 0's pass is drawn and the sun's put
+	// off, its map still frame 1's volume.
+	upTo2 := func() *cacheScene {
+		s := dry(newBudgetScene(t))
+		s.r.SetShadowBudget(1)
+		queue(s, 0, 0)
+		s.shoot()
+		queue(s, 1, 1)
+		s.shoot()
+		queue(s, 2, 2)
+		return s
+	}
+	ref := dry(newBudgetScene(t))
+	queue(ref, 1, 2)
+	ref.shoot() // the held volume with lamp 0's map fresh
+	queue(ref, 2, 2)
+	ref.shoot() // the frame's own volume
+	// The tower's shadow is 127 pixels of the picture on the laptop's GPU
+	// (by more than 8 levels); half of that is asked for, so that a few
+	// edge pixels cannot stand for "the other volume" below.
+	apart, _ := pixelDiff(ref.pix[0], ref.pix[1], 8)
+	t.Logf("the held volume's picture and the frame's own differ in %d pixels", apart)
+	if apart < 60 {
+		t.Fatalf("the two volumes' pictures differ in %d pixels: the test cannot tell the matrices apart", apart)
+	}
+
+	s := upTo2()
+	target2, view2, dview2, release := drawTargets(s.dev, cacheW, cacheW)
+	t.Cleanup(release)
+	enc := s.dev.CreateCommandEncoder()
+	var st [2]ShadowStats
+	for i, to := range [2][2]*gpu.TextureView{{s.view, s.dview}, {view2, dview2}} {
+		if err := s.r.Render(enc, to[0], to[1], gpu.Color{A: 1}); err != nil {
+			t.Fatal(err)
+		}
+		st[i] = s.r.ShadowStats()
+		t.Logf("Render %d of the Begin: %v", i+1, st[i])
+	}
+	s.q.Submit(enc.Finish())
+	if st[0].RedrawnSet != setSpot(0) || st[0].DeferredSet != setSun {
+		t.Fatalf("the first Render: %v, want lamp 0's pass drawn and the sun's put off", st[0])
+	}
+	if st[1].Redrawn != 0 || st[1].DeferredSet != setSun {
+		t.Errorf("the second Render of the Begin: %v, want the sun's pass kept put off and nothing drawn", st[1])
+	}
+	if st[1].OldestDeferred != st[0].OldestDeferred {
+		t.Errorf("the second Render counted towards the sun's wait: %d Renders, %d after the first", st[1].OldestDeferred, st[0].OldestDeferred)
+	}
+	for i, got := range [][]byte{s.pixels(), s.pixelsOf(target2)} {
+		if n, worst := pixelDiff(got, ref.pix[0], 0); n > 0 {
+			t.Errorf("target %d of the frame differs from the held volume's picture in %d pixels (by up to %d)", i+1, n, worst)
+		}
+	}
+	// The next Begin: the sun's pass has waited and is drawn.
+	queue(s, 2, 2)
+	s.shoot()
+	if got := s.r.ShadowStats(); got.RedrawnSet != setSun {
+		t.Errorf("the Begin after: %v, want the sun's pass drawn", got)
+	}
+	if n, worst := pixelDiff(s.pix[len(s.pix)-1], ref.pix[1], 0); n > 0 {
+		t.Errorf("the Begin after: the picture differs from the unlimited one in %d pixels (by up to %d)", n, worst)
+	}
+
+	// The same frame, the first Render's encoder thrown away and the maps
+	// declared lost: the second Render draws every pass with the frame's
+	// own matrix, which shadowHold writes back over the held one.
+	s = upTo2()
+	enc = s.dev.CreateCommandEncoder()
+	if err := s.r.Render(enc, s.view, s.dview, gpu.Color{A: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.r.sc.sunHeld {
+		t.Fatal("the first Render did not hold the sun's matrix")
+	}
+	enc.Finish() // and never submitted
+	s.r.InvalidateShadows()
+	s.shoot()
+	if got := s.r.ShadowStats(); got.RedrawnSet&setSun == 0 || got.ForcedSet&setSun == 0 || s.r.sc.sunHeld {
+		t.Errorf("after InvalidateShadows: %v, want the sun's pass drawn at once and no matrix held", got)
+	}
+	if n, worst := pixelDiff(s.pix[len(s.pix)-1], ref.pix[1], 0); n > 0 {
+		t.Errorf("after InvalidateShadows the picture differs from the frame's own volume's in %d pixels (by up to %d): the held matrix was left in the frame block", n, worst)
 	}
 }
