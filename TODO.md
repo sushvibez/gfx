@@ -442,7 +442,11 @@ recorded here (2026-12-11).
   of the edge, for as long as it stands there); contact is one-sided
   (a sole the clip holds under its own plane counts as planted, and
   stands that far under the ground); a pole or `Soft` on a leg is
-  switched on at once, not eased in, and is not blended by `Weight`;
+  switched on at once, not eased in, and is not blended by `Weight`; a
+  `Soft` on a leg pulls the foot short of the clip's own wherever the
+  clip holds the leg near straight, on level ground too (the tolerance's
+  fifth exception; a soft zone measured from the clip's own reach would
+  not);
   placers on two pelvises of one model, one below the other, are not
   tested; a foot is a point under its joint (no toe or heel, and a
   swinging foot is not steered around a step's nose); the rate limit is

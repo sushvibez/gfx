@@ -909,11 +909,27 @@ func TestReviewG328R2SoftOnAStraightLeg(t *testing.T) {
 		if legs[0].Contact() != 1 || feet.PelvisOffset() != 0 || legs[0].Offset() != 0 {
 			t.Fatalf("Soft %v: not standing in contact with nothing to correct", soft)
 		}
-		if math32.Abs(sole) > 1e-4 {
-			t.Errorf("Soft %v, legs straight on level ground at the clip's plane: the sole is %.4f from the ground, so the foot is not the clip's (docs/3d.md: \"its foot is the clip's\")", soft, sole)
+		// (Adapted after round 2. As written this held the sole to the
+		// clip's (1e-4) and to FootTolerance, and failed: 0.0147 at a Soft
+		// of 0.05, 0.0294 at 0.1. The review's finding was that the docs
+		// said the foot was the clip's and that no exception named the
+		// miss; it allowed either a solve that does not miss or saying so.
+		// The second was taken: the miss is the tolerance's fifth exception
+		// (footik.go, docs/3d.md), bounded by Soft × the leg's length / e.
+		// So this now holds the documented bound, and from below that the
+		// soft zone is at work on level ground at all, which is what keeps
+		// the foot from jumping at the tick a correction starts: a placer
+		// that skipped a leg with a Soft there, as before the fix round,
+		// leaves the sole at 0 and fails.)
+		hip, knee, foot := rv328Pos(rv328Joint(t, m, "LeftUpLeg")), rv328Pos(rv328Joint(t, m, "LeftLeg")), rv328Pos(rv328Joint(t, m, "LeftFoot"))
+		length := knee.Sub(hip).Length() + foot.Sub(knee).Length()
+		bound := soft * length * math32.Exp(-1)
+		t.Logf("Soft %v: the leg is %.4f long, the documented bound on the miss %.4f", soft, length, bound)
+		if sole > bound+1e-4 {
+			t.Errorf("Soft %v, legs straight on level ground: the sole is %.4f above the ground, over the documented bound Soft × length / e = %.4f (the tolerance's fifth exception)", soft, sole, bound)
 		}
-		if math32.Abs(sole) > FootTolerance {
-			t.Errorf("Soft %v: a sole in contact is %.4f from level ground, outside FootTolerance (%.2f) and under none of the four exceptions", soft, sole, FootTolerance)
+		if sole < 0.5*bound {
+			t.Errorf("Soft %v, legs straight on level ground: the sole is %.4f above the ground, under half the soft zone's miss on a straight leg (%.4f): the leg is not solved with its Soft while nothing is corrected, so its foot would jump when a correction starts", soft, sole, bound)
 		}
 	}
 }

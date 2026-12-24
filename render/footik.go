@@ -63,7 +63,7 @@ package render
 //
 // Tolerance (FootTolerance): on every tick a foot is in contact, its sole
 // is within FootTolerance (0.02 in model units: the contact band of 0.01
-// plus 0.01) of the ground under it, with four exceptions:
+// plus 0.01) of the ground under it, with five exceptions:
 //   - Ground that jumped under the foot (a riser crossed): for the
 //     jump/FootSpeed seconds of the ramp the foot is on its way (a foot
 //     that comes down on the edge of a riser it has just crossed). 0.06 s
@@ -84,6 +84,15 @@ package render
 //     one-sided, so that foot is in contact, and it keeps the clip's
 //     height over the ground like any other: a sole the clip has 0.03
 //     under its plane is 0.03 under the ground.
+//   - A leg whose goal has a Soft (FootLeg.Goal). A soft zone misses a
+//     target inside it, and such a leg is solved at every pose, so
+//     where the leg is within Soft of straight its foot ends short of
+//     where the placer put it, towards the hip, by at most Soft × the
+//     leg's length / e (0.37 × Soft × length, with the leg straight),
+//     on level ground as on a step. Standing on straight legs on level
+//     ground (TestReviewG328R2SoftOnAStraightLeg), the fixture's sole
+//     is 0.0147 above the ground at a Soft of 0.05 and 0.0294 at 0.1;
+//     its own clips keep the knees bent and show nothing at 0.05.
 //
 // No pop: per tick a foot joint's correction changes by at most
 // FootSpeed·dt, and the pelvis' by PelvisSpeed·dt on the way up and
@@ -110,8 +119,13 @@ package render
 //     to the clip's own foot while nothing is corrected, so its knee is
 //     where the pole puts it on flat ground and at Weight 0 as on a step,
 //     and does not jump to the pole's side at the tick a correction
-//     starts. The foot stays the clip's; the knee is the clip's only as
-//     far as the pole lies in the plane the clip bends the leg in.
+//     starts. With a pole alone the foot stays the clip's, and the knee
+//     is the clip's only as far as the pole lies in the plane the clip
+//     bends the leg in. With a Soft the foot ends short of the clip's
+//     wherever the clip holds the leg within Soft of straight, on level
+//     ground too (the tolerance's fifth exception). A pole or a Soft
+//     given in mid-run is not eased in: the knee is the pole's, whole,
+//     in the next pose.
 //
 // Limits:
 //   - The transform is taken as upright (its up is the world's +Y, any
@@ -400,6 +414,10 @@ func (f *FootIK) drop(g *IKGoal) {
 // the clip's own foot while there is nothing to correct, so the knee
 // stays on the pole's side and does not jump when a correction starts;
 // with neither, a leg with nothing to correct is the clip's bit for bit.
+// With a Soft that solve ends short of the foot it is given where the
+// leg is within Soft of straight, on level ground too (the tolerance's
+// fifth exception). A pole or a Soft set in mid-run is not eased in: the
+// knee is where the pole puts it in the next pose.
 func (l *FootLeg) Goal() *IKGoal { return l.goal }
 
 // Contact is 1 while the foot is in contact, as the last pose found it:
