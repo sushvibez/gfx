@@ -127,7 +127,11 @@ type emitterPass struct {
 
 // NewEmitter makes an emitter of p.Capacity slots (zero:
 // particles.EmitterDefaultCapacity), all empty, at tick 0. The capacity is
-// fixed for its life.
+// fixed for its life. The first emitter of a renderer builds the compute
+// pipeline, and the first of each blend (added or blended over) the
+// particle pass and that blend's draw pipelines: some hundreds of
+// milliseconds, here, so that no frame waits for them (they are among
+// PipelineCounts' warmed ones). Make emitters at load.
 func (r *Renderer3D) NewEmitter(p particles.EmitterParams) (*Emitter3D, error) {
 	n := p.Slots()
 	if n > EmitterMaxCapacity {
@@ -149,6 +153,8 @@ func (r *Renderer3D) NewEmitter(p particles.EmitterParams) (*Emitter3D, error) {
 		e.simBind = r.device.CreateBindGroup(em.simLay, gpu.BindGroupEntry{Binding: 0, Buffer: e.state}, gpu.BindGroupEntry{Binding: 1, Buffer: e.sim})
 	}
 	em.list = append(em.list, e)
+	// What its draw needs, now and not in the first frame that shows it.
+	r.warmEmitterDraw(p.Additive)
 	return e, nil
 }
 
@@ -193,6 +199,7 @@ func (e *Emitter3D) SetParams(p particles.EmitterParams) {
 	e.p = p
 	if p.Additive != old.Additive {
 		e.releaseBinds() // they were laid out by the other blend's pipelines
+		e.r.warmEmitterDraw(p.Additive)
 	}
 	if e.cpu != nil {
 		e.cpu.P = p
@@ -415,8 +422,10 @@ func (r *Renderer3D) emittersLive() bool {
 	return false
 }
 
-// emitterPipelines builds the draw pipelines of one blend mode at first
-// use: the particle pass's module with the emitter's vertex stage.
+// emitterPipelines builds the draw pipelines of one blend mode, once:
+// the particle pass's module with the emitter's vertex stage. NewEmitter
+// and SetParams ask for their emitter's blend (warmEmitterDraw), so a
+// frame finds them built.
 func (r *Renderer3D) emitterPipelines(added int) bool {
 	em := &r.em
 	if em.pl[added][0] != nil {
@@ -459,6 +468,9 @@ func (r *Renderer3D) emitterPipelines(added int) bool {
 		return false
 	}
 	em.pl[added] = [2]*gpu.RenderPipeline{hard, soft}
+	blendName := [2]string{"blended", "added"}[added]
+	r.notePassPipeline("emitter", blendName+" hard") // warm.go
+	r.notePassPipeline("emitter", blendName+" soft")
 	for s, pl := range em.pl[added] {
 		em.lay0[added][s] = pl.BindGroupLayout(0)
 		em.lay1[added][s] = pl.BindGroupLayout(1)

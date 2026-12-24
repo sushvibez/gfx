@@ -16,6 +16,14 @@ import (
 // what its cooked content declares before play, and the renderer reports
 // every pipeline it creates, flagging one created on the render path that
 // nothing declared (OnPipeline), so a trace says what to declare.
+//
+// The particle pass is built the same lazy way, and costs more: its two
+// pipelines, the smoke atlas (made on the CPU) and, for an emitter, the
+// two pipelines of its blend came to about 400 ms in the first frame that
+// drew an emitter (an integrated GPU, 2026-12-24). NewEmitter therefore
+// builds what its emitter's draw needs when the emitter is made, which is
+// at load, and WarmParticles does it for SetParticles' sprites; both are
+// reported and counted like the material pipelines (roadmap G3-30).
 
 // MaterialVariant is one material pipeline: blended or opaque, culled or
 // double-sided, static or skinned. Velocity is its twin that writes motion
@@ -73,22 +81,35 @@ func variantOf(i int) MaterialVariant {
 
 // PipelineEvent is one pipeline the renderer created.
 type PipelineEvent struct {
-	// Pass is "material" (the material pipelines) or "base" (the
+	// Pass is "material" (the material pipelines), "base" (the
 	// base-colour pass's skinned pipeline, which an unmapped GPU-skinned
-	// model draws with).
+	// model draws with), "particles" (the particle pass's, which draw
+	// SetParticles' sprites) or "emitter" (an emitter's draw).
 	Pass    string
-	Variant MaterialVariant
-	// Warm: created by WarmMaterials, before play. Otherwise a draw
-	// needed it on the render path.
+	Variant MaterialVariant // of "material" and "base"
+	// Name is which pipeline of "particles" ("hard", against the pass's
+	// depth, or "soft", fading against the stored depth) or of "emitter"
+	// ("blended hard", "blended soft", "added hard", "added soft").
+	Name string
+	// Warm: created before play, by WarmMaterials, WarmParticles,
+	// NewEmitter or SetParams. Otherwise a draw needed it on the render
+	// path.
 	Warm bool
 }
 
 func (e PipelineEvent) String() string {
-	if e.Warm {
-		return "pipeline warmed: " + e.Pass + " " + e.Variant.String()
+	what := e.Pass + " " + e.Variant.String()
+	hint := " was not declared — warm it before play (WarmMaterials, or cook a mesh that uses it)"
+	switch e.Pass {
+	case "particles":
+		what, hint = e.Pass+" "+e.Name, " was not built before play (WarmParticles)"
+	case "emitter":
+		what, hint = e.Pass+" "+e.Name, " was not built before play (NewEmitter and SetParams build their emitter's)"
 	}
-	return "pipeline created on the render path: " + e.Pass + " " + e.Variant.String() +
-		" was not declared — warm it before play (WarmMaterials, or cook a mesh that uses it)"
+	if e.Warm {
+		return "pipeline warmed: " + what
+	}
+	return "pipeline created on the render path: " + what + hint
 }
 
 // WarmMaterials builds the pipelines for the variants before any draw
@@ -112,9 +133,49 @@ func (r *Renderer3D) WarmMaterials(vs ...MaterialVariant) error {
 	return nil
 }
 
-// notePipeline reports a pipeline built now.
+// WarmParticles builds the particle pass before any frame needs it: its
+// two pipelines and the smoke atlas, which the first frame with
+// SetParticles' sprites in it otherwise waits for. (An emitter needs no
+// call: NewEmitter builds what its draw needs.)
+func (r *Renderer3D) WarmParticles() error {
+	was := r.warming
+	r.warming = true
+	defer func() { r.warming = was }()
+	if !r.initParticles() {
+		return fmt.Errorf("render: the particle pass could not be built")
+	}
+	return nil
+}
+
+// warmEmitterDraw builds what drawing an emitter of one blend needs,
+// outside a frame (NewEmitter, SetParams): the particle pass, whose atlas
+// and camera block the draw shares, and the blend's own two pipelines.
+// What cannot be built is left for the frame to find (and to skip).
+func (r *Renderer3D) warmEmitterDraw(additive bool) {
+	was := r.warming
+	r.warming = true
+	defer func() { r.warming = was }()
+	added := 0
+	if additive {
+		added = 1
+	}
+	if r.initParticles() {
+		r.emitterPipelines(added)
+	}
+}
+
+// notePipeline reports a material or base pipeline built now.
 func (r *Renderer3D) notePipeline(pass string, variant int) {
-	e := PipelineEvent{Pass: pass, Variant: variantOf(variant), Warm: r.warming}
+	r.notePipelineEvent(PipelineEvent{Pass: pass, Variant: variantOf(variant), Warm: r.warming})
+}
+
+// notePassPipeline reports a pipeline of the particle pass or of an
+// emitter's draw built now.
+func (r *Renderer3D) notePassPipeline(pass, name string) {
+	r.notePipelineEvent(PipelineEvent{Pass: pass, Name: name, Warm: r.warming})
+}
+
+func (r *Renderer3D) notePipelineEvent(e PipelineEvent) {
 	if e.Warm {
 		r.pipesWarm++
 	} else {
@@ -125,8 +186,11 @@ func (r *Renderer3D) notePipeline(pass string, variant int) {
 	}
 }
 
-// PipelineCounts is how many material pipelines were built by warming and
-// on the render path since the renderer started.
+// PipelineCounts is how many pipelines were built by warming and on the
+// render path since the renderer started: the material and base ones, the
+// particle pass's and the emitters' draw pipelines (those OnPipeline
+// hears of; an emitter's compute pipeline is built by the first
+// NewEmitter and is not among them).
 func (r *Renderer3D) PipelineCounts() (warm, onPath int) { return r.pipesWarm, r.pipesOnPath }
 
 // MaterialVariantsOf lists the material variants a document's primitives

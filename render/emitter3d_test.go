@@ -5,6 +5,7 @@ package render
 import (
 	"bytes"
 	"math"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -888,4 +889,111 @@ func newProbeEmitter(t *testing.T) (bool, error) {
 	}
 	defer e.Release()
 	return e.Stats().GPU, nil
+}
+
+// An emitter's draw is built when the emitter is made, not in the first
+// frame that shows it (roadmap G3-30: that frame waited about 400 ms):
+// NewEmitter reports the particle pass's two pipelines and the two of the
+// emitter's blend as warmed, SetParams the other blend's two when the
+// emitter changes to it, and the frames that then draw the emitter, hard
+// and soft, build nothing. A second emitter builds nothing. On a
+// renderer of its own, sprites drawn with no WarmParticles build the
+// particle pass in their first frame, which is reported as built on the
+// render path with the call that would have warmed it; after
+// WarmParticles they build nothing.
+func TestEmitterDrawIsBuiltAtLoad(t *testing.T) {
+	s := newEmitScene(t)
+	var events []PipelineEvent
+	s.r3.OnPipeline = func(e PipelineEvent) { events = append(events, e) }
+	names := func() string {
+		var out []string
+		for _, e := range events {
+			w := "path"
+			if e.Warm {
+				w = "warm"
+			}
+			out = append(out, e.Pass+" "+e.Name+" "+w)
+		}
+		events = nil
+		return strings.Join(out, ", ")
+	}
+	p := fountain(4, 256)
+	p.Additive = true
+	e := newEmitter(t, s.r3, p)
+	if got, want := names(), "particles hard warm, particles soft warm, emitter added hard warm, emitter added soft warm"; got != want {
+		t.Fatalf("NewEmitter built: %s\nwant: %s", got, want)
+	}
+	if warm, onPath := s.r3.PipelineCounts(); warm != 4 || onPath != 0 {
+		t.Errorf("PipelineCounts after NewEmitter: %d warmed, %d on the render path", warm, onPath)
+	}
+	lit := func(pix []byte) int {
+		n := 0
+		for i := 0; i < len(pix); i += 4 {
+			if pix[i] > 200 {
+				n++
+			}
+		}
+		return n
+	}
+	e.Step(30)
+	if n := lit(s.frame(emitHard, false, emitEye, emitAt)); n == 0 {
+		t.Fatal("the emitter is not in the picture")
+	}
+	s.frame(emitSoft, false, emitEye, emitAt)
+	if got := names(); got != "" {
+		t.Errorf("the frames that first drew the emitter built: %s", got)
+	}
+	// The other blend: built by the SetParams that changes to it.
+	p.Additive = false
+	e.SetParams(p)
+	if got, want := names(), "emitter blended hard warm, emitter blended soft warm"; got != want {
+		t.Errorf("SetParams to the other blend built: %s\nwant: %s", got, want)
+	}
+	e.Step(30)
+	s.frame(emitHard, false, emitEye, emitAt)
+	s.frame(emitSoft, false, emitEye, emitAt)
+	newEmitter(t, s.r3, p).Step(5)
+	s.frame(emitHard, false, emitEye, emitAt)
+	if got := names(); got != "" {
+		t.Errorf("frames after the change of blend, and a second emitter, built: %s", got)
+	}
+	if warm, onPath := s.r3.PipelineCounts(); warm != 6 || onPath != 0 {
+		t.Errorf("PipelineCounts: %d warmed, %d on the render path, want 6 and 0", warm, onPath)
+	}
+
+	// Sprites, on renderers of their own.
+	sprites := []particles.Sprite{{Pos: particles.Vec3{Y: 1}, Radius: 0.3, Alpha: 1, Seed: 0.3}}
+	cold := newEmitScene(t)
+	cold.r3.OnPipeline = func(e PipelineEvent) { events = append(events, e) }
+	cold.sprites = sprites
+	cold.frame(emitHard, false, emitEye, emitAt)
+	if len(events) != 2 || events[0].Warm || events[0].String() != "pipeline created on the render path: particles hard was not built before play (WarmParticles)" {
+		t.Errorf("sprites with no warming: %v", events)
+	}
+	if got, want := names(), "particles hard path, particles soft path"; got != want {
+		t.Errorf("sprites with no warming built: %s\nwant: %s", got, want)
+	}
+	if warm, onPath := cold.r3.PipelineCounts(); warm != 0 || onPath != 2 {
+		t.Errorf("PipelineCounts, sprites with no warming: %d warmed, %d on the render path", warm, onPath)
+	}
+	warmed := newEmitScene(t)
+	warmed.r3.OnPipeline = func(e PipelineEvent) { events = append(events, e) }
+	if err := warmed.r3.WarmParticles(); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[1].String() != "pipeline warmed: particles soft" {
+		t.Errorf("WarmParticles: %v", events)
+	}
+	if got, want := names(), "particles hard warm, particles soft warm"; got != want {
+		t.Errorf("WarmParticles built: %s\nwant: %s", got, want)
+	}
+	if err := warmed.r3.WarmParticles(); err != nil || names() != "" {
+		t.Errorf("WarmParticles again: %v, %v", err, events)
+	}
+	warmed.sprites = sprites
+	warmed.frame(emitHard, false, emitEye, emitAt)
+	warmed.frame(emitSoft, false, emitEye, emitAt)
+	if got := names(); got != "" {
+		t.Errorf("sprites after WarmParticles built: %s", got)
+	}
 }

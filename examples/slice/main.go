@@ -152,10 +152,12 @@ func frameAt(o *offscreen, s *slice, at int) ([]byte, error) {
 // runCheck plays the route headlessly, every tick drawn, and checks its
 // checkpoints.
 func runCheck(tracePath string, fov float32) error {
+	loadStart := time.Now()
 	o, s, from, err := start(fov)
 	if err != nil {
 		return err
 	}
+	load := time.Since(loadStart)
 	rec := frametrace.New(frametrace.Options{Build: "slice", Profile: fmt.Sprintf("offscreen-%dx%d", shotW, shotH), Fixture: "examples/slice route.json"})
 	o.r3.OnPipeline = func(e render.PipelineEvent) { rec.Event(e.String()) }
 	if doc, err := s.c.gltfDoc("props/crate.gltf"); err == nil && len(doc.Materials) > 0 {
@@ -213,7 +215,11 @@ func runCheck(tracePath string, fov float32) error {
 	}
 	c, w := frametrace.Summarize(cold), frametrace.Summarize(warm)
 	ms := func(ns int64) float64 { return float64(ns) / 1e6 }
+	// The pipelines are the material ones the manifest declares and the
+	// particle pass's and the emitter's, built when the emitter was made:
+	// all before the first frame, in the load.
 	warmed, onPath := o.r3.PipelineCounts()
+	fmt.Printf("load: %.0f ms (the content opened, the device and the renderer made, %d pipelines built)\n", ms(load.Nanoseconds()), warmed)
 	fmt.Printf("frames: cold (first %d) p50 %.2f max %.2f ms; warm p50 %.2f p99 %.2f ms; pipelines %d warmed, %d on the render path\n",
 		coldFrames, ms(c.P50), ms(c.Max), ms(w.P50), ms(w.P99), warmed, onPath)
 	if o.r3.Cull {

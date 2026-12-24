@@ -6,8 +6,13 @@
 // skinned walker with an idle/walk state machine; player settings; all
 // read from cooked content — a development cook of content/, or the
 // package the game ships — with the material pipelines warmed from the
-// manifest before play, everything drawn through the material path. The
-// yard has a particle emitter, a cooked resource too (emitter.go).
+// manifest before play, the level's boxes and models drawn through the
+// material path. The yard has a particle emitter, a cooked resource too
+// (emitter.go), drawn by the renderer's particle pass: its pipelines are
+// not material variants and are built when the emitter is made, which is
+// at load (render.Renderer3D.NewEmitter), so no frame of the route waits
+// for them; -check counts them among the pipelines warmed and prints how
+// long the load took.
 //
 // The workflow it is the end of: a designer edits a prop under content/,
 // reimports (an incremental cook rebuilds that prop alone), previews it

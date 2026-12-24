@@ -136,8 +136,10 @@ fn pt_light(rel : vec3f, radius : f32) -> PtLight {
 }
 `
 
-// initParticles builds the particle pass lazily (only a scene with
-// particles pays for it). It reports whether the pass can be drawn.
+// initParticles builds the particle pass at first need (only a scene
+// with particles pays for it): in the first frame with sprites, or before
+// by WarmParticles and by NewEmitter. It reports whether the pass can be
+// drawn.
 func (r *Renderer3D) initParticles() bool {
 	st := &r.pt
 	if st.hardPL != nil {
@@ -170,6 +172,8 @@ func (r *Renderer3D) initParticles() bool {
 		st.failed = true
 		return false
 	}
+	r.notePassPipeline("particles", "hard") // warm.go
+	r.notePassPipeline("particles", "soft")
 	st.lay0 = st.hardPL.BindGroupLayout(0)
 	st.lay1 = st.hardPL.BindGroupLayout(1)
 	st.sLay0 = st.softPL.BindGroupLayout(0)
