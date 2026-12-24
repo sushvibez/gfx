@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"math"
 	"math/bits"
 	"math/rand"
 	"os"
@@ -899,4 +900,727 @@ func TestReviewG313Compare(t *testing.T) {
 	sweep("B-skinned-plain", false, true)
 	sweep("C-skinned-material-no-lamp-shadows", true, false)
 	sweep("D-skinned-material-lamp-shadows", true, true)
+}
+
+// ---------------------------------------------------------------------
+// Round 2: the fix round (094d371, 9380077, 24b7bd2, 07a3e42).
+// ---------------------------------------------------------------------
+
+// r2Kit is what a scene of the signature cases draws with.
+type r2Kit struct {
+	cut, kept *Material // masked: cut away whole (alpha under the cutoff), and kept whole
+	sphere    *Mesh
+	bar       *Model
+}
+
+func newR2Kit(t *testing.T, s *cacheScene) *r2Kit {
+	k := &r2Kit{
+		cut:    &Material{Color: RGBA{R: 0.8, G: 0.2, B: 0.1, A: 0.3}, Roughness: 0.7},
+		kept:   &Material{Color: RGBA{R: 0.8, G: 0.2, B: 0.1, A: 0.9}, Roughness: 0.7},
+		sphere: s.r.SphereMesh(),
+	}
+	t.Cleanup(k.cut.Release)
+	t.Cleanup(k.kept.Release)
+	m, err := s.r.BuildModel(skinnedBarDoc())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Release)
+	k.bar = m
+	return k
+}
+
+// The signatures are now a sum of per-draw hashes without a draw's place
+// or order (24b7bd2). The cases a sum could get wrong, each against a
+// renderer that draws every pass: two draws that swap meshes at the same
+// matrices; a masked and an opaque caster that swap, and two masks; an
+// instanced draw permuted, split in two, and split with one part moved;
+// the same draw queued twice, then once, then the other twice; a plain
+// Draw and a material draw that swap places, two plain draws that swap
+// meshes; a skinned figure against the same mesh drawn unskinned at the
+// same matrix; one caster leaving a lamp's volume as another enters it.
+// Held on every frame: the cached picture is the every-pass picture, and
+// the stats' Draws + DrawsLeft is what every pass drawn records. Where the
+// map must change the frame differs from the one before and something is
+// redrawn; where the same draws come in another order nothing is.
+func TestReviewG313R2SignatureCases(t *testing.T) {
+	t.Cleanup(swapGPUSkinning(true))
+	const lamp = 1
+	at := func(dx, y, sy float32) core.Mat4 {
+		return core.Mat4Translate(core.V3(budgetLampX[lamp]+dx, y, 0.5)).Mul(core.Mat4Scale(core.V3(1, sy, 1)))
+	}
+	A, B := at(-1.5, 3, 0.6), at(1.5, 3, 0.6)
+	A2 := at(-0.6, 3, 0.6)
+	C := core.Mat4Translate(core.V3(budgetLampX[2]+1, 3, 0.5)).Mul(core.Mat4Scale(core.V3(1, 0.6, 1)))
+	far := core.Mat4Translate(core.V3(700, 3, 700))
+	figure := core.Mat4Translate(core.V3(budgetLampX[lamp]+1, 0, 0.5)).Mul(core.Mat4Scale(core.V3(2, 2, 2)))
+	blue := RGBA{R: 0.3, G: 0.5, B: 0.8, A: 1}
+	type frame struct {
+		name    string
+		queue   func(s *cacheScene, k *r2Kit)
+		changed bool // the maps must change: the picture differs from the frame before's and a pass is redrawn
+		reuse   bool // the same casters: nothing is redrawn
+	}
+	frames := []frame{
+		{name: "a cube and a sphere", queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A, s.red)
+			s.r.DrawMaterial(k.sphere, B, s.red)
+		}},
+		{name: "the same", reuse: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A, s.red)
+			s.r.DrawMaterial(k.sphere, B, s.red)
+		}},
+		{name: "their meshes swapped", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(k.sphere, A, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, s.red)
+		}},
+		{name: "the same two queued the other way round", reuse: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), B, s.red)
+			s.r.DrawMaterial(k.sphere, A, s.red)
+		}},
+		{name: "a cut-away cube and an opaque one", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A, k.cut)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, s.red)
+		}},
+		{name: "their materials swapped", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, k.cut)
+		}},
+		{name: "two masks, one cut away and one kept", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A, k.cut)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, k.kept)
+		}},
+		{name: "the two masks swapped", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A, k.kept)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, k.cut)
+		}},
+		{name: "three instances of one draw", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawInstanced(s.r.CubeMesh(), []core.Mat4{A, B, C}, s.red)
+		}},
+		{name: "the instances in another order", queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawInstanced(s.r.CubeMesh(), []core.Mat4{C, A, B}, s.red)
+		}},
+		{name: "the draw split in two", queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A, s.red)
+			s.r.DrawInstanced(s.r.CubeMesh(), []core.Mat4{B, C}, s.red)
+		}},
+		{name: "split in three, one part moved", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A2, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), C, s.red)
+		}},
+		{name: "one draw queued twice and another once", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), A, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, s.red)
+		}},
+		{name: "each once", queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, s.red)
+		}},
+		{name: "the other one twice", queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, s.red)
+		}},
+		{name: "the first twice and the other gone", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), A, s.red)
+		}},
+		{name: "the other twice and the first gone", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			// (Two pairs: hashes joined by exclusive or would cancel in both
+			// frames, and the count is 2 in both.)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, s.red)
+		}},
+		{name: "a plain draw and a material draw", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.Draw(s.r.CubeMesh(), A, blue)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, s.red)
+		}},
+		{name: "the two swapped", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.Draw(s.r.CubeMesh(), B, blue)
+			s.r.DrawMaterial(s.r.CubeMesh(), A, s.red)
+		}},
+		{name: "two plain draws", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.Draw(s.r.CubeMesh(), A, blue)
+			s.r.Draw(k.sphere, B, blue)
+		}},
+		{name: "their meshes swapped", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.Draw(k.sphere, A, blue)
+			s.r.Draw(s.r.CubeMesh(), B, blue)
+		}},
+		{name: "the same two queued the other way round", queue: func(s *cacheScene, k *r2Kit) {
+			s.r.Draw(s.r.CubeMesh(), B, blue)
+			s.r.Draw(k.sphere, A, blue)
+		}},
+		{name: "a skinned figure, bent", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			bend(k.bar, 1.0)
+			k.bar.Draw(s.r, figure)
+		}},
+		{name: "its mesh drawn unskinned at the same matrix", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(k.bar.meshes[0], figure, s.red)
+		}},
+		{name: "the figure again, bent the other way", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			bend(k.bar, -1.0)
+			k.bar.Draw(s.r, figure)
+		}},
+		{name: "a cube under the lamp and one far outside", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), A, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), far, s.red)
+		}},
+		{name: "the first gone far and the second come under the lamp, elsewhere", changed: true, queue: func(s *cacheScene, k *r2Kit) {
+			s.r.DrawMaterial(s.r.CubeMesh(), far, s.red)
+			s.r.DrawMaterial(s.r.CubeMesh(), B, s.red)
+		}},
+	}
+	run := func(everyPass bool) (*cacheScene, []ShadowStats) {
+		s := newBudgetScene(t)
+		s.r.noShadowCache = everyPass
+		s.r.ModelMaterials = true
+		k := newR2Kit(t, s)
+		var stats []ShadowStats
+		for _, f := range frames {
+			s.begin()
+			s.field()
+			f.queue(s, k)
+			s.shoot()
+			stats = append(stats, s.r.ShadowStats())
+		}
+		return s, stats
+	}
+	plain, all := run(true)
+	cached, stats := run(false)
+	for i, f := range frames {
+		st := stats[i]
+		if !bytes.Equal(plain.pix[i], cached.pix[i]) {
+			n, worst := pixelDiff(plain.pix[i], cached.pix[i], 0)
+			t.Errorf("frame %d (%s): the cached picture differs from every pass drawn in %d pixels (by up to %d): %v", i, f.name, n, worst, st)
+		}
+		if st.Draws+st.DrawsLeft != all[i].Draws {
+			t.Errorf("frame %d (%s): Draws+DrawsLeft is %d, every pass drawn records %d", i, f.name, st.Draws+st.DrawsLeft, all[i].Draws)
+		}
+		if f.changed {
+			if n, _ := pixelDiff(plain.pix[i], plain.pix[i-1], 8); n < 10 {
+				t.Errorf("frame %d (%s): the picture differs from the frame before's in %d pixels: the case shows nothing", i, f.name, n)
+			}
+			if st.Redrawn == 0 {
+				t.Errorf("frame %d (%s): nothing was redrawn", i, f.name)
+			}
+		}
+		if f.reuse && st.Redrawn != 0 {
+			t.Errorf("frame %d (%s): redrew [%s], want nothing", i, f.name, ShadowPassNames(st.RedrawnSet))
+		}
+		t.Logf("%2d %-62s redrew [%s]", i, f.name, ShadowPassNames(st.RedrawnSet))
+	}
+}
+
+// Why the per-draw hashes are scattered (sigSpread) before they are added
+// up: sigMix's last step is a product and a shift, so two draws can each
+// change their last word (two floats of a model matrix) so that one hash
+// goes up by 2^k and the other down by 2^k, and a plain sum would not
+// move. The test makes exactly that change in the frame's instance records
+// and holds that the sun's signature does move. (With sigSpread the
+// identity it fails; no other test does.)
+func TestReviewG313R2SpreadBeforeSum(t *testing.T) {
+	s := newBudgetScene(t)
+	s.begin()
+	s.field()
+	s.render()
+	s.begin()
+	s.field()
+	s.r.orderDraws()
+	s.r.shadowSignatures()
+	sc := &s.r.sc
+	const c = 0xff51afd7ed558ccd // sigMix's multiplier
+	cinv := uint64(c)
+	for i := 0; i < 6; i++ {
+		cinv *= 2 - c*cinv // Newton: the inverse mod 2^64
+	}
+	if cinv*c != 1 {
+		t.Fatal("no inverse")
+	}
+	unshift := func(h uint64) uint64 { return h ^ h>>32 } // the inverse of h ^ h>>32
+	last := func(i int) uint64 {
+		rows := &s.r.minst[s.r.mitems[i].base].rows
+		return uint64(math.Float32bits(rows[10])) | uint64(math.Float32bits(rows[11]))<<32
+	}
+	setLast := func(i int, v uint64) {
+		rows := &s.r.minst[s.r.mitems[i].base].rows
+		rows[10], rows[11] = math.Float32frombits(uint32(v)), math.Float32frombits(uint32(v>>32))
+	}
+	// Two single unskinned opaque draws inside the sun's volume, and a bit k
+	// that is clear in both halves of the first's product and set in the low
+	// half of the second's alone.
+	var cand []int
+	for i := range s.r.mitems {
+		it := &s.r.mitems[i]
+		if it.count == 1 && it.spal == nil && !it.mask && !it.noCast && sc.out[i]&(1<<maskSun) == 0 {
+			cand = append(cand, i)
+		}
+	}
+	i1, i2, k := -1, -1, uint(0)
+search:
+	for _, a := range cand {
+		for _, b := range cand {
+			if a == b {
+				continue
+			}
+			x1, x2 := unshift(sc.item[a]), unshift(sc.item[b])
+			for bit := uint(0); bit < 32; bit++ {
+				if x1>>bit&1 == 0 && x1>>(32+bit)&1 == 0 && x2>>bit&1 == 1 && x2>>(32+bit)&1 == 0 {
+					i1, i2, k = a, b, bit
+					break search
+				}
+			}
+		}
+	}
+	if i1 < 0 {
+		t.Fatal("no pair of draws and bit found")
+	}
+	h1, h2 := sc.item[i1], sc.item[i2]
+	want0 := sc.want
+	x1, x2 := unshift(h1), unshift(h2)
+	// The state before the last word is (x·c⁻¹) ^ v; the new last words give
+	// the products x1 + 2^k and x2 − 2^k.
+	p1, p2 := x1*cinv^last(i1), x2*cinv^last(i2)
+	old1, old2 := last(i1), last(i2)
+	setLast(i1, p1^(x1+1<<k)*cinv)
+	setLast(i2, p2^(x2-1<<k)*cinv)
+	if last(i1) == old1 || last(i2) == old2 {
+		t.Fatal("the last words did not change")
+	}
+	s.r.shadowSignatures()
+	if sc.item[i1] != h1+1<<k || sc.item[i2] != h2-1<<k {
+		t.Fatalf("the construction is off: the hashes moved by %#x and %#x, want +2^%d and -2^%d", sc.item[i1]-h1, sc.item[i2]-h2, k, k)
+	}
+	if sc.item[i1]+sc.item[i2] != h1+h2 {
+		t.Fatal("the two hashes' plain sum moved")
+	}
+	if sc.want[maskSun] == want0[maskSun] {
+		t.Errorf("two draws changed (their hashes by +2^%d and -2^%d) and the sun's signature did not: the hashes are added up unscattered", k, k)
+	}
+	setLast(i1, old1)
+	setLast(i2, old2)
+	s.render()
+}
+
+// Several Renders of one Begin under a limit, in every order a walk finds:
+// one to three Renders a Begin, each into a target of its own, the limit
+// changing between them (0, 1, 2, 3), the camera and with it the sun's
+// volume and the sky map's moving every Begin, slabs moving under the
+// lamps, the maps declared lost now and then between Begins. Two renderers
+// draw it: one records all the Renders of a Begin into one encoder, the
+// other submits an encoder for each Render, so that its queue writes land
+// between its Renders. If a later Render of a Begin wrote anything an
+// earlier one reads, the two would differ.
+//
+// Held: the two make the same decisions and the same pictures in every
+// target; each Render's stats add up; a map is read with the matrix it was
+// drawn with after every Render (the frame block holds the held matrix or
+// the map was drawn with the frame's own); shadowMatrices, which Post
+// takes, are those; a pass put off and not merely kept is never past
+// MaxWait; no pass stays put off through more than five Begins in a row.
+func TestReviewG313R2RendersOfOneBegin(t *testing.T) {
+	rng := rand.New(rand.NewSource(1313))
+	one, each := newBudgetScene(t), newBudgetScene(t)
+	type target struct {
+		tex         *gpu.Texture
+		view, dview *gpu.TextureView
+	}
+	targets := func(s *cacheScene) [3]target {
+		ts := [3]target{{s.target, s.view, s.dview}}
+		for i := 1; i < 3; i++ {
+			tex, view, dview, release := drawTargets(s.dev, cacheW, cacheW)
+			t.Cleanup(release)
+			ts[i] = target{tex, view, dview}
+		}
+		return ts
+	}
+	tOne, tEach := targets(one), targets(each)
+	var steps [MaxSpotShadows]int
+	var waited, begins [shadowPasses]int
+	renders, kept, keptOver, maxBegins, deferredRenders := 0, 0, 0, 0, 0
+	limit := 1
+	one.r.SetShadowBudget(limit)
+	each.r.SetShadowBudget(limit)
+	const beginsOfWalk = 80
+	for f := 0; f < beginsOfWalk; f++ {
+		for k := range steps {
+			if rng.Intn(5) < 3 {
+				steps[k]++
+			}
+		}
+		if rng.Intn(25) == 0 {
+			one.r.InvalidateShadows()
+			each.r.InvalidateShadows()
+		}
+		d := core.V3(0.83*float32(f), 0, 0.31*float32(f%7))
+		for _, s := range []*cacheScene{one, each} {
+			s.area = d
+			s.beginFrom(s.eye.Add(d), d)
+			s.field()
+			s.slabs(steps)
+		}
+		n := 1 + rng.Intn(3)
+		enc := one.dev.CreateCommandEncoder()
+		var drawnIn, deferredIn uint8 // by any Render of this Begin, by its last
+		for k := 0; k < n; k++ {
+			if rng.Intn(3) == 0 {
+				limit = [...]int{0, 1, 1, 1, 2, 3}[rng.Intn(6)]
+				one.r.SetShadowBudget(limit)
+				each.r.SetShadowBudget(limit)
+			}
+			sc := &one.r.sc
+			keepSun := k > 0 && sc.sunHeld && sc.valid[maskSun]
+			keepSky := k > 0 && sc.skyHeld && sc.valid[maskSky]
+			if err := one.r.Render(enc, tOne[k].view, tOne[k].dview, gpu.Color{A: 1}); err != nil {
+				t.Fatal(err)
+			}
+			e := each.dev.CreateCommandEncoder()
+			if err := each.r.Render(e, tEach[k].view, tEach[k].dview, gpu.Color{A: 1}); err != nil {
+				t.Fatal(err)
+			}
+			each.q.Submit(e.Finish())
+			st := one.r.ShadowStats()
+			renders++
+			bad := func(format string, a ...any) {
+				t.Helper()
+				t.Errorf("Begin %d, Render %d of %d, limit %d: "+format+": %v", append(append([]any{f, k + 1, n, limit}, a...), st)...)
+			}
+			if st != each.r.ShadowStats() {
+				bad("an encoder for each Render decides otherwise: %v", each.r.ShadowStats())
+			}
+			if st.Passes != shadowPasses || st.Passes != st.Reused+st.Redrawn+st.Deferred || st.Limit != limit {
+				bad("the stats do not add up")
+			}
+			if bits.OnesCount8(st.RedrawnSet) != st.Redrawn || bits.OnesCount8(st.DeferredSet) != st.Deferred || bits.OnesCount8(st.ForcedSet) != st.Forced ||
+				st.ForcedSet&^st.RedrawnSet != 0 || st.RedrawnSet&st.DeferredSet != 0 {
+				bad("the sets and the counts disagree")
+			}
+			if limit > 0 && st.Redrawn-st.Forced > limit {
+				bad("%d drawn inside the limit", st.Redrawn-st.Forced)
+			}
+			// A map is read with the matrix it was drawn with.
+			if !sc.sunHeld && (sc.vp[maskSun] != one.r.lastLightVP || sc.radius != one.r.shadowRadius) {
+				bad("the frame block holds the frame's own sun matrix and the sun's map was drawn with another")
+			}
+			if !sc.skyHeld && sc.vp[maskSky] != one.r.lastRainVP {
+				bad("the lights block holds the frame's own sky matrix and the sky map was drawn with another")
+			}
+			if sun, sky := one.r.shadowMatrices(); sun != sc.vp[maskSun] || sky != sc.vp[maskSky] {
+				bad("shadowMatrices are not the ones the maps were drawn with")
+			}
+			keeps := uint8(0)
+			if keepSun {
+				keeps |= setSun
+			}
+			if keepSky {
+				keeps |= setSky
+			}
+			if keeps&^st.DeferredSet != 0 {
+				bad("a map an earlier Render of the Begin holds [%s] was not kept", ShadowPassNames(keeps))
+			}
+			if keeps != 0 {
+				kept++
+				if st.OldestDeferred > st.MaxWait {
+					keptOver++ // (the limit went up or off since the first Render: see the review note)
+				}
+			}
+			if st.Deferred > 0 {
+				deferredRenders++
+			}
+			for p := 0; p < shadowPasses; p++ {
+				bit := uint8(1) << p
+				switch {
+				case st.DeferredSet&bit == 0:
+					waited[p] = 0
+				case keeps&bit == 0:
+					waited[p]++
+					if waited[p] > st.MaxWait {
+						bad("pass %s put off %d Renders in a row that could have drawn it", ShadowPassNames(bit), waited[p])
+					}
+				}
+			}
+			drawnIn |= st.RedrawnSet
+			deferredIn = st.DeferredSet
+		}
+		one.q.Submit(enc.Finish())
+		for p := 0; p < shadowPasses; p++ {
+			bit := uint8(1) << p
+			if deferredIn&bit != 0 && drawnIn&bit == 0 {
+				begins[p]++
+				maxBegins = max(maxBegins, begins[p])
+				if begins[p] > shadowPasses-1 {
+					t.Errorf("Begin %d: pass %s has been put off through %d Begins in a row", f, ShadowPassNames(bit), begins[p])
+				}
+			} else {
+				begins[p] = 0
+			}
+		}
+		for k := 0; k < n; k++ {
+			a, b := one.pixelsOf(tOne[k].tex), each.pixelsOf(tEach[k].tex)
+			if !bytes.Equal(a, b) {
+				d, worst := pixelDiff(a, b, 0)
+				t.Errorf("Begin %d, target %d of %d: one encoder for the Begin and an encoder for each Render differ in %d pixels (by up to %d)", f, k+1, n, d, worst)
+			}
+		}
+	}
+	t.Logf("%d Renders of %d Begins, %d with a deferred pass, %d that kept a map an earlier Render of the Begin held (%d of them with OldestDeferred past MaxWait); longest run of Begins a pass was put off through: %d",
+		renders, beginsOfWalk, deferredRenders, kept, keptOver, maxBegins)
+	if kept < 20 {
+		t.Errorf("only %d Renders kept a held map: the walk does not exercise it", kept)
+	}
+}
+
+// The allocations of a Begin with two Renders under a limit, a walking
+// camera and a skinned caster: the second Render keeps the maps the first
+// holds and writes their matrices again. None, over 24 Begins counted
+// whole (not a mean).
+func TestReviewG313R2HeldTwoRendersAllocs(t *testing.T) {
+	t.Cleanup(swapGPUSkinning(true))
+	s := newBudgetScene(t)
+	s.r.ModelMaterials = true
+	s.r.SetShadowBudget(1)
+	m, err := s.r.BuildModel(skinnedBarDoc())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(m.Release)
+	_, view2, dview2, release := drawTargets(s.dev, cacheW, cacheW)
+	t.Cleanup(release)
+	f, keptSun, keptSky := 0, 0, 0
+	frame := func() {
+		f++
+		bend(m, 0.05*float32(f%20))
+		d := core.V3(0.83*float32(f%40), 0, 0)
+		s.area = d
+		s.beginFrom(s.eye.Add(d), d)
+		s.field()
+		s.slabs([MaxSpotShadows]int{f, f, f, f})
+		m.Draw(s.r, core.Mat4Translate(core.V3(budgetLampX[1]+2, 0, 0)).Mul(core.Mat4Scale(core.V3(2, 2, 2))))
+		enc := s.dev.CreateCommandEncoder()
+		if err := s.r.Render(enc, s.view, s.dview, gpu.Color{A: 1}); err != nil {
+			t.Fatal(err)
+		}
+		sun, sky := s.r.sc.sunHeld, s.r.sc.skyHeld
+		if err := s.r.Render(enc, view2, dview2, gpu.Color{A: 1}); err != nil {
+			t.Fatal(err)
+		}
+		st := s.r.ShadowStats()
+		if sun && st.DeferredSet&setSun != 0 {
+			keptSun++
+		}
+		if sky && st.DeferredSet&setSky != 0 {
+			keptSky++
+		}
+		s.q.Submit(enc.Finish())
+	}
+	for i := 0; i < 6; i++ {
+		frame()
+	}
+	const span = 24
+	allocs := testing.AllocsPerRun(1, func() {
+		keptSun, keptSky = 0, 0
+		for i := 0; i < span; i++ {
+			frame()
+		}
+	})
+	t.Logf("%d Begins of two Renders under a limit of 1: %.0f allocs; the second Render kept a held sun's map in %d and a held sky map in %d", span, allocs, keptSun, keptSky)
+	if keptSun < span/4 || keptSky < span/4 {
+		t.Fatalf("the second Render kept a held sun's map in %d Begins and a held sky map in %d of %d: the measure is not of kept maps", keptSun, keptSky, span)
+	}
+	if allocs > span*budget3DAnimated {
+		t.Errorf("%.0f allocations in %d Begins of two Renders, budget %d a frame", allocs, span, budget3DAnimated)
+	}
+}
+
+// Who owns Post's sun matrix, through the calls an application makes (the
+// renderer's Render, then Post.Render) under a limit that holds both maps:
+// with UseShadow and UseSunShadow both called every frame the matrix is
+// the caller's of that frame and the sky map's the one the renderer holds;
+// with UseShadow alone again it is the renderer's held one and the map the
+// renderer's; after UseShadow(nil) Render takes nothing. (The fix round's
+// TestPostSunShadowOwner calls syncShadowMatrices on a Post that is never
+// rendered.)
+func TestReviewG313R2PostOwnerThroughRender(t *testing.T) {
+	s, post := reviewPostScene(t)
+	s.r.SetShadowBudget(1)
+	tex := s.dev.CreateShadowMap(64)
+	foreign := tex.CreateView()
+	t.Cleanup(func() { foreign.Release(); tex.Release() })
+	frame := func(f int, use func()) (sun, sky core.Mat4, heldSun, heldSky bool) {
+		d := core.V3(0.83*float32(f), 0, 0)
+		s.area = d
+		eye := s.eye.Add(d)
+		post.Projection = core.Mat4Perspective(0.9, 1, 0.5, 200)
+		post.View = core.Mat4LookAt(eye, d, core.V3(0, 1, 0))
+		s.beginFrom(eye, d)
+		s.field()
+		s.slabs([MaxSpotShadows]int{f, f, f, f})
+		use()
+		s.postFrame(post)
+		sun, sky = s.r.shadowMatrices()
+		return sun, sky, s.r.sc.sunHeld, s.r.sc.skyHeld
+	}
+	f := 0
+	// Both, every frame.
+	heldSky := 0
+	for ; f < 12; f++ {
+		var mine core.Mat4
+		mine[0], mine[5], mine[10], mine[12], mine[15] = 0.02, 0.02, 0.01, 0.01*float32(f), 1
+		_, sky, _, hs := frame(f, func() { post.UseShadow(s.r); post.UseSunShadow(foreign, mine) })
+		if post.shadowView != foreign || post.lightVP != mine {
+			t.Errorf("frame %d: UseShadow then UseSunShadow: Post.Render left another sun map or matrix than the caller's", f)
+		}
+		if post.rainVP != sky {
+			t.Errorf("frame %d: the sky map's matrix is not the one the renderer reads its map with", f)
+		}
+		if hs && sky != s.r.lastRainVP {
+			heldSky++
+		}
+	}
+	if heldSky < 3 {
+		t.Fatalf("the sky map was held in %d frames", heldSky)
+	}
+	// UseShadow alone: the renderer's again, the held one in a held frame.
+	heldSun := 0
+	for ; f < 24; f++ {
+		sun, sky, hs, _ := frame(f, func() { post.UseShadow(s.r) })
+		if post.shadowView != s.r.shadowView || post.lightVP != sun || post.rainVP != sky {
+			t.Errorf("frame %d: UseShadow alone: Post's sun map or matrices are not the renderer's", f)
+		}
+		if hs && sun != s.r.lastLightVP {
+			heldSun++
+		}
+	}
+	if heldSun < 3 {
+		t.Fatalf("the sun's map was held in %d frames", heldSun)
+	}
+	// UseSunShadow first, UseShadow after it: the renderer's.
+	sun, _, _, _ := frame(f, func() { post.UseSunShadow(foreign, core.Mat4Identity()); post.UseShadow(s.r) })
+	f++
+	if post.shadowView != s.r.shadowView || post.lightVP != sun {
+		t.Error("UseSunShadow then UseShadow: Post's sun map and matrix are not the renderer's")
+	}
+	// No renderer: Render takes nothing.
+	before := post.lightVP
+	frame(f, func() { post.UseShadow(nil) })
+	if post.shadowView != nil || post.lightVP != before || post.sunFrom != nil {
+		t.Error("UseShadow(nil): Post.Render still took a matrix or kept a map")
+	}
+}
+
+// The one case in which a later Render of a Begin draws a pass an earlier
+// one holds: the earlier Render's encoder was thrown away and the maps
+// declared lost. Both held matrices are then written back, the sky map's
+// too (TestShadowBudgetTwoRenders has no sky map: with the sky map's
+// matrix left held it passes). The picture is the unlimited renderer's.
+func TestReviewG313R2LostEncoderWritesBothBack(t *testing.T) {
+	queue := func(s *cacheScene, f int) {
+		d := core.V3(0.83*float32(f), 0, 0)
+		s.area = d
+		s.beginFrom(s.eye.Add(d), d)
+		s.field()
+		s.slabs([MaxSpotShadows]int{f, f, f, f})
+	}
+	s, ref := newBudgetScene(t), newBudgetScene(t)
+	s.r.SetShadowBudget(1)
+	checked := 0
+	for f := 0; f < 16 && checked < 3; f++ {
+		queue(s, f)
+		enc := s.dev.CreateCommandEncoder()
+		if err := s.r.Render(enc, s.view, s.dview, gpu.Color{A: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if !s.r.sc.sunHeld || !s.r.sc.skyHeld {
+			s.q.Submit(enc.Finish())
+			continue
+		}
+		// Both maps are held with matrices of their own: drop the encoder.
+		enc.Finish()
+		s.r.InvalidateShadows()
+		s.shoot()
+		st := s.r.ShadowStats()
+		if st.Redrawn != st.Passes || s.r.sc.sunHeld || s.r.sc.skyHeld {
+			t.Errorf("frame %d, after InvalidateShadows: %v, want every pass drawn and no matrix held", f, st)
+		}
+		queue(ref, f)
+		ref.shoot()
+		got, want := s.pix[len(s.pix)-1], ref.pix[len(ref.pix)-1]
+		if n, worst := pixelDiff(got, want, 0); n > 0 {
+			t.Errorf("frame %d: after a lost encoder the picture differs from the unlimited one in %d pixels (by up to %d): a held matrix was left in a block", f, n, worst)
+		}
+		checked++
+	}
+	if checked < 3 {
+		t.Fatalf("both maps were held in %d frames", checked)
+	}
+}
+
+// Two views share one renderer under a limit, a Begin each in turn, each
+// with a sun volume of its own (shadowcache.go: "a renderer serving two
+// cameras"; docs/3d.md: "views with a Begin each take turns at the sun's
+// map as its volume changes hands"). View A's volume holds nothing that
+// moves; view B's holds two lamps with a slab moving under each, so three
+// passes are dirty in B's Renders and two in A's whenever the map is A's.
+//
+// A pass's wait is counted in Renders in a row, and a Render that finds
+// the map clean ends the row: A's Render finds the sun's map (A's volume)
+// clean and sets the wait back to nothing, so in B's Render the sun's pass
+// is always the youngest of the three and is put off, every time. View B
+// reads the sun's map with A's volume for good: the bound of MaxWait
+// Renders does not protect it, and the stats never show a wait over 1.
+func TestReviewG313R2TwoViewsOneStarves(t *testing.T) {
+	dry := func(s *cacheScene) *cacheScene {
+		fs := s.r.FrameSettingsOf()
+		fs.Wetness = 0 // no sky map
+		s.r.SetFrameSettings(fs)
+		return s
+	}
+	s, ref := dry(newBudgetScene(t)), dry(newBudgetScene(t))
+	s.r.SetShadowBudget(1)
+	volumes := [2]core.Vec3{{X: -12}, {X: 12}} // A over lamps 0 and 1, B over lamps 2 and 3
+	queue := func(c *cacheScene, f int) {
+		view := f % 2
+		c.area, c.radius = volumes[view], 8
+		look := volumes[view]
+		c.beginFrom(c.eye.Add(look), look)
+		c.field()
+		c.slab(2, f)
+		c.slab(3, f)
+	}
+	const begins = 80
+	var sunDrawn [2]int
+	stale, run, longest, oldest, maxWait := 0, 0, 0, 0, 0
+	for f := 0; f < begins; f++ {
+		view := f % 2
+		queue(s, f)
+		if f == begins-1 {
+			s.shoot() // view B's last picture
+		} else {
+			s.render()
+		}
+		st := s.r.ShadowStats()
+		if st.RedrawnSet&setSun != 0 {
+			sunDrawn[view]++
+		}
+		if view == 1 && f >= 8 {
+			if s.r.sc.vp[maskSun] != s.r.lastLightVP {
+				stale++
+				run++
+				longest = max(longest, run)
+			} else {
+				run = 0
+			}
+			oldest, maxWait = max(oldest, st.OldestDeferred), st.MaxWait
+		}
+	}
+	queue(ref, begins-1)
+	ref.shoot()
+	off, _ := pixelDiff(s.pix[0], ref.pix[0], 8)
+	t.Logf("%d Begins, the views in turn, limit 1: the sun's pass drawn %d times for view A and %d for view B; after the first 8, view B read the sun's map with A's volume in %d of %d of its Renders, %d in a row at the longest; the stats' longest wait was %d of at most %d; view B's last picture is %d pixels off the unlimited one (of %d)",
+		begins, sunDrawn[0], sunDrawn[1], stale, (begins-8)/2, longest, oldest, maxWait, off, cacheW*cacheW)
+	if longest > maxWait+1 {
+		t.Errorf("view B read the sun's map with the other view's volume through %d of its Renders in a row, under a bound of %d Renders (ShadowStats.MaxWait); the stats' longest wait was %d", longest, maxWait, oldest)
+	}
 }
