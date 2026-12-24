@@ -29,14 +29,19 @@ func bindABI(lib *ffi.Lib) {
 	addrBufferMapAsync = lib.MustSym("wgpuBufferMapAsync")
 }
 
-func issueRequestAdapter(instance, opts uintptr, cb reqCallbackInfo) uint64 {
-	return callWithStruct(addrRequestAdapter, []uintptr{instance, opts}, unsafe.Pointer(&cb), unsafe.Sizeof(cb))
+// The callback-info block is the caller's, by pointer: amd64 copies its
+// words into the call, arm64 passes its address, which is why it may not
+// be on the stack (callWithStruct, per arch). opts and desc are words the
+// caller made with ffi.Ptr.
+
+func issueRequestAdapter(instance, opts uintptr, cb *reqCallbackInfo) uint64 {
+	return callWithStruct(addrRequestAdapter, []uintptr{instance, opts}, unsafe.Pointer(cb), unsafe.Sizeof(*cb))
 }
 
-func issueRequestDevice(adapter, desc uintptr, cb reqCallbackInfo) uint64 {
-	return callWithStruct(addrRequestDevice, []uintptr{adapter, desc}, unsafe.Pointer(&cb), unsafe.Sizeof(cb))
+func issueRequestDevice(adapter, desc uintptr, cb *reqCallbackInfo) uint64 {
+	return callWithStruct(addrRequestDevice, []uintptr{adapter, desc}, unsafe.Pointer(cb), unsafe.Sizeof(*cb))
 }
 
-func issueBufferMapAsync(buffer uintptr, mode uint64, offset, size uintptr, cb bufferMapCallbackInfo) uint64 {
-	return callWithStruct(addrBufferMapAsync, []uintptr{buffer, uintptr(mode), offset, size}, unsafe.Pointer(&cb), unsafe.Sizeof(cb))
+func issueBufferMapAsync(buffer uintptr, mode uint64, offset, size uintptr, cb *bufferMapCallbackInfo) uint64 {
+	return callWithStruct(addrBufferMapAsync, []uintptr{buffer, uintptr(mode), offset, size}, unsafe.Pointer(cb), unsafe.Sizeof(*cb))
 }

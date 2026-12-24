@@ -1245,7 +1245,7 @@ func (r *Renderer3D) SetRenderSize(w, h int) {
 	// Into the frame block as it stands, so a frame already begun sees it
 	// (the size alone: the lanes after it are the frame's settings).
 	v := [2]float32{float32(w), float32(h)}
-	r.queue.WriteBuffer(r.frame, int(unsafe.Offsetof(frameUniforms{}.View)), unsafe.Slice((*byte)(unsafe.Pointer(&v)), unsafe.Sizeof(v)))
+	r.queue.WriteBlock(r.frame, int(unsafe.Offsetof(frameUniforms{}.View)), unsafe.Slice((*byte)(unsafe.Pointer(&v)), unsafe.Sizeof(v)))
 }
 
 // SetShadowMapSize sets the sun's shadow map to n texels a side (2048 by
@@ -1410,7 +1410,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 		CloudSun:   cloudSun,
 		Glow:       core.V4(max(fs.GlowSkyLight, 0), min(max(fs.SkyView, 0), 1), viewReach, skyMapDepth),
 	}
-	r.queue.WriteBuffer(r.frame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+	r.queue.WriteBlock(r.frame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 	r.viewProj = viewProj
 	r.sunDir = ld.Scale(-1)
 	// Each shadow-casting spot renders its map through the same depth-only
@@ -1418,12 +1418,12 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	for i := 0; i < r.spotShadows; i++ {
 		su := u
 		su.LightVP = r.lights.SpotVP[i]
-		r.queue.WriteBuffer(r.spotFrames[i], 0, unsafe.Slice((*byte)(unsafe.Pointer(&su)), unsafe.Sizeof(su)))
+		r.queue.WriteBlock(r.spotFrames[i], 0, unsafe.Slice((*byte)(unsafe.Pointer(&su)), unsafe.Sizeof(su)))
 	}
 	if r.skyOn {
 		su := u
 		su.LightVP = r.lights.RainVP
-		r.queue.WriteBuffer(r.skyFrame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&su)), unsafe.Sizeof(su)))
+		r.queue.WriteBlock(r.skyFrame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&su)), unsafe.Sizeof(su)))
 	}
 	r.items = r.items[:0]
 	r.data = r.data[:0]
@@ -1444,7 +1444,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 // calls it when its Post has TAA on.
 func (r *Renderer3D) Jitter(dx, dy float32) {
 	vp := JitterProjection(r.viewProj, dx, dy)
-	r.queue.WriteBuffer(r.frame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&vp)), unsafe.Sizeof(vp)))
+	r.queue.WriteBlock(r.frame, 0, unsafe.Slice((*byte)(unsafe.Pointer(&vp)), unsafe.Sizeof(vp)))
 }
 
 // DrawMaterial queues a mesh shaded by a full Material: albedo, normal, ARM

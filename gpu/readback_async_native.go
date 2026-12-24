@@ -57,7 +57,7 @@ func (d *Device) ReadTextureAsync(q *Queue, t *Texture, width, height int) *Read
 	r.id = asyncNext.Add(1)
 	asyncMaps.Store(r.id, new(atomic.Uint32))
 	issueBufferMapAsync(r.staging.h, mapModeRead, 0, uintptr(size),
-		bufferMapCallbackInfo{mode: callbackModeAllowSpontaneous, callback: asyncMapCB(), userdata1: r.id})
+		&bufferMapCallbackInfo{mode: callbackModeAllowSpontaneous, callback: asyncMapCB(), userdata1: r.id})
 	return r
 }
 

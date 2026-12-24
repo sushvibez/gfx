@@ -130,19 +130,349 @@ go test -run TestHeadlessHostDrivesApp ./ui/
 cd examples && go test ./...           # the examples module
 ```
 
+## Test buckets
+
+The checks are run in four buckets, by when each is due (decided
+2026-12-23). The first three are run on a developer's machine, which has a
+GPU; the fourth is CI's.
+
+| Bucket | When it is run | Limit | What it is |
+|---|---|---|---|
+| Point | every round of a ticket | 1 to 5 s a test, longer only where the feature needs it | the ticket's own tests, by name (`go test -run`) |
+| Smoke | when the reviewer has passed the ticket | 5 minutes in all | `scripts/check.sh smoke`: gofmt, build and vet for linux, windows and js in both modules, the layering test, gml diagnostics, the screenshot smoke; no test suite |
+| Regression | when the reviewer has passed the ticket | 5 minutes in all | `scripts/check.sh regression`: every test that is not marked long, both modules, on a real GPU (`go test -short`) |
+| Full | on CI: every push, every pull request, and once a day on `main`; one run may cover several tickets | 1 hour | `scripts/check.sh` (the same as `scripts/check.sh full`): everything, the long tests too |
+
+The commands are the same on Windows (in Git Bash) and on Linux, from the
+repository root:
+
+```bash
+# point: the ticket's tests by name, in the package that holds them
+go test -count=1 -run '^(TestPostWarmDefaultLook|TestPostTAAConverges)$' ./render
+
+# smoke and regression: once the reviewer has passed the ticket
+bash scripts/check.sh smoke
+bash scripts/check.sh regression
+
+# full: CI runs it; by hand it is the script with no argument
+bash scripts/check.sh
+```
+
+- **The GPU library.** The tests and the smoke look for wgpu-native in
+  `build/wgpu/` (`scripts/fetch-wgpu.sh`: `wgpu_native.dll` on Windows,
+  `libwgpu_native.so` on Linux) or at `GFX_WGPU_LIB`. A worktree or a
+  copy without its own `build/` names another's: `GFX_WGPU_LIB=C:/path/to/build/wgpu/wgpu_native.dll bash scripts/check.sh regression`.
+  **Without the library `smoke` and `regression` do not start**: each ends
+  at once with status 3 and the reason, because a run in which the
+  screenshots and every GPU test skipped would be read as one that
+  rendered. `GFX_ALLOW_NO_GPU=1` is for a machine that has no GPU and
+  wants the rest: the bucket then runs, and says first and last that the
+  GPU tests and the screenshots were skipped and that it was not the
+  bucket. A `GFX_WGPU_LIB` that names no file is refused in both, whatever
+  else is set. `full` is not changed by any of this: it runs without the
+  library and covers less, which is what CI's Windows job does.
+- **A GPU to itself.** The limits, and the times below, are for a machine
+  whose GPU no other program is using. A regression run beside a program
+  that draws (an editor left open, a game, a second test run) can be red
+  for no fault of the tree: `gpu`'s `TestTimestampPasses`, which counts
+  the frames a timing query returns, failed in 16 of 38 runs while an
+  editor was drawing on the same GPU, and in 2 of 20 starts of a
+  regression run with that editor at about a tenth of the GPU; it passes
+  on a free one. So look before
+  blaming the tree. On Windows, Task Manager's GPU column, or the 3D
+  engine's use over all processes in percent (a few percent is the
+  desktop):
+  `powershell -NoProfile -Command "((Get-Counter '\GPU Engine(*engtype_3D)\Utilization Percentage').CounterSamples | Measure-Object CookedValue -Sum).Sum"`.
+  On Linux, `intel_gpu_top`, `radeontop` or `nvidia-smi`. Then run the
+  failing test again by name.
+- **Windows.** Where the application-control policy blocks test binaries
+  in `%TEMP%`, build the point bucket's binary elsewhere: `go test -c -o build/render.test.exe ./render && (cd render && ../build/render.test.exe -test.run '^TestName$')`;
+  for the script, `GFX_TEST_FLAGS=-ldflags=-s`.
+- **Linux.** The limits are for a GPU with its own Vulkan driver. On
+  software Vulkan (lavapipe, which is what WSL and CI have) the same
+  commands work and take several times as long: `render` alone needs 35
+  minutes there for the full bucket, so `GFX_TEST_TIMEOUT` has to be set.
+
+Measured on a laptop with an integrated Intel GPU and 16 logical cores
+(Windows 11, 2026-12-23, build cache warm): smoke 1 min 14 s to 2 min
+15 s over four runs, the slower two with another program on the GPU or
+the GPU not looked at; regression 2 min 27 s to 3 min 15 s over eight, of
+which `render` takes about two minutes (107 to 122 s: 487 tests pass, 38
+skip). The full `render` suite took 358 s and 390 s there the same day,
+and 546 s and 591 s in earlier runs. With another program drawing on the
+GPU the same `render -short` took 371 s, and tests of 3 to 4 s took 10 to
+33.
+`check.sh` prints how long a bucket took as its last line but one, with a
+word when smoke or regression is past its five minutes; it does not fail
+for it, because a busy machine or a cold build cache is slower through no
+fault of the tree.
+
+The regression bucket tests four packages at a time (`go test -p 4`), not
+one a core as `go test` does by itself: with sixteen test binaries linking
+and running at once, tests that depend on the clock or open a GPU device
+failed on the laptop for no fault of their own (`audio`'s
+`TestReviewCI334LateJudgedByLongWrites`, `gpu`'s
+`TestWriteTextureBandsChunks`). Four costs no time, since `render` alone
+takes most of the run, and it is what CI's four cores give the full
+bucket. `GFX_TEST_FLAGS=-p=N` changes it. Both tests have been changed
+since: the audio test is judged beside a control device, as `TestStats`
+is, and passed 20 times of 20 at the start of such a run; `gpu`'s helpers
+now say why a device did not open, which that one failure did not.
+`audio`'s `TestWinmmRecoversFromAStall` is the one test still known to
+fail beside other packages (board issue #338); it is long as well, so the
+regression bucket does not run it.
+
+### Long tests: the 5 second rule
+
+**A test that takes 5 seconds or more is long**, and its first statement
+is `long(t)`, its package's own helper, in `long_test.go`:
+
+```go
+func long(t *testing.T) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("long: runs in the full bucket")
+	}
+}
+```
+
+So `-short` is the regression bucket and no `-short` is the full one, in
+`check.sh` and in any `go test` run by hand.
+
+**How the time is taken**, so that two people get the same answer:
+
+1. *The figure* is the one `go test -v` prints for the test
+   (`--- PASS: TestName (4.21s)`) in a run of its whole package, tested
+   alone, as the regression bucket runs it:
+   `go test -short -count=1 -v ./render`. That is what the test costs the
+   bucket, after the tests before it have opened the device and compiled
+   what they share. A test that is marked already is timed by the same
+   command without `-short`, or with its mark taken off in your tree.
+2. *Three runs that count.* A run counts when the machine was quiet:
+   - No other program is using the GPU: sample it before each run (the
+     command under "A GPU to itself"; under a tenth).
+   - The package took what it takes. On the reference machine, the laptop
+     these times are from (integrated Intel GPU, 16 logical cores),
+     `render` with `-short` takes 110 to 130 s. The sample before a run
+     does not see what happens in it: on 2026-12-23 three runs took 141 to
+     146 s with the GPU at 1 to 8 % before and after each, every test a
+     fifth slower, and half an hour later the same tests took 122 s. Such
+     a run does not count. On another machine, three runs that agree
+     within a tenth.
+   - Not the first run of a test binary under a new name. After
+     `go test -c -o build/other.test.exe`, `render -short` took 297 s the
+     first time and 203 s the next two, and a test of 3 s took 19: every
+     shader was compiled afresh, as if the driver kept its compiled
+     shaders by program name (seen twice, not looked into).
+3. *The median of the three decides.* 5.0 s or more: long. Under 4.0 s:
+   not long. From 4 to 5 the test keeps what it has: a marked test stays
+   marked, an unmarked or a new one unmarked. Times vary by a fifth from
+   run to run on a quiet machine, and a mark that comes and goes is worse
+   than either answer.
+4. *A shortcut for a new test:* run by name, alone
+   (`go test -count=1 -v -run '^TestName$' ./render`), and under 4 s, it
+   is not long, and the three runs are not needed. By name a test also
+   pays for the device and the first use of what it draws with (2 to 6 s
+   in `render`), so that figure is too high, never too low. Its second
+   figure with `-count=2` leaves that out and is the one to watch in the
+   point bucket; it is not the rule's, because a second pass in one
+   process is not always the same test (one that uses no GPU took 4.6 s
+   and then 7.0).
+5. *The first test of a binary to open the GPU* pays for the device and
+   the first renderer, 2 to 6 s in `render` (`TestAllocsFrame3D`: 0.06 to
+   0.11 s on a second pass). That is not its own time, and marking it
+   would hand the cost to the next test, so it is not marked for it.
+
+`grep -rn 'long(t)' --include='*_test.go' .` lists the long tests: today
+19 in `render` (the long temporal anti-aliasing runs, `Post.Warm` on four
+devices, the exact shader-module counts, the path cache and tessellation
+corpora, the effect toggles), `audio`'s `TestWinmmRecoversFromAStall`, two
+of `examples/slice` and three of `examples/fps`. A few older tests skip
+under `-short` with words of their own, for the same reason, and stay as
+they are: `TestSliceDesignerWorkflow`, `TestPackagedRouteRuns` and the
+three tests of `script/cmd/package` cook, build and launch a program, and
+`TestBudgetDefault` and some light-cluster tests leave out their slowest
+part.
+
+The rule as applied on 2026-12-23. Nine of `render`'s marked tests are
+near the line (3.8 to 7.2 s in the morning's runs of the whole package on
+a quiet machine, 3.7 to 5.5 s when the reviewer ran them by name); none
+was under 4 s in every run, so all nine keep their marks. Three tests of `examples` that
+were not marked took 4.1 to 8.0 s in eight runs of their packages, with
+medians of 5.1 to 5.4 s, and are marked now (`TestSliceRouteNod`,
+`TestSliceCullRoute`, `TestReviewG05CheckpointCapturesAreDecodable`). Two
+tests stay in the regression bucket in the band or over it, because each
+is the bucket's last test of what it holds and nothing shorter can stand
+in for it: `examples/fps`'s `TestBenchRendered` (3.5 to 5.6 s, median 4.7:
+the rendered bench) and `render`'s
+`TestReviewG315R2PlainDrawBandWithVectorsBound` (4.1 to 4.5 s on the quiet
+machine, 4.8 to 5.6 on the slow one: the band behind other movers).
+
+For a new test:
+
+- Write it to take well under 5 seconds: a few frames, a small target, one
+  device. It is run in every round of its ticket and in every regression
+  run after it. A device of its own with nothing in its caches costs 2 s
+  on the laptop before the test has done anything (`freshPostRig`): share
+  one where the test does not count what is built.
+- If the feature needs longer (a history that has to settle over 48
+  frames, a device of its own for every case), mark the test long, and
+  then see that the regression bucket still touches the feature. If every
+  test of it is long, add a short one beside the long one, with assertions
+  that can fail; do not shorten the long one or loosen its bounds to make
+  it fit. Where nothing shorter can be written (a route that has to be
+  walked whole), either keep the test in the bucket and say so at its
+  head, or mark it and add the feature to the list below.
+- A test of 1 to 5 seconds stays in the regression bucket. If the bucket
+  goes past its five minutes, the slowest of those are the next to be
+  marked, a feature's last short test excepted.
+
+### What the regression bucket keeps of a long test
+
+A short test beside a long one holds less than the long one, and the
+difference is written here so that nobody reads the short one as cover
+for the long one's ground.
+
+| Long | In the regression bucket | Held by the long test only |
+|---|---|---|
+| `TestPostWarmLeavesNothingToBuild` (four devices, both looks) | `TestPostWarmDefaultLook`: the default look on one device, whose frames after `Warm` build nothing | Seven of `Warm`'s nine branches and all of `WarmTraced`'s: the default look turns on the bloom chain, the eye and ambient occlusion only, and the rig's frame has no traced term. With the motion pass taken out of `Warm`, or the sheen out of `WarmTraced`, the short test passes |
+| `TestShaderModulesCompileOnce` | `modulesSharedOnDevice`, at the end of `TestPostWarmDefaultLook`: a second renderer of a device compiles no module, `Warm` compiles fewer modules than it builds pipelines, a second `Post` builds nothing. With the cache made to miss, the `-short` run fails there | The exact counts (7 pipelines from 2 new modules for the skinned variants), `PipelineCounts`, `WarmAll` |
+| `TestPostTogglesEffects` (sixteen cases, one effect each) | `TestPostTogglesEverything`: every effect turned on and off together draws, to the bit, what a `Post` with every target made up front draws (lazy against eager) | That a toggled effect gives the picture of one that was always on, effect by effect. The short test compares with "always on" by a mean of 8 levels, which only auto exposure of the fifteen effects would move by leaving it out |
+| `TestTAAFramesMovers`, `TestTAAFramesCutout`, `TestPostTAAMovers`, `TestPostTAAVelocity` | `TestTAAFramesFirstFrames`: the skinned figure and the cut-out cards, sixteen frames, held to the long runs' bounds; `TestPostTAAVelocityStaticScene`, the `TestVelocity*` tests, `TestMoverCoversSkinnedModel` | The box, frames 16 to 47, what builds up late |
+| `TestTAAFramesPan`, `TestTAAFramesWirePan` | `TestPostTAAPan`, `TestTAAFramesWire` (a still camera) | Wires in a pan |
+| `TestTAAFramesTranslucent` | nothing | Glass and smoke under temporal anti-aliasing |
+| `TestPathCacheIdentical`, `TestTessellationIdentical` | `TestPathRenderIdentical` (four frames against the old tessellation, byte for byte), `TestPathCacheRefreshesOnMutation`, `Settles`, `Bounded` | The wide corpus |
+| `TestReviewG312R2ScratchDoesNotGrow` | the other `TestReviewG312*` | That the light clusters' scratch memory does not grow |
+| six `TestReviewG315*` | `TestReviewG315R2PlainDrawBandWithVectorsBound`, `TestPostTAATeleport`, `TestVelocityTeleported`, `TestPostTAADisocclusion`, `TestPostTAADisocclusionStill`, `TestPostTAAConverges` | The reviewer's own scenes of each |
+| `audio`'s `TestWinmmRecoversFromAStall` | nothing | That the Windows sound device comes back from a stall (below) |
+| `examples/fps`'s `TestFPSReportDeterministic`, `TestFPSReportGPUTimingOff` | `TestFPSReportFile`, `TestFPSTraceReplay`; `gpu`'s `TestTimestampPasses` one layer down | The report's determinism |
+| `examples/fps`'s `TestReviewG05CheckpointCapturesAreDecodable` | `TestBenchRendered`: the same rendered bench, seven frames and a trace written | That the captures decode at 1024 by 640 under their checkpoints' names, with draw telemetry in the trace |
+| `examples/slice`'s `TestSliceRouteNod`, `TestSliceCullRoute` | `TestSliceRoute`; `render`'s own tests of animation layers and of frustum culling | The nod on the slice's route; the route's picture with culling and without |
+| `script/cmd/package`'s three tests, `TestSliceDesignerWorkflow`, `TestPackagedRouteRuns` (older `-short` skips) | nothing of packaging | Cooking, building and launching a packaged program |
+
+### Where the long tests run
+
+Only in the full bucket, which is CI: on the Linux runner, on software
+Vulkan. The Windows runner has no GPU, so every GPU test skips there, long
+or not. **The long tests therefore do not run on Windows with a real GPU
+unless someone runs the full bucket there**: `bash scripts/check.sh` on a
+Windows machine with a GPU, or the long tests of the area by name, without
+`-short` (`go test -count=1 -run 'TAA' ./render`). Windows with a real GPU
+is otherwise covered by the regression bucket on a developer's machine and
+by nothing else. A ticket that changes what the long tests hold (temporal
+anti-aliasing, motion vectors, `Post.Warm`, the path cache, the fps
+report) should have them in its point bucket on such a machine.
+
+**One long test runs nowhere on CI.** `audio`'s
+`TestWinmmRecoversFromAStall` is Windows-only (`winmm_windows_test.go`)
+and plays to the real sound device, skipping where there is none. So it
+does not run in CI's Linux job, and nobody has shown that it runs in the
+Windows job, whose runner is not known to have a sound device: it runs
+only where someone runs the full bucket, or the test by name, on a Windows
+machine with sound. It is also the one test still known to fail when other
+packages are tested beside it (board issue #338), which is the second
+reason it is not in the regression bucket.
+
 ## `scripts/check.sh`
 
-The full verification sweep; CI runs it, and it is the gate before a commit.
-It runs from the repository root in bash (Git Bash on Windows) and stops at
-the first failing stage:
+One script runs the smoke, regression and full buckets (above): `scripts/check.sh smoke`,
+`scripts/check.sh regression`, and `scripts/check.sh full` or no argument
+for the full sweep, which is what CI runs. Any other argument, an empty
+one or a second one is an error: the usage line and status 2, before
+anything runs. `smoke` and `regression` end with status 3, before
+anything runs, on a machine without the wgpu-native library (Test
+buckets, above; `GFX_ALLOW_NO_GPU`). It runs from the repository root in
+bash (Git Bash on Windows) and stops at the first failing stage, with
+status 1. The stages, in the order the full bucket runs them; smoke is all
+of them but `tests`, regression is `tests` alone, with `-p 4 -short`:
 
 | Stage | What it does | Fails when |
 |---|---|---|
 | `gofmt` | `gofmt -l .` minus `build/` | Any file is unformatted |
 | build+vet | `go build ./... && go vet ./...` for the root module and `examples/`, for `GOOS=linux`, `GOOS=windows` and `GOOS=js GOARCH=wasm` | Any platform does not build or vet: platform code must live behind build tags, `app.Window` methods must exist on every backend, and js needs stubs for readback |
 | layering | `go test ./internal/layering/...` | A package imports a layer of equal or higher rank (`core`/`mem`/`ffi` 0, `app`/`physics`/`audio` 1, `gpu` 2, `ecs`/`render` 3, `scene`/`ui` 4, `md` 5, `script`/`markdown` 6), or a top-level directory is missing from the rank table |
-| tests | `go test -count=1 -timeout 300s ./...` in both modules, output filtered of `no test files` but exit status kept | Any package fails |
-| screenshot smoke | `go run ./settings`, `./kitchensink` and `./frost -screenshot` into a temp dir; `frost` covers the offscreen-layer path (a second render pass) | A PNG is missing or empty. Skipped with a message when neither `build/wgpu/libwgpu_native.so`, `build/wgpu/wgpu_native.dll` nor `GFX_WGPU_LIB` exists |
+| tests | `go test -short=false -count=1 -timeout … ./...` in both modules (the timeout is one package's: `$GFX_TEST_TIMEOUT` for the framework, `$GFX_TEST_TIMEOUT_EXAMPLES` for the examples), the output passed through `internal/testreport`, which drops the `no test files` lines. Both modules are tested whatever the first one's result. `-short=false` is `go test`'s default, said aloud so that a `-short` in `GOFLAGS` or `GFX_TEST_FLAGS` cannot make the full bucket the regression bucket without a word; regression says `-p 4 -short` in its place | Any package fails: `go test`'s own exit status and the report's both count |
+| screenshot smoke | `go run ./settings`, `./kitchensink`, `./frost` and `./controls -screenshot` into a temp dir (`frost` covers the offscreen-layer path, a second render pass), then the two parity fixtures. Each program is ended after `$GFX_SMOKE_TIMEOUT` | A program fails or does not end, or a PNG is missing or empty. Skipped with a message when neither this platform's library in `build/wgpu/` (`libwgpu_native.so`, `wgpu_native.dll` or `libwgpu_native.dylib`; another platform's file does not count) nor `GFX_WGPU_LIB` exists: in `full`, and in `smoke` when `GFX_ALLOW_NO_GPU` let it start |
+
+Three variables bound the run, in every bucket that has the stage. A
+bound that is too short fails a run that would have passed, so they do
+change the result:
+
+| Variable | What it does |
+|---|---|
+| `GFX_TEST_TIMEOUT` | `go test`'s `-timeout` for the framework module, which is one package's time, not the run's. 900s by default, for a real GPU: `render`, the slowest package by far, takes about ten minutes there (591 s on an idle laptop with an integrated GPU, 2026-12-23) and about 35 on software Vulkan, so the workflow sets 50m. |
+| `GFX_TEST_TIMEOUT_EXAMPLES` | The same for the examples module. Unset, it is `GFX_TEST_TIMEOUT` when that is set, else 300s (the slowest examples package takes 99 s on software Vulkan). The workflow sets 10m. |
+| `GFX_SMOKE_TIMEOUT` | The time one program of the screenshot smoke gets (a number with `s` or `m`; 300s by default; they take seconds). `timeout` ends the program together with its `go run`, and the stage fails naming it. Where coreutils' `timeout` is not on the path (macOS without coreutils, a Windows shell that finds `timeout.exe` first) the programs run unbounded. |
+
+One lets `smoke` and `regression` run on a machine without a GPU:
+
+| Variable | What it does |
+|---|---|
+| `GFX_ALLOW_NO_GPU` | Set to anything, it lets `smoke` and `regression` start with no wgpu-native library. The screenshots and the GPU tests are then skipped, and the run says so in its first line and again before its last two. It does not excuse a `GFX_WGPU_LIB` that names a missing file, and `full` does not read it. |
+
+Two more make a record of the run. They change nothing that is printed,
+and a run passes or fails as it would without them, with one exception: a
+log or a summary that cannot be written fails the run (`smoke`, which
+writes to the summary only when a stage fails, tries it before its first
+stage).
+
+| Variable | What it does |
+|---|---|
+| `GFX_TEST_LOG` | A file (absolute path) that every stage's whole output is appended to as it comes, so a run that is killed leaves what it had printed. |
+| `GFX_TEST_SUMMARY` | A Markdown file that gets what failed: for the tests, each failing package and test with the lines it printed, a timeout with the tests that were running, a package that did not build with the compiler's lines; for any other stage its name and last 40 lines. `$GITHUB_STEP_SUMMARY` when unset, which is how a run on GitHub gets its summary page. |
+
+`internal/testreport` is the command behind the summary. It reads `go
+test`'s plain output on its standard input and passes it on, so it works on
+any run: `go test ./... 2>&1 | go run ./internal/testreport -summary out.md
+-log out.log`. It does not use `-json`, which would turn `-v` on and with it
+the debug images some tests write. `go test` can fail with no package's
+`FAIL` line (a `go.mod` it cannot read, a kill between two packages); the
+summary then says that a result line is missing and shows the last lines of
+the output, and with `-gostatus file` (`go test`'s exit status, written by
+the caller when `go test` returns, as `check.sh` and the workflow do) it
+never sums a failed `go test` up as packages that passed. Its exit status
+is 0 when nothing it read failed, 1 when something did, 2 when the log or
+the summary could not be written. A run that was cut off is summed up from
+its log: `go run ./internal/testreport -name "cut off" -summary out.md <
+out.log`.
+
+### On GitHub
+
+`.github/workflows/check.yml` runs on every push to `main`, `board/**` and
+`task/**`, on every pull request, by hand (Actions, check, Run workflow,
+on any branch), and once a day on `main` (21:17 UTC, 02:47 in India).
+Every run is the full bucket. A newer push to a `task/**` branch or a pull
+request cancels the run before it; on `main` and `board/**` every push
+keeps its run, so each merge has a verdict. The daily run is in a
+concurrency group of its own: it is never cancelled, never waits behind a
+push's run and cancels nothing. (GitHub starts scheduled runs late when
+many are due, runs them on the default branch only, and stops scheduling
+them in a repository with no activity for 60 days.) A pull request from a
+`board/**` or `task/**` branch is checked twice, by its push and as a
+pull request (on its merge with the base). Two jobs:
+
+| Job | What it runs |
+|---|---|
+| `linux` | `scripts/check.sh` whole on `ubuntu-24.04`, GPU tests and the screenshot smoke on Mesa lavapipe with the pinned wgpu-native. About 40 minutes, 35 of them the `render` suite. |
+| `windows` | `go test ./...` in both modules on `windows-2022` with no wgpu-native library, so GPU tests skip and the Windows-only code runs: Windows with a GPU is not covered here (Test buckets, above). The examples are tested even when the framework's tests failed. About 2 minutes. |
+
+The full run is to take an hour at most, and whatever hangs is to be ended
+by the bound that can say what it was. On the Linux job `go test` ends a
+framework package after 50 minutes and an examples package after 10, with
+every goroutine's stack and the tests that were running; a smoke program
+is ended after 5; the job itself after 80, which is past the worst case the
+inner bounds still end themselves (a hung package in each module, 68
+minutes; the arithmetic is in the workflow's comments).
+
+When a job fails, open the run: the summary page lists what failed, by job,
+as above. The whole output is the job's artifact (`check-linux`, which also
+holds what failing parity checks wrote, and `check-windows`). A job that
+was cancelled or ran out of time uploads it too, and gets a summary of what
+its log holds, headed "cut off before the end". From a terminal: `gh run list --workflow check --branch <branch>`, `gh run view
+<id>` for the jobs, `gh run view <id> --log-failed` for the failing step's
+log, `gh run download <id>` for the artifacts. A passing job's summary has
+one line a module and the slowest packages, which is where to look when the
+tests near their timeout.
 
 The layering test asks `go list` for every package's imports, so it covers
 test imports too; a new top-level directory has to be added to the `ranks`
@@ -195,4 +525,6 @@ It needs a user systemd (`systemd-run --user --scope`) and so only fences on
 Linux; elsewhere it prints a notice and falls back to `nice -n 10` plus the
 Go knobs. Whatever the platform, keep automated runs bounded: give every
 windowed run a `-frames N`, prefer `-screenshot` where a picture is the goal,
-and keep `go test` under its timeout (`check.sh` uses 300 s per module).
+and keep `go test` under its timeout (`check.sh` gives a package 900 s in
+the framework and 300 s in the examples, `GFX_TEST_TIMEOUT` and
+`GFX_TEST_TIMEOUT_EXAMPLES`).

@@ -209,7 +209,7 @@ func newSim(device *gpu.Device, queue *gpu.Queue, format gpu.TextureFormat, n, w
 // and draws them into view.
 func (s *sim) frame(view *gpu.TextureView, w, h int, dt, mx, my, strength float32) {
 	p := params{DT: dt, W: float32(w), H: float32(h), Strength: strength, MX: mx, MY: my, XStride: float32(s.gx * 64)}
-	s.queue.WriteBuffer(s.pbuf, 0, unsafe.Slice((*byte)(unsafe.Pointer(&p)), unsafe.Sizeof(p)))
+	s.queue.WriteBlock(s.pbuf, 0, unsafe.Slice((*byte)(unsafe.Pointer(&p)), unsafe.Sizeof(p)))
 	enc := s.device.CreateCommandEncoder()
 	cp := enc.BeginComputePass()
 	cp.SetPipeline(s.stepPipe)

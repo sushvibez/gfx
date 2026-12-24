@@ -2340,7 +2340,7 @@ func (r *Renderer2D) writeTextParams() {
 	for i, v := range r.textParams {
 		binary.LittleEndian.PutUint32(buf[4*i:], math.Float32bits(v))
 	}
-	r.queue.WriteBuffer(r.textParamsBuf, 0, buf[:])
+	r.queue.WriteBlock(r.textParamsBuf, 0, buf[:])
 }
 
 // gammaCorrectionRatios returns the DirectWrite alpha-correction ratios for a

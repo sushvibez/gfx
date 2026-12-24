@@ -255,7 +255,7 @@ func (r *Renderer2D) DrawShaderFX(fx *ShaderFX, x, y, w, h float32) {
 		brx, bry, 0, 1, 1, 1,
 		blx, bly, 0, 1, 0, 1,
 	}
-	r.queue.WriteBuffer(fx.verts, 0, floatBytes(verts))
+	r.queue.WriteBlock(fx.verts, 0, floatBytes(verts))
 	r.noteGroupNDC(tlx, tly, brx, bry)
 	// Its own pipeline, bind group and vertex buffer: always a batch of its
 	// own, never merged with the one before it.

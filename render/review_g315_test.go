@@ -477,6 +477,7 @@ func reviewBoxColumns(x float32) (lo, hi float64) {
 // off: a frame that forgets Teleported(false) does not leave the next
 // frame's draws without motion.
 func TestReviewG315TeleportOnlyThere(t *testing.T) {
+	long(t)
 	const jump, frames = 12, 17
 	base := moverCfg{box: true, stand: true, velocity: true, unnamed: true, frames: frames, jump: jump,
 		set: func(s *PostSettings) { s.Bloom = 0 }}
@@ -604,6 +605,7 @@ func TestReviewG315TeleportOnlyThere(t *testing.T) {
 // about 150 levels darker than the wall's bright stripes, so a strip that
 // kept a twentieth of the box (or of the wall, on the box) is past it.
 func TestReviewG315UncoverAndCover(t *testing.T) {
+	long(t)
 	const frames, speed = 51, 0.5
 	dark := &Material{Color: RGBA{R: 0.06, G: 0.07, B: 0.05, A: 1}, Roughness: 0.8}
 	defer dark.Release()
@@ -710,6 +712,7 @@ func TestReviewG315UncoverAndCover(t *testing.T) {
 // more of a step than twice an ordinary frame's, and no further from the
 // supersampled picture than the frame before by more than 15%.
 func TestReviewG315StillStaysSettled(t *testing.T) {
+	long(t)
 	const w, h = 480, 320
 	flat := func(sw, sh int, recon bool) (lo, hi, mean float64) {
 		pix := postFramesSized(t, sw, sh, w, h, false, 0, floorAndBox(), func(p *Post) {
@@ -1638,6 +1641,7 @@ var reviewR2Sizes = []struct {
 // and the change from one frame to the next. Without vectors neither may
 // be more than a tenth worse (and 0.1 of 255) than with them.
 func TestReviewG315R2StillThingsWithoutVectors(t *testing.T) {
+	long(t)
 	const frames, from = 56, 40
 	dark := &Material{Color: RGBA{R: 0.06, G: 0.07, B: 0.05, A: 1}, Roughness: 0.8}
 	defer dark.Release()
@@ -1696,6 +1700,7 @@ func TestReviewG315R2StillThingsWithoutVectors(t *testing.T) {
 // size: without vectors no more than a tenth further (and 0.1 of 255) than
 // with them, at a turn of about 0.4 and 1.5 pixels a frame.
 func TestReviewG315R2SlowPanWithoutVectors(t *testing.T) {
+	long(t)
 	const frames, from = 36, 8
 	dark := &Material{Color: RGBA{R: 0.06, G: 0.07, B: 0.05, A: 1}, Roughness: 0.8}
 	defer dark.Release()
@@ -1869,6 +1874,7 @@ func reviewR2BandRun(t *testing.T, c reviewR2Card, w, h int, scale float32, reco
 // against the sentence "the band behind a mover is clean either way",
 // which is gone.)
 func TestReviewG315R2BandBehindOtherMovers(t *testing.T) {
+	long(t)
 	dark := &Material{Color: RGBA{R: 0.06, G: 0.07, B: 0.05, A: 1}, Roughness: 0.8}
 	defer dark.Release()
 	for _, size := range reviewR2Sizes {

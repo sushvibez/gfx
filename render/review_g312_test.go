@@ -1905,6 +1905,7 @@ func reviewScratch(g *lightClusters, words []uint32) int {
 // buffer) another fifty rounds add nothing and allocate nothing, and what
 // is held is what the largest grid needs, about twice its words.
 func TestReviewG312R2ScratchDoesNotGrow(t *testing.T) {
+	long(t)
 	v := reviewViews(core.Vec3{})[1]
 	rng := rand.New(rand.NewSource(6))
 	lights := reviewLights(rng, 4096, v.eye, core.Vec3{})

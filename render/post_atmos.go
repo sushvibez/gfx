@@ -538,7 +538,7 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView, skipId
 		// afresh, not the last one left from when they were on before.
 		p.cloud.shadowMap = CloudShadowMap{}
 	}
-	p.queue.WriteBuffer(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+	p.queue.WriteBlock(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 
 	pass := func(view *gpu.TextureView, pl *gpu.RenderPipeline, bg *gpu.BindGroup, clear gpu.Color) {
 		rp := enc.BeginRenderPass(view, clear)
@@ -566,7 +566,7 @@ func (p *Post) atmosRender(enc *gpu.CommandEncoder, dst *gpu.TextureView, skipId
 			// writes land before this frame's passes run, so every pass
 			// reads this one.
 			u.Lamps.W = 0
-			p.queue.WriteBuffer(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
+			p.queue.WriteBlock(p.atmosUni, 0, unsafe.Slice((*byte)(unsafe.Pointer(&u)), unsafe.Sizeof(u)))
 		}
 	}
 	// The combine's own conditions (postAtmosWGSL): reflections, the sky,

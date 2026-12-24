@@ -5,7 +5,9 @@ package ffi
 import "github.com/ebitengine/purego"
 
 // Platforms without a trampoline of their own go through purego.SyscallN:
-// correct, one allocation per call.
+// correct, one allocation per call. purego keeps the block its trampoline
+// writes the result into in a sync.Pool, so that block is not on the
+// stack here either (see call.go).
 //
 //go:uintptrescapes
 func Call(fn, a1, a2, a3, a4, a5, a6 uintptr) uintptr {

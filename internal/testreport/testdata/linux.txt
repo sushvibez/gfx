@@ -1,0 +1,102 @@
+ok  	github.com/sushvibez/gfx/app	0.004s
+ok  	github.com/sushvibez/gfx/app/action	0.004s
+ok  	github.com/sushvibez/gfx/app/replay	0.003s
+ok  	github.com/sushvibez/gfx/audio	1.037s
+ok  	github.com/sushvibez/gfx/content	0.060s
+ok  	github.com/sushvibez/gfx/content/stream	0.017s
+ok  	github.com/sushvibez/gfx/core	0.031s
+ok  	github.com/sushvibez/gfx/core/savegame	0.029s
+ok  	github.com/sushvibez/gfx/core/settings	0.004s
+ok  	github.com/sushvibez/gfx/ecs	3.984s
+ok  	github.com/sushvibez/gfx/ffi	0.003s
+ok  	github.com/sushvibez/gfx/gpu	7.432s
+ok  	github.com/sushvibez/gfx/internal/layering	0.118s
+ok  	github.com/sushvibez/gfx/md	0.589s
+ok  	github.com/sushvibez/gfx/md/mdrender	0.004s
+ok  	github.com/sushvibez/gfx/md/mdui	1.985s
+ok  	github.com/sushvibez/gfx/physics/nav	0.003s
+ok  	github.com/sushvibez/gfx/physics/p2	0.018s
+ok  	github.com/sushvibez/gfx/physics/p3	0.480s
+--- FAIL: TestAllocsFrame3D (9.54s)
+    allocs_test.go:98: 3D frame, 200 draws: 4 allocs
+    allocs_test.go:100: 3D frame: 4 allocs, budget 0
+--- FAIL: TestAllocsFrame3DParticles (2.38s)
+    allocs_test.go:120: 3D frame, 200 draws and 300 particles: 5 allocs
+    allocs_test.go:122: 3D frame with particles: 5 allocs, budget 0
+--- FAIL: TestAllocsFrame3DAnimated (2.63s)
+    allocs_test.go:162: 3D frame, 200 draws and an animated model: 5 allocs
+    allocs_test.go:164: 3D frame with an animated model: 5 allocs, budget 0
+--- FAIL: TestAllocsFrameView3D (1.78s)
+    allocs_test.go:188: View3D frame, 200 draws: 4 allocs
+    allocs_test.go:190: View3D frame: 4 allocs, budget 1
+--- FAIL: TestAllocsFrameView3DPost (4.76s)
+    allocs_test.go:240: View3D frame through Post, 200 draws: 18 allocs
+    allocs_test.go:242: View3D frame through Post: 18 allocs, budget 2
+--- FAIL: TestAllocsFrame2D (0.06s)
+    allocs_test.go:312: 2D frame: 3 allocs
+    allocs_test.go:314: 2D frame: 3 allocs, budget 0
+panic: test timed out after 5m0s
+	running tests:
+		TestBuildModelOptimized (1s)
+
+goroutine 227 [running]:
+testing.(*M).startAlarm.func1()
+	/opt/hostedtoolcache/go/1.27.3/x64/src/testing/testing.go:2961 +0x34a
+created by time.goFunc
+	/opt/hostedtoolcache/go/1.27.3/x64/src/time/sleep.go:182 +0x2d
+
+goroutine 1 [chan receive]:
+testing.(*T).Run(0x22f9e23ae008, {0x877bdd?, 0x22f9e22cbaa0?}, 0xc9d0b0)
+	/opt/hostedtoolcache/go/1.27.3/x64/src/testing/testing.go:2268 +0x4f2
+testing.runTests.func1(0x22f9e23ae008)
+	/opt/hostedtoolcache/go/1.27.3/x64/src/testing/testing.go:2744 +0x37
+testing.tRunner(0x22f9e23ae008, 0x22f9e22cbbc8)
+	/opt/hostedtoolcache/go/1.27.3/x64/src/testing/testing.go:2195 +0xea
+testing.runTests({0x8788fb, 0x18}, {0x87da7e, 0x1f}, 0x22f9e22ae198, {0xcc5530, 0x17c, 0x17c}, {0xc2c01532218dfef1, 0x45d96a09ed, ...})
+	/opt/hostedtoolcache/go/1.27.3/x64/src/testing/testing.go:2742 +0x510
+testing.(*M).Run(0x22f9e229e1e0)
+	/opt/hostedtoolcache/go/1.27.3/x64/src/testing/testing.go:2602 +0x6af
+main.main()
+	_testmain.go:852 +0x9b
+
+goroutine 226 [syscall]:
+github.com/sushvibez/gfx/ffi.Call(0x0?, 0x0?, 0x22f9e27803c0?, 0x22f9e222e008?, 0x22f9e27803c0?, 0x484500?, 0x22f9e2226008?)
+	/home/runner/work/gfx/gfx/ffi/call_sysv_amd64.go:27 +0xe5
+github.com/sushvibez/gfx/gpu.wgpuDeviceCreateRenderPipeline(...)
+	/home/runner/work/gfx/gfx/gpu/zffi_gen.go:223
+github.com/sushvibez/gfx/gpu.(*Device).CreateRenderPipeline(0x22f9e22fe140, 0x22f9e22c8ee0)
+	/home/runner/work/gfx/gfx/gpu/api_native.go:857 +0x976
+github.com/sushvibez/gfx/render.(*Renderer3D).initMaterialPass(0x22f9e2360808, 0x16)
+	/home/runner/work/gfx/gfx/render/renderer3d.go:740 +0x286
+github.com/sushvibez/gfx/render.New3D(0x22f9e22fe140, 0x22f9e22aad50, 0x16)
+	/home/runner/work/gfx/gfx/render/renderer3d.go:706 +0xa05
+github.com/sushvibez/gfx/render.TestBuildModelOptimized(0x22f9e23f2fc8)
+	/home/runner/work/gfx/gfx/render/meshopt_gpu_test.go:22 +0x65
+testing.tRunner(0x22f9e23f2fc8, 0xc9d0b0)
+	/opt/hostedtoolcache/go/1.27.3/x64/src/testing/testing.go:2195 +0xea
+created by testing.(*T).Run in goroutine 1
+	/opt/hostedtoolcache/go/1.27.3/x64/src/testing/testing.go:2260 +0x4d4
+FAIL	github.com/sushvibez/gfx/render	300.116s
+ok  	github.com/sushvibez/gfx/render/camera	0.037s
+ok  	github.com/sushvibez/gfx/render/camera/appinput	0.008s
+ok  	github.com/sushvibez/gfx/render/fbx	0.161s
+ok  	github.com/sushvibez/gfx/render/frametrace	0.013s
+ok  	github.com/sushvibez/gfx/render/gltf	0.584s
+ok  	github.com/sushvibez/gfx/render/msdf	0.337s
+ok  	github.com/sushvibez/gfx/render/particles	0.103s
+ok  	github.com/sushvibez/gfx/render/pdf	0.004s
+ok  	github.com/sushvibez/gfx/scene	0.004s
+ok  	github.com/sushvibez/gfx/scene/replicate	0.402s
+ok  	github.com/sushvibez/gfx/scene/scene2d	2.643s
+ok  	github.com/sushvibez/gfx/scene/scenefile	0.006s
+ok  	github.com/sushvibez/gfx/script/cmd/cook	0.005s
+ok  	github.com/sushvibez/gfx/script/cmd/gmlcheck	0.010s
+ok  	github.com/sushvibez/gfx/script/cmd/package	9.747s
+ok  	github.com/sushvibez/gfx/script/gen	0.016s
+ok  	github.com/sushvibez/gfx/script/gml	5.752s
+ok  	github.com/sushvibez/gfx/ui	1.550s
+ok  	github.com/sushvibez/gfx/ui/icons	0.008s
+ok  	github.com/sushvibez/gfx/ui/navcube	0.008s
+ok  	github.com/sushvibez/gfx/ui/orbit	0.004s
+ok  	github.com/sushvibez/gfx/ui/shell	3.659s
+FAIL

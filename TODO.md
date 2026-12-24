@@ -60,13 +60,151 @@ the baseline before setting content and memory limits.
 ## Release maintenance (2026-10-31)
 
 ### Continuous integration
-`.github/workflows/check.yml` (2026-11-06): ubuntu runs `scripts/check.sh`
-whole (gofmt, build+vet for linux/windows/js, layering, every test, the
-screenshot smoke) on Mesa lavapipe with the pinned wgpu-native; windows
-runs both modules' tests. Open until its first green run on GitHub. The
-scripts are committed without the executable bit, so the workflow calls
-them through `bash`. The one timing test that flaked in a loaded sweep
-(`gpu` upload cliff) now takes the best of three measurements.
+`.github/workflows/check.yml` (2026-11-06; branches, the failure record
+and the baseline 2026-12-22; the timeouts, the record of a run that is
+cut off, the buckets and the daily run 2026-12-23): on pushes to `main`,
+`board/**` and `task/**`, on pull requests, by hand and once a day on
+`main` (21:17 UTC), ubuntu runs `scripts/check.sh` whole (gofmt,
+build+vet for linux/windows/js, layering, every test, the screenshot
+smoke) on Mesa lavapipe with the pinned wgpu-native; windows runs both
+modules' tests. A failing run's summary names the failing packages and
+tests with their messages (`internal/testreport`) and its artifact holds
+the whole output. It is green on GitHub: run 51109333460 on `f94471e` and
+run 51227984700 on `21d7481`. The three things that had failed every run
+on `main` are dealt with (the render suite's timeout, the frame allocation
+guards on Linux, the audio stats test on the Windows runner).
+Measured on the hosted runners (run 51227984700; the other within three
+minutes of it): the Linux job 40 minutes, of which `render` 2,111 s
+(2,117 s in the other run), the examples 101 s, `check.sh` before its
+tests 104 s and the smoke 13 s; the Windows job 2 minutes. On a GPU
+`render` takes about ten minutes (591 s on an idle laptop with an
+integrated GPU, 2026-12-23, 504 tests), which is why `check.sh`'s default
+timeout for a framework package is 900 s and no longer 300. The full run
+is to take an hour at most: on CI `go test` ends a framework package after
+50 minutes and an examples package after 10, each program of the smoke is
+ended after 5, and the job after 80 (the arithmetic is in the workflow).
+The checks are in four buckets (2026-12-23; docs/headless-and-ci.md, "Test
+buckets"): point, a ticket's own tests by name, every round; smoke and
+regression, `scripts/check.sh smoke` and `scripts/check.sh regression`, on
+a developer's GPU when the reviewer has passed the ticket, five minutes
+each at most; full, `scripts/check.sh`, which is what CI runs. A test of
+5 s or more (the median of three runs of its package on a quiet machine;
+under 4 s it is not long, and between the two it keeps what it has)
+starts with its package's `long(t)` and is skipped under `-short`, which
+is how the regression bucket runs: 19 of `render`'s, one of `audio`'s,
+three of `examples/fps`'s, two of `examples/slice`'s. Smoke and
+regression do not start without the wgpu-native library
+(`GFX_ALLOW_NO_GPU=1` where there is no GPU). Measured on the laptop (integrated
+GPU, 16 logical cores): smoke 1 min 14 s to 2 min 15 s, regression
+2 min 27 s to 3 min 15 s (`render -short` alone 107 to 122 s, against
+358 to 390 s whole).
+Open (2026-12-23):
+- The long tests run on CI's Linux only, on software Vulkan: the Windows
+  runner has no GPU. On Windows with a real GPU they run when someone runs
+  the full bucket, or the long tests by name, on such a machine, and not
+  otherwise.
+- Nothing fails when a test that is not marked long grows past 5 s, or
+  when the regression bucket grows past its five minutes: `check.sh`
+  prints the bucket's time and says when it is over, and that is all.
+  A guard for it, proposed and not built (#339):
+  - What it would measure: each test's own time in the regression
+    bucket's run, the figure `go test -v` prints, for the tests that ran
+    under `-short`; and each package's time, which the report has.
+  - First part, on the developer's machine, a report that cannot fail
+    the run: `internal/testreport` gets `-slow 4s` and `check.sh
+    regression` runs `go test -v` through it. The report prints what it
+    prints today (the `=== RUN` and `--- PASS` lines and a passing test's
+    own lines left out) and, after the packages, the tests of 4 s or
+    more: "render TestX 5.6 s, not marked long: time it by the rule".
+    It names candidates; the rule's three runs decide. It must not fail
+    the run: one test is 4.6 s in one run and 6 in the next, and beside
+    another program on the GPU anything is slow. Needed first: five test
+    files of `render` write debug images under `testing.Verbose()`, which
+    has to become a variable of its own before `check.sh` can pass `-v`.
+  - Second part, in the daily run on `main` only, the one place where
+    nothing else uses the machine: after the full bucket, the regression
+    bucket's own command with `-v` (its cost on lavapipe has to be
+    measured first: `render -short` is estimated at ten minutes there,
+    and the job has 80), the times kept as an artifact (package, test,
+    seconds) and compared with the last daily run's. The scheduled run,
+    which no merge waits for, fails when a test that is not marked took
+    half as long again and 5 s more than the day before, or a package's
+    `-short` time grew by a quarter. Lavapipe's times are not a GPU's
+    (`render` is five times as slow there, and unevenly), so this holds
+    growth and not the 5 s line; the hosted runner varies by a fifth
+    from run to run (`render` 28 to 35 minutes), hence a half and a
+    quarter.
+  - Set aside: counting work in place of time (frames times pixels a
+    test renders, from the test rigs, with a budget for an unmarked
+    test). It could not flake, but it sees only what the rigs count and
+    nothing of shader compiles, which are most of a short test's time.
+- Held by long tests only (the table is in docs/headless-and-ci.md,
+  "What the regression bucket keeps of a long test"): packaging
+  (`script/cmd/package`'s three tests build and launch a program and have
+  always skipped under `-short`); translucent things under temporal
+  anti-aliasing (glass, smoke); the fps report's determinism, and that
+  the bench's captures decode; the nod and the culled picture on the
+  slice's route; seven of `Post.Warm`'s nine branches and all of
+  `WarmTraced`'s (`TestPostWarmDefaultLook` warms the default look
+  only); that a toggled effect gives the picture of one that was always
+  on, effect by effect (`TestPostTogglesEverything` holds lazy against
+  eager, and its comparison with "always on" sees auto exposure alone).
+- `audio`'s `TestWinmmRecoversFromAStall` runs nowhere on CI as far as
+  anyone has shown: it is Windows-only and needs a sound device, so not
+  on the Linux job, and the Windows runner is not known to have one. It
+  is long, and fails beside other packages (board issue #338): it runs
+  where someone runs the full bucket, or it by name, on a Windows machine
+  with sound.
+- The regression bucket tests four packages at a time because sixteen at
+  once failed tests on the laptop that pass alone (`audio`'s
+  `TestReviewCI334LateJudgedByLongWrites`, since judged beside a control
+  device as `TestStats` is, 20 of 20 at the start of such a run; `gpu`'s
+  `TestWriteTextureBandsChunks`, whose helpers now say why a device did
+  not open, which is still not known). The full bucket run by hand on
+  such a machine still tests one package a core (`GFX_TEST_FLAGS=-p=4`
+  there).
+- The bucket's times and its verdict assume a GPU nothing else is using.
+  Beside a program that draws, `gpu`'s `TestTimestampPasses` fails (16 of
+  38 runs for the reviewer, 2 of 20 starts of a regression run here) and
+  every time is longer (`render -short` 371 s against 122). Nothing in
+  `check.sh` looks at the GPU's use.
+- `render` on lavapipe is 35 of the job's 40 minutes, and 15 minutes from
+  its timeout: a suite that grows by two fifths fails there. On 4 cores in
+  WSL (2026-12-22, a run stopped after an hour) fourteen tests took over a
+  minute each and about half the hour between them:
+  `TestPostTogglesEffects` 195 s, `TestMaterialARMGateNeutral` 166,
+  `TestReviewG315UncoverAndCover` 164, `TestInstanceLightCull` 158,
+  `TestTAAFramesTranslucent` 152,
+  `TestReviewG315R2StillThingsWithoutVectors` 142, `TestPostTAAMovers`
+  138, `TestTAAFramesMovers` 114, `TestPostSkipsIdlePasses` 106,
+  `TestPostTargetBytes` 96, `TestTAAFramesPan` 81, `TestMaterialIdentity`
+  71, `TestReviewG315R2SlowPanWithoutVectors` 70,
+  `TestEmitter3DUnderReconstruction` 62. Either those draw less on a
+  software adapter, or the suite is split over parallel jobs.
+- Not yet seen on GitHub, because no run of the workflow as it now is has
+  failed or been cut off: the summary page of a failing run and the
+  `check-linux` and `check-windows` artifacts; a job that is cancelled or
+  runs out of time (that its upload and its "cut off" summary then run,
+  under `cancelled()`); and any pull request at all (one from a
+  `board/**` or `task/**` branch runs twice, by its push and as a pull
+  request: skipping the second left a branch cut before this workflow
+  with no run, so it is not skipped). The actions at their current major
+  versions (checkout, setup-go and upload-artifact v7, on Node 24) ran
+  clean in run 51255773219.
+- The report's summary, not its status, is still wrong in two cases a
+  review found on real output: a parent's message printed after its
+  subtests is listed under the last subtest, and an example's `got:` and
+  `want:` lines are missing. On Windows the gofmt
+  stage of `scripts/check.sh` does not leave out `build/` (`gofmt -l`
+  prints `build\…` there). `TestStats` in `audio` with `GOMAXPROCS=1`
+  cannot tell a mixer that spins before a block from a late machine.
+- The build cache goes stale. `setup-go` keys it on the two `go.sum` files
+  and saves it once a key, so it holds what the first run with that
+  `go.sum` built until `go.sum` changes (the builds took 57 s, 61 s and
+  39 s in a green run). Correct, and less useful with time.
+The scripts are committed without the executable bit, so the workflow
+calls them through `bash`. The one timing test that flaked in a loaded
+sweep (`gpu` upload cliff) now takes the best of three measurements.
 
 ### Licence audit (2026-11-06)
 GPUI (Apache-2.0), Microsoft Terminal (MIT), Evan Wallace's shadow
@@ -104,6 +242,74 @@ Mixamo-style character under `GFX_FBX_ASSETS` and skip without one. Find
 a CC0/CC-BY rigged FBX and add it to `scripts/fetch-assets.sh`.
 
 ## Next
+
+### ffi: what is left of "a Go callback moves the stack inside a native call" (2026-12-22)
+Closed on 2026-12-22, and without an exception since 2026-12-23: nothing
+native code reads or writes is on a goroutine's stack (docs/gpu.md,
+"Stacks, callbacks and what a call may be given", has the evidence, the
+wgpu entry points that call back and the rule; `ffi/callback_stack_test.go`,
+`ffi/escape_test.go`, `gpu/writeblock_test.go` and `gpu`'s
+`TestNativePointersGoThroughFFI` hold it). A stack moves at any Go
+function's prologue, by growth and by a collector's shrink: inside a
+callback, and also on the way into a call, before the native function
+has run. So no amount of room left on it was ever a fix, and neither is
+knowing that the native function is done with some memory early (the
+first version left upload bytes on the caller's stack on that ground;
+they now escape, and small per-frame blocks go through
+`gpu.Queue.WriteBlock`, which copies them). Left open:
+- **arm64 has not been run.** The block pool is one Go file for amd64
+  and arm64 and the arm64 trampoline is untouched, but the tests that
+  move the stack under a call have only run on linux/amd64 and
+  windows/amd64. Run `go test ./ffi` on an Android or other arm64
+  device (the tests need only libc).
+- **A call costs about 20 to 25 ns more on the SysV platforms** (31 to
+  52 ns for libc `labs` on linux/amd64, and about 3 ns more since the
+  block is returned with a `defer`; Windows is unchanged): two atomic
+  operations to borrow and return the block the trampoline writes the
+  result into. cgo's way has no such cost: the block stays on the stack
+  and the trampoline finds it again after the call from the top of the
+  stack (`_cgo_topofstack`). That ties both trampolines to a runtime
+  symbol and needs an arm64 device to verify.
+- **`ffi.Callback` is still purego's off Windows**: three allocations a
+  callback (`render`'s `callbackAllocs`: a frame that collects GPU pass
+  times allocates three times on Linux and never on Windows). A
+  trampoline of its own removes them.
+- **Setup calls allocate their descriptors**, as the price of the
+  compiler keeping them off the stack: one or two small objects for
+  each resource, pipeline, view with a descriptor or bind group
+  created. Nothing in a warm frame (`render/allocs_test.go`); a renderer
+  that makes bind groups every frame pays two more allocations for
+  each. `gpu.Device.CreateBindGroup` could borrow its entries from an
+  `ffi.Pool` if that shows up.
+- **`WriteBuffer` of a local allocates it.** The framework's own
+  per-frame writers of small blocks use `Queue.WriteBlock`; code outside
+  this repository that builds a uniform block in a local and calls
+  `WriteBuffer` every frame now pays one allocation a write until it
+  does the same. The setup-time writes in `render` that still do so
+  (the clip mask's identity block, the cloud noise bake, placeholder
+  images) were left as they are.
+- **`app` and `audio` were read, not converted.** On Windows the calls
+  that run the window procedure inside them are given their pointers
+  either as typed pointer parameters of `Lib.Bind` function values (an
+  indirect call: the argument escapes, and purego keeps it alive) or in
+  `LazyProc.Call`'s argument list (`go:uintptrescapes`), and no nested
+  address of a stack object was found. That does not hold for a
+  `uintptr` parameter of a bound function: a pointer converted for one
+  neither escapes nor is kept alive, and purego's reflection path lies
+  between the conversion and the native code. The X11 layer's
+  `xChangeProperty` calls are written that way, with stack locals
+  (`app/x11_linux.go`, `app/clipboard_x11_linux.go`,
+  `app/icon_x11_linux.go`): open, a ticket of its own. Xlib is given no
+  Go callback there, but none is needed for a stack to move before the
+  call. The two packages have 34 plain `uintptr(unsafe.Pointer(...))`
+  conversions and no test like `gpu`'s.
+- **The source test sees spelling**, not types: `gpu`'s
+  `TestNativePointersGoThroughFFI` lists what it misses in its comment
+  (a pointer reaching the conversion through a field or a call result,
+  a punned word, the elements of `CallStack`'s and `CallF`'s slices,
+  a missing `KeepAlive`). A check on types (`go/types`, per platform)
+  would close the first; nor is a block a native library keeps after
+  the call returns covered (wgpu keeps none).
 
 ### Android: recreate the surface when the window comes back (2026-10-15)
 A locked screen destroys the activity's window; the GPU surface belongs
@@ -616,6 +822,9 @@ Kept as one line each so the next person does not reopen them.
 ## Rules that apply to everything here
 - Bounded runs only: `scripts/bounded.sh`, `scripts/qml-perf.sh`,
   foreground, short `-frames`. Two unfenced runs took a desktop down.
-- Gates before a commit: `scripts/check.sh` (linux/windows/js build+vet,
-  the layering test, tests, smoke), the warning sweep prints 0, and the
-  corpus renders unchanged.
+- Gates: every round of a ticket, its own tests by name; when the
+  reviewer has passed it and before its merge, `scripts/check.sh smoke`
+  (linux/windows/js build+vet, the layering test, the screenshot smoke)
+  and `scripts/check.sh regression` (the tests not marked long; the whole
+  sweep, `scripts/check.sh`, is CI's), the warning sweep prints 0, and
+  the corpus renders unchanged.

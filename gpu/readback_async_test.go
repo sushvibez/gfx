@@ -23,7 +23,14 @@ func TestReadTextureAsync(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
-	device, _ := adapter.RequestDevice()
+	// A device that does not open fails the test with what the driver said:
+	// the library loaded and an adapter was found, so this is no machine
+	// without a GPU. (The error was dropped, and the test went on with a
+	// nil device and no word of the cause: #339.)
+	device, err := adapter.RequestDevice()
+	if err != nil || device == nil {
+		t.Fatalf("RequestDevice: %v", err)
+	}
 	queue := device.Queue()
 	const w, h = 70, 3
 	var reads []*Readback
