@@ -965,6 +965,13 @@ quads, Gaussian shadows, clip stack, **linear/radial gradients** (originally
 deferred), glyph-atlas text with LCD subpixel rendering, CPU path tessellation,
 and SVG. 3D matches the Phase 3 exit: Cook-Torrance PBR, one directional light,
 2048px PCF shadow map, glTF (GLB + .gltf, base-color/metallic-roughness).
+*(2026-12-22)* Foot placement: `render.FootIK` keeps a character's
+feet on the ground a caller's query reports (pelvis offset, foot tilt,
+bounded per-tick rates, contact from the animated foot's height and
+speed) as a goal on the model's IK rig, so `render` still knows nothing
+of `physics` (`render/footik.go`, roadmap G3-28). A pelvis has one
+placer, and the placer's goals on the rig stay its own: removing one by
+hand removes the placer or that leg with it.
 *(2026-12-22)* Animation layers: `AnimationPlayer.Layers()` blends
 ordered layers with joint masks over the base pose, by override or
 additively (`render/animlayers.go`, roadmap G3-26).
