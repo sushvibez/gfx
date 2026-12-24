@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sushvibez/gfx/content"
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/render"
 )
@@ -210,6 +211,7 @@ func TestReviewG316SliceNumbers(t *testing.T) {
 // differently with the bake than without it, as the walls behind them
 // are. (docs/3d.md: "Moving objects take the probes' light".)
 func TestReviewG316SliceModelsTakeTheBake(t *testing.T) {
+	long(t) // 5.3 to 5.8 s (round 2): two slices walked to tick 1100 twice each; TestSliceLightModels holds the first half in the regression bucket
 	needGPU(t)
 	t.Run("as the slice runs", func(t *testing.T) { rvModelsTakeTheBake(t) })
 	t.Run("with -lamps (the models on the material path)", func(t *testing.T) {
@@ -259,5 +261,101 @@ func rvModelsTakeTheBake(t *testing.T) {
 		if bytes.Equal(a, b) {
 			t.Errorf("%s is drawn the same with the bake as without it (%v): it does not take the room's baked light", pl.name, a)
 		}
+	}
+}
+
+// Round 2. The fix round sends the slice's models down the material
+// pipelines whenever the level has a bake (4cb00c2), which is every model
+// in the level, the yard's too, where no probe reaches: what that does to
+// the lamp post and the second crate out there, in levels of 255, with
+// the probes taken away so that only the path differs. Logged, not held:
+// the two paths are two light models and are not meant to agree.
+func TestReviewG316R2SliceYardModelsPath(t *testing.T) {
+	needGPU(t)
+	c, err := cookTo(t, "content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, s, err := startWith(c, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.r3.SetProbes(nil); err != nil {
+		t.Fatal(err)
+	}
+	const tick = 300 // the yard: the viewer past the open side looking east
+	shot := func(materials bool) []byte {
+		o.r3.ModelMaterials = materials
+		pix, err := frameAt(o, s, tick)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append([]byte(nil), pix...)
+	}
+	mat, plain := shot(true), shot(false)
+	differ, most := 0, 0
+	var sumMat, sumPlain [3]float64
+	for i := 0; i+3 < len(mat); i += 4 {
+		if !bytes.Equal(mat[i:i+3], plain[i:i+3]) {
+			differ++
+			for ch := 0; ch < 3; ch++ {
+				d := int(mat[i+ch]) - int(plain[i+ch])
+				if d < 0 {
+					d = -d
+				}
+				most = max(most, d)
+				sumMat[ch] += float64(mat[i+ch])
+				sumPlain[ch] += float64(plain[i+ch])
+			}
+		}
+	}
+	n := float64(max(differ, 1))
+	t.Logf("tick %d, no probes: %d of %d pixels differ between the models on the material pipelines and on the plain path, by up to %d of 255; over those pixels the mean is %.0f %.0f %.0f on the material pipelines and %.0f %.0f %.0f on the plain path",
+		tick, differ, len(mat)/4, most, sumMat[0]/n, sumMat[1]/n, sumMat[2]/n, sumPlain[0]/n, sumPlain[1]/n, sumPlain[2]/n)
+}
+
+// TestSliceDesignerWorkflow's preview before and after the crate is
+// painted green, in the numbers its assertion reads, and what the
+// assertion as it was before the fix round (ten levels more green, any
+// less red) and as it is now (three tenths more green, three tenths less
+// red, the order turned) make of them.
+func TestReviewG316R2WorkflowLevels(t *testing.T) {
+	if testing.Short() {
+		t.Skip("cooks twice")
+	}
+	needGPU(t)
+	tmp := t.TempDir()
+	src, cookedDir := filepath.Join(tmp, "content"), filepath.Join(tmp, "cooked")
+	copyTree(t, "content", src)
+	preview := func() [3]float64 {
+		if _, _, err := content.CookReport(src, cookedDir, content.Options{NoMetaWrite: true}); err != nil {
+			t.Fatal(err)
+		}
+		c, err := openCooked(cookedDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, s, err := startWith(c, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pix, err := frameAt(o, s, 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return crateMean(pix)
+	}
+	before := preview()
+	js, _ := propFiles("crate", [4]float32{0.2, 0.7, 0.25, 1})
+	if err := os.WriteFile(filepath.Join(src, "props", "crate.gltf"), js, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	after := preview()
+	was := after[1] > before[1]+10 && after[0] < before[0]
+	is := after[1] > 1.3*before[1] && after[0] < 0.7*before[0] && after[1] > after[0] && before[0] > before[1]
+	t.Logf("the preview's crate, of 255: %.2f %.2f %.2f before, %.2f %.2f %.2f painted green; green ×%.2f (%+.2f levels), red ×%.2f; the assertion as it was: %v; as it is: %v",
+		before[0], before[1], before[2], after[0], after[1], after[2], after[1]/before[1], after[1]-before[1], after[0]/before[0], was, is)
+	if !is {
+		t.Errorf("the workflow test's assertion does not hold")
 	}
 }

@@ -25,6 +25,7 @@ import (
 
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/gpu"
+	"github.com/sushvibez/gfx/render/particles"
 )
 
 // rvG316Set is three volumes with every probe face its own colour: A and B
@@ -1244,4 +1245,800 @@ func TestReviewG316MeasureBetween(t *testing.T) {
 		slices.Sort(abs[i])
 		t.Logf("%-17s %.3f ms at the median; over \"off\" in its own cycle ×%.3f (%.3f…%.3f, the middle 80%%)", way.name, abs[i][n/2], ratio[i][n/2], ratio[i][n/10], ratio[i][n*9/10])
 	}
+}
+
+// ---- round 2 ----------------------------------------------------------------
+//
+// The tests below were written for the review of the fix round
+// (ad366d4..5347468; the report is .loop/review-G3-16-r2.md).
+
+type rvR2Plane struct {
+	name string
+	c, n core.Vec3
+}
+
+// rvG316R2Against draws a slab through set on each plane, from straight
+// above it, and holds every pixel to ProbeSet.Light at the pixel's own
+// world point (as TestReviewG316ShaderIsLight does for its one set). It
+// returns the worst relative difference and how many pixels it read.
+func rvG316R2Against(t *testing.T, v *probeView, set *ProbeSet, planes []rvR2Plane, half float32) (worst float64, pixels int) {
+	t.Helper()
+	if err := set.Check(); err != nil {
+		t.Fatal(err)
+	}
+	outdoor := [3]float32{0.30, 0.36, 0.45}
+	albedo := [3]float32{0.5, 0.6, 0.7}
+	fs := DefaultFrameSettings()
+	fs.Tonemap, fs.Exposure = TonemapHDR, 1
+	fs.Ambient = RGBA{R: outdoor[0], G: outdoor[1], B: outdoor[2], A: 1}
+	fs.Sun = RGBA{R: 1e-6, G: 1e-6, B: 1e-6, A: 1}
+	v.r3.SetFrameSettings(fs)
+	if err := v.r3.SetProbes(set); err != nil {
+		t.Fatal(err)
+	}
+	bad := 0
+	for _, pl := range planes {
+		rot, tan := rvBasis(pl.n)
+		scene := []TraceInstance{{Model: core.Mat4Translate(pl.c).Mul(rot).Mul(core.Mat4Scale(core.V3(60, 0.02, 60))), Color: albedo}}
+		eye := pl.c.Add(pl.n.Scale(30))
+		vp := core.Mat4Ortho(-half, half, -half, half, 1, 60).Mul(core.Mat4LookAt(eye, pl.c, tan))
+		inv, ok := vp.Inverse()
+		if !ok {
+			t.Fatal("no inverse")
+		}
+		v.draw(scene, vp, core.V3(-0.3, -1, -0.4), eye)
+		with := v.read()
+		for py := 0; py < v.h; py++ {
+			for px := 0; px < v.w; px++ {
+				p4 := inv.MulVec4(core.V4((float32(px)+0.5)/float32(v.w)*2-1, 1-(float32(py)+0.5)/float32(v.h)*2, 0.5, 1))
+				p := core.V3(p4.X/p4.W, p4.Y/p4.W, p4.Z/p4.W)
+				p = p.Sub(pl.n.Scale(pl.n.Dot(p.Sub(pl.c)) - 0.01))
+				want := set.Light(p, pl.n, outdoor)
+				i := (py*v.w + px) * 3
+				for c := 0; c < 3; c++ {
+					got, wc := with[i+c]/float64(albedo[c]), float64(want[c])
+					worst = max(worst, math.Abs(got-wc)/wc)
+					if math.Abs(got-wc) > 0.003*wc+1e-4 {
+						if bad < 6 {
+							t.Errorf("%s: at %v channel %d the shader gives %.5f, ProbeSet.Light %.5f", pl.name, p, c, got, wc)
+						}
+						bad++
+					}
+				}
+				pixels++
+			}
+		}
+	}
+	if bad > 0 {
+		t.Errorf("%d pixel channels are off", bad)
+	}
+	return worst, pixels
+}
+
+// The record's packing (0f1046d: a volume's counts and its first probe in
+// 16 bits each) at its limits: 4096 probes along each axis in turn, 16
+// each way, and a set of eight volumes whose last begins at probe 4095,
+// the highest a first probe can be. The shader is ProbeSet.Light in each,
+// on a level plane, a wall and a turned plane.
+func TestReviewG316R2PackingLimits(t *testing.T) {
+	const w, h = 240, 240
+	smooth := func(v ProbeVolume, seed float32) ProbeVolume {
+		v.Probes = make([]Probe, v.Count())
+		for i := range v.Probes {
+			for f := 0; f < 6; f++ {
+				for c := 0; c < 3; c++ {
+					v.Probes[i][f][c] = 0.35 + 0.2*math32.Sin(float32(i)*0.013+seed+float32(f)) + 0.05*float32(c)
+				}
+			}
+		}
+		return v
+	}
+	box := func(counts [3]int) *ProbeSet {
+		return &ProbeSet{Volumes: []ProbeVolume{smooth(ProbeVolume{Min: core.V3(-10, -10, -10), Max: core.V3(10, 10, 10), Counts: counts,
+			FadeMin: core.V3(1, 1, 1), FadeMax: core.V3(1, 1, 1)}, 0.5)}}
+	}
+	eight := &ProbeSet{Volumes: []ProbeVolume{smooth(ProbeVolume{Min: core.V3(-10, -10, -10), Max: core.V3(10, 10, -2), Counts: [3]int{MaxProbes - 7, 1, 1},
+		FadeMin: core.V3(1, 1, 1), FadeMax: core.V3(1, 1, 1)}, 0.2)}}
+	for i := 0; i < 7; i++ {
+		x := -10.5 + 3*float32(i)
+		c := 0.2 + 0.1*float32(i)
+		eight.Volumes = append(eight.Volumes, ProbeVolume{Min: core.V3(x, -10, 0), Max: core.V3(x+2, 10, 2), Counts: [3]int{1, 1, 1},
+			FadeMin: core.V3(0.3, 0.3, 0.3), FadeMax: core.V3(0.3, 0.3, 0.3),
+			Probes: []Probe{{{c, c, c}, {c + 0.02, c, c}, {c, c + 0.02, c}, {c, c, c + 0.02}, {c + 0.04, c, c}, {c, c + 0.04, c}}}})
+	}
+	if n := eight.Count(); n != MaxProbes {
+		t.Fatalf("the set of eight holds %d probes", n)
+	}
+	planes := []rvR2Plane{
+		{"level at y 0.3", core.V3(0, 0.3, 0), core.V3(0, 1, 0)},
+		{"a wall facing +x at x 0.2", core.V3(0.2, 0, 0), core.V3(1, 0, 0)},
+		{"a wall facing -z at z 1", core.V3(0, 0, 1), core.V3(0, 0, -1)},
+		{"turned (1,2,3)", core.V3(0, 1, 0), core.V3(1, 2, 3).Normalize()},
+	}
+	v := newProbeView(t, w, h)
+	errs := gpu.ErrorCount()
+	for _, c := range []struct {
+		name string
+		set  *ProbeSet
+	}{
+		{"4096 probes along x", box([3]int{MaxProbes, 1, 1})},
+		{"4096 probes along y", box([3]int{1, MaxProbes, 1})},
+		{"4096 probes along z", box([3]int{1, 1, MaxProbes})},
+		{"16 each way", box([3]int{16, 16, 16})},
+		{"2 by 2 by 1024", box([3]int{2, 2, 1024})},
+		{"eight volumes, the last one's first probe 4095", eight},
+	} {
+		worst, n := rvG316R2Against(t, v, c.set, planes, 12)
+		t.Logf("%-48s %d pixels, the shader off ProbeSet.Light by at most %.3f%%", c.name, n, 100*worst)
+	}
+	if n := gpu.ErrorCount() - errs; n != 0 {
+		t.Errorf("%d GPU errors", n)
+	}
+}
+
+// rvG316R2Flat is a small texture of one colour that a material pass can
+// read as its bounced light.
+func rvG316R2Flat(t *testing.T, v *probeView, k float64) *gpu.TextureView {
+	t.Helper()
+	tex := v.dev.CreateTexture2D(8, 8, gpu.FormatRGBA16Float, gpu.TextureRenderAttachment|gpu.TextureBinding|gpu.TextureCopySrc)
+	view := tex.CreateView()
+	depth := v.dev.CreateDepthTexture(8, 8)
+	dview := depth.CreateView()
+	t.Cleanup(func() { dview.Release(); depth.Release(); view.Release(); tex.Release() })
+	v.r3.Begin(core.Mat4Identity(), core.V3(0, -1, 0), core.V3(0, 0, 0))
+	enc := v.dev.CreateCommandEncoder()
+	if err := v.r3.Render(enc, view, dview, gpu.Color{R: k, G: k, B: k, A: 1}); err != nil {
+		t.Fatal(err)
+	}
+	v.q.Submit(enc.Finish())
+	pix, err := v.dev.ReadTexture(v.q, tex, 8, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := probeHalf(pix[(3*8+3)*8:]); math.Abs(got-k) > 1e-3 {
+		t.Fatalf("the flat texture holds %.4f, want %.4f", got, k)
+	}
+	return view
+}
+
+// probe_share (437a1e3) is ProbeSet.Weight, pixel by pixel. With a bounce
+// texture of one colour K, a frame with FrameSettings.TracedBounce adds
+// albedo·K·(1 − share) to the frame without it, so the share is read
+// straight off the two pictures: through the three overlapping volumes of
+// rvG316Set (inside, across fades, where two add to less than the whole
+// and to more, and outside), on a level plane, a wall and a turned one.
+// With no probes the bounce is whole everywhere.
+func TestReviewG316R2ShareIsWeight(t *testing.T) {
+	const w, h = 240, 240
+	const half = 12
+	const k = 0.5
+	set := rvG316Set()
+	v := newProbeView(t, w, h)
+	flat := rvG316R2Flat(t, v, k)
+	v.r3.SetRenderSize(w, h)
+	v.r3.SetBounceLight(flat)
+	// (The bounce is read only with a trace scene: one shape, a kilometre off.)
+	v.r3.SetTraceScene([]TraceInstance{{Model: core.Mat4Translate(core.V3(0, 1000, 0)), Color: [3]float32{0.5, 0.5, 0.5}}})
+	albedo := [3]float32{0.5, 0.6, 0.7}
+	fs := DefaultFrameSettings()
+	fs.Tonemap, fs.Exposure = TonemapHDR, 1
+	fs.Ambient = RGBA{R: 0.30, G: 0.36, B: 0.45, A: 1}
+	fs.Sun = RGBA{R: 1e-6, G: 1e-6, B: 1e-6, A: 1}
+	errs := gpu.ErrorCount()
+	planes := []rvR2Plane{
+		{"level at y 1.5", core.V3(0, 1.5, 0), core.V3(0, 1, 0)},
+		{"level in A's top fade", core.V3(0, 3.2, 0), core.V3(0, 1, 0)},
+		{"a wall facing +x at x 0.5", core.V3(0.5, 1, 0), core.V3(1, 0, 0)},
+		{"turned (-2,-1,2) through C's corner", core.V3(-5, 1, -4), core.V3(-2, -1, 2).Normalize()},
+	}
+	var worst, worstOff float64
+	counts := map[string]int{}
+	bad := 0
+	for _, pl := range planes {
+		rot, tan := rvBasis(pl.n)
+		scene := []TraceInstance{{Model: core.Mat4Translate(pl.c).Mul(rot).Mul(core.Mat4Scale(core.V3(60, 0.02, 60))), Color: albedo}}
+		eye := pl.c.Add(pl.n.Scale(30))
+		vp := core.Mat4Ortho(-half, half, -half, half, 1, 60).Mul(core.Mat4LookAt(eye, pl.c, tan))
+		inv, _ := vp.Inverse()
+		shot := func(set *ProbeSet, bounce bool) []float64 {
+			if err := v.r3.SetProbes(set); err != nil {
+				t.Fatal(err)
+			}
+			fs.TracedBounce = bounce
+			v.r3.SetFrameSettings(fs)
+			v.draw(scene, vp, core.V3(-0.3, -1, -0.4), eye)
+			return v.read()
+		}
+		plain, bounced := shot(set, false), shot(set, true)
+		offPlain, offBounced := shot(nil, false), shot(nil, true)
+		for py := 0; py < h; py++ {
+			for px := 0; px < w; px++ {
+				p4 := inv.MulVec4(core.V4((float32(px)+0.5)/w*2-1, 1-(float32(py)+0.5)/h*2, 0.5, 1))
+				p := core.V3(p4.X/p4.W, p4.Y/p4.W, p4.Z/p4.W)
+				p = p.Sub(pl.n.Scale(pl.n.Dot(p.Sub(pl.c)) - 0.01))
+				if math32.Abs(p.Z-3.0005) < 0.003 { // A's +z face has no fade
+					continue
+				}
+				want := 1 - float64(set.Weight(p))
+				switch {
+				case want == 0:
+					counts["baked whole"]++
+				case want == 1:
+					counts["not baked"]++
+				default:
+					counts["across a fade"]++
+				}
+				i := (py*w + px) * 3
+				for c := 0; c < 3; c++ {
+					got := (bounced[i+c] - plain[i+c]) / (float64(albedo[c]) * k)
+					worst = max(worst, math.Abs(got-want))
+					if math.Abs(got-want) > 0.006 {
+						if bad < 8 {
+							t.Errorf("%s: at %v the bounce is added by %.4f of itself; 1 − ProbeSet.Weight is %.4f", pl.name, p, got, want)
+						}
+						bad++
+					}
+					off := (offBounced[i+c] - offPlain[i+c]) / (float64(albedo[c]) * k)
+					worstOff = max(worstOff, math.Abs(off-1))
+				}
+			}
+		}
+	}
+	t.Logf("pixels: %v; the share of the bounce added is 1 − ProbeSet.Weight to %.4f; with no probes it is whole to %.4f", counts, worst, worstOff)
+	for _, kind := range []string{"baked whole", "not baked", "across a fade"} {
+		if counts[kind] < 2000 {
+			t.Errorf("only %d pixels are %s", counts[kind], kind)
+		}
+	}
+	if bad > 0 {
+		t.Errorf("%d pixel channels are off", bad)
+	}
+	if worstOff > 0.006 {
+		t.Errorf("with no probes the bounce is added by %.4f off the whole of itself", worstOff)
+	}
+	if n := gpu.ErrorCount() - errs; n != 0 {
+		t.Errorf("%d GPU errors", n)
+	}
+}
+
+// The traced bounce's picture with no probes in play is the bytes it is
+// with probes never set: after a set was given and taken away, and with a
+// volume a kilometre from everything drawn (the function probe_share then
+// runs and answers 0). A volume over the floor changes it. The picture
+// with probes never set is also the tree's without the ticket (7132989):
+// rvG316R2BounceShot runs there as it is here, and RV_G316_BOUNCE_WANT
+// names a file holding the hash it gave (the report has both).
+func TestReviewG316R2BounceOff(t *testing.T) {
+	amb := [3]float32{0.03, 0.03, 0.03}
+	vol := ProbeVolume{Min: core.V3(-3, -1, 3), Max: core.V3(3, 3, 10), Counts: [3]int{1, 1, 1},
+		FadeMin: core.V3(0.1, 0.1, 2), FadeMax: core.V3(0.1, 0.1, 0.1), Probes: []Probe{{amb, amb, amb, amb, amb, amb}}}
+	in := &ProbeSet{Volumes: []ProbeVolume{vol}}
+	far := &ProbeSet{Volumes: []ProbeVolume{vol}}
+	far.Volumes[0].Min.X += 1000
+	far.Volumes[0].Max.X += 1000
+	set := func(s ...*ProbeSet) func(r3 *Renderer3D) {
+		return func(r3 *Renderer3D) {
+			for _, x := range s {
+				if err := r3.SetProbes(x); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	never := rvG316R2BounceShot(t, nil)
+	hash := rvG316Hashes(map[string][]byte{"bounce": never})
+	t.Logf("the traced bounce's picture, probes never set:\n%s", hash)
+	if again := rvG316R2BounceShot(t, nil); !bytes.Equal(again, never) {
+		t.Fatalf("the picture is not the same twice: nothing can be held to it")
+	}
+	if p := os.Getenv("RV_G316_BOUNCE_WANT"); p != "" {
+		want, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(want) != hash {
+			t.Errorf("the tree without the ticket gave\n%s", want)
+		} else {
+			t.Logf("the same bytes as the tree without the ticket gave")
+		}
+	}
+	if got := rvG316R2BounceShot(t, set(in, nil)); !bytes.Equal(got, never) {
+		t.Errorf("a set given and taken away: the bounce's picture is not what it was")
+	}
+	if got := rvG316R2BounceShot(t, set(far)); !bytes.Equal(got, never) {
+		n, most := pixelDiff(got, never, 0)
+		t.Errorf("a volume a kilometre off: %d pixels of the bounce's picture differ, by up to %d", n, most)
+	}
+	if got := rvG316R2BounceShot(t, set(in)); bytes.Equal(got, never) {
+		t.Errorf("a volume over the floor changes nothing in the bounce's picture")
+	}
+}
+
+// A probe value that is finite and passes Check but is past what a pixel
+// can hold: what reaches a 16-bit float target, beside what the frame's
+// own Ambient of the same size puts there. No NaN in either; a value past
+// 65504 over the albedo is an infinity in both.
+func TestReviewG316R2HugeProbe(t *testing.T) {
+	const w, h = 64, 64
+	v := newProbeView(t, w, h)
+	albedo := [3]float32{0.5, 0.6, 0.7}
+	scene := []TraceInstance{{Model: core.Mat4Scale(core.V3(60, 0.02, 60)), Color: albedo}}
+	eye := core.V3(0, 30, 0)
+	vp := core.Mat4Ortho(-4, 4, -4, 4, 1, 60).Mul(core.Mat4LookAt(eye, core.V3(0, 0, 0), core.V3(1, 0, 0)))
+	count := func() (fin, inf, nan int) {
+		v.draw(scene, vp, core.V3(-0.3, -1, -0.4), eye)
+		pix, err := v.dev.ReadTexture(v.q, v.target, w, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for p := 0; p < w*h; p++ {
+			switch x := probeHalf(pix[p*8:]); {
+			case math.IsNaN(x):
+				nan++
+			case math.IsInf(x, 0):
+				inf++
+			default:
+				fin++
+			}
+		}
+		return
+	}
+	for _, x := range []float32{1e-40, 60000, 1e6, 1e30, 3e38} {
+		fs := DefaultFrameSettings()
+		fs.Tonemap, fs.Exposure = TonemapHDR, 1
+		fs.Sun = RGBA{R: 1e-6, G: 1e-6, B: 1e-6, A: 1}
+		fs.Ambient = RGBA{R: x, G: x, B: x, A: 1}
+		v.r3.SetFrameSettings(fs)
+		if err := v.r3.SetProbes(nil); err != nil {
+			t.Fatal(err)
+		}
+		af, ai, an := count()
+		fs.Ambient = RGBA{R: 0.1, G: 0.1, B: 0.1, A: 1}
+		v.r3.SetFrameSettings(fs)
+		p := Probe{{x, x, x}, {x, x, x}, {x, x, x}, {x, x, x}, {x, x, x}, {x, x, x}}
+		// Two volumes over the same ground, so that their lights are added
+		// before they are shared: 3e38 twice is past a float.
+		set := &ProbeSet{Volumes: []ProbeVolume{
+			{Min: core.V3(-2, -1, -2), Max: core.V3(2, 1, 2), Counts: [3]int{1, 1, 1}, FadeMin: core.V3(1, 1, 1), FadeMax: core.V3(1, 1, 1), Probes: []Probe{p}},
+			{Min: core.V3(-1, -1, -1), Max: core.V3(3, 1, 3), Counts: [3]int{1, 1, 1}, FadeMin: core.V3(1, 1, 1), FadeMax: core.V3(1, 1, 1), Probes: []Probe{p}},
+		}}
+		if err := v.r3.SetProbes(set); err != nil {
+			t.Logf("a probe of %g: SetProbes refuses it: %v", x, err)
+			continue
+		}
+		pf, pi, pn := count()
+		t.Logf("%-8g as the frame's Ambient: %d pixels finite, %d infinite, %d NaN; as two volumes' probes (Check passes): %d finite, %d infinite, %d NaN", x, af, ai, an, pf, pi, pn)
+		if pn > 0 {
+			t.Errorf("a probe of %g, which Check passes, puts %d NaN pixels in the HDR target", x, pn)
+		}
+		// (Past a float's largest over the number of volumes that overlap,
+		// 1.7e38 for two, the volumes' lights overflow as they are added:
+		// a nit of the review, logged above and not held.)
+		if ai == 0 && pi > 0 && x <= 1e30 {
+			t.Errorf("a probe of %g puts %d infinite pixels in the HDR target where an Ambient of %g puts none", x, pi, x)
+		}
+	}
+}
+
+// docs/3d.md's table "Which draws read them", row by row, under an LDR
+// camera: a volume of black probes over the whole scene, and each thing
+// drawn with it and without. A material draw goes dark; the plain Draw*
+// family, a particle, a model on the plain path and a CPU-skinned model
+// (with ModelMaterials on too) are the bytes they were; a GPU-skinned
+// model goes dark when ModelMaterials is on.
+func TestReviewG316R2WhichDrawsRead(t *testing.T) {
+	const w, h = 320, 240
+	dark := &ProbeSet{Volumes: []ProbeVolume{{Min: core.V3(-20, -5, -20), Max: core.V3(20, 20, 20), Counts: [3]int{1, 1, 1}, Probes: make([]Probe, 1)}}}
+	eye, at := core.V3(0, 1.5, 7), core.V3(0, 1, 0)
+	vp := core.Mat4Perspective(0.9, float32(w)/h, 0.1, 100).Mul(core.Mat4LookAt(eye, at, core.V3(0, 1, 0)))
+	type place struct {
+		name  string
+		at    core.Vec3
+		reads bool
+	}
+	run := func(name string, gpuSkin, modelMaterials bool, places []place) {
+		defer swapGPUSkinning(gpuSkin)()
+		dev, q := headlessDevice(t)
+		r, err := New3D(dev, q, gpu.FormatRGBA8Unorm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Release()
+		r.ModelMaterials = modelMaterials
+		target, view, dview, release := drawTargets(dev, w, h)
+		defer release()
+		grey := &Material{Color: RGBA{R: 0.7, G: 0.7, B: 0.7, A: 1}, Roughness: 1}
+		defer grey.Release()
+		m, err := r.BuildModel(skinnedBarDoc())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Release()
+		bend(m, 0.3)
+		cube := r.CubeMesh()
+		col := RGBA{R: 0.7, G: 0.7, B: 0.7, A: 1}
+		shot := func(set *ProbeSet) []byte {
+			if err := r.SetProbes(set); err != nil {
+				t.Fatal(err)
+			}
+			r.SetParticles([]particles.Sprite{{Pos: particles.Vec3{X: 2.5, Y: 3.2, Z: 0}, Radius: 0.5, Color: [3]float32{0.8, 0.8, 0.8}, Alpha: 1}})
+			var pix []byte
+			for i := 0; i < 2; i++ {
+				r.Begin(vp, core.V3(-0.3, -1, -0.4), eye)
+				r.DrawMaterial(cube, core.Mat4Translate(core.V3(-3, 0.5, 0)), grey)
+				r.DrawPBR(cube, core.Mat4Translate(core.V3(-1.5, 0.5, 0)), col, 0, 1, nil)
+				r.Draw(cube, core.Mat4Translate(core.V3(0, 0.5, 0)), col)
+				r.DrawLambert(cube, core.Mat4Translate(core.V3(1.5, 0.5, 0)), col, 0.3, false)
+				m.Draw(r, core.Mat4Translate(core.V3(3, 0, 0)))
+				enc := dev.CreateCommandEncoder()
+				if err := r.Render(enc, view, dview, gpu.Color{A: 1}); err != nil {
+					t.Fatal(err)
+				}
+				q.Submit(enc.Finish())
+			}
+			pix, err = dev.ReadTexture(q, target, w, h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return append([]byte(nil), pix...)
+		}
+		without, with := shot(nil), shot(dark)
+		for _, pl := range places {
+			c := vp.MulVec4(core.V4(pl.at.X, pl.at.Y, pl.at.Z, 1))
+			px, py := int((c.X/c.W*0.5+0.5)*w), int((0.5-c.Y/c.W*0.5)*h)
+			differ, lit := 0, 0
+			for dy := -3; dy <= 3; dy++ {
+				for dx := -3; dx <= 3; dx++ {
+					i := ((py+dy)*w + px + dx) * 4
+					if !bytes.Equal(without[i:i+3], with[i:i+3]) {
+						differ++
+					}
+					if without[i]+without[i+1]+without[i+2] > 0 {
+						lit++
+					}
+				}
+			}
+			i := (py*w + px) * 4
+			t.Logf("%-58s %-28s pixel (%3d,%3d): without probes %v, with black probes %v", name, pl.name, px, py, without[i:i+3], with[i:i+3])
+			if lit < 40 {
+				t.Errorf("%s: %s is not on screen at (%d,%d): only %d of 49 pixels are lit", name, pl.name, px, py, lit)
+			}
+			if pl.reads && differ < 40 {
+				t.Errorf("%s: %s reads no probes (%d of 49 pixels differ); the docs' table says it does", name, pl.name, differ)
+			}
+			if !pl.reads && differ > 0 {
+				t.Errorf("%s: %s reads the probes (%d of 49 pixels differ); the docs' table says it does not", name, pl.name, differ)
+			}
+		}
+	}
+	plain := []place{
+		{"DrawMaterial", core.V3(-3, 0.5, 0.5), true},
+		{"DrawPBR", core.V3(-1.5, 0.5, 0.5), false},
+		{"Draw", core.V3(0, 0.5, 0.5), false},
+		{"DrawLambert", core.V3(1.5, 0.5, 0.5), false},
+		{"a particle (SetParticles)", core.V3(2.5, 3.2, 0), false},
+	}
+	run("LDR, ModelMaterials off, skinned on the GPU", true, false, append(plain[:5:5], place{"the model", core.V3(3, 0.5, 0.25), false}))
+	run("LDR, ModelMaterials on, skinned on the GPU", true, true, append(plain[:5:5], place{"the model", core.V3(3, 0.5, 0.25), true}))
+	run("LDR, ModelMaterials on, skinned on the CPU", false, true, append(plain[:5:5], place{"the model", core.V3(3, 0.5, 0.25), false}))
+}
+
+// rvGoID is the running goroutine's number.
+func rvGoID() string {
+	var b [64]byte
+	s := b[:runtime.Stack(b[:], false)]
+	s = bytes.TrimPrefix(s, []byte("goroutine "))
+	if i := bytes.IndexByte(s, ' '); i > 0 {
+		s = s[:i]
+	}
+	return string(s)
+}
+
+// ProbeBake.Progress (437a1e3): called on the goroutine that called
+// BakeProbes, once a probe, counting 1 to the total in order; a bake it
+// watches and never stops is the bytes of a bake without it; a bake it
+// stops returns no set, also when it says stop after the last probe.
+func TestReviewG316R2BakeProgress(t *testing.T) {
+	scene, vols, bake := probeTestRoom()
+	bake.Rays = 128
+	plain, _, err := BakeProbes(scene, vols, bake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := plain.Count()
+	me := rvGoID()
+	calls, order, elsewhere := 0, true, 0
+	bake.Progress = func(done, of int) bool {
+		calls++
+		if done != calls || of != total {
+			order = false
+		}
+		if rvGoID() != me {
+			elsewhere++
+		}
+		return true
+	}
+	watched, st, err := BakeProbes(scene, vols, bake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != total || !order || elsewhere != 0 {
+		t.Errorf("Progress was called %d times for %d probes (in order with the total each time: %v; from another goroutine %d times)", calls, total, order, elsewhere)
+	}
+	if !bytes.Equal(watched.Encode(), plain.Encode()) {
+		t.Errorf("a watched bake is not the bytes of an unwatched one")
+	}
+	if st.Probes != total {
+		t.Errorf("the stats count %d probes of %d", st.Probes, total)
+	}
+	for _, stop := range []int{1, total / 2, total} {
+		calls = 0
+		bake.Progress = func(done, of int) bool { calls++; return done < stop }
+		set, st, err := BakeProbes(scene, vols, bake)
+		if err != ErrProbeBakeStopped || set != nil || st != (ProbeBakeStats{}) || calls != stop {
+			t.Errorf("stopped after probe %d of %d: err %v, a set %v, stats %+v, %d calls", stop, total, err, set != nil, st, calls)
+		}
+	}
+	t.Logf("%d probes: Progress called once each on the calling goroutine; stopping after the last probe (all %d baked) still returns no set", total, total)
+}
+
+// What a frame with both probes and the traced bounce pays for the second
+// loop (probe_share), which the fix round did not measure: the main pass
+// with a flat bounce texture, a frame of each way in turn as
+// TestProbeMeasure does, each over the frame without probes of its own
+// cycle and its own bounce setting.
+//
+//	GFX_PROBE_MEASURE=1 go test ./render -run TestReviewG316R2MeasureBounce -v
+func TestReviewG316R2MeasureBounce(t *testing.T) {
+	if os.Getenv("GFX_PROBE_MEASURE") == "" {
+		t.Skip("set GFX_PROBE_MEASURE=1")
+	}
+	dev, _ := headlessDevice(t)
+	if !dev.HasTimestamps() {
+		t.Skip("the device has no timestamp queries")
+	}
+	const w, h = 1280, 720
+	const warm, cycles = 10, 300
+	scene, _, bake := probeTestRoom()
+	set, _ := probeRoomBake()
+	v := newProbeView(t, w, h)
+	flat := rvG316R2Flat(t, v, 0.01)
+	v.r3.SetRenderSize(w, h)
+	v.r3.SetBounceLight(flat)
+	// (The bounce is read only with a trace scene: one shape, a kilometre off.)
+	v.r3.SetTraceScene([]TraceInstance{{Model: core.Mat4Translate(core.V3(0, 1000, 0)), Color: [3]float32{0.5, 0.5, 0.5}}})
+	v.timer = NewPassTimerSized(dev, 0, 16)
+	if v.timer == nil {
+		t.Skip("no pass timer")
+	}
+	defer v.timer.Release()
+	fs := DefaultFrameSettings()
+	fs.Tonemap = TonemapHDR
+	v.r3.SetShadowArea(core.V3(0, 0, 0), 20)
+	proj, view, eye := probeRoomCamera(w, h)
+	vp := proj.Mul(view)
+	between := &ProbeSet{}
+	for c := 0; c < 8; c++ {
+		at := core.V3(float32(c&1)*80-40, float32(c>>1&1)*80-40, float32(c>>2&1)*80-40)
+		between.Volumes = append(between.Volumes, ProbeVolume{Min: at.Sub(core.V3(1, 1, 1)), Max: at.Add(core.V3(1, 1, 1)), Counts: [3]int{1, 1, 1},
+			FadeMin: core.V3(1, 1, 1), FadeMax: core.V3(1, 1, 1), Probes: make([]Probe, 1)})
+	}
+	among := &ProbeSet{Volumes: append(append([]ProbeVolume(nil), set.Volumes...), between.Volumes[:7]...)}
+	if err := v.r3.SetProbes(among); err != nil { // the largest first: one buffer for all
+		t.Fatal(err)
+	}
+	ways := []struct {
+		name   string
+		set    *ProbeSet
+		bounce bool
+		over   int
+	}{
+		{"no bounce, no probes", nil, false, 0},
+		{"no bounce, in one", set, false, 0},
+		{"no bounce, in one of eight", among, false, 0},
+		{"no bounce, between eight", between, false, 0},
+		{"bounce, no probes", nil, true, 4},
+		{"bounce, in one", set, true, 4},
+		{"bounce, in one of eight", among, true, 4},
+		{"bounce, between eight", between, true, 4},
+	}
+	const k = 8
+	start := v.frame
+	ms := make([][k]float64, warm+cycles)
+	got := make([][k]int, warm+cycles)
+	take := func(frame int, label string, ns int64) {
+		if f := frame - start; label == PassMain && f >= 0 && f/k < len(ms) {
+			c, way := f/k, (f+f/k)%k
+			ms[c][way], got[c][way] = float64(ns)/1e6, 1
+		}
+	}
+	for c := 0; c < warm+cycles; c++ {
+		for slot := 0; slot < k; slot++ {
+			way := ways[(slot+c)%k]
+			if err := v.r3.SetProbes(way.set); err != nil {
+				t.Fatal(err)
+			}
+			fs.TracedBounce = way.bounce
+			v.r3.SetFrameSettings(fs)
+			v.draw(scene, vp, bake.SunDir, eye)
+			v.timer.Flush(2*time.Second, take)
+		}
+	}
+	var ratio, abs [k][]float64
+	for c := warm; c < warm+cycles; c++ {
+		if got[c] != [k]int{1, 1, 1, 1, 1, 1, 1, 1} {
+			continue
+		}
+		for i := 0; i < k; i++ {
+			abs[i] = append(abs[i], ms[c][i])
+			ratio[i] = append(ratio[i], ms[c][i]/ms[c][ways[i].over])
+		}
+	}
+	n := len(ratio[0])
+	if n < cycles/2 {
+		t.Fatalf("%d of %d cycles were timed whole", n, cycles)
+	}
+	for i, way := range ways {
+		slices.Sort(ratio[i])
+		slices.Sort(abs[i])
+		t.Logf("%-28s %.3f ms at the median; over %q in its own cycle ×%.3f (%.3f…%.3f, the middle 80%%)", way.name, abs[i][n/2], ways[way.over].name, ratio[i][n/2], ratio[i][n/10], ratio[i][n*9/10])
+	}
+}
+
+// rvG316R2BounceShot is TestTracedBounce's scene (a sunlit red wall, a
+// roofed floor at its foot) drawn through a Post with the traced bounce
+// for 16 frames: the bytes of the picture. before, if set, is called on
+// the renderer before the first frame. Nothing in it is the ticket's, so
+// that it runs in the tree without the ticket as it is.
+func rvG316R2BounceShot(t *testing.T, before func(r3 *Renderer3D)) []byte {
+	t.Helper()
+	const w, h = 320, 320
+	dev, q := headlessDevice(t)
+	r3, err := New3D(dev, q, gpu.FormatRGBA16Float)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r3.Release()
+	fs := DefaultFrameSettings()
+	fs.Tonemap = TonemapHDR
+	fs.Sun = RGBA{R: 2, G: 2, B: 2, A: 1}
+	fs.Ambient = RGBA{R: 0.03, G: 0.03, B: 0.03, A: 1}
+	fs.TracedShadows, fs.TracedBounce, fs.Temporal = true, true, true
+	r3.SetFrameSettings(fs)
+	r3.KeepDepth = true
+	if before != nil {
+		before(r3)
+	}
+	post, err := NewPost(dev, q, gpu.FormatRGBA8Unorm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer post.Release()
+	s := &post.Settings
+	s.AutoExposure, s.Bloom, s.Grain, s.ChromaticAberration, s.Vignette, s.Sharpen, s.AO = 0, 0, 0, 0, 0, 0, 0
+	s.FXAA = false
+	s.Temporal = 0.9
+	post.Resize(w, h)
+	r3.SetRenderSize(w, h)
+	r3.SetBounceLight(post.BounceView())
+	target := dev.CreateRenderTexture(w, h, gpu.FormatRGBA8Unorm)
+	tview := target.CreateView()
+	defer func() { tview.Release(); target.Release() }()
+	floor := core.Mat4Translate(core.V3(0, -0.5, 0)).Mul(core.Mat4Scale(core.V3(60, 1, 60)))
+	wall := core.Mat4Translate(core.V3(-3.5, 5, 0)).Mul(core.Mat4Scale(core.V3(1, 10, 20)))
+	roof := core.Mat4Translate(core.V3(8, 6, 0)).Mul(core.Mat4Scale(core.V3(10, 0.3, 20)))
+	r3.SetTraceScene([]TraceInstance{
+		{Model: floor, Color: [3]float32{0.8, 0.8, 0.8}},
+		{Model: wall, Color: [3]float32{0.9, 0.05, 0.05}},
+		{Model: roof, Color: [3]float32{0.8, 0.8, 0.8}},
+	})
+	eye := core.V3(22, 9, 0)
+	proj := core.Mat4Perspective(0.7, 1, 0.5, 200)
+	view := core.Mat4LookAt(eye, core.V3(-1.5, 0, 0), core.V3(0, 1, 0))
+	vp := proj.Mul(view)
+	sun := core.V3(-1, -0.45, 0)
+	post.Projection, post.View = proj, view
+	post.Atmosphere = Atmosphere{SunDir: sun, Sun: [3]float32{2, 2, 2}, Ambient: [3]float32{0.03, 0.03, 0.03}}
+	grey := &Material{Color: RGBA{R: 0.8, G: 0.8, B: 0.8, A: 1}, Roughness: 1}
+	red := &Material{Color: RGBA{R: 0.9, G: 0.05, B: 0.05, A: 1}, Roughness: 1}
+	defer grey.Release()
+	defer red.Release()
+	for i := 0; i < 16; i++ {
+		r3.Begin(vp, sun, eye)
+		r3.DrawMaterial(r3.CubeMesh(), floor, grey)
+		r3.DrawMaterial(r3.CubeMesh(), wall, red)
+		r3.DrawMaterial(r3.CubeMesh(), roof, grey)
+		post.UseShadow(r3)
+		enc := dev.CreateCommandEncoder()
+		if err := r3.Render(enc, post.SceneView(), post.DepthView(), gpu.Color{A: 1}); err != nil {
+			t.Fatal(err)
+		}
+		post.Render(enc, tview)
+		q.Submit(enc.Finish())
+	}
+	pix, err := dev.ReadTexture(q, target, w, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append([]byte(nil), pix...)
+}
+
+// SetProbes(nil) now gives the set's buffer back (437a1e3), which makes a
+// new buffer and new bind groups: also between Begin and Render, where the
+// frame's draws are already recorded. The frame is then the frame without
+// probes to the byte, the next one too, a set given again mid-frame is
+// the set's picture, and the device reports no error.
+func TestReviewG316R2ShrinkMidFrame(t *testing.T) {
+	const w, h = 160, 120
+	scene, _, bake := probeTestRoom()
+	set, _ := probeRoomBake()
+	big := rvG316R2Full()
+	v := newProbeView(t, w, h)
+	v.r3.SetFrameSettings(probeRoomSettings(bake))
+	proj, view, eye := probeRoomCamera(w, h)
+	vp := proj.Mul(view)
+	errs := gpu.ErrorCount()
+	frame := func(mid func()) []byte {
+		v.r3.Begin(vp, bake.SunDir, eye)
+		for _, in := range scene {
+			m := v.mats[in.Color]
+			if m == nil {
+				m = &Material{Color: RGBA{R: in.Color[0], G: in.Color[1], B: in.Color[2], A: 1}, Roughness: 1}
+				v.mats[in.Color] = m
+			}
+			v.r3.DrawMaterial(v.r3.CubeMesh(), in.Model, m)
+		}
+		if mid != nil {
+			mid()
+		}
+		enc := v.dev.CreateCommandEncoder()
+		if err := v.r3.Render(enc, v.view, v.dview, gpu.Color{A: 1}); err != nil {
+			t.Fatal(err)
+		}
+		v.q.Submit(enc.Finish())
+		pix, err := v.dev.ReadTexture(v.q, v.target, w, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append([]byte(nil), pix...)
+	}
+	give := func(s *ProbeSet) func() {
+		return func() {
+			if err := v.r3.SetProbes(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	never := frame(nil)
+	give(set)()
+	with := frame(nil)
+	if bytes.Equal(with, never) {
+		t.Fatal("the room's probes change nothing")
+	}
+	give(big)() // the buffer grows to a full set's
+	frame(nil)
+	bytesBig := v.dev.AllocatedBytes()
+	if got := frame(give(nil)); !bytes.Equal(got, never) {
+		t.Errorf("the probes taken away between Begin and Render: the frame is not the frame without probes")
+	}
+	if freed := bytesBig - v.dev.AllocatedBytes(); freed < 390000 {
+		t.Errorf("taking the probes away gave back %d bytes of the full set's buffer", freed)
+	}
+	if got := frame(nil); !bytes.Equal(got, never) {
+		t.Errorf("the frame after: not the frame without probes")
+	}
+	if got := frame(give(set)); !bytes.Equal(got, with) {
+		t.Errorf("a set given between Begin and Render: the frame is not the set's")
+	}
+	if n := gpu.ErrorCount() - errs; n != 0 {
+		t.Errorf("%d GPU errors", n)
+	}
+}
+
+// rvG316R2Full is a set at the budget: MaxProbes probes of a dim light, a
+// kilometre from everything.
+func rvG316R2Full() *ProbeSet {
+	v := ProbeVolume{Min: core.V3(1000, 0, 0), Max: core.V3(1016, 16, 16), Counts: [3]int{16, 16, 16}}
+	v.Probes = make([]Probe, v.Count())
+	return &ProbeSet{Volumes: []ProbeVolume{v}}
 }
