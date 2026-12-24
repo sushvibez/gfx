@@ -6,7 +6,8 @@
 // It is incremental: an asset whose dependency hash and outputs are
 // unchanged since the last cook into -out is reused. Every source is
 // validated as it is cooked — images are decoded, glTF meshes parsed by
-// the renderer's own loader with their buffers — and a cook is all or
+// the renderer's own loader with their buffers, particle emitters
+// (*.emitter.json) read by the renderer's own decoder — and a cook is all or
 // nothing: on any error it names the source, exits 1, and leaves -out as
 // the last good cook wrote it.
 package main
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 
 	"github.com/sushvibez/gfx/content"
+	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/render/gltf"
 )
 
@@ -42,7 +44,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: cook -src dir -out dir [-profile name] [-full] [-v]")
 		return 2
 	}
-	cookers := []content.Cooker{content.ImageCooker{}, validatedGLTF{root: *src}, content.BlobCooker{}}
+	cookers := []content.Cooker{content.ImageCooker{}, validatedGLTF{root: *src}, content.BlobCooker{}, render.EmitterCooker{}}
 	m, rep, err := content.CookReport(*src, *out, content.Options{Profile: *profile, Cookers: cookers, Full: *full})
 	if err != nil {
 		fmt.Fprintln(stderr, "cook:", err)

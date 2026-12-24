@@ -61,3 +61,30 @@ func TestCookCLI(t *testing.T) {
 		t.Fatalf("missing -out: exit %d", code)
 	}
 }
+
+// A particle emitter source (roadmap G3-30) is cooked by the tool as an
+// emitter, and one that would not load fails the cook by name.
+func TestCookCLIEmitter(t *testing.T) {
+	root, out := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(root, "fx"), 0o755)
+	src := filepath.Join(root, "fx", "sparks.emitter.json")
+	os.WriteFile(src, []byte(`{"version": 1, "rate": 900, "kind": "glow", "boundsLo": [-1, 0, -1], "boundsHi": [1, 2, 1]}`), 0o644)
+	var o, e bytes.Buffer
+	if code := run([]string{"-src", root, "-out", out, "-v"}, &o, &e); code != 0 {
+		t.Fatalf("exit %d: %s", code, e.String())
+	}
+	manifest, _ := os.ReadFile(filepath.Join(out, "manifest.json"))
+	if !strings.Contains(o.String(), "cooked fx/sparks.emitter.json") || !strings.Contains(string(manifest), `"kind": "emitter"`) ||
+		!strings.Contains(string(manifest), `/emitter.json"`) {
+		t.Fatalf("the cook: %s\n%s", o.String(), manifest)
+	}
+	os.WriteFile(src, []byte(`{"version": 1, "rate": 900, "boundsLo": [1, 0, 0], "boundsHi": [-1, 2, 1]}`), 0o644)
+	o.Reset()
+	if code := run([]string{"-src", root, "-out", out}, &o, &e); code != 1 ||
+		!strings.Contains(e.String(), "fx/sparks.emitter.json") || !strings.Contains(e.String(), "the bounds are inverted") {
+		t.Fatalf("inverted bounds: exit %d: %s", code, e.String())
+	}
+	if after, _ := os.ReadFile(filepath.Join(out, "manifest.json")); !bytes.Equal(after, manifest) {
+		t.Fatal("the failed cook changed the manifest")
+	}
+}
