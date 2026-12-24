@@ -175,8 +175,9 @@ func (v *ProbeVolume) check(filled bool) error {
 	if !finite3(v.FadeMin) || !finite3(v.FadeMax) || min(v.FadeMin.X, v.FadeMin.Y, v.FadeMin.Z, v.FadeMax.X, v.FadeMax.Y, v.FadeMax.Z) < 0 {
 		return fmt.Errorf("render: a probe volume's fades are %v and %v", v.FadeMin, v.FadeMax)
 	}
-	if v.Count() > MaxProbes {
-		return fmt.Errorf("render: a probe volume of %d probes (at most %d)", v.Count(), MaxProbes)
+	// (In 64 bits: three counts of 4096 are 2^36, which an int of 32 holds as 0.)
+	if n := int64(v.Counts[0]) * int64(v.Counts[1]) * int64(v.Counts[2]); n > MaxProbes {
+		return fmt.Errorf("render: a probe volume of %d probes (at most %d)", n, MaxProbes)
 	}
 	if !filled {
 		return nil

@@ -64,7 +64,7 @@ func DecodeProbeSet(data []byte) (*ProbeSet, error) {
 	if v := binary.LittleEndian.Uint32(data[8:]); v != probeVersion {
 		return nil, fmt.Errorf("render: a probe file of version %d (this reads %d)", v, probeVersion)
 	}
-	n := int(binary.LittleEndian.Uint32(data[12:]))
+	n := binary.LittleEndian.Uint32(data[12:]) // unsigned: no count is negative where an int is 32 bits
 	if n > MaxProbeVolumes {
 		return nil, fmt.Errorf("render: a probe file of %d volumes (at most %d)", n, MaxProbeVolumes)
 	}

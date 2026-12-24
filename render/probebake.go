@@ -19,6 +19,7 @@ package render
 // volumes matters).
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -48,7 +49,18 @@ type ProbeBake struct {
 	Rays int
 	// Seed chooses the directions and the paths' turns.
 	Seed uint64
+	// Progress, when it is set, is called after each probe, on the
+	// goroutine that bakes, with how many probes are done and how many the
+	// bake has: a full set at 4096 rays takes most of a minute. The bake
+	// goes on while it returns true; when it returns false BakeProbes
+	// stops there and returns ErrProbeBakeStopped and no set. It changes
+	// nothing in what is baked.
+	Progress func(done, total int) bool
 }
+
+// ErrProbeBakeStopped is what BakeProbes returns when ProbeBake.Progress
+// stopped it.
+var ErrProbeBakeStopped = errors.New("render: the probe bake was stopped")
 
 // SkyLight is the FrameSettings.SkyLight under which open, level ground
 // takes the light this bake's sky gives it: the gradient gathered over
@@ -114,7 +126,8 @@ func (b ProbeBake) check() error {
 // sky that is not finite or is negative, a shape whose place or colour is
 // not finite, and a result ProbeSet.Check refuses (the set is checked
 // before it is returned, so what BakeProbes returns, Renderer3D.SetProbes
-// takes).
+// takes). It runs on the calling goroutine until it is done, or until
+// ProbeBake.Progress stops it.
 func BakeProbes(scene []TraceInstance, vols []ProbeVolume, cfg ProbeBake) (*ProbeSet, ProbeBakeStats, error) {
 	start := time.Now()
 	cfg = cfg.normalized()
@@ -153,6 +166,7 @@ func BakeProbes(scene []TraceInstance, vols []ProbeVolume, cfg ProbeBake) (*Prob
 	if l := cfg.SunDir.Length(); l > 1e-6 && cfg.Sun[0]+cfg.Sun[1]+cfg.Sun[2] > 0 {
 		b.toSun, b.sunOn = cfg.SunDir.Scale(-1/l), true
 	}
+	done := 0
 	for vi := range set.Volumes {
 		v := &set.Volumes[vi]
 		for k := 0; k < v.Counts[2]; k++ {
@@ -164,6 +178,10 @@ func BakeProbes(scene []TraceInstance, vols []ProbeVolume, cfg ProbeBake) (*Prob
 					b.rng = probeRNG(cfg.Seed ^ uint64(math32.Float32bits(pos.X))*0x9e3779b97f4a7c15 ^
 						uint64(math32.Float32bits(pos.Y))*0xc2b2ae3d27d4eb4f ^ uint64(math32.Float32bits(pos.Z))*0x165667b19e3779f9)
 					v.Probes[v.Index(i, j, k)] = b.probe(pos)
+					done++
+					if cfg.Progress != nil && !cfg.Progress(done, total) {
+						return nil, ProbeBakeStats{}, ErrProbeBakeStopped
+					}
 				}
 			}
 		}

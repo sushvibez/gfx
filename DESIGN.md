@@ -1158,7 +1158,9 @@ the eight round a pixel in place of the ambient term and fades a volume
 into that term past its faces. Only the material pipelines read them: a
 model without maps under an LDR camera does when
 `Renderer3D.ModelMaterials` is set (2026-12-24: `examples/slice` sets it
-for its baked room). It is diffuse, static and leaks through thin
+for its baked room). Where the light is baked the traced bounce
+(`FrameSettings.TracedBounce`), which a bake holds, is not added again
+(2026-12-24). It is diffuse, static and leaks through thin
 walls; there is still no specular environment (no IBL or reflection
 probe). The probes took the last storage buffer the material fragment
 stage may read under WebGPU's default limits (8 of 8, and 16 of 16

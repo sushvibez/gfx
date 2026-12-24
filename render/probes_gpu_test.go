@@ -45,6 +45,140 @@ func probeHalf(b []byte) float64 {
 	return sign * math.Ldexp(1024+man, exp-25)
 }
 
+// A bake holds the first bounce of the sun's light, so where the indirect
+// light is baked FrameSettings.TracedBounce adds nothing more, and where
+// it is not the traced bounce is there as before (the first round's review
+// found the two added together inside a volume). TestTracedBounce's scene,
+// a red wall in the sun and the shaded floor at its foot, with a probe
+// volume over one end of that floor: three places along the wall's foot
+// are read with the bounce off, with it on, and with it on and no probes.
+func TestProbeBounceOnce(t *testing.T) {
+	const w, h = 320, 320
+	// One probe, the frame's ambient light in every direction: the volume
+	// by itself changes nothing in the picture, so what differs between
+	// the two halves is the bounce alone.
+	amb := [3]float32{0.03, 0.03, 0.03}
+	set := &ProbeSet{Volumes: []ProbeVolume{{Min: core.V3(-3, -1, 3), Max: core.V3(3, 3, 10), Counts: [3]int{1, 1, 1},
+		FadeMin: core.V3(0.1, 0.1, 2), FadeMax: core.V3(0.1, 0.1, 0.1), Probes: []Probe{{amb, amb, amb, amb, amb, amb}}}}}
+	places := []struct {
+		what  string
+		z     float32
+		share float32 // of the indirect light there, how much is baked
+	}{{"inside the volume", 6, 1}, {"halfway across its fade", 2, 0.5}, {"outside it", -6, 0}}
+	for _, pl := range places {
+		if got := set.Volumes[0].Weight(core.V3(-1.5, 0, pl.z)); got != pl.share {
+			t.Fatalf("%s the volume's weight is %v, want %v", pl.what, got, pl.share)
+		}
+	}
+	shot := func(bounce bool, set *ProbeSet) (red [3]float64) {
+		dev, q := headlessDevice(t)
+		r3, err := New3D(dev, q, gpu.FormatRGBA16Float)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r3.Release()
+		fs := DefaultFrameSettings()
+		fs.Tonemap = TonemapHDR
+		fs.Sun = RGBA{R: 2, G: 2, B: 2, A: 1}
+		fs.Ambient = RGBA{R: amb[0], G: amb[1], B: amb[2], A: 1}
+		fs.TracedShadows, fs.TracedBounce, fs.Temporal = true, bounce, true
+		r3.SetFrameSettings(fs)
+		r3.KeepDepth = true
+		if err := r3.SetProbes(set); err != nil {
+			t.Fatal(err)
+		}
+		post, err := NewPost(dev, q, gpu.FormatRGBA8Unorm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer post.Release()
+		s := &post.Settings
+		s.AutoExposure, s.Bloom, s.Grain, s.ChromaticAberration, s.Vignette, s.Sharpen, s.AO = 0, 0, 0, 0, 0, 0, 0
+		s.FXAA = false
+		s.Temporal = 0.9
+		post.Resize(w, h)
+		r3.SetRenderSize(w, h)
+		r3.SetBounceLight(post.BounceView())
+		target := dev.CreateRenderTexture(w, h, gpu.FormatRGBA8Unorm)
+		tview := target.CreateView()
+		defer func() { tview.Release(); target.Release() }()
+		floor := core.Mat4Translate(core.V3(0, -0.5, 0)).Mul(core.Mat4Scale(core.V3(60, 1, 60)))
+		wall := core.Mat4Translate(core.V3(-3.5, 5, 0)).Mul(core.Mat4Scale(core.V3(1, 10, 20)))
+		roof := core.Mat4Translate(core.V3(8, 6, 0)).Mul(core.Mat4Scale(core.V3(10, 0.3, 20)))
+		r3.SetTraceScene([]TraceInstance{
+			{Model: floor, Color: [3]float32{0.8, 0.8, 0.8}},
+			{Model: wall, Color: [3]float32{0.9, 0.05, 0.05}},
+			{Model: roof, Color: [3]float32{0.8, 0.8, 0.8}},
+		})
+		// From over the middle of the wall's length, so that the two halves
+		// of the floor at its foot are seen alike.
+		eye := core.V3(22, 9, 0)
+		proj := core.Mat4Perspective(0.7, 1, 0.5, 200)
+		view := core.Mat4LookAt(eye, core.V3(-1.5, 0, 0), core.V3(0, 1, 0))
+		vp := proj.Mul(view)
+		sun := core.V3(-1, -0.45, 0)
+		post.Projection, post.View = proj, view
+		post.Atmosphere = Atmosphere{SunDir: sun, Sun: [3]float32{2, 2, 2}, Ambient: amb}
+		grey := &Material{Color: RGBA{R: 0.8, G: 0.8, B: 0.8, A: 1}, Roughness: 1}
+		redM := &Material{Color: RGBA{R: 0.9, G: 0.05, B: 0.05, A: 1}, Roughness: 1}
+		for i := 0; i < 16; i++ {
+			r3.Begin(vp, sun, eye)
+			r3.DrawMaterial(r3.CubeMesh(), floor, grey)
+			r3.DrawMaterial(r3.CubeMesh(), wall, redM)
+			r3.DrawMaterial(r3.CubeMesh(), roof, grey)
+			post.UseShadow(r3)
+			enc := dev.CreateCommandEncoder()
+			if err := r3.Render(enc, post.SceneView(), post.DepthView(), gpu.Color{A: 1}); err != nil {
+				t.Fatal(err)
+			}
+			post.Render(enc, tview)
+			q.Submit(enc.Finish())
+		}
+		pix, err := dev.ReadTexture(q, target, w, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, pl := range places {
+			c := vp.MulVec4(core.V4(-1.5, 0, pl.z, 1))
+			px, py := int((c.X/c.W*0.5+0.5)*w), int((0.5-c.Y/c.W*0.5)*h)
+			n := 0.0
+			for dy := -4; dy <= 4; dy++ {
+				for dx := -4; dx <= 4; dx++ {
+					red[i], n = red[i]+float64(pix[((py+dy)*w+px+dx)*4]), n+1
+				}
+			}
+			red[i] /= n
+		}
+		return red
+	}
+	plain, bounced, free := shot(false, set), shot(true, set), shot(true, nil)
+	t.Logf("the red of the shaded floor at the wall's foot, of 255: without the traced bounce, with it, and with it and no probes")
+	for i, pl := range places {
+		t.Logf("  %-24s %6.2f %6.2f %6.2f", pl.what, plain[i], bounced[i], free[i])
+		// What the bounce adds with no probes, and with them.
+		whole, rise := free[i]-plain[i], bounced[i]-plain[i]
+		if whole < 5 {
+			t.Errorf("%s the traced bounce raises the red by %.2f of 255 with no probes; the place is to show it by 5 or more", pl.what, whole)
+		}
+		switch pl.share {
+		case 1:
+			if math.Abs(rise) > 0.25 {
+				t.Errorf("%s the traced bounce raises the red by %.2f of 255 (%.2f with no probes): the bake's bounce is counted a second time", pl.what, rise, whole)
+			}
+		case 0:
+			if math.Abs(rise-whole) > 0.25 {
+				t.Errorf("%s the traced bounce raises the red by %.2f of 255, and by %.2f with no probes: it is to be as it was", pl.what, rise, whole)
+			}
+		default:
+			// Through the camera's tone curve, which bends: half the
+			// light is 0.5 to 0.7 of the rise here.
+			if rise < 0.4*whole || rise > 0.75*whole {
+				t.Errorf("%s the traced bounce raises the red by %.2f of 255; want about half of the %.2f it adds with no probes", pl.what, rise, whole)
+			}
+		}
+	}
+}
+
 // probeHalfUlp is the spacing of 16-bit floats at v: a pixel read back is
 // within half of it of what was written.
 func probeHalfUlp(v float64) float64 {
@@ -685,6 +819,7 @@ func TestProbesOffUnchanged(t *testing.T) {
 		return append([]byte(nil), pix...)
 	}
 	before := shot()
+	held := dev.AllocatedBytes() // the device's bytes with a renderer that has no probes
 	if err := r3.SetProbes(set); err != nil {
 		t.Fatal(err)
 	}
@@ -709,6 +844,11 @@ func TestProbesOffUnchanged(t *testing.T) {
 	}
 	if !bytes.Equal(before, shot()) {
 		t.Error("with the probes taken away the picture is not what it was before them")
+	}
+	// And the bytes: ProbeStats says none are held, so the buffer the set
+	// had grown is given back.
+	if got := dev.AllocatedBytes(); got != held {
+		t.Errorf("after SetProbes(nil) the device holds %d bytes more than before the renderer had probes", got-held)
 	}
 	// A set past the budgets is refused, and what the renderer had stays.
 	if err := r3.SetProbes(set); err != nil {

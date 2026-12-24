@@ -128,6 +128,28 @@ fn probe_light(world : vec3f, n : vec3f, outdoor : vec3f) -> vec3f {
     if (total < 1.0) { return outdoor * (1.0 - total) + sum; }
     return sum / total;
 }
+
+// How much of the indirect light at a point is the volumes': 1 inside
+// one, 0 in none, the volumes' weights added up across their fades (what
+// probe_light gives outdoor the rest of). What the frame would add that a
+// bake already holds, the traced bounce, is added by what is left of it.
+// It is a function of its own, the weights worked out a second time, so
+// that a frame without that bounce runs probe_light as it was measured
+// and pays nothing for this: passing the share out of probe_light cost
+// every frame with probes 2% of its main pass (docs/3d.md, "GPU time").
+fn probe_share(world : vec3f) -> f32 {
+    if (any(world < probes.lo.xyz) || any(world > probes.hi.xyz)) { return 0.0; }
+    var total = 0.0;
+    let count = min(probes.head.x, PROBE_VOLUMES);
+    for (var v = 0u; v < count; v++) {
+        if (any(world < probes.vols[v].box_lo) || any(world > probes.vols[v].box_hi)) { continue; }
+        let pv = probes.vols[v];
+        let wv = (1.0 - smoothstep(vec3f(0.0), vec3f(pv.fade_lo_x, pv.fade_lo_y, pv.fade_lo_z), pv.lo - world)) *
+                 (1.0 - smoothstep(vec3f(0.0), pv.fade_hi, world - pv.hi));
+        total += wv.x * wv.y * wv.z;
+    }
+    return min(total, 1.0);
+}
 `
 
 // reach is the box outside which the volume gives a point nothing: its own
@@ -166,11 +188,15 @@ type probeState struct {
 // for a scene with baked light), and the plain Draw* family, particles
 // and emitters never read them. The material's own
 // occlusion and traced occlusion dim it as they dim the ambient term.
-// nil, or a set with no volumes, takes the probes away, and the picture is
-// what it was without them. The set is copied to the GPU here and now, so
-// call it when a level loads or is baked again, not every frame; a frame
-// pays nothing on the CPU for it. A set past the budgets (ProbeSet.Check)
-// is refused and the renderer keeps what it had.
+// Where the light is baked, FrameSettings.TracedBounce adds nothing: a
+// bake holds that bounce (FrameSettings.GlowSkyLight is still added).
+// nil, or a set with no volumes, takes the probes away, the picture is
+// what it was without them, and the buffer a set had grown is given back.
+// The set is copied to the GPU here and now, and checked whole (every
+// value of every probe), so call it when a level loads or is baked again,
+// not every frame; a frame pays nothing on the CPU for it. A set past the
+// budgets or holding what is not a light (ProbeSet.Check) is refused and
+// the renderer keeps what it had.
 func (r *Renderer3D) SetProbes(set *ProbeSet) error {
 	if err := set.Check(); err != nil {
 		return err
@@ -242,7 +268,10 @@ func (r *Renderer3D) SetProbes(set *ProbeSet) error {
 	for len(b) < probeHeadBytes+probeFloats*4 {
 		b = append(b, 0)
 	}
-	if r.probes.buf == nil || r.probes.buf.Size() < len(b) {
+	// The buffer grows to the largest set it is given and holds that
+	// until the probes are taken away: then it goes back to the one
+	// probe's room a renderer starts with.
+	if r.probes.buf == nil || r.probes.buf.Size() < len(b) || (volumes == 0 && r.probes.buf.Size() > len(b)) {
 		rel(r.probes.buf)
 		r.probes.buf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, len(b))
 		if r.minstBuf != nil {
@@ -258,5 +287,6 @@ func (r *Renderer3D) SetProbes(set *ProbeSet) error {
 }
 
 // ProbeStats reports the probe set the renderer holds (SetProbes): all
-// zero when it has none.
+// zero when it has none (the shader's buffer is then one probe's room,
+// 784 bytes, which every renderer holds).
 func (r *Renderer3D) ProbeStats() ProbeStats { return r.probes.stats }

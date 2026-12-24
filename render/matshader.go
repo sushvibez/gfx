@@ -1227,9 +1227,14 @@ fn fs(in : FSIn) -> @location(0) vec4f {
     }
     // One bounce: the light Post's bounce pass traced for this place on
     // screen last frame (a quarter of the resolution, read smoothly), times
-    // this surface's colour.
+    // this surface's colour. A bake holds that bounce already (the sun's
+    // and the sky's light off what the trace scene holds, and the bounces
+    // after it), so where the indirect light is baked this is not added a
+    // second time: it comes in across a volume's fade as the bake goes out.
     if ((u32(frame.rt.x) & 4u) != 0u && frame.view.x > 0.0) {
-        c = c + albedo * textureSampleLevel(bounce_tex, samp, in.pos.xy / frame.view.xy, 0.0).rgb * (1.0 - metallic);
+        var unbaked = 1.0;
+        if (probes.head.x > 0u) { unbaked = 1.0 - probe_share(in.world); }
+        c = c + albedo * textureSampleLevel(bounce_tex, samp, in.pos.xy / frame.view.xy, 0.0).rgb * ((1.0 - metallic) * unbaked);
     }
     if ((flags & F_SEA) != 0u) {
         // Light that has come through the water: most through a crest with

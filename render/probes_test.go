@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"math"
 	"reflect"
 	"regexp"
@@ -460,6 +461,16 @@ func TestProbeFileRoundTrip(t *testing.T) {
 		t.Errorf("one volume of 4096 probes: %v", err)
 	}
 	bad("two volumes of 4096 probes", (&ProbeSet{Volumes: []ProbeVolume{full, full}}).Encode())
+	// Three counts whose product is 2^36, nothing in an int of 32 bits:
+	// refused for what it is (on this machine's 64 bits either way; the
+	// product is worked out in 64).
+	cube := append([]byte(nil), data...)
+	for a := 0; a < 3; a++ {
+		binary.LittleEndian.PutUint32(cube[16+48+4*a:], 4096)
+	}
+	if _, err := DecodeProbeSet(cube); err == nil || !strings.Contains(err.Error(), "68719476736 probes") {
+		t.Errorf("a volume of 4096×4096×4096: %v; want it refused for its 68719476736 probes", err)
+	}
 	notLight := append([]byte(nil), data...)
 	binary.LittleEndian.PutUint32(notLight[16+60+100*72+8:], math32.Float32bits(math32.NaN()))
 	bad("a probe of NaN", notLight)
@@ -942,6 +953,56 @@ func TestProbeOverlapBound(t *testing.T) {
 	}
 	if worstOne < 0.9 {
 		t.Errorf("no point in one fade came within a tenth of the bound (%.3f): the bound, or the walk, is slack", worstOne)
+	}
+}
+
+// A bake tells its caller how far it is and stops when told to
+// (ProbeBake.Progress): called once a probe, in order, with the bake's
+// count; a bake that is watched is the bake that is not, to the byte; and
+// one stopped returns ErrProbeBakeStopped and no set, having baked no
+// probe more.
+func TestProbeBakeStops(t *testing.T) {
+	scene, vols, bake := probeTestRoom()
+	bake.Rays = 16
+	plain, _, err := BakeProbes(scene, vols, bake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := plain.Count()
+	var calls []int
+	bake.Progress = func(done, of int) bool {
+		if of != total {
+			t.Errorf("Progress was told the bake has %d probes; it has %d", of, total)
+		}
+		calls = append(calls, done)
+		return true
+	}
+	watched, _, err := BakeProbes(scene, vols, bake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(watched.Encode(), plain.Encode()) {
+		t.Error("a bake with Progress set is not the bake without it")
+	}
+	if len(calls) != total {
+		t.Fatalf("Progress was called %d times for %d probes", len(calls), total)
+	}
+	for i, d := range calls {
+		if d != i+1 {
+			t.Fatalf("call %d of Progress said %d probes were done", i+1, d)
+		}
+	}
+	calls = calls[:0]
+	bake.Progress = func(done, of int) bool {
+		calls = append(calls, done)
+		return done < 5
+	}
+	set, stats, err := BakeProbes(scene, vols, bake)
+	if !errors.Is(err, ErrProbeBakeStopped) || set != nil || stats != (ProbeBakeStats{}) {
+		t.Errorf("a bake stopped at its fifth probe returned a set (%v), stats %+v and the error %v; want none, none and ErrProbeBakeStopped", set != nil, stats, err)
+	}
+	if len(calls) != 5 {
+		t.Errorf("a bake told to stop at its fifth probe went on to call Progress %d times", len(calls))
 	}
 }
 

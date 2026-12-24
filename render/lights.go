@@ -195,7 +195,9 @@ type FrameSettings struct {
 	// share stays in SkyLight), not taken by the sun's shadow; with
 	// SkySheenTrace, what that trace finds in the way (a deck, crowns)
 	// hides it as it hides the sheen. A material takes its Material.GlowSky
-	// share of it (none by default; a metal none).
+	// share of it (none by default; a metal none). It is added inside a
+	// probe volume too (a bake's sky has no glow): indoors only that trace
+	// keeps it out.
 	GlowSkyLight float32
 	// SkyView (0…1; 0, the default, is off) dims SkyLight by the share of
 	// the sky a point sees past what stands round it out to SkyViewReach
@@ -260,6 +262,8 @@ type FrameSettings struct {
 	// pass (at quarter resolution, used a frame later), so it needs a Post
 	// (View3D connects them), the shapes' colours (TraceInstance.Color),
 	// and Temporal with PostSettings.Temporal: one ray is very grainy.
+	// Inside a probe volume (Renderer3D.SetProbes) it adds nothing: a bake
+	// holds that bounce, and it comes in across the volume's fade.
 	TracedBounce bool
 	// TracedAO (0…1) is ambient occlusion from rays: each shaded point
 	// sends three short rays into the hemisphere over it and the ambient

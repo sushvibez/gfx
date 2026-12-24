@@ -406,8 +406,27 @@ recorded here (2026-12-11).
   - nothing between a probe and the surface it lights, so thin walls
     leak (per-probe depth or a validity mask);
   - the bake is one goroutine on the CPU, about 1.2 to 2.4 M rays a
-    second (a GPU bake on `traceWGSL`, or one goroutine a volume), and
-    it holds the sun and the sky only, not the local lights or emission;
+    second (a GPU bake on `traceWGSL`, or one goroutine a volume; it can
+    be watched and stopped through `ProbeBake.Progress`, 2026-12-24),
+    and it holds the sun and the sky only, not the local lights or
+    emission;
+  - `GlowSkyLight` is added inside a volume as outside (a bake's sky has
+    no glow, so it is not counted twice, but a room's walls do not keep
+    it out unless `SkySheenTrace` finds them); the traced bounce is not
+    added where the light is baked (2026-12-24: it was, and counted the
+    first bounce twice), so inside a volume nothing follows the sun or a
+    moved crate. A bake with the glow in its sky, or a volume that marks
+    itself an interior and shuts the glow out, would close the first;
+  - an ambient cube is as much as 42% of the arriving light off for a
+    small bright source between the axes (docs/3d.md, "What a probe
+    is"): spherical harmonics of order 2 hold such light better, at 27
+    floats a probe for 18;
+  - the probe file has no checksum (damage that leaves finite values
+    reads as light), and a fade is a face's own, so the light past an
+    open face ends sideways over the side faces' short fades
+    (`examples/slice`: 0.0238 a metre against 0.0036 along the walk);
+  - nothing has run where `int` is 32 bits (the counts are guarded by
+    reading);
   - a pixel inside the box that holds every volume asks each volume in
     turn: two vectors read for a volume it is outside of, about 3.5% of
     a cheap main pass a volume on the integrated GPU, so +30% between
