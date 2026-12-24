@@ -801,3 +801,830 @@ func TestReviewG328Defaults(t *testing.T) {
 		t.Errorf("FootTolerance is %v, the documentation says 0.02", float32(FootTolerance))
 	}
 }
+
+// ---------------------------------------------------------------------
+// Round 2 (commit f679d05): the fix round's four findings, each tried
+// away from the case its own test makes.
+
+// rv328r2Uneven is ground left down under the left foot (x > 0) and right
+// under the right.
+func rv328r2Uneven(left, right float32) GroundQuery {
+	return func(p core.Vec3, _ float32) (float32, core.Vec3, bool) {
+		if p.X > 0 {
+			return left, rv328Up, true
+		}
+		return right, rv328Up, true
+	}
+}
+
+// TestReviewG328R2PoleOnFlatGround: what solving a leg at every pose does
+// to a walk on flat ground at the clip's plane. With a pole in the plane
+// the clip bends the knee in (the fixture's: model +Z) the whole pose
+// stays the clip's within rounding; with a Soft the documentation says
+// the foot is the clip's.
+func TestReviewG328R2PoleOnFlatGround(t *testing.T) {
+	doc := rv328Doc(t)
+	run := func(name string, shape func(g *IKGoal)) (foot, knee, sole float32) {
+		a := rv328NewWalker(t, doc, rv328Flat(0), core.Vec3{}, 0.3, 1, true)
+		b := rv328NewWalker(t, doc, rv328Flat(0), core.Vec3{}, 0.3, 1, false)
+		for _, l := range a.legs {
+			shape(l.Goal())
+		}
+		script := &rv328Script{stops: []float32{1.0, 2.2}, wait: 80, lead: 30}
+		for tick := 0; tick < 600; tick++ {
+			want := script.want(a.pos.Z, tick)
+			a.step(want)
+			b.step(want)
+			if a.feet.PelvisOffset() != 0 {
+				t.Fatalf("%s: flat ground, pelvis offset %v", name, a.feet.PelvisOffset())
+			}
+			for leg := 0; leg < 2; leg++ {
+				foot = max(foot, a.joint(rv328Feet[leg]).Sub(b.joint(rv328Feet[leg])).Length())
+				knee = max(knee, a.joint(rv328Knees[leg]).Sub(b.joint(rv328Knees[leg])).Length())
+				if a.legs[leg].Contact() == 1 {
+					sole = max(sole, math32.Abs(a.off(leg)))
+				}
+			}
+			for _, j := range []string{"Hips", "Spine", "Head"} {
+				if rv328Joint(t, a.m, j) != rv328Joint(t, b.m, j) {
+					t.Fatalf("%s: %s is not the clip's on flat ground", name, j)
+				}
+			}
+		}
+		t.Logf("%s: on flat ground a foot is at most %.2g from the clip's, a knee %.2g; a contact sole %.4f from the ground", name, foot, knee, sole)
+		return
+	}
+	foot, knee, _ := run("pole in the bend plane", func(g *IKGoal) { g.PoleMode, g.Pole = IKPoleDir, core.V3(0, 0, 1) })
+	if foot > 1e-5 || knee > 1e-4 {
+		t.Errorf("a pole in the clip's own bend plane moved a foot %.2g and a knee %.2g from the clip's on flat ground", foot, knee)
+	}
+	foot, knee, _ = run("pole 20 degrees off", func(g *IKGoal) { g.PoleMode, g.Pole = IKPoleDir, core.V3(0.34, 0, 0.94) })
+	if foot > 1e-5 || knee < 0.01 {
+		t.Errorf("a pole 20 degrees off the bend plane: foot %.2g from the clip's (want none), knee %.2g (want the pole's)", foot, knee)
+	}
+	// Soft: docs/3d.md says of a leg with a pole or a Soft "its foot is the
+	// clip's". A soft zone misses a target inside it by design (ik.go), and
+	// this walk's legs are within 5% of straight for part of the stride.
+	// The fixture's knees stay bent enough for a Soft of 0.05 to change
+	// nothing.
+	foot, _, sole := run("Soft 0.05", func(g *IKGoal) { g.Soft = 0.05 })
+	if foot > 1e-4 {
+		t.Errorf("Soft 0.05 on flat ground: a foot is %.4f from the clip's; a contact sole is %.4f from the ground (FootTolerance %.2f)", foot, sole, FootTolerance)
+	}
+	foot, _, sole = run("Soft 0.2", func(g *IKGoal) { g.Soft = 0.2 })
+	// Measured only: TestReviewG328R2SoftOnAStraightLeg is the finding.
+	t.Logf("Soft 0.2 on flat ground: a contact sole is at most %.4f from the ground (FootTolerance %.2f), a foot %.4f from the clip's", sole, FootTolerance, foot)
+}
+
+// TestReviewG328R2SoftOnAStraightLeg: finding. The fixture's clips keep the
+// knees bent (the legs at 92% of their length standing), so a usual Soft of
+// 0.05 never shows there. Most characters stand on straight legs. In the
+// bind pose (legs straight, soles on the plane) on flat ground at the
+// clip's plane, where nothing is corrected, a leg with a Soft is now solved
+// at every pose, to a target inside its soft zone, which the soft zone
+// misses by design: the foot is not the clip's (docs/3d.md says it is), and
+// from a Soft of about 0.07 a sole in contact is outside FootTolerance on
+// level ground, under none of the four exceptions.
+func TestReviewG328R2SoftOnAStraightLeg(t *testing.T) {
+	doc := rv328Doc(t)
+	for _, soft := range []float32{0.05, 0.1} {
+		m := rv328Model(doc)
+		feet, err := NewFootIK(m, "Hips", rv328Level(0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var legs [2]*FootLeg
+		for i, n := range rv328Legs {
+			if legs[i], err = feet.AddLeg(n[0], n[1], n[2]); err != nil {
+				t.Fatal(err)
+			}
+			legs[i].Goal().Soft = soft
+		}
+		for i := 0; i < 10; i++ {
+			feet.Step(rv328DT)
+			m.IK().Solve()
+		}
+		sole := rv328Pos(rv328Joint(t, m, "LeftFoot")).Y - rv328Ankle
+		t.Logf("legs straight on level ground, Soft %v: contact %v, pelvis offset %v, foot offset %v, the sole %.4f above the ground", soft, legs[0].Contact(), feet.PelvisOffset(), legs[0].Offset(), sole)
+		if legs[0].Contact() != 1 || feet.PelvisOffset() != 0 || legs[0].Offset() != 0 {
+			t.Fatalf("Soft %v: not standing in contact with nothing to correct", soft)
+		}
+		if math32.Abs(sole) > 1e-4 {
+			t.Errorf("Soft %v, legs straight on level ground at the clip's plane: the sole is %.4f from the ground, so the foot is not the clip's (docs/3d.md: \"its foot is the clip's\")", soft, sole)
+		}
+		if math32.Abs(sole) > FootTolerance {
+			t.Errorf("Soft %v: a sole in contact is %.4f from level ground, outside FootTolerance (%.2f) and under none of the four exceptions", soft, sole, FootTolerance)
+		}
+	}
+}
+
+// TestReviewG328R2PoleOnTheCourse: the round-1 course walked with a pole
+// on both legs. The tolerance and the per-tick bounds hold as without.
+func TestReviewG328R2PoleOnTheCourse(t *testing.T) {
+	doc := rv328Doc(t)
+	for _, pole := range []core.Vec3{core.V3(0, 0, 1), core.V3(0.34, 0, 0.94)} {
+		c := &rv328Course{pathX0: -0.4, pathSlope: math32.Tan(0.3)}
+		start := core.V3(-0.4, 0, 0)
+		a := rv328NewWalker(t, doc, c, start, 0.3, 1, true)
+		b := rv328NewWalker(t, doc, c, start, 0.3, 1, false)
+		for _, l := range a.legs {
+			l.Goal().PoleMode, l.Goal().Pole = IKPoleDir, pole
+		}
+		script := &rv328Script{stops: []float32{1.55, 3.0, 4.45, 7.3, 10.6}, wait: 78, lead: 36}
+		tl := rv328Run(t, a, b, script, 28*60, func(p core.Vec3) float32 { return p.Z })
+		t.Logf("pole %v: %d contact foot ticks, %d left out, worst sole %.4f; per tick foot %.4f, pelvis %.4f up %.4f down, knee %.4f",
+			pole, tl.contacts, tl.jumped+tl.onEdge, tl.worst, tl.foot, tl.up, tl.down, tl.knee)
+		for _, l := range tl.late {
+			t.Errorf("pole %v: %s", pole, l)
+		}
+		rv328Bounds(t, fmt.Sprintf("pole %v", pole), tl, 60)
+		if tl.contacts < 1800 {
+			t.Errorf("pole %v: only %d contact ticks", pole, tl.contacts)
+		}
+	}
+}
+
+// TestReviewG328R2PoleTransitions: with a pole off the bend plane on both
+// legs, a knee moves in a tick only as far as the corrections of that tick
+// carry it, through every way a correction can start or end: Weight from 0
+// to 1 and back, the ground taken away (nil) and given back, a correction
+// that starts under one foot only, and a half weight.
+func TestReviewG328R2PoleTransitions(t *testing.T) {
+	doc := rv328Doc(t)
+	ground := rv328r2Uneven(-0.08, 0)
+	m, p, feet, legs := rv328Stander(t, doc, ground)
+	ref, rp, rfeet, rlegs := rv328Stander(t, doc, rv328Level(0)) // the same pole on flat ground
+	for _, l := range append(legs[:], rlegs[:]...) {
+		l.Goal().PoleMode, l.Goal().Pole = IKPoleDir, core.V3(0.34, 0, 0.94)
+	}
+	feet.Weight = 0
+	var last [2]core.Vec3
+	var lastSum float32
+	var worstRatio, worstStill float32
+	events := 0
+	for tick := 0; tick < 330; tick++ {
+		switch tick {
+		case 20:
+			feet.Weight = 1
+			events++
+		case 70:
+			feet.Ground = nil
+			events++
+		case 120:
+			feet.Ground = ground
+			events++
+		case 170:
+			feet.Weight = 0.5
+			events++
+		case 210:
+			feet.Weight, feet.Ground = 1, rv328r2Uneven(0, 0)
+			events++
+		case 250:
+			feet.Ground = rv328r2Uneven(0, -0.05) // a correction under the right foot only
+			events++
+		case 290:
+			feet.Weight = 0
+			events++
+		}
+		feet.Step(rv328DT)
+		p.Advance(rv328DT)
+		rfeet.Step(rv328DT)
+		rp.Advance(rv328DT)
+		// What changed this tick: the corrections, summed.
+		sum := math32.Abs(feet.PelvisOffset()) + math32.Abs(legs[0].Offset()) + math32.Abs(legs[1].Offset())
+		moved := math32.Abs(sum - lastSum)
+		for leg := 0; leg < 2; leg++ {
+			cor := rv328Pos(rv328Joint(t, m, rv328Knees[leg])).Sub(rv328Pos(rv328Joint(t, ref, rv328Knees[leg])))
+			if tick > 0 {
+				d := cor.Sub(last[leg]).Length()
+				step := 2 * feet.FootSpeed * rv328DT
+				if d > step+1e-4 {
+					t.Errorf("tick %d: %s moved %.4f against the same pole on flat ground, the bound is %.4f", tick, rv328Knees[leg], d, step)
+				}
+				if moved < 1e-6 {
+					worstStill = max(worstStill, d)
+				} else {
+					worstRatio = max(worstRatio, d/moved)
+				}
+			}
+			last[leg] = cor
+		}
+		lastSum = sum
+	}
+	t.Logf("with a pole 20 degrees off on both legs, through %d transitions: a knee moved at most %.2g in a tick in which no correction changed, and %.1f times the change of the corrections otherwise", events, worstStill, worstRatio)
+	// The Idle clip moves the hips a few tenths of a millimetre a tick, and
+	// a knee under a pelvis 8 cm down answers that a little differently.
+	if worstStill > 5e-4 {
+		t.Errorf("a knee moved %.4f in a tick in which no correction changed", worstStill)
+	}
+	if worstRatio > 4 {
+		t.Errorf("a knee moved %.1f times as far as the corrections changed in a tick", worstRatio)
+	}
+}
+
+// TestReviewG328R2PoleSwitchedOnMidWalk measures the follow-up the
+// implementer left open: a pole given to a leg that had none is applied in
+// the next pose, whole. Nothing is asserted but that the pose stays finite
+// and the foot stays where it was.
+func TestReviewG328R2PoleSwitchedOnMidWalk(t *testing.T) {
+	doc := rv328Doc(t)
+	for _, pole := range []core.Vec3{core.V3(0, 0, 1), core.V3(0.34, 0, 0.94), core.V3(1, 0, 0)} {
+		a := rv328NewWalker(t, doc, rv328Flat(0), core.Vec3{}, 0, 1, true)
+		b := rv328NewWalker(t, doc, rv328Flat(0), core.Vec3{}, 0, 1, false)
+		for tick := 0; tick < 100; tick++ {
+			a.step(rv328Walk)
+			b.step(rv328Walk)
+		}
+		a.legs[0].Goal().PoleMode, a.legs[0].Goal().Pole = IKPoleDir, pole
+		a.step(rv328Walk)
+		b.step(rv328Walk)
+		knee := a.joint("LeftLeg").Sub(b.joint("LeftLeg")).Length()
+		foot := a.joint("LeftFoot").Sub(b.joint("LeftFoot")).Length()
+		t.Logf("a pole %v switched on mid-walk on flat ground: the knee is %.4f from the clip's in the next pose, the foot %.2g", pole, knee, foot)
+		if !rv328AllFinite(a.m) || foot > 1e-5 {
+			t.Errorf("pole %v switched on: finite %v, foot %.2g from the clip's", pole, rv328AllFinite(a.m), foot)
+		}
+	}
+}
+
+// rv328r2Rand is a small deterministic generator (no math/rand, so the
+// values are the same on every platform and Go version).
+type rv328r2Rand uint64
+
+func (r *rv328r2Rand) next() uint32 {
+	*r = *r*6364136223846793005 + 1442695040888963407
+	return uint32(*r >> 33)
+}
+
+// odd is a value from the edges of float32, or sometimes an ordinary one.
+func (r *rv328r2Rand) odd(plain float32) float32 {
+	edge := []float32{math32.NaN(), math32.Inf(1), math32.Inf(-1), 0, math32.Copysign(0, -1),
+		math32.MaxFloat32, -math32.MaxFloat32, 1e-45, -1e-45, 1e-38, 1e30, -1e30, 1e19, -1e19, 1, -1, 0.5, 1e-3, -1e-3}
+	n := r.next() % uint32(2*len(edge))
+	if int(n) < len(edge) {
+		return edge[n]
+	}
+	return plain * (float32(r.next()%2000)/1000 - 1)
+}
+
+// TestReviewG328R2FieldFuzz: every public field of FootIK and FootLeg and
+// everything the ground query answers, set to values from the edges of
+// float32, several at once, while the character walks and stops on
+// leaning ground. Nothing that is not a number may reach a joint, an
+// offset, Contact or the query's inputs. The leg goal's own Pole and Soft
+// (the caller's, from batch 1's IKGoal) are fuzzed in a second pass and
+// reported apart.
+func TestReviewG328R2FieldFuzz(t *testing.T) {
+	doc := rv328Doc(t)
+	fuzz := func(seed uint64, goalFields, tick bool) (bad string) {
+		rnd := rv328r2Rand(seed)
+		a := rv328NewWalker(t, doc, rv328Flat(0), core.Vec3{}, 0.3, 1, true)
+		var gy float32
+		gn := rv328Up
+		gok := true
+		oddGround := false
+		var badAsk string
+		a.feet.Ground = func(p core.Vec3, down float32) (float32, core.Vec3, bool) {
+			if !rv328Finite(p) || down-down != 0 || down < 0 {
+				badAsk = fmt.Sprintf("asked from %v over %v", p, down)
+			}
+			if oddGround {
+				return gy, gn, gok
+			}
+			return 0.05 * math32.Sin(p.X*7+p.Z*5), core.V3(0.1, 1, 0.1), true
+		}
+		f := a.feet
+		fields := []*float32{&f.Weight, &f.GroundY, &f.ContactHeight, &f.ContactSpeed, &f.StepUp, &f.StepDown, &f.PelvisDrop,
+			&f.FootSpeed, &f.PelvisSpeed, &f.TiltSpeed, &f.MaxTilt, &f.GroundHold, &a.legs[0].Height, &a.legs[1].Height}
+		names := []string{"Weight", "GroundY", "ContactHeight", "ContactSpeed", "StepUp", "StepDown", "PelvisDrop",
+			"FootSpeed", "PelvisSpeed", "TiltSpeed", "MaxTilt", "GroundHold", "Height[0]", "Height[1]"}
+		set := map[string]float32{}
+		dt := rv328DT
+		for step := 0; step < 90; step++ {
+			if step%6 == 3 {
+				// One to three fields at once; now and then the ground too.
+				for n := 1 + rnd.next()%3; n > 0; n-- {
+					i := rnd.next() % uint32(len(fields))
+					*fields[i] = rnd.odd(2)
+					set[names[i]] = *fields[i]
+				}
+				if rnd.next()%3 == 0 {
+					oddGround = true
+					gy, gok = rnd.odd(0.3), rnd.next()%8 != 0
+					gn = core.V3(rnd.odd(1), rnd.odd(1), rnd.odd(1))
+					set["ground y"], set["normal x"], set["normal y"], set["normal z"] = gy, gn.X, gn.Y, gn.Z
+				}
+				if goalFields {
+					g := a.legs[rnd.next()%2].Goal()
+					g.PoleMode = IKPole(rnd.next() % 4)
+					g.Pole = core.V3(rnd.odd(1), rnd.odd(1), rnd.odd(1))
+					g.Soft = rnd.odd(0.3)
+					set["goal PoleMode"], set["goal Soft"] = float32(g.PoleMode), g.Soft
+					set["goal Pole x"], set["goal Pole y"], set["goal Pole z"] = g.Pole.X, g.Pole.Y, g.Pole.Z
+				}
+				if tick {
+					dt = rnd.odd(0.05)
+					set["dt"] = dt
+				}
+			}
+			want := rv328Walk
+			if step%40 > 28 {
+				want = 0
+			}
+			// The walker's own controller keeps an ordinary tick, so that
+			// it is not what breaks.
+			a.v = rv328Toward(a.v, want, 2*rv328DT)
+			a.pos = a.pos.Add(a.heading().Scale(a.v * rv328DT))
+			a.setPlace()
+			a.st.Set("v", a.v)
+			a.feet.Step(dt)
+			a.st.Step(rv328DT)
+			if step%11 == 5 {
+				a.feet.Reset()
+			}
+			what := ""
+			switch {
+			case !rv328AllFinite(a.m):
+				what = "a joint is not a number"
+			case f.PelvisOffset()-f.PelvisOffset() != 0:
+				what = fmt.Sprintf("the pelvis offset is %v", f.PelvisOffset())
+			case badAsk != "":
+				what = "the ground was " + badAsk
+			}
+			for leg, l := range a.legs {
+				if c := l.Contact(); !(c >= 0 && c <= 1) {
+					what = fmt.Sprintf("leg %d's contact is %v", leg, c)
+				}
+				if o := l.Offset(); o-o != 0 {
+					what = fmt.Sprintf("leg %d's offset is %v", leg, o)
+				}
+			}
+			if what != "" {
+				return fmt.Sprintf("seed %d, step %d: %s; set so far: %v", seed, step, what, set)
+			}
+		}
+		return ""
+	}
+	bad := 0
+	for seed := uint64(1); seed <= 1500 && bad < 4; seed++ {
+		if msg := fuzz(seed, false, seed%3 == 0); msg != "" {
+			bad++
+			t.Errorf("FootIK's own fields: %s", msg)
+		}
+	}
+	// The goal's fields are batch 1's: counted, and shown, apart.
+	goalBad := 0
+	var first string
+	for seed := uint64(1); seed <= 600; seed++ {
+		if msg := fuzz(seed, true, false); msg != "" {
+			if goalBad++; first == "" {
+				first = msg
+			}
+		}
+	}
+	if goalBad > 0 {
+		t.Errorf("with the leg goal's PoleMode, Pole and Soft fuzzed too, %d of 600 runs broke; the first: %s", goalBad, first)
+	}
+}
+
+// TestReviewG328R2GoalFields: the smallest cases of what the fuzz finds in
+// the leg goal's own fields, one value at a time.
+func TestReviewG328R2GoalFields(t *testing.T) {
+	doc := rv328Doc(t)
+	for _, v := range []float32{math32.NaN(), math32.Inf(1), math32.Inf(-1), -1, 2} {
+		m, p, feet, legs := rv328Stander(t, doc, rv328r2Uneven(-0.08, 0))
+		legs[0].Goal().Soft = v
+		for i := 0; i < 20; i++ {
+			feet.Step(rv328DT)
+			p.Advance(rv328DT)
+		}
+		if !rv328AllFinite(m) {
+			t.Errorf("FootLeg.Goal().Soft = %v: a joint is not a number", v)
+		}
+	}
+	for _, v := range []core.Vec3{{X: math32.NaN()}, {X: math32.Inf(1)}, {}, {Y: 1e30}, {Y: -1}, {X: math32.MaxFloat32, Z: math32.MaxFloat32}} {
+		for _, mode := range []IKPole{IKPoleDir, IKPolePoint} {
+			m, p, feet, legs := rv328Stander(t, doc, rv328r2Uneven(-0.08, 0))
+			legs[0].Goal().PoleMode, legs[0].Goal().Pole = mode, v
+			for i := 0; i < 20; i++ {
+				feet.Step(rv328DT)
+				p.Advance(rv328DT)
+			}
+			if !rv328AllFinite(m) {
+				t.Errorf("FootLeg.Goal().Pole = %v (mode %v): a joint is not a number", v, mode)
+			}
+		}
+	}
+}
+
+// TestReviewG328R2RigRemove: IKRig.Remove and a placer's goals, every way
+// round. The rig's list and the placer agree afterwards, a goal goes once,
+// other goals on the rig are left alone and keep their order, and another
+// rig cannot take a placer's goal.
+func TestReviewG328R2RigRemove(t *testing.T) {
+	doc := rv328Doc(t)
+	setup := func() (*Model, *AnimationPlayer, *FootIK, [2]*FootLeg, *IKGoal, *IKGoal) {
+		m, p, feet, legs := rv328Stander(t, doc, rv328r2Uneven(-0.2, -0.05))
+		head, err := m.IK().AddAim("Head")
+		if err != nil {
+			t.Fatal(err)
+		}
+		spine, err := m.IK().AddAim("Spine")
+		if err != nil {
+			t.Fatal(err)
+		}
+		head.Weight, spine.Weight = 0, 0
+		for i := 0; i < 20; i++ {
+			feet.Step(rv328DT)
+			p.Advance(rv328DT)
+		}
+		return m, p, feet, legs, head, spine
+	}
+	count := func(m *Model) (placer, others int) {
+		for _, g := range m.IK().Goals() {
+			if g.feet != nil {
+				placer++
+			} else {
+				others++
+			}
+		}
+		return
+	}
+	tick := func(p *AnimationPlayer, feet *FootIK) {
+		feet.Step(rv328DT)
+		p.Advance(rv328DT)
+	}
+
+	// Every goal removed while walking the list Goals() gave.
+	m, p, feet, legs, head, spine := setup()
+	for _, g := range m.IK().Goals() {
+		if g != head && g != spine {
+			m.IK().Remove(g)
+		}
+	}
+	if pl, ot := count(m); pl != 0 || ot != 2 || len(feet.Legs()) != 0 || len(m.IK().Goals()) != 2 {
+		t.Fatalf("every placer goal removed from the list: %d placer goals and %d others on the rig (%d in all), %d legs on the placer", pl, ot, len(m.IK().Goals()), len(feet.Legs()))
+	}
+	if gs := m.IK().Goals(); gs[0] != spine || gs[1] != head {
+		t.Errorf("the other goals are not as they were (spine above head)")
+	}
+	if _, err := feet.AddLeg("LeftUpLeg", "LeftLeg", "LeftFoot"); err == nil {
+		t.Error("AddLeg after the pelvis goal went by the rig was accepted")
+	}
+	feet.Reset()
+	tick(p, feet)
+	feet.Remove()
+	if feet.PelvisOffset() != 0 || !rv328AllFinite(m) {
+		t.Errorf("a placer removed by the rig: pelvis offset %v", feet.PelvisOffset())
+	}
+	for _, l := range legs {
+		_, _, _, _ = l.Contact(), l.Offset(), l.Grounded(), l.Goal() // a held leg stays safe to read
+	}
+	// The same pelvis takes a new placer.
+	if _, err := NewFootIK(m, "Hips", nil); err != nil {
+		t.Errorf("after the pelvis goal went by the rig, a new placer was refused: %v", err)
+	}
+
+	// A leg goal removed twice, then the leg added again.
+	m, p, feet, legs, _, _ = setup()
+	lg := legs[0].Goal()
+	m.IK().Remove(lg)
+	m.IK().Remove(lg)
+	if pl, ot := count(m); pl != 2 || ot != 2 || len(feet.Legs()) != 1 {
+		t.Fatalf("a leg's goal removed twice: %d placer goals, %d others, %d legs", pl, ot, len(feet.Legs()))
+	}
+	again, err := feet.AddLeg("LeftUpLeg", "LeftLeg", "LeftFoot")
+	if err != nil {
+		t.Fatalf("the leg could not be added again: %v", err)
+	}
+	// Mid-correction the pelvis is shifted: the height must be the clip's.
+	if math32.Abs(again.Height-rv328Ankle) > 1e-5 {
+		t.Errorf("AddLeg on a placer at work measured a foot height of %v, the fixture's is %v", again.Height, rv328Ankle)
+	}
+	for i := 0; i < 30; i++ {
+		tick(p, feet)
+	}
+	if feet.PelvisOffset() != -0.2 || again.Offset() != -0.2 {
+		t.Errorf("the leg added again: pelvis offset %v, its foot %v, want -0.2 and -0.2", feet.PelvisOffset(), again.Offset())
+	}
+	if pl, _ := count(m); pl != 3 {
+		t.Errorf("%d placer goals after the leg was added again", pl)
+	}
+	// The old goal, now nobody's, on the rig again: nothing.
+	m.IK().Remove(lg)
+	if pl, _ := count(m); pl != 3 || len(feet.Legs()) != 2 {
+		t.Errorf("removing the leg's old goal again took something: %d placer goals, %d legs", pl, len(feet.Legs()))
+	}
+
+	// Another model's rig, both ways.
+	m2, _, feet2, legs2, _, _ := setup()
+	m.IK().Remove(legs2[0].Goal())
+	m.IK().Remove(feet2.goal)
+	m2.IK().Remove(feet.Legs()[1].Goal())
+	if pl, _ := count(m2); pl != 3 || len(feet2.Legs()) != 2 {
+		t.Errorf("another rig took a placer's goal: %d placer goals, %d legs", pl, len(feet2.Legs()))
+	}
+	if pl, _ := count(m); pl != 3 || len(feet.Legs()) != 2 {
+		t.Errorf("a foreign goal passed to Remove changed this rig: %d placer goals, %d legs", pl, len(feet.Legs()))
+	}
+
+	// FootIK.Remove after one leg went by the rig.
+	m.IK().Remove(feet.Legs()[0].Goal())
+	feet.Remove()
+	if pl, ot := count(m); pl != 0 || ot != 2 {
+		t.Errorf("Remove after a leg went by the rig: %d placer goals, %d others", pl, ot)
+	}
+
+	// Removed from inside the ground query (a pose in progress): no panic,
+	// and after the pelvis goal went the next pose is the clip's.
+	for _, which := range []string{"pelvis", "leg 0", "leg 1"} {
+		m, p, feet, legs, _, _ = setup()
+		clip, cp, cf, _ := rv328Stander(t, doc, nil)
+		armed := true
+		feet.Ground = func(q core.Vec3, _ float32) (float32, core.Vec3, bool) {
+			if armed {
+				armed = false
+				switch which {
+				case "pelvis":
+					m.IK().Remove(feet.goal)
+				case "leg 0":
+					m.IK().Remove(legs[0].Goal())
+				default:
+					m.IK().Remove(legs[1].Goal())
+				}
+			}
+			return -0.1, rv328Up, true
+		}
+		for i := 0; i < 20; i++ {
+			tick(cp, cf)
+		}
+		tick(p, feet)
+		tick(cp, cf)
+		if !rv328AllFinite(m) {
+			t.Errorf("the %s goal removed inside the ground query: a joint is not a number", which)
+		}
+		if which == "pelvis" {
+			tick(p, feet)
+			tick(cp, cf)
+			for i := range m.worlds {
+				if d := rv328Pos(m.worlds[i]).Sub(rv328Pos(clip.worlds[i])).Length(); d > 1e-6 {
+					t.Errorf("the pelvis goal removed inside the ground query: a tick later %s is %.3g from the clip's", doc.Nodes[i].Name, d)
+				}
+			}
+		}
+	}
+}
+
+// TestReviewG328R2ResetInPlace: Reset where the character has not moved (a
+// cut in the animation, a camera cut the caller resets at to be safe). The
+// documentation says a planted foot's held ground starts again: a foot
+// that stands past an edge on the height it came from is on the ground
+// under it after Reset, as a placer made there would have it.
+func TestReviewG328R2ResetInPlace(t *testing.T) {
+	doc := rv328Doc(t)
+	edge := float32(0.30)
+	ground := func(p core.Vec3, _ float32) (float32, core.Vec3, bool) {
+		if p.Z >= edge {
+			return 0.1, rv328Up, true
+		}
+		return 0, rv328Up, true
+	}
+	found := 0
+	for mm := 0; mm < 10; mm++ {
+		m, p, feet, legs := rv328Stander(t, doc, ground)
+		z := edge - 0.004 - float32(mm)*1e-3
+		place := func() { m.IK().SetTransform(core.Mat4Translate(core.V3(0, 0, z))) }
+		place()
+		for i := 0; i < 10; i++ {
+			feet.Step(rv328DT)
+			p.Advance(rv328DT)
+		}
+		// Slide forward slowly, in contact, to 3 mm past the edge.
+		for z < edge+0.003 {
+			z += 0.02 * rv328DT
+			place()
+			feet.Step(rv328DT)
+			p.Advance(rv328DT)
+		}
+		for i := 0; i < 30; i++ {
+			feet.Step(rv328DT)
+			p.Advance(rv328DT)
+		}
+		if legs[0].Contact() != 1 || legs[0].Offset() != 0 {
+			continue // this start has the foot on the new height already
+		}
+		found++
+		feet.Reset()
+		fresh, fp, ff, fl := rv328Stander(t, doc, ground)
+		fresh.IK().SetTransform(core.Mat4Translate(core.V3(0, 0, z)))
+		fp.Seek(p.Position())
+		ff.Reset()
+		if legs[0].Offset() != fl[0].Offset() || feet.PelvisOffset() != ff.PelvisOffset() || legs[0].Offset() != 0.1 {
+			t.Errorf("Reset in place, a foot held on the old height 3 mm past an edge: foot offset %v, pelvis %v; a placer made there has %v and %v (the ground there is 0.1 up)",
+				legs[0].Offset(), feet.PelvisOffset(), fl[0].Offset(), ff.PelvisOffset())
+		}
+		for i := range m.worlds {
+			if d := rv328Pos(m.worlds[i]).Sub(rv328Pos(fresh.worlds[i])).Length(); d > 1e-6 {
+				t.Errorf("Reset in place: %s is %.3g from where a placer made there has it", doc.Nodes[i].Name, d)
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatal("no start left a foot held on the old height past the edge: the test asks nothing")
+	}
+	t.Logf("%d of 10 starts left a foot held on the old height 3 mm past the edge; Reset put each on the ground under it", found)
+}
+
+// TestReviewG328R2TeleportWithoutReset: the caller forgets Reset. The
+// documentation leaves the feet to catch up at their rates; held to that,
+// nothing pops: per tick the corrections keep their bounds, everything is
+// a number, and the corrections come to rest. The teleport's distance is
+// read as a foot that moved for one tick (contact 0).
+func TestReviewG328R2TeleportWithoutReset(t *testing.T) {
+	doc := rv328Doc(t)
+	c := &rv328Course{pathX0: -0.4, pathSlope: 0}
+	for _, to := range []core.Vec3{core.V3(-0.4, 0, 8), core.V3(-0.4, 0, 2.5), core.V3(-0.4, 0, 4.9), core.V3(-0.4, 5, 0)} {
+		a := rv328NewWalker(t, doc, c, core.V3(-0.4, 0, 0), 0, 1, true)
+		for tick := 0; tick < 150; tick++ { // onto the stairs, mid stride
+			a.step(rv328Walk)
+		}
+		a.pos = to
+		if to.Y == 0 {
+			a.pos.Y = a.bodyHeight()
+		}
+		fo, po := [2]float32{a.legs[0].Offset(), a.legs[1].Offset()}, a.feet.PelvisOffset()
+		lastMove := -1
+		for tick := 0; tick < 120; tick++ {
+			// It stands where it landed, the controller's height held, so
+			// only the feet's catching up is seen.
+			a.setPlace()
+			a.st.Set("v", 0)
+			a.feet.Step(a.dt)
+			a.st.Step(a.dt)
+			if !rv328AllFinite(a.m) {
+				t.Fatalf("teleport to %v without Reset: a joint is not a number at tick %d", to, tick)
+			}
+			if tick == 0 && to.Y == 0 && (a.legs[0].Contact() != 0 || a.legs[1].Contact() != 0) {
+				t.Errorf("teleport to %v: contact %v and %v in the tick of the teleport (the feet moved metres)", to, a.legs[0].Contact(), a.legs[1].Contact())
+			}
+			for leg, l := range a.legs {
+				d := math32.Abs(l.Offset() - fo[leg])
+				if d > a.feet.FootSpeed*a.dt+1e-5 {
+					t.Errorf("teleport to %v without Reset, tick %d: foot %d's correction changed %.4f in a tick", to, tick, leg, d)
+				}
+				if d > 1e-6 {
+					lastMove = tick
+				}
+				fo[leg] = l.Offset()
+			}
+			d := math32.Abs(a.feet.PelvisOffset() - po)
+			if d > a.feet.FootSpeed*a.dt+1e-5 {
+				t.Errorf("teleport to %v without Reset, tick %d: the pelvis' correction changed %.4f in a tick", to, tick, d)
+			}
+			if d > 1e-6 {
+				lastMove = tick
+			}
+			po = a.feet.PelvisOffset()
+		}
+		if lastMove > 60 {
+			t.Errorf("teleport to %v without Reset: the corrections were still moving at tick %d", to, lastMove)
+		}
+		before := append([]core.Mat4(nil), a.m.worlds...)
+		a.feet.Reset()
+		var apart float32
+		for i := range before {
+			apart = max(apart, rv328Pos(before[i]).Sub(rv328Pos(a.m.worlds[i])).Length())
+		}
+		t.Logf("teleport to %v without Reset: the corrections last moved at tick %d; a Reset after that moves the pose by %.2g", to, lastMove, apart)
+	}
+}
+
+// TestReviewG328R2ReplayAtAnyTick: the same ticks give the same bits, at
+// 30, 60 and 144 ticks a second and at a tick that changes from one to the
+// next, also with poles on the legs (solved at every pose) and with the
+// model posed again between ticks.
+func TestReviewG328R2ReplayAtAnyTick(t *testing.T) {
+	doc := rv328Doc(t)
+	run := func(hz float32, vary, pole, extra bool) []core.Mat4 {
+		c := &rv328Course{pathX0: -0.4, pathSlope: math32.Tan(0.3)}
+		a := rv328NewWalker(t, doc, c, core.V3(-0.4, 0, 0), 0.3, 1, true)
+		if pole {
+			for _, l := range a.legs {
+				l.Goal().PoleMode, l.Goal().Pole = IKPoleDir, core.V3(0.2, 0, 1)
+			}
+		}
+		script := &rv328Script{stops: []float32{1.55, 3.0, 4.45, 7.3}, wait: int(1.3 * hz), lead: int(0.6 * hz)}
+		var out []core.Mat4
+		for tick := 0; tick < int(18*hz); tick++ {
+			a.dt = 1 / hz
+			if vary {
+				a.dt = (1 + 0.6*math32.Sin(float32(tick)*0.37)) / hz
+			}
+			a.step(script.want(a.pos.Z, tick))
+			if extra {
+				a.m.IK().Solve()
+				a.p.Seek(a.p.Position())
+				a.m.IK().Solve()
+			}
+			out = append(out, a.m.worlds...)
+			out = append(out, core.Mat4{a.feet.PelvisOffset(), a.legs[0].Offset(), a.legs[1].Offset(), a.legs[0].Contact(), a.legs[1].Contact()})
+		}
+		if a.feet.PelvisOffset() == 0 && a.pos.Z < 3 {
+			t.Fatalf("%v Hz: the walk asked nothing (z %.2f)", hz, a.pos.Z)
+		}
+		return out
+	}
+	for _, hz := range []float32{30, 60, 144} {
+		for _, vary := range []bool{false, true} {
+			for _, pole := range []bool{false, true} {
+				one, two, x := run(hz, vary, pole, false), run(hz, vary, pole, false), run(hz, vary, pole, true)
+				for i := range one {
+					if one[i] != two[i] {
+						t.Fatalf("%v Hz, varying %v, pole %v: two runs differ at entry %d", hz, vary, pole, i)
+					}
+					if one[i] != x[i] {
+						t.Fatalf("%v Hz, varying %v, pole %v: posing again between ticks changed the run at entry %d of %d", hz, vary, pole, i, len(one))
+					}
+				}
+			}
+		}
+	}
+}
+
+// TestReviewG328R2NoAllocsWithPoles: a tick allocates nothing with the
+// legs solved at every pose either, on flat ground and on uneven.
+func TestReviewG328R2NoAllocsWithPoles(t *testing.T) {
+	doc := rv328Doc(t)
+	for _, ground := range []GroundQuery{rv328Level(0), rv328r2Uneven(-0.08, 0.03)} {
+		_, p, feet, legs := rv328Stander(t, doc, ground)
+		for _, l := range legs {
+			l.Goal().PoleMode, l.Goal().Pole, l.Goal().Soft = IKPoleDir, core.V3(0.3, 0, 1), 0.02
+		}
+		for i := 0; i < 30; i++ {
+			feet.Step(rv328DT)
+			p.Advance(rv328DT)
+		}
+		if legs[0].Goal().Weight != 1 {
+			t.Fatal("a leg with a pole is not solved")
+		}
+		if n := testing.AllocsPerRun(200, func() {
+			feet.Step(rv328DT)
+			p.Advance(rv328DT)
+		}); n != 0 {
+			t.Errorf("a tick with poles allocates %v times", n)
+		}
+	}
+}
+
+// TestReviewG328R2SoleUnderThePlane pins the fourth exception's figure,
+// which the implementer's test only logs: a clip that holds the soles 3 cm
+// under its own plane is in contact and stands 3 cm under the ground.
+func TestReviewG328R2SoleUnderThePlane(t *testing.T) {
+	doc := rv328Doc(t)
+	a := rv328NewWalker(t, doc, rv328Flat(0), core.Vec3{}, 0, 1, true)
+	a.feet.GroundY = 0.03
+	for _, l := range a.legs {
+		l.Height = rv328Ankle
+	}
+	for tick := 0; tick < 40; tick++ {
+		a.step(0)
+	}
+	for leg, l := range a.legs {
+		if off := a.off(leg); l.Contact() != 1 || math32.Abs(off+0.03) > 1e-4 {
+			t.Errorf("a clip that holds the soles 0.03 under its plane: leg %d contact %v, sole %.4f from the ground (the documentation says in contact, 0.03 under)", leg, l.Contact(), off)
+		}
+	}
+}
+
+// BenchmarkReviewG328R2Pole is what solving the legs at every pose costs
+// on flat ground, where a leg without a pole is skipped.
+func BenchmarkReviewG328R2Pole(b *testing.B) {
+	doc := rv328Doc(b)
+	lap := func(b *testing.B, ik, pole bool) {
+		m := rv328Model(doc)
+		p := NewAnimationPlayer(m, doc.Animations)
+		p.Play("Walk", PlayOpts{Loop: true})
+		var feet *FootIK
+		if ik {
+			feet, _ = NewFootIK(m, "Hips", rv328Level(0))
+			for _, n := range rv328Legs {
+				l, _ := feet.AddLeg(n[0], n[1], n[2])
+				l.Height = rv328Ankle
+				if pole {
+					l.Goal().PoleMode, l.Goal().Pole = IKPoleDir, core.V3(0, 0, 1)
+				}
+			}
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			if ik {
+				feet.Step(rv328DT)
+			}
+			p.Advance(rv328DT)
+		}
+	}
+	b.Run("clip", func(b *testing.B) { lap(b, false, false) })
+	b.Run("feet", func(b *testing.B) { lap(b, true, false) })
+	b.Run("feet+poles", func(b *testing.B) { lap(b, true, true) })
+}
