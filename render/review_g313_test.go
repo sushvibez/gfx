@@ -1624,3 +1624,197 @@ func TestReviewG313R2TwoViewsOneStarves(t *testing.T) {
 		t.Errorf("view B read the sun's map with the other view's volume through %d of its Renders in a row, under a bound of %d Renders (ShadowStats.MaxWait); the stats' longest wait was %d", longest, maxWait, oldest)
 	}
 }
+
+// ---------------------------------------------------------------------
+// Round 3: bd5b87b (a Render that finds a pass clean keeps its wait).
+// ---------------------------------------------------------------------
+
+// Several views share one renderer under a limit, a Begin each, each with
+// a sun volume and a camera of its own, and something moves under every
+// lamp, so every pass is dirty in every Render. shadowbudget.go and
+// docs/3d.md say the view a map is stale for "is put off by at most
+// MaxWait of its own Renders, then has it drawn".
+//
+// With every pass dirty the passes are drawn in turn, and the order of the
+// turns repeats. Where its period is a multiple of the views' own cycle
+// the sun's turn falls on the same view every time, and the others never
+// have the map drawn for them; the sky map's likewise. The wait says
+// nothing of it: the pass is drawn on time, for another view. (Round 2's
+// test, which passes since bd5b87b, is the case where the other view finds
+// the map clean; this is the case where it does not. It fails the same
+// with the wait cleared at a clean Render, as before bd5b87b: that commit
+// did not make it.)
+func TestReviewG313R3ViewsInTurn(t *testing.T) {
+	volumes := map[byte]core.Vec3{'A': {X: -3}, 'B': {X: 3}, 'C': {Z: 3}}
+	type config struct {
+		order string // the views' Begins, over and over
+		limit int
+		wet   bool // with the sky map: six passes, else five
+	}
+	// (Six of the twelve cases of two orders more, limits 1 and 2, with and
+	// without the sky map; the other six came out alike in the review: the
+	// views starve wherever the turn is a multiple of their cycle.)
+	configs := []config{
+		{"AB", 1, true},  // a turn every 6 Renders: one view never has the sun's map, the other never the sky map
+		{"AB", 1, false}, // every 5: turns
+		{"AB", 2, true},  // every 3: turns
+		{"AB", 2, false}, // every 2 here: one view never
+		{"AAB", 1, true}, // every 6, the cycle 3: B never
+		{"ABC", 2, true}, // every 3, the cycle 3: two views never
+	}
+	const renders, warm = 72, 12
+	starved := 0
+	for _, c := range configs {
+		s := newBudgetScene(t)
+		fs := s.r.FrameSettingsOf()
+		if !c.wet {
+			fs.Wetness = 0
+		}
+		s.r.SetFrameSettings(fs)
+		s.r.SetShadowBudget(c.limit)
+		maps := []int{maskSun}
+		if c.wet {
+			maps = append(maps, maskSky)
+		}
+		type tally struct{ drawn, run, longest int }
+		got := map[byte]*[shadowPasses]tally{}
+		maxWait, passes := 0, 0
+		for f := 0; f < renders; f++ {
+			view := c.order[f%len(c.order)]
+			if got[view] == nil {
+				got[view] = &[shadowPasses]tally{}
+			}
+			at := volumes[view]
+			s.area = at
+			s.beginFrom(s.eye.Add(at), at)
+			s.field()
+			s.slabs([MaxSpotShadows]int{f, f, f, f})
+			s.render()
+			st := s.r.ShadowStats()
+			maxWait, passes = st.MaxWait, st.Passes
+			if st.Reused != 0 && f > 0 {
+				t.Fatalf("%s, limit %d: Render %d found a pass clean: the case is not of every pass dirty: %v", c.order, c.limit, f, st)
+			}
+			if f < warm {
+				continue
+			}
+			want := [shadowPasses]core.Mat4{maskSun: s.r.lastLightVP, maskSky: s.r.lastRainVP}
+			for _, p := range maps {
+				ty := &got[view][p]
+				if st.RedrawnSet&(1<<p) != 0 {
+					ty.drawn++
+				}
+				if s.r.sc.vp[p] != want[p] {
+					ty.run++
+					ty.longest = max(ty.longest, ty.run)
+				} else {
+					ty.run = 0
+				}
+			}
+		}
+		line := ""
+		for _, view := range []byte("ABC") {
+			g := got[view]
+			if g == nil {
+				continue
+			}
+			for _, p := range maps {
+				ty := g[p]
+				line += fmt.Sprintf(" %c/%s drawn %d, stale for %d of its Renders in a row;", view, ShadowPassNames(1<<p), ty.drawn, ty.longest)
+				if ty.longest > maxWait {
+					starved++
+					t.Errorf("views %s, limit %d, %d passes: view %c read the %s map of another view through %d of its own Renders in a row (it was drawn for it %d times in %d Renders), under a bound of %d",
+						c.order, c.limit, passes, view, map[int]string{maskSun: "sun's", maskSky: "sky"}[p], ty.longest, ty.drawn, renders-warm, maxWait)
+				}
+			}
+		}
+		t.Logf("views %-3s limit %d, %d passes (MaxWait %d):%s", c.order, c.limit, passes, maxWait, line)
+	}
+	if starved == 0 {
+		t.Log("no view was left without its map in any of the cases")
+	}
+}
+
+// What keeping the wait across a clean Render costs one view. Passes come
+// clean by themselves here as often as they can: every lamp's slab hops
+// between two places and the camera between two places a few texels
+// apart, at random, so a pass that was put off often finds its map right
+// again without having been drawn, keeps its wait, and is dirty again
+// later. Held in every Render after the first, under limits of 1, 2 and 3:
+// nothing is forced, so no Render draws more passes than the limit; no
+// wait is past MaxWait; and the passes that kept a wait while clean are
+// counted, to say the walk does what it is for. Then everything stands
+// still and the picture is the unlimited renderer's within MaxWait
+// Renders.
+func TestReviewG313R3KeptWaitStaysInsideTheLimit(t *testing.T) {
+	for _, limit := range []int{1, 2, 3} {
+		rng := rand.New(rand.NewSource(int64(31300 + limit)))
+		s, ref := newBudgetScene(t), newBudgetScene(t)
+		s.r.SetShadowBudget(limit)
+		var steps [MaxSpotShadows]int
+		camera := 0
+		queue := func(c *cacheScene) {
+			d := core.V3(0.83*float32(camera), 0, 0)
+			c.area = d
+			c.beginFrom(c.eye.Add(d), d)
+			c.field()
+			c.slabs(steps)
+		}
+		keptClean, deferred, most := 0, 0, 0
+		const renders = 240
+		for f := 0; f < renders; f++ {
+			for k := range steps {
+				if rng.Intn(2) == 0 {
+					steps[k] ^= 1 // there and back
+				}
+			}
+			if rng.Intn(3) == 0 {
+				camera ^= 1
+			}
+			queue(s)
+			s.render()
+			st := s.r.ShadowStats()
+			if f == 0 {
+				continue
+			}
+			most = max(most, st.Redrawn)
+			if st.Forced != 0 || st.Redrawn > limit {
+				t.Errorf("limit %d, Render %d: %d passes drawn, %d of them outside the limit: %v", limit, f, st.Redrawn, st.Forced, st)
+			}
+			if st.OldestDeferred > st.MaxWait || st.Passes != st.Reused+st.Redrawn+st.Deferred {
+				t.Errorf("limit %d, Render %d: %v", limit, f, st)
+			}
+			deferred += st.Deferred
+			for p := 0; p < shadowPasses; p++ {
+				bit := uint8(1) << p
+				if (st.RedrawnSet|st.DeferredSet)&bit == 0 && s.r.sc.age[p] > 0 {
+					keptClean++ // clean, with a wait kept
+				}
+			}
+		}
+		// Standing still.
+		var st ShadowStats
+		for i := 0; i <= s.r.ShadowStats().MaxWait; i++ {
+			queue(s)
+			s.render()
+			st = s.r.ShadowStats()
+			if st.Forced != 0 {
+				t.Errorf("limit %d, standing still: %v", limit, st)
+			}
+		}
+		queue(s)
+		s.shoot()
+		if st := s.r.ShadowStats(); st.Redrawn != 0 || st.Deferred != 0 {
+			t.Errorf("limit %d: still drawing after standing still for MaxWait+1 Renders: %v", limit, st)
+		}
+		queue(ref)
+		ref.shoot()
+		if n, worst := pixelDiff(s.pix[0], ref.pix[0], 0); n > 0 {
+			t.Errorf("limit %d: caught up, the picture differs from the unlimited one in %d pixels (by up to %d)", limit, n, worst)
+		}
+		t.Logf("limit %d: %d Renders, %d passes put off, %d times a pass was clean with a wait kept; the most passes drawn in a Render: %d", limit, renders, deferred, keptClean, most)
+		if keptClean < renders/8 {
+			t.Errorf("limit %d: a pass was clean with a wait kept only %d times: the walk does not exercise it", limit, keptClean)
+		}
+	}
+}
