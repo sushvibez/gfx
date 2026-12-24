@@ -290,8 +290,8 @@ func TestShadowSignatureCost(t *testing.T) {
 // open beside the test: CPU at 10 to 32 %, the GPU's 3D engines at 4 to
 // 10 %). It is there for a gross regression only: with the posed bounds
 // worked out sixty times a draw the test fails (104 µs a draw), with
-// thirty times it still passes (51 µs). It has not been run on CI's
-// runner.
+// thirty times it still passes (51 µs). It passed on CI's Linux runner
+// (run 51532876289; the log has no figure for it).
 func TestShadowSignatureCostSkinned(t *testing.T) {
 	t.Cleanup(swapGPUSkinning(true))
 	const draws, batches, runs = 600, 5, 20

@@ -70,7 +70,9 @@ import (
 // and a lamp's with a chair in it are one each (ShadowStats.Draws says
 // what was recorded). A renderer that serves several views under a limit
 // shares that limit, and the maps, between them: views with a Begin each
-// take turns at the sun's map as its volume changes hands, and several
+// take turns at the sun's map as its volume changes hands (the view the
+// map is stale for is put off by at most MaxWait of its own Renders, then
+// has it drawn: TestReviewG313R2TwoViewsOneStarves), and several
 // Renders of one Begin (the same frame into several targets) read the maps
 // the first of them left, a held one with its held matrix in all of them.
 
@@ -101,15 +103,19 @@ type ShadowStats struct {
 	Forced int
 	// Limit is the budget in force (0: none).
 	Limit int
-	// OldestDeferred is how many Renders in a row, this one included, the
-	// longest-waiting deferred pass has been put off (0: none waits). It
-	// never exceeds MaxWait. A Render that keeps a pass put off because an
-	// earlier Render of its Begin holds the map is not counted: it could
-	// not have drawn it.
+	// OldestDeferred is how many Renders, this one included, have put the
+	// longest-waiting deferred pass off since its map was last drawn (0:
+	// none waits). A Render that found that map clean in between neither
+	// counts nor clears the count (two views on one renderer: the map is
+	// clean for one and stale for the other). A Render that keeps a pass
+	// put off because an earlier Render of its Begin holds the map is not
+	// counted: it could not have drawn it. The count never exceeds
+	// MaxWait, but for such a kept Render after the limit was raised or
+	// taken away in mid-Begin, whose MaxWait is the new limit's.
 	OldestDeferred int
-	// MaxWait is the most Renders in a row a pass can be put off under
-	// Limit with this many Passes: ceil(Passes/Limit) − 1 (0 without a
-	// limit).
+	// MaxWait is the most Renders that can put a pass off before it is
+	// drawn, under Limit with this many Passes: ceil(Passes/Limit) − 1 (0
+	// without a limit).
 	MaxWait int
 	// Draws is how many draw calls the redrawn passes recorded, and
 	// DrawsLeft how many the reused and deferred ones would have.
@@ -185,7 +191,9 @@ type shadowBudget struct {
 // With a limit of n the n dirty passes that have waited longest are drawn
 // (the sun's first among equals, then the spots' in slot order, then the
 // sky map's) and the others keep their maps, each for at most
-// ceil(P/n) − 1 Renders in a row, P the frame's passes: at most five. A
+// ceil(P/n) − 1 Renders in a row, P the frame's passes: at most five (the
+// count runs from the map's last drawing, and a Render that finds the map
+// clean in between does not clear it). A
 // map that holds nothing, a spot slot whose light changed, a pass the
 // Render before did not have and a pass that has waited that long are
 // drawn at once, outside the limit. ShadowStats reports what each Render
@@ -250,7 +258,12 @@ func (r *Renderer3D) shadowDecide() {
 			st.DrawsLeft += sc.draws[p]
 			st.OldestDeferred = max(st.OldestDeferred, sc.age[p])
 		case sc.valid[p] && sc.sig[p] == sc.want[p] && !r.noShadowCache:
-			sc.age[p] = 0
+			// The wait is not cleared here: it is counted from the map's
+			// last drawing (redraw clears it). Two views that take a Begin
+			// each share the sun's map, and it is clean for the one whose
+			// volume it holds: were that Render to clear the wait, the
+			// other view's pass would be the youngest dirty pass in every
+			// Render of its own and never drawn.
 			sc.skipped[p]++
 			st.Reused++
 			st.DrawsLeft += sc.draws[p]
