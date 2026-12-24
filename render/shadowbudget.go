@@ -69,12 +69,20 @@ import (
 // A limit counts passes, not their cost: the sun's pass with a city in it
 // and a lamp's with a chair in it are one each (ShadowStats.Draws says
 // what was recorded). A renderer that serves several views under a limit
-// shares that limit, and the maps, between them: views with a Begin each
-// take turns at the sun's map as its volume changes hands (the view the
-// map is stale for is put off by at most MaxWait of its own Renders, then
-// has it drawn: TestReviewG313R2TwoViewsOneStarves), and several
-// Renders of one Begin (the same frame into several targets) read the maps
-// the first of them left, a held one with its held matrix in all of them.
+// shares that limit, and the maps, between them, and the bound above is
+// on a pass, not on a view: several Renders of one Begin (the same frame
+// into several targets) read the maps the first of them left, a held one
+// with its held matrix in all of them, but views with a Begin each and a
+// sun volume each are not promised a turn at the sun's map or the sky
+// map. Where the other view's Render finds the map clean the stale view
+// is put off by at most MaxWait of its own Renders
+// (TestReviewG313R2TwoViewsOneStarves); where every pass is dirty in
+// every Render the passes are drawn in an order that repeats, and when
+// its period is a multiple of the views' cycle the map's turn falls on
+// the same view every time: the other reads that view's volume (its
+// shadows stay right where that volume covers them) and never its own
+// (TestReviewG313R3ViewsInTurn has the cases). Views that need their own
+// sun's map under a limit take a renderer each, or no limit.
 
 // The depth passes' numbers, as the bits of ShadowStats' sets.
 const (

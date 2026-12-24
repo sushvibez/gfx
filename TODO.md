@@ -384,7 +384,11 @@ recorded here (2026-12-11).
   still share one map, so one moving caster redraws all of the maps it
   is in; the limit counts passes, not their cost; no quality tier sets
   one; a lamp that moves every frame is drawn outside the limit every
-  frame. Evaluate temporal
+  frame; views that share a renderer under a limit, a `Begin` each, are
+  not promised a turn at the sun's map or the sky map (with every pass
+  dirty the order of the turns can fall on one view every time:
+  `TestReviewG313R3ViewsInTurn`), which wants the renderer to know its
+  views. Evaluate temporal
   filtering for raster AO and volumetrics, planar reflections
   against the slice (GPU particle simulation is in, see the GPU
   particles row below). Lens flare is in

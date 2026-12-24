@@ -1646,25 +1646,35 @@ func TestReviewG313R2TwoViewsOneStarves(t *testing.T) {
 // did not make it.)
 func TestReviewG313R3ViewsInTurn(t *testing.T) {
 	volumes := map[byte]core.Vec3{'A': {X: -3}, 'B': {X: 3}, 'C': {Z: 3}}
+	// (Adapted after round 3. As written every case had to take turns,
+	// and four of the six did not: the review's finding. Its smallest
+	// answer was taken: shadowbudget.go and docs/3d.md no longer promise
+	// views a turn, and say which of these cases starve. So each case now
+	// says what the review saw, and the test fails when a case comes out
+	// the other way, either way: a renderer that learns to give views
+	// their turn has the docs' sentence and these marks to change with
+	// it.)
 	type config struct {
-		order string // the views' Begins, over and over
-		limit int
-		wet   bool // with the sky map: six passes, else five
+		order   string // the views' Begins, over and over
+		limit   int
+		wet     bool // with the sky map: six passes, else five
+		starves bool // a view never has a map drawn for it (the review, and the docs)
 	}
 	// (Six of the twelve cases of two orders more, limits 1 and 2, with and
 	// without the sky map; the other six came out alike in the review: the
 	// views starve wherever the turn is a multiple of their cycle.)
 	configs := []config{
-		{"AB", 1, true},  // a turn every 6 Renders: one view never has the sun's map, the other never the sky map
-		{"AB", 1, false}, // every 5: turns
-		{"AB", 2, true},  // every 3: turns
-		{"AB", 2, false}, // every 2 here: one view never
-		{"AAB", 1, true}, // every 6, the cycle 3: B never
-		{"ABC", 2, true}, // every 3, the cycle 3: two views never
+		{"AB", 1, true, true},   // a turn every 6 Renders: one view never has the sun's map, the other never the sky map
+		{"AB", 1, false, false}, // every 5: turns
+		{"AB", 2, true, false},  // every 3: turns
+		{"AB", 2, false, true},  // every 2 here: one view never
+		{"AAB", 1, true, true},  // every 6, the cycle 3: B never
+		{"ABC", 2, true, true},  // every 3, the cycle 3: two views never
 	}
 	const renders, warm = 72, 12
 	starved := 0
 	for _, c := range configs {
+		before := starved
 		s := newBudgetScene(t)
 		fs := s.r.FrameSettingsOf()
 		if !c.wet {
@@ -1723,12 +1733,15 @@ func TestReviewG313R3ViewsInTurn(t *testing.T) {
 				line += fmt.Sprintf(" %c/%s drawn %d, stale for %d of its Renders in a row;", view, ShadowPassNames(1<<p), ty.drawn, ty.longest)
 				if ty.longest > maxWait {
 					starved++
-					t.Errorf("views %s, limit %d, %d passes: view %c read the %s map of another view through %d of its own Renders in a row (it was drawn for it %d times in %d Renders), under a bound of %d",
+					t.Logf("views %s, limit %d, %d passes: view %c read the %s map of another view through %d of its own Renders in a row (it was drawn for it %d times in %d Renders), under a bound of %d",
 						c.order, c.limit, passes, view, map[int]string{maskSun: "sun's", maskSky: "sky"}[p], ty.longest, ty.drawn, renders-warm, maxWait)
 				}
 			}
 		}
 		t.Logf("views %-3s limit %d, %d passes (MaxWait %d):%s", c.order, c.limit, passes, maxWait, line)
+		if got := starved > before; got != c.starves {
+			t.Errorf("views %s, limit %d, %d passes: a view left without its map: %v; the docs (docs/3d.md, shadowbudget.go) and this case say %v", c.order, c.limit, passes, got, c.starves)
+		}
 	}
 	if starved == 0 {
 		t.Log("no view was left without its map in any of the cases")
