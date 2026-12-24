@@ -714,7 +714,14 @@ lives in `render` as `LODCooker` does, since `content` imports `core`
 alone and the type and its limits are `render`'s. `examples/sceneeditor`
 edits the rate and the bounds of one and previews it; `examples/slice`
 ships one and runs it from its package. There is no effect graph, no
-curve and no library: one emitter, one file.
+curve and no library: one emitter, one file. A file can hold any finite
+number, so the rules in `render/particles` hold for any (a step writes a
+slot once on the CPU as in the compute pass, the spawn count stops at
+2^64, a file is at most 64 KiB), and the validator bounds nothing from
+above; and what an emitter's draw needs (the particle pass, its blend's
+two pipelines) is built by `NewEmitter`, at load, and counted with the
+material pipelines by `PipelineCounts` (`WarmParticles` for sprites),
+after the slice's first frame was found to wait 400 ms for it.
 
 *Status (2026-11-13):* `Post.LogDepth` lets the ambient occlusion read a
 logarithmic depth buffer (d = log2(1 + z) · LogDepth), so a planet-scale

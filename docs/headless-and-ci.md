@@ -284,11 +284,11 @@ So `-short` is the regression bucket and no `-short` is the full one, in
    would hand the cost to the next test, so it is not marked for it.
 
 `grep -rn 'long(t)' --include='*_test.go' .` lists the long tests: today
-19 in `render` (the long temporal anti-aliasing runs, `Post.Warm` on four
-devices, the exact shader-module counts, the path cache and tessellation
-corpora, the effect toggles), `audio`'s `TestWinmmRecoversFromAStall`, four
-of `examples/slice`, three of `examples/fps` and one of
-`examples/sceneeditor`. A few older tests skip
+(2026-12-24) 25 in `render` (the long temporal anti-aliasing runs,
+`Post.Warm` on four devices, the exact shader-module counts, the path
+cache and tessellation corpora, the effect toggles), `audio`'s
+`TestWinmmRecoversFromAStall`, seven of `examples/slice`, three of
+`examples/fps` and one of `examples/sceneeditor`. A few older tests skip
 under `-short` with words of their own, for the same reason, and stay as
 they are: `TestSliceDesignerWorkflow`, `TestPackagedRouteRuns` and the
 three tests of `script/cmd/package` cook, build and launch a program, and
@@ -352,6 +352,7 @@ for the long one's ground.
 | `examples/slice`'s `TestSliceShadowBudget` (the route to tick 300 three times: no limit on the shadow maps redrawn a frame, a limit of 1, of 2; a device for each walk; 7.8 to 8.2 s on 2026-12-24 with an editor at 12 to 13 % of the GPU, 11.1 to 11.5 s in the review of G3-13) and the reviewer's `TestReviewG313SliceMidRoute` | `TestSliceShadowBudgetStart` (2.7 to 2.9 s in the same runs): the first 60 ticks at a limit of 1 and without one, both walks on one device. The slice's `-shadow-budget` reaches the renderer, no frame draws more than the limit or puts a pass off past the bound, the walker's two passes take turns (30 frames each of 60), the depth draws are about half the unlimited walk's, and once the walker stands the picture is the unlimited one's. With the flag not passed on, with a limit that puts nothing off, or with a deferred pass never drawn again, it fails. `render`'s `TestShadowBudget*`, `TestShadowCasterElsewhere` and the short `TestReviewG313*` hold the renderer's side | The checkpoints at the doorway and in the yard under a limit; cells streaming in and out with lamps over them (the other three lamps' maps drawn 3, 2 and 2 times); a limit of 2; a walk on a device of its own under a limit; the reviewer's pictures in mid-route with a pass deferred |
 | `script/cmd/package`'s three tests, `TestSliceDesignerWorkflow`, `TestPackagedRouteRuns` (older `-short` skips) | nothing of packaging | Cooking, building and launching a packaged program |
 | `examples/sceneeditor`'s `TestEmitterEditedSavedCookedPackagedReplayed` (the editor's edit and save, two cooks, `script/cmd/package`, the installed slice's route twice; 11.3 s on 2026-12-24) | `TestEditorEmitterEditSaveUndo` (the edit and the saved source), `render`'s `TestEmitterCooker` (the cook, incremental, into a package's file list and out of its pack), `examples/slice`'s `TestSliceEmitter` (the slice runs the emitter its cooked content holds) | The links between them: that the file the editor saves is the one the cook takes and the installed program runs |
+| `examples/slice`'s reviewer tests `TestReviewG330TwoSlicesOneRenderer` (three slices on two devices, 6.3 s) and `TestReviewG330EmitterTickIsTheRoutes` (four walks to tick 300, a device each, 12.1 s; both on 2026-12-24) | `TestSliceOwnsItsEmitter` (3.1 s: two slices on one renderer, a release gives the slots back and leaves the other running); `TestSliceEmitter` (the emitter at route tick 150 against the CPU rule, a frame drawn every tick) | A slice on a new renderer after the first renderer was released; the emitter's tick and slots when frames are drawn every third tick, every twentieth, or never |
 
 ### Where the long tests run
 

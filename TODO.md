@@ -503,7 +503,13 @@ recorded here (2026-12-11).
   into the package; `examples/sceneeditor` edits its rate and bounds in
   the inspector with undo and runs it in the viewport, and
   `examples/slice` ships one and runs it from the installed package
-  (`docs/3d.md`, "Emitter files"). Open: the inspector has the rate and
+  (`docs/3d.md`, "Emitter files"). After the review (round 1): any finite
+  description runs in a time that follows its capacity (the CPU step
+  writes a slot once, the spawn count stops at 2^64), so the validator
+  bounds no number from above; an emitter's draw pipelines are built by
+  `NewEmitter` and counted by `PipelineCounts`; the editor's save is
+  whole files, applies a typed field first and keeps the built-in
+  sparks' file. Open: the inspector has the rate and
   the bounds only (the other 21 fields are edited in the file, and the
   capacity cannot change in a running editor); one emitter a level in the
   slice and no library of effects; no curves over a particle's life
@@ -517,7 +523,21 @@ recorded here (2026-12-11).
   (layering), so every cook that has emitters must name it first and one
   that forgets cooks the file as plain data (the slice refuses that); no
   hot reload of a changed source in a running game; not run in a
-  browser.
+  browser. From the review, left open: `-emitter file` gives its one
+  file to every emitter node of a scene (two resources would save to
+  it); the preview runs on the wall clock and the slice a tick a route
+  tick, so a `tick` other than 1/60 plays at another speed in the game;
+  the editor says nothing when a typed rate is more than the capacity
+  holds (every slot is then replaced each tick) and draws no bounds;
+  `fps -sparks` makes its emitter in a frame, which now carries the
+  pipelines' build (about 0.4 s once; the events say "warmed", since no
+  draw was waiting, though a frame was); `particles.LiveAt` walks back a tick at
+  a time (at most the ticks of the longest life, arithmetic only);
+  `Emitter3D.Flush` after `StepTime` with a tick of microseconds submits
+  a dispatch for every eight pending ticks, however many; the atomic
+  save is by construction (a temporary file and a rename), with no test
+  that interrupts a write; `script/cmd/cook` has no data cooker, so it
+  cannot cook the slice's content whole.
 - **`render` inverse kinematics** (2026-12-11): `Model.IK()` has
   two-bone, FABRIK and aim goals with weights, model- or world-space
   targets, solved in hierarchy order on the world matrices after the
