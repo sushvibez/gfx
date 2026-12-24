@@ -233,6 +233,11 @@ type Post struct {
 	reflect    bool                             // trace scene reflections (the renderer asked for them)
 	skyView    *gpu.TextureView                 // the renderer's sky map (not owned)
 	spotViews  [MaxSpotShadows]*gpu.TextureView // the renderer's spot shadow maps (not owned)
+	// sunFrom is the renderer the sun's map and its matrix (lightVP) are
+	// taken from: the one UseShadow named, until UseSunShadow gives a map
+	// of its own (then nil: the matrix is the caller's and Render leaves it
+	// alone). Set by those two calls and nowhere else.
+	sunFrom *Renderer3D
 	// The bounce pass (post_bounce.go).
 	plBounce               [2]*gpu.RenderPipeline // without and with mesh traversal
 	bounce                 postTex

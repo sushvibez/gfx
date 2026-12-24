@@ -331,9 +331,18 @@ func (r *Renderer3D) shadowMatrices() (sun, sky core.Mat4) {
 
 // syncShadowMatrices takes the matrices of the renderer UseShadow named
 // as its last Render left them (Post.Render): UseShadow ran before that
-// Render decided which maps it holds.
+// Render decided which maps it holds. The sky map is always that
+// renderer's. The sun's matrix is taken only while the sun's map is too
+// (Post.sunFrom): after UseSunShadow the map and its matrix are the
+// caller's, and stay.
 func (p *Post) syncShadowMatrices() {
-	if r := p.taa.from; r != nil {
-		p.lightVP, p.rainVP = r.shadowMatrices()
+	r := p.taa.from
+	if r == nil {
+		return
+	}
+	sun, sky := r.shadowMatrices()
+	p.rainVP = sky
+	if p.sunFrom == r {
+		p.lightVP = sun
 	}
 }

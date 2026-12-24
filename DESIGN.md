@@ -1202,6 +1202,9 @@ with the matrix it was drawn with: `Render` writes that over the frame
 block's light matrix and shadow texel and the lights block's sky matrix
 for the frame, and `Post` takes the same for its shafts and rain, so
 deferred shadows stay where they belong and only the covered area lags.
+(`Post` records whose the sun's map is, `Post.sunFrom`: the renderer
+`UseShadow` named until `UseSunShadow` gives another map, whose matrix is
+then the caller's and is left alone by `Post.Render`.)
 `ShadowStats` reports each Render: passes, reused, redrawn, deferred,
 forced, the limit, the longest wait and its bound, the depth draws
 recorded and left, and which passes. Nothing of it allocates. Open: the

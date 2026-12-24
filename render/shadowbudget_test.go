@@ -9,6 +9,7 @@ import (
 	"github.com/chewxy/math32"
 
 	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/gpu"
 	"github.com/sushvibez/gfx/render/gltf"
 )
 
@@ -605,5 +606,112 @@ func TestAllocsShadowBudget(t *testing.T) {
 		whole, sigs, stats, deferred, forced)
 	if whole > budget3DAnimated || sigs != 0 || stats != 0 {
 		t.Errorf("allocations: the frame %.0f (budget %d), the signatures and choice %.0f, ShadowStats %.0f", whole, budget3DAnimated, sigs, stats)
+	}
+}
+
+// Who the sun's matrix in Post belongs to, in every order of UseShadow and
+// UseSunShadow: the renderer UseShadow named, whose matrix Post.Render
+// takes as the renderer's Render left it (a held one under a budget), until
+// UseSunShadow gives another map, whose matrix is then the caller's and
+// stays through Render; the sky map's is the renderer's throughout. The
+// renderer here holds both maps with matrices that are not the frame's, so
+// each of the three answers (held, the frame's own, the caller's) is
+// another matrix.
+func TestPostSunShadowOwner(t *testing.T) {
+	s := newBudgetScene(t)
+	s.r.SetShadowBudget(1)
+	// The camera walks until a frame holds the sun's map and the sky map
+	// both with matrices of their own.
+	walk := func(f int) {
+		d := core.V3(0.83*float32(f), 0, 0)
+		s.area = d
+		s.beginFrom(s.eye.Add(d), d)
+		s.field()
+		s.slabs([MaxSpotShadows]int{f, f, f, f})
+	}
+	f := 0
+	for ; f < 12; f++ {
+		walk(f)
+		s.render()
+		if s.r.sc.sunHeld && s.r.sc.skyHeld {
+			break
+		}
+	}
+	heldSun, heldSky := s.r.shadowMatrices()
+	if !s.r.sc.sunHeld || !s.r.sc.skyHeld || heldSun == s.r.lastLightVP || heldSky == s.r.lastRainVP {
+		t.Fatalf("no frame of %d holds both maps with their own matrices", f)
+	}
+	tex := s.dev.CreateShadowMap(64)
+	foreign := tex.CreateView()
+	t.Cleanup(func() { foreign.Release(); tex.Release() })
+	var m1, m2 core.Mat4
+	m1[0], m1[5], m1[10], m1[15] = 0.02, 0.02, 0.01, 1
+	m2 = m1
+	m2[12] = 0.25
+
+	cases := []struct {
+		name    string
+		calls   func(p *Post)
+		map_    *gpu.TextureView
+		sun     core.Mat4
+		skyHeld bool
+	}{
+		{"UseShadow", func(p *Post) { p.UseShadow(s.r) }, s.r.shadowView, heldSun, true},
+		{"UseShadow, UseSunShadow", func(p *Post) { p.UseShadow(s.r); p.UseSunShadow(foreign, m1) }, foreign, m1, true},
+		{"UseSunShadow, UseShadow", func(p *Post) { p.UseSunShadow(foreign, m1); p.UseShadow(s.r) }, s.r.shadowView, heldSun, true},
+		{"UseSunShadow alone", func(p *Post) { p.UseSunShadow(foreign, m1) }, foreign, m1, false},
+		{"both, every frame", func(p *Post) {
+			p.UseShadow(s.r)
+			p.UseSunShadow(foreign, m1)
+			p.syncShadowMatrices() // a frame's Render
+			p.UseShadow(s.r)
+			p.UseSunShadow(foreign, m2)
+		}, foreign, m2, true},
+		{"UseShadow, UseSunShadow(nil)", func(p *Post) { p.UseShadow(s.r); p.UseSunShadow(nil, core.Mat4{}) }, nil, core.Mat4{}, true},
+		{"UseShadow, UseSunShadow, UseShadow(nil)", func(p *Post) {
+			p.UseShadow(s.r)
+			p.UseSunShadow(foreign, m1)
+			p.syncShadowMatrices()
+			p.UseShadow(nil)
+		}, nil, m1, false},
+	}
+	for _, c := range cases {
+		var p Post
+		c.calls(&p)
+		// Render's first step, twice: a second frame without another call
+		// changes nothing.
+		for i := 0; i < 2; i++ {
+			p.syncShadowMatrices()
+			if p.shadowView != c.map_ {
+				t.Errorf("%s: Post reads another sun map than the last call gave", c.name)
+			}
+			if p.lightVP != c.sun {
+				t.Errorf("%s: after Render's sync %d the sun's matrix is not its owner's", c.name, i+1)
+			}
+			if c.skyHeld && p.rainVP != heldSky {
+				t.Errorf("%s: after Render's sync %d the sky map's matrix is not the one the renderer holds", c.name, i+1)
+			}
+			if !c.skyHeld && p.rainVP != (core.Mat4{}) {
+				t.Errorf("%s: a sky map's matrix with no renderer named", c.name)
+			}
+		}
+	}
+
+	// The renderer's map is made again (SetShadowMapSize) after UseShadow:
+	// the matrix is still the renderer's, as of its next Render. (Telling
+	// the owner by comparing Post's map with the renderer's would stop
+	// here and leave the matrix UseShadow saw.)
+	var p Post
+	p.UseShadow(s.r)
+	seen := p.lightVP
+	s.r.SetShadowMapSize(1024)
+	walk(f + 3)
+	s.render()
+	if s.r.ShadowStats().ForcedSet&setSun == 0 {
+		t.Fatalf("a new map was not drawn at once: %v", s.r.ShadowStats())
+	}
+	p.syncShadowMatrices()
+	if p.lightVP != s.r.lastLightVP || p.lightVP == seen {
+		t.Error("after the renderer's map was resized, Post's sun matrix is not the renderer's any more")
 	}
 }
