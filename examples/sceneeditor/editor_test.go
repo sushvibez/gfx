@@ -27,10 +27,17 @@ type harness struct {
 	cam *orbit.Camera
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T) *harness { return newHarnessEmitter(t, "") }
+
+// newHarnessEmitter is newHarness with the scene's emitter opened from a
+// source file, as -emitter does ("": the built-in sparks, unsaved).
+func newHarnessEmitter(t *testing.T, emitterPath string) *harness {
 	doc, lib := defaultScene()
 	e, err := NewEditor(doc, lib)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := openEmitters(e, "", emitterPath, false); err != nil {
 		t.Fatal(err)
 	}
 	h := &harness{t: t, e: e, v3: render.NewView3D(nil, nil, gpu.TextureFormat(gpu.FormatRGBA8Unorm)),

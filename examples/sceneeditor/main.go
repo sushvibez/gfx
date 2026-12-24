@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/image/font/gofont/goregular"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sushvibez/gfx/gpu"
 	"github.com/sushvibez/gfx/gpu/plat"
 	"github.com/sushvibez/gfx/render"
+	"github.com/sushvibez/gfx/render/particles"
 	"github.com/sushvibez/gfx/scene/scenefile"
 	"github.com/sushvibez/gfx/ui"
 )
@@ -27,17 +29,18 @@ var lightDir = core.V3(-0.5, -1, -0.4)
 
 func main() {
 	scenePath := flag.String("scene", "", "scene document to open (default: the built-in scene)")
-	savePath := flag.String("save", "", "where Ctrl+S saves (default: the -scene file)")
+	savePath := flag.String("save", "", "where Ctrl+S saves the scene (default: the -scene file)")
+	emitterPath := flag.String("emitter", "", "the emitter source (*.emitter.json) the scene's emitter node edits and Ctrl+S saves (default: <id>.emitter.json beside the -scene file, or the built-in sparks)")
 	shot := flag.String("screenshot", "", "render one frame headlessly and write a PNG")
 	frames := flag.Int("frames", 0, "exit after N frames (0 = run until closed)")
 	flag.Parse()
-	if err := mainErr(*scenePath, *savePath, *shot, *frames); err != nil {
+	if err := mainErr(*scenePath, *savePath, *emitterPath, *shot, *frames); err != nil {
 		fmt.Fprintln(os.Stderr, "sceneeditor:", err)
 		os.Exit(1)
 	}
 }
 
-func mainErr(scenePath, savePath, shot string, frames int) error {
+func mainErr(scenePath, savePath, emitterPath, shot string, frames int) error {
 	doc, lib := defaultScene()
 	sources := map[content.ID]string{}
 	if scenePath == "" && shot == "" {
@@ -83,11 +86,53 @@ func mainErr(scenePath, savePath, shot string, frames int) error {
 		return err
 	}
 	e.Sources = sources
+	e.SavePath = savePath
+	if err := openEmitters(e, scenePath, emitterPath, shot == ""); err != nil {
+		return err
+	}
 	if shot != "" {
 		e.Select(doc.Nodes[2].ID)
 		return headless(e, shot)
 	}
-	return run(e, savePath, frames)
+	return run(e, frames)
+}
+
+// openEmitters opens the emitter resource of every document node that
+// names one: the file -emitter gives; else, for a -scene document,
+// <id>.emitter.json beside it (as the scenes it instances are found);
+// else the built-in sparks, written out when write is set so that Ctrl+S
+// has a file to save them to.
+func openEmitters(e *Editor, scenePath, emitterPath string, write bool) error {
+	for i := range e.Doc.Nodes {
+		id, ok := emitterOf(&e.Doc.Nodes[i])
+		if !ok || e.Emitters[id] != nil {
+			continue
+		}
+		switch {
+		case emitterPath != "":
+			if err := e.OpenEmitterFile(id, emitterPath); err != nil {
+				return err
+			}
+		case scenePath != "":
+			p := filepath.Join(filepath.Dir(scenePath), id.String()+render.EmitterSourceSuffix)
+			if err := e.OpenEmitterFile(id, p); err != nil {
+				return fmt.Errorf("emitter %s: %w", id, err)
+			}
+		default:
+			source := ""
+			if write {
+				p := filepath.Join(os.TempDir(), "sceneeditor-sparks"+render.EmitterSourceSuffix)
+				if b, err := render.EncodeEmitter(defaultEmitter()); err == nil && os.WriteFile(p, b, 0o644) == nil {
+					source = p
+					fmt.Println("the sparks emitter is", p, "(Ctrl+S saves its rate and bounds there)")
+				}
+			}
+			if err := e.OpenEmitter(id, defaultEmitter(), source); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // session is the GPU side of an editor window: the 3D renderer and the
@@ -101,6 +146,16 @@ type session struct {
 	cam  *orbit.Camera
 	cube *render.Mesh
 	u    *ui.UI
+	// The preview's emitters, by the node that carries each.
+	emitters map[content.ID]*previewEmitter
+}
+
+// previewEmitter is the viewport's emitter for a node and the revision
+// of the editor's descriptions it was last given.
+type previewEmitter struct {
+	em    *render.Emitter3D
+	asset content.ID
+	rev   int
 }
 
 func newSession(e *Editor, dev *gpu.Device, q *gpu.Queue, format gpu.TextureFormat) (*session, error) {
@@ -118,7 +173,8 @@ func newSession(e *Editor, dev *gpu.Device, q *gpu.Queue, format gpu.TextureForm
 		return nil, err
 	}
 	s := &session{e: e, r3: r3, r2: r2, v3: render.NewView3D(dev, r2, format), cube: r3.CubeMesh(),
-		cam: &orbit.Camera{Target: core.V3(0, 0.5, 0), Distance: 7, Yaw: 0.6, Pitch: 0.45}}
+		cam:      &orbit.Camera{Target: core.V3(0, 0.5, 0), Distance: 7, Yaw: 0.6, Pitch: 0.45},
+		emitters: map[content.ID]*previewEmitter{}}
 	// A tap in the viewport picks by stable ID through the editor.
 	s.vp = ui.Viewport3D(s.v3).Grow().OnTap(func(x, y float32) {
 		w, h := s.v3.Size()
@@ -132,10 +188,75 @@ func newSession(e *Editor, dev *gpu.Device, q *gpu.Queue, format gpu.TextureForm
 	return s, nil
 }
 
+// syncEmitters makes the renderer's emitters those the editor lists
+// (Editor.EmitterPreviews): one is made for a node that has none, given
+// the resource's description again when the editor's changed (an edit, an
+// undo: render.Emitter3D.SetParams, which restarts it when the rate
+// changed and not for the bounds), stood at the node, and released when
+// its node is gone or names another resource.
+func (s *session) syncEmitters() error {
+	list := s.e.EmitterPreviews()
+	for node, pe := range s.emitters {
+		keep := false
+		for _, p := range list {
+			keep = keep || p.Node == node && p.Asset == pe.asset
+		}
+		if !keep {
+			pe.em.Release()
+			delete(s.emitters, node)
+		}
+	}
+	for _, p := range list {
+		pe := s.emitters[p.Node]
+		switch {
+		case pe == nil:
+			em, err := s.r3.NewEmitter(p.Params)
+			if err != nil {
+				return err
+			}
+			pe = &previewEmitter{em: em, asset: p.Asset, rev: p.Rev}
+			s.emitters[p.Node] = pe
+		case pe.rev != p.Rev:
+			pe.em.SetParams(p.Params)
+			pe.rev = p.Rev
+		}
+		pe.em.SetOrigin(particles.Vec3{X: float64(p.Origin.X), Y: float64(p.Origin.Y), Z: float64(p.Origin.Z)})
+	}
+	return nil
+}
+
+// advance runs the preview's emitters for dt of time (whole ticks; the
+// rest is kept for the next call).
+func (s *session) advance(dt time.Duration) error {
+	if err := s.syncEmitters(); err != nil {
+		return err
+	}
+	for _, pe := range s.emitters {
+		pe.em.StepTime(dt)
+	}
+	return nil
+}
+
+// stepEmitters runs the preview's emitters n ticks now, whatever n is (a
+// frame takes only a few at a time): a headless frame's warm-up.
+func (s *session) stepEmitters(n int) error {
+	if err := s.syncEmitters(); err != nil {
+		return err
+	}
+	for _, pe := range s.emitters {
+		pe.em.Step(n)
+		pe.em.Flush()
+	}
+	return nil
+}
+
 // frame lays out the UI (sizing the viewport), draws the editor's preview
 // into it, then the UI over everything.
 func (s *session) frame(dev *gpu.Device, q *gpu.Queue, target *gpu.TextureView, w, h int) error {
 	s.u.Layout(float32(w), float32(h))
+	if err := s.syncEmitters(); err != nil {
+		return err
+	}
 	vw, vh := s.v3.Size()
 	vp, eye := s.cam.ViewProj(vw, vh)
 	s.r3.Begin(vp, lightDir, eye)
@@ -166,7 +287,7 @@ var palette = []render.RGBA{
 	{R: 0.85, G: 0.3, B: 0.2, A: 1}, {R: 0.3, G: 0.5, B: 0.85, A: 1},
 }
 
-func run(e *Editor, savePath string, maxFrames int) error {
+func run(e *Editor, maxFrames int) error {
 	win, err := app.NewWindow(app.Options{Title: "graphics: sceneeditor", Width: 1100, Height: 680})
 	if err != nil {
 		return err
@@ -198,7 +319,14 @@ func run(e *Editor, savePath string, maxFrames int) error {
 	}
 	rendered := 0
 	dragging := false
+	last := time.Now()
 	win.EachFrame(func() bool {
+		now := time.Now()
+		if err := s.advance(now.Sub(last)); err != nil {
+			fmt.Fprintln(os.Stderr, "sceneeditor:", err)
+			return false
+		}
+		last = now
 		events := win.MouseEvents()
 		s.u.Mouse(events)
 		r := s.vp.Rect()
@@ -228,15 +356,7 @@ func run(e *Editor, savePath string, maxFrames int) error {
 		}
 		s.cam.Handle(cam)
 		for _, k := range win.KeyEvents() {
-			if k.Down && k.Ctrl && (k.Rune == 's' || k.Rune == 'S') && savePath != "" {
-				if err := save(e, savePath); err != nil {
-					e.Status = err.Error()
-				} else {
-					e.Status = "saved " + savePath
-				}
-				continue
-			}
-			s.u.Key(k)
+			s.u.Key(k) // Ctrl+S is the editor's "save" action (Editor.SaveFiles)
 		}
 		if nw, nh := win.Size(); nw != w || nh != h {
 			w, h = nw, nh
@@ -261,14 +381,6 @@ func run(e *Editor, savePath string, maxFrames int) error {
 	return nil
 }
 
-func save(e *Editor, path string) error {
-	b, err := e.Save()
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, b, 0o644)
-}
-
 func headless(e *Editor, path string) error {
 	const W, H = 1100, 680
 	inst, err := gpu.NewInstance(plat.LibPaths()...)
@@ -288,6 +400,10 @@ func headless(e *Editor, path string) error {
 	view := target.CreateView()
 	s, err := newSession(e, dev, q, gpu.FormatRGBA8Unorm)
 	if err != nil {
+		return err
+	}
+	// Two seconds of the emitters, so that the picture shows them running.
+	if err := s.stepEmitters(120); err != nil {
 		return err
 	}
 	if err := s.frame(dev, q, view, W, H); err != nil {

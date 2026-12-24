@@ -4,7 +4,9 @@
 // outliner and an inspector over a saved scene document (scene/scenefile),
 // selecting objects by their stable IDs; position edited through the
 // inspector or by dragging in the 3D viewport; undo and redo; and a
-// reimport of the scenes the document instances.
+// reimport of the scenes the document instances. A node can carry a
+// particle emitter resource (roadmap G3-30), whose rate and bounds the
+// inspector edits and the viewport runs: emitter.go has its rules.
 //
 // The rules:
 //
@@ -32,6 +34,7 @@
 //
 //	go run ./sceneeditor                       # edit the built-in scene
 //	go run ./sceneeditor -scene in.json -save out.json
+//	go run ./sceneeditor -emitter ../slice/content/fx/sparks.emitter.json
 //	go run ./sceneeditor -screenshot out.png
 package main
 
@@ -45,6 +48,7 @@ import (
 
 	"github.com/sushvibez/gfx/content"
 	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/render/particles"
 	"github.com/sushvibez/gfx/scene"
 	"github.com/sushvibez/gfx/scene/scenefile"
 	"github.com/sushvibez/gfx/ui"
@@ -57,6 +61,12 @@ type Editor struct {
 	// Reimport reads one again (a scenefile document on disk).
 	Library map[content.ID]*scenefile.Doc
 	Sources map[content.ID]string
+	// Emitters is each emitter resource the document's nodes name, as
+	// opened or last edited (emitter.go); its source is in Sources too.
+	Emitters map[content.ID]*particles.EmitterParams
+	// SavePath is the file the "save" action (Ctrl+S) writes the scene
+	// to ("": the scene is not written).
+	SavePath string
 
 	Tree    *scene.Tree
 	Outline ui.Outline
@@ -71,6 +81,10 @@ type Editor struct {
 	hist   history
 	drag   *dragState
 	keymap *ui.Keymap
+
+	emSaved  map[content.ID]particles.EmitterParams // each emitter as its source holds it
+	emRev    int                                    // counts changes to any emitter, for the preview
+	emFields [emitterFieldCount]*ui.InputState      // the inspector's rate and bounds
 }
 
 // instRef names a node an instance brought.
@@ -91,9 +105,15 @@ func NewEditor(doc *scenefile.Doc, library map[content.ID]*scenefile.Doc) (*Edit
 		e.fields[i] = &ui.InputState{}
 		e.fields[i].OnSubmit(func(s string) { e.applyField(axis, s) })
 	}
+	for i := range e.emFields {
+		field := i
+		e.emFields[i] = &ui.InputState{}
+		e.emFields[i].OnSubmit(func(s string) { e.applyEmitterField(field, s) })
+	}
 	e.keymap = ui.NewKeymap()
 	e.keymap.Bind("undo", "Ctrl+Z")
 	e.keymap.Bind("redo", "Ctrl+Y", "Ctrl+Shift+Z")
+	e.keymap.Bind("save", "Ctrl+S")
 	return e, nil
 }
 
@@ -459,6 +479,7 @@ func (e *Editor) syncFields() {
 		}
 		f.SetText(formatCoord([3]float32{pos.X, pos.Y, pos.Z}[i]))
 	}
+	e.syncEmitterFields()
 }
 
 func formatCoord(v float32) string { return strconv.FormatFloat(float64(v), 'g', -1, 32) }
@@ -538,6 +559,7 @@ func (e *Editor) View(vp ui.Element) ui.Element {
 				ui.Input(e.fields[i], 150).FocusID("pos-"+axis),
 			))
 		}
+		e.emitterInspector(insp)
 	} else {
 		insp.Children(ui.Text("Select an object", tm.Dim))
 	}
@@ -546,7 +568,7 @@ func (e *Editor) View(vp ui.Element) ui.Element {
 	}
 	out := ui.Div().Col().W(200).P(8).Bg(tm.Surface).Children(ui.Text("Scene", tm.Text).Bold(), ui.Outliner(&e.Outline))
 	return ui.Div().Col().Grow().Bg(tm.Window).
-		Action("undo", e.Undo).Action("redo", e.Redo).
+		Action("undo", e.Undo).Action("redo", e.Redo).Action("save", e.saveAction).
 		Children(tools, ui.Div().Row().Grow().Gap(8).P(8).Children(out, ui.Div().Grow().Children(vp), insp))
 }
 
@@ -576,8 +598,9 @@ func (e *Editor) sceneName(id content.ID) string {
 }
 
 // defaultScene is the built-in scene: a ground, a crate on a table (the
-// crate a child of the table), a lamp post, and a shelf instanced from a
-// scene of its own, with fixed IDs.
+// crate a child of the table), a lamp post, a shelf instanced from a
+// scene of its own, and a fountain of sparks (a node with an emitter
+// resource, defaultEmitter), with fixed IDs.
 func defaultScene() (*scenefile.Doc, map[content.ID]*scenefile.Doc) {
 	id := func(s string) content.ID { return content.PathID("sceneeditor/" + s) }
 	mesh := scenefile.Mesh{Asset: content.PathID("meshes/cube.gltf")}
@@ -593,6 +616,8 @@ func defaultScene() (*scenefile.Doc, map[content.ID]*scenefile.Doc) {
 		node("crate", id("table"), core.V3(0, 0.8, 0), core.V3(0.4, 0.6, 0.6)),
 		node("lamp", content.ID{}, core.V3(1.6, 1, -0.8), core.V3(0.3, 2, 0.3)),
 		shelf,
+		{ID: id("sparks"), Name: "sparks", Pos: core.V3(1.2, 0, 1.6), Rot: core.QuatIdentity(), Scale: core.V3(1, 1, 1),
+			Components: []scenefile.Component{Emitter{Asset: sparksEmitterID}}},
 	}}
 	return doc, map[content.ID]*scenefile.Doc{shelfSceneID: shelfScene(0.6)}
 }
