@@ -267,7 +267,9 @@ func (r *Renderer3D) shadowDecide() {
 			st.OldestDeferred = max(st.OldestDeferred, sc.age[p])
 		case sc.valid[p] && sc.sig[p] == sc.want[p] && !r.noShadowCache:
 			// The wait is not cleared here: it is counted from the map's
-			// last drawing (redraw clears it). Two views that take a Begin
+			// last drawing (redraw clears it). (This closes one way a view
+			// went without its map, not every way: see the package comment
+			// on views.) Two views that take a Begin
 			// each share the sun's map, and it is clean for the one whose
 			// volume it holds: were that Render to clear the wait, the
 			// other view's pass would be the youngest dirty pass in every

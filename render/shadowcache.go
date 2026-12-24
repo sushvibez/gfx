@@ -41,7 +41,8 @@ import (
 //
 // The signature belongs to the map, not to a view: a renderer serving two
 // cameras redraws the sun's map whenever the other camera's volume was the
-// last one drawn into it.
+// last one drawn into it. (Without a budget. Under one the pass can be put
+// off, and views are not promised a turn at the map: shadowbudget.go.)
 //
 // A pass whose signature differs is dirty. Without a budget every dirty
 // pass is drawn; with one (SetShadowBudget, shadowbudget.go) only so many
