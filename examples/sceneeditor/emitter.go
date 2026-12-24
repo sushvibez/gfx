@@ -3,7 +3,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,7 +41,15 @@ import (
 //     the file has them.
 //   - Ctrl+S (the "save" action) writes the scene to Editor.SavePath, if
 //     it has one, and every emitter that changed since it was opened or
-//     saved to its source.
+//     saved to its source. What is on screen is what is saved: a number
+//     typed into a field of the inspector and not entered (a position's
+//     as much as an emitter's) is applied first, as Enter would, and if
+//     it is refused nothing is written and the status says why.
+//   - A file is written whole or not at all (a temporary file beside it,
+//     renamed over it), and one that cannot be written does not stop the
+//     others: the status names each file that was not saved with the
+//     reason, before those that were, and a resource that was not
+//     written stays changed for the next save.
 
 // Emitter is the scene component: the node runs an emitter resource. The
 // node's place is where the emitter's own frame stands.
@@ -194,49 +204,176 @@ func (e *Editor) SaveEmitter(id content.ID) ([]byte, error) {
 
 // SaveFiles writes the scene to SavePath, if there is one, and each
 // emitter resource that changed since it was opened or last saved to its
-// source. It returns the files written.
+// source. Each file is replaced whole or left as it was (writeFile), and
+// one that cannot be written does not stop the others. It returns the
+// files written and, if any was not, an error that names each of those
+// with its reason; an emitter that was not written stays changed, so the
+// next save tries it again.
 func (e *Editor) SaveFiles() ([]string, error) {
-	var wrote []string
+	wrote, failed := e.saveFiles()
+	var errs []error
+	for _, f := range failed {
+		errs = append(errs, fmt.Errorf("%s: %w", f.path, f.err))
+	}
+	return wrote, errors.Join(errs...)
+}
+
+// saveFailure is a file a save could not write.
+type saveFailure struct {
+	path string
+	err  error
+}
+
+func (e *Editor) saveFiles() (wrote []string, failed []saveFailure) {
+	save := func(path string, b []byte, err error) bool {
+		if err == nil {
+			err = writeFile(path, b)
+		}
+		if err != nil {
+			failed = append(failed, saveFailure{path, err})
+			return false
+		}
+		wrote = append(wrote, path)
+		return true
+	}
 	if e.SavePath != "" {
 		b, err := e.Save()
-		if err != nil {
-			return wrote, err
-		}
-		if err := os.WriteFile(e.SavePath, b, 0o644); err != nil {
-			return wrote, err
-		}
-		wrote = append(wrote, e.SavePath)
+		save(e.SavePath, b, err)
 	}
 	for _, id := range e.emitterIDs() {
 		path := e.Sources[id]
 		if path == "" || e.emSaved[id] == *e.Emitters[id] {
 			continue
 		}
-		b, err := e.SaveEmitter(id)
-		if err != nil {
-			return wrote, err
+		p := *e.Emitters[id]
+		b, err := render.EncodeEmitter(p)
+		if save(path, b, err) {
+			e.emSaved[id] = p
 		}
-		if err := os.WriteFile(path, b, 0o644); err != nil {
-			return wrote, err
-		}
-		e.emSaved[id] = *e.Emitters[id]
-		wrote = append(wrote, path)
 	}
-	return wrote, nil
+	return wrote, failed
 }
 
-// saveAction is the "save" action: SaveFiles, the outcome in Status.
+// writeFile replaces a file's content whole or not at all: the bytes go
+// to a temporary file in the same directory, which is renamed over the
+// target, so a write that fails half way (a full disk, the program
+// stopped) leaves the file as it was and not cut short. A file that is
+// there and may not be written is refused before anything is made: a
+// rename alone would replace a read-only file where the directory allows
+// it. The new file has the old one's permissions.
+func writeFile(path string, b []byte) error {
+	mode := os.FileMode(0o644)
+	if st, err := os.Stat(path); err == nil {
+		mode = st.Mode().Perm()
+		f, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		f.Close()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	_, err = tmp.Write(b)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(name, mode)
+	}
+	if err == nil {
+		err = os.Rename(name, path)
+	}
+	if err != nil {
+		os.Remove(name)
+	}
+	return err
+}
+
+// saveAction is the "save" action: the fields typed into and not entered
+// are applied, then SaveFiles; the outcome is in Status. "saved a b" and
+// "nothing to save" when every file was written; "not saved: a (why); b
+// (why)" first when any was not, then "; saved c" for those that were.
 func (e *Editor) saveAction() bool {
-	wrote, err := e.SaveFiles()
+	if !e.applyTyped() {
+		e.Status += "; nothing was saved"
+		return true
+	}
+	wrote, failed := e.saveFiles()
+	names := func(paths []string) string {
+		s := ""
+		for _, p := range paths {
+			s += " " + filepath.Base(p)
+		}
+		return s
+	}
 	switch {
-	case err != nil:
-		e.Status = err.Error()
+	case len(failed) > 0:
+		e.Status = "not saved:"
+		for i, f := range failed {
+			if i > 0 {
+				e.Status += ";"
+			}
+			why := f.err.Error()
+			var pe *os.PathError
+			if errors.As(f.err, &pe) {
+				why = pe.Err.Error() // without the path, which is long and is named already
+			}
+			e.Status += fmt.Sprintf(" %s (%s)", filepath.Base(f.path), why)
+		}
+		if len(wrote) > 0 {
+			e.Status += "; saved" + names(wrote)
+		}
 	case len(wrote) == 0:
 		e.Status = "nothing to save"
 	default:
-		e.Status = "saved"
-		for _, p := range wrote {
-			e.Status += " " + filepath.Base(p)
+		e.Status = "saved" + names(wrote)
+	}
+	return true
+}
+
+// applyTyped applies every inspector field whose text is not what it was
+// filled with: a number typed and not entered, which the designer sees
+// in the field and takes for the value. Each is applied as Enter would
+// apply it (applyField, applyEmitterField), an edit of its own in the
+// history, in the inspector's order. It reports false, with the refusal
+// in Status, when one is refused: that field shows the value again, as
+// after Enter, and those after it keep what was typed. Fields that were
+// filled for another selection or before an undo (no frame has shown the
+// change yet) hold nothing typed.
+func (e *Editor) applyTyped() bool {
+	if e.shown == "" || e.shown != e.Outline.Selected {
+		return true
+	}
+	type typed struct {
+		field *ui.InputState
+		apply func(string)
+		text  string
+	}
+	var pending []typed
+	if pos, ok := e.Position(e.Selected()); ok {
+		for i, f := range e.fields {
+			if s := f.Text.Get(); s != formatCoord([3]float32{pos.X, pos.Y, pos.Z}[i]) {
+				pending = append(pending, typed{f, func(s string) { e.applyField(i, s) }, s})
+			}
+		}
+	}
+	if _, p, ok := e.SelectedEmitter(); ok {
+		for i, f := range e.emFields {
+			if s := f.Text.Get(); s != formatCoord(*emitterField(&p, i)) {
+				pending = append(pending, typed{f, func(s string) { e.applyEmitterField(i, s) }, s})
+			}
+		}
+	}
+	for k, t := range pending {
+		t.apply(t.text) // fills every field again from what is now so
+		if e.Status != "" {
+			for _, later := range pending[k+1:] {
+				later.field.SetText(later.text)
+			}
+			return false
 		}
 	}
 	return true
@@ -299,7 +436,11 @@ func (e *Editor) applyEmitterField(i int, s string) {
 		return
 	}
 	v, err := strconv.ParseFloat(s, 32)
-	if err != nil {
+	if errors.Is(err, strconv.ErrRange) {
+		// A number, and one a float32 cannot hold. (One nearer zero than
+		// a float32 holds is no error: it is 0, and the field shows 0.)
+		err = fmt.Errorf("%q is too large for a float32 (at most %g)", s, float32(math.MaxFloat32))
+	} else if err != nil {
 		err = fmt.Errorf("%q is not a number", s)
 	} else {
 		*emitterField(&p, i) = float32(v)

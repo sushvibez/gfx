@@ -157,8 +157,7 @@ func (g *gpuHarness) typeBounds(lo, hi [3]float32) {
 // the emitter out of the picture (they are what it is culled by), and
 // undoing that brings it back.
 func TestEditorEmitterPreview(t *testing.T) {
-	g := newGPUHarness(t, "")
-	g.u.SetKeymap(g.e.Keymap())
+	g := newGPUHarness(t, "") // the keys are the session's own: newSession installs the editor's keymap
 	before := gpu.ErrorCount()
 	orig := defaultEmitter()
 
@@ -305,7 +304,10 @@ func TestEditorEmitterPreview(t *testing.T) {
 	if n := len(lit(culled, without)); n != 0 {
 		t.Fatalf("culled, the emitter still lights %d pixels", n)
 	}
-	for len(g.e.hist.done) > steps {
+	for i := 0; len(g.e.hist.done) > steps; i++ {
+		if i == 8 {
+			t.Fatalf("eight Ctrl+Z in the program's session undid nothing (%d history steps, want %d): its keymap is not the editor's", len(g.e.hist.done), steps)
+		}
 		g.ctrl('z', false)
 	}
 	back := g.frame()

@@ -100,8 +100,13 @@ func mainErr(scenePath, savePath, emitterPath, shot string, frames int) error {
 // openEmitters opens the emitter resource of every document node that
 // names one: the file -emitter gives; else, for a -scene document,
 // <id>.emitter.json beside it (as the scenes it instances are found);
-// else the built-in sparks, written out when write is set so that Ctrl+S
-// has a file to save them to.
+// else the built-in sparks. With write set the built-in sparks have a
+// file, so that Ctrl+S has somewhere to save them:
+// sceneeditor-sparks.emitter.json in the temporary directory, which is
+// kept from one run to the next. If it is there it is opened (an edit
+// saved in an earlier run is what the editor shows; a file that no longer
+// reads stops the start with its name, and removing it gives the built-in
+// sparks again); if not, the built-in sparks are written to it.
 func openEmitters(e *Editor, scenePath, emitterPath string, write bool) error {
 	for i := range e.Doc.Nodes {
 		id, ok := emitterOf(&e.Doc.Nodes[i])
@@ -122,9 +127,16 @@ func openEmitters(e *Editor, scenePath, emitterPath string, write bool) error {
 			source := ""
 			if write {
 				p := filepath.Join(os.TempDir(), "sceneeditor-sparks"+render.EmitterSourceSuffix)
-				if b, err := render.EncodeEmitter(defaultEmitter()); err == nil && os.WriteFile(p, b, 0o644) == nil {
+				if _, err := os.Stat(p); err == nil {
+					if err := e.OpenEmitterFile(id, p); err != nil {
+						return fmt.Errorf("the sparks emitter kept from an earlier run: %w (remove the file to start from the built-in sparks)", err)
+					}
+					fmt.Println("the sparks emitter is", p, "(as an earlier run saved it; Ctrl+S saves its rate and bounds there; remove the file for the built-in sparks)")
+					continue
+				}
+				if b, err := render.EncodeEmitter(defaultEmitter()); err == nil && writeFile(p, b) == nil {
 					source = p
-					fmt.Println("the sparks emitter is", p, "(Ctrl+S saves its rate and bounds there)")
+					fmt.Println("the sparks emitter is", p, "(Ctrl+S saves its rate and bounds there, and the next start opens it)")
 				}
 			}
 			if err := e.OpenEmitter(id, defaultEmitter(), source); err != nil {
