@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"math"
 	"time"
 	"unsafe"
 
@@ -228,7 +229,13 @@ func (e *Emitter3D) StepTime(dt time.Duration) {
 	if e.r == nil || dt <= 0 {
 		return
 	}
-	tick := max(time.Duration(float64(e.p.TickSeconds())*float64(time.Second)+0.5), 1)
+	// A tick in nanoseconds, at least one and at most what a Duration
+	// holds (compared as floats: the conversion is the platform's out of
+	// range, and a file may give any finite tick).
+	tick := time.Duration(math.MaxInt64)
+	if ns := float64(e.p.TickSeconds())*float64(time.Second) + 0.5; ns < math.MaxInt64 {
+		tick = max(time.Duration(ns), 1)
+	}
 	e.acc += min(dt, 250*time.Millisecond)
 	n := e.acc / tick
 	e.acc -= n * tick
@@ -506,8 +513,10 @@ func (r *Renderer3D) prepareEmitters() {
 		}
 		o := core.V3(float32(e.origin.X-float64(r.camPos.X)), float32(e.origin.Y-float64(r.camPos.Y)), float32(e.origin.Z-float64(r.camPos.Z)))
 		if lo, hi := e.p.BoundsLo, e.p.BoundsHi; lo != hi {
-			c := core.V3((lo[0]+hi[0])/2, (lo[1]+hi[1])/2, (lo[2]+hi[2])/2).Add(o).Add(r.camPos)
-			ext := core.V3((hi[0]-lo[0])/2, (hi[1]-lo[1])/2, (hi[2]-lo[2])/2)
+			// Halved before they are added: the same numbers, and finite
+			// for any finite bounds.
+			c := core.V3(lo[0]/2+hi[0]/2, lo[1]/2+hi[1]/2, lo[2]/2+hi[2]/2).Add(o).Add(r.camPos)
+			ext := core.V3(hi[0]/2-lo[0]/2, hi[1]/2-lo[1]/2, hi[2]/2-lo[2]/2)
 			if boxOutside(&planes, c, ext) {
 				e.culled = true
 				continue

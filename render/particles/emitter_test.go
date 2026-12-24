@@ -169,3 +169,149 @@ func TestEmitterSprite(t *testing.T) {
 		t.Fatalf("sprite %+v", s)
 	}
 }
+
+// stepSpawnBySpawn is the step as the rules first had it written: every
+// spawn of the step into its slot, one after another. Its time follows
+// the rate; Emitter.Step must give the same slots and counts in a time
+// that follows the capacity (roadmap G3-30).
+func stepSpawnBySpawn(e *Emitter) {
+	p := &e.P
+	now := e.Tick + 1
+	for i := range e.Parts {
+		q := &e.Parts[i]
+		if q.Life == 0 {
+			continue
+		}
+		p.Integrate(q)
+		if now-q.Birth >= q.Life {
+			*q = EmitterParticle{}
+		}
+	}
+	n := uint64(len(e.Parts))
+	k1 := p.SpawnTotal(now)
+	for k := e.Spawned; k < k1; k++ {
+		q := &e.Parts[k%n]
+		if q.Life != 0 {
+			e.Replaced++
+		}
+		*q = p.Spawn(k, now)
+	}
+	e.Spawned, e.Tick = k1, now
+}
+
+// A step whose spawns are more than the slots writes each slot once and
+// gives the slots and the counts of the spawn-by-spawn rule: under the
+// capacity a tick, a little over it, several times it, and with a burst
+// of many times it; and its replaced count is ReplacedInStep's.
+func TestEmitterStepWritesASlotOnce(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		rate  float32
+		burst int
+	}{
+		{"half the slots a tick", 64 * 60 / 2, 0},
+		{"a slot over", 65 * 60, 0},
+		{"three and a half times the slots", 64 * 60 * 3.5, 0},
+		{"a burst of ten times the slots and five more", 300, 645},
+		{"a thousand times the slots", 64 * 60 * 1000, 3},
+	} {
+		p := testEmitter(21, 64)
+		p.Rate, p.Burst = c.rate, c.burst
+		got, want := NewEmitter(p), NewEmitter(p)
+		for s := uint32(0); s < 40; s++ {
+			replaced := got.Replaced
+			got.Step()
+			stepSpawnBySpawn(want)
+			if !slices.Equal(got.Parts, want.Parts) || got.Spawned != want.Spawned || got.Replaced != want.Replaced {
+				t.Fatalf("%s: step %d: spawned %d and replaced %d, the spawn-by-spawn rule %d and %d (or the slots differ)",
+					c.name, s, got.Spawned, got.Replaced, want.Spawned, want.Replaced)
+			}
+			if r := p.ReplacedInStep(s); got.Replaced-replaced != r {
+				t.Fatalf("%s: step %d replaced %d, ReplacedInStep says %d", c.name, s, got.Replaced-replaced, r)
+			}
+		}
+		if live := p.LiveAt(got.Tick); live != got.Live() {
+			t.Errorf("%s: %d live, LiveAt says %d", c.name, got.Live(), live)
+		}
+	}
+}
+
+// The spawn count never goes down and stops at the largest uint64: a rate
+// or a burst that would pass it (a file can hold any finite number) gives
+// an emitter that has spawned all it will, whose steps, counts and live
+// number still come back at once.
+func TestEmitterSpawnCountStops(t *testing.T) {
+	const most = 1<<64 - 1
+	for _, c := range []struct {
+		name  string
+		rate  float32
+		burst int
+		full  uint32 // the first step the count is full before (0: never within the ticks tried)
+	}{
+		{"1e18 a second", 1e18, 0, 1107},         // 2^64 / (1e18/60) is 1106.8
+		{"1e21 a second", 1e21, 0, 2},            // 1.7e19 a tick, under 2^64 by a little
+		{"the largest rate", 3.4028235e38, 0, 1}, // more than 2^64 in the first tick
+		{"the largest burst and 300 a second", 300, 1<<63 - 1, 0},
+		{"300 a second", 300, 7, 0},
+	} {
+		p := testEmitter(5, 64)
+		p.Rate, p.Burst = c.rate, c.burst
+		last := uint64(0)
+		for _, s := range []uint32{0, 1, 2, 3, 1000, 1106, 1107, 1108, 5000, 1 << 20, 1 << 31, 1<<32 - 1} {
+			n := p.SpawnTotal(s)
+			if n < last {
+				t.Fatalf("%s: the spawn count goes down: %d before step %d, %d before an earlier one", c.name, n, s, last)
+			}
+			if full := c.full != 0 && s >= c.full; full != (n == most) {
+				t.Errorf("%s: the count before step %d is %d; full from step %d", c.name, s, n, c.full)
+			}
+			last = n
+		}
+		// Stepped through the step that fills the count and past it.
+		e := NewEmitter(p)
+		for s := 0; s < 4; s++ {
+			e.Step()
+			if r := p.ReplacedInStep(uint32(s)); r > e.Spawned {
+				t.Errorf("%s: step %d replaced %d of %d spawned", c.name, s, r, e.Spawned)
+			}
+		}
+		if e.Spawned != p.SpawnTotal(4) || e.Live() > 64 {
+			t.Errorf("%s: after four steps %d spawned (the count says %d), %d live", c.name, e.Spawned, p.SpawnTotal(4), e.Live())
+		}
+		if live := p.LiveAt(4); live != e.Live() {
+			t.Errorf("%s: %d live after four steps, LiveAt says %d", c.name, e.Live(), live)
+		}
+		if c.full != 0 && c.full <= 4 {
+			// Full: the steps after it spawn nothing and replace nothing.
+			before := *e
+			e.Step()
+			if e.Spawned != before.Spawned || e.Replaced != before.Replaced || p.ReplacedInStep(4) != 0 {
+				t.Errorf("%s: a step after the count is full spawned %d and replaced %d", c.name, e.Spawned-before.Spawned, e.Replaced-before.Replaced)
+			}
+		}
+	}
+}
+
+// The width of the speed range is finite for any finite ends, in the
+// block the compute pass reads and in the spawn the oracle writes.
+func TestEmitterSpeedSpanIsFinite(t *testing.T) {
+	p := testEmitter(3, 64)
+	p.Speed = [2]float32{-3e38, 3e38}
+	blk := p.SimBlock(0, 1, false)
+	if blk.Speed[1] != 3.4028235e38 {
+		t.Errorf("the block's speed range is %v", blk.Speed[1])
+	}
+	for k := uint64(0); k < 64; k++ {
+		q := p.Spawn(k, 1)
+		for a := 0; a < 3; a++ {
+			if v := q.Vel[a]; v != v || v > 3.4028235e38 || v < -3.4028235e38 {
+				t.Fatalf("spawn %d is born with velocity %v", k, q.Vel)
+			}
+		}
+	}
+	// An ordinary range is the difference, to the bit.
+	p.Speed = [2]float32{2, 5}
+	if blk := p.SimBlock(0, 1, false); blk.Speed[0] != 2 || blk.Speed[1] != 3 {
+		t.Errorf("speed 2 to 5 gives the block %v", blk.Speed)
+	}
+}

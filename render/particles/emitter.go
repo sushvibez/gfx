@@ -26,6 +26,16 @@ import "math"
 //   - The tick is a uint32 and is not meant to wrap: 2.3 years of ticks at
 //     60 Hz (50 days at a 1 ms Tick). At the wrap the spawn count starts
 //     again from zero and every slot respawns at once; Restart before it.
+//   - Any finite description runs in bounded time (roadmap G3-30: a file
+//     can hold any number). The spawn count is a uint64 that stops at its
+//     largest value, and the emitter then spawns no more until Restart:
+//     that takes over 2^32 spawns a tick (2.6e11 a second at 60 Hz) to
+//     reach before the tick wraps. A step writes at most Capacity
+//     particles whatever the rate, the last of the step's spawns to fall
+//     on each slot; the others are counted as spawned and as replaced.
+//     Of more than 2^32-1 spawns in one step only the first 2^32-1 are
+//     candidates (the compute pass's count is a u32). The width of the
+//     speed range is at most the largest float32.
 //   - Everything a particle draws at birth is EmitRand(Seed, k, channel),
 //     an integer hash, the same in WGSL (EmitterState). Restart returns
 //     to tick 0; the same seed and ticks give the same particles.
@@ -135,12 +145,40 @@ func (p *EmitterParams) perTick() float64 {
 	return float64(p.Rate) * float64(p.tick())
 }
 
-// SpawnTotal is the number of spawns in the steps before step s.
+// SpawnTotal is the number of spawns in the steps before step s. It never
+// goes down from one step to the next: a count past the largest uint64 is
+// that value (the emitter has then spawned all it ever will).
 func (p *EmitterParams) SpawnTotal(s uint32) uint64 {
 	if s == 0 {
 		return 0
 	}
-	return uint64(max(p.Burst, 0)) + uint64(math.Floor(p.perTick()*float64(s)))
+	burst := uint64(max(p.Burst, 0))
+	room := math.MaxUint64 - burst
+	// Compared as floats before the conversion, which Go leaves to the
+	// platform out of range. float64(room) is room or the next float64
+	// above it, so a count below it is at most room.
+	rated := math.Floor(p.perTick() * float64(s))
+	if !(rated < float64(room)) { // NaN too
+		return math.MaxUint64
+	}
+	return burst + uint64(rated)
+}
+
+// stepSpawns is the most spawns of one step that are candidates for its
+// slots: the count the compute pass is given is a u32 (SimBlock).
+const stepSpawns = 1<<32 - 1
+
+// speedSpan is the width of the speed range, at most the largest float32:
+// a range from -3e38 to 3e38 is finite at both ends and not in its width.
+func (p *EmitterParams) speedSpan() float32 {
+	d := p.Speed[1] - p.Speed[0]
+	switch {
+	case d > math.MaxFloat32:
+		return math.MaxFloat32
+	case d < -math.MaxFloat32:
+		return -math.MaxFloat32
+	}
+	return d
 }
 
 // LifeTicks is the range of lifetimes in ticks, each at least one and at
@@ -177,7 +215,7 @@ func (p *EmitterParams) birthOf(k uint64) uint32 {
 	n := uint32(1)
 	if b := uint64(max(p.Burst, 0)); k >= b {
 		if r := p.perTick(); r > 0 {
-			n = uint32(max(math.Ceil(float64(k-b+1)/r), 1))
+			n = uint32(min(max(math.Ceil(float64(k-b+1)/r), 1), math.MaxUint32))
 		}
 	}
 	for n > 1 && p.SpawnTotal(n-1) > k {
@@ -196,14 +234,23 @@ func (p *EmitterParams) ReplacedInStep(s uint32) uint64 {
 	k0, k1 := p.SpawnTotal(s), p.SpawnTotal(s+1)
 	n := uint64(p.capacity())
 	var replaced uint64
-	// A spawn of this step whose slot this step has already filled.
-	if k1 > k0+n {
-		replaced = k1 - (k0 + n)
-		k1 = k0 + n
+	if k1 <= k0 {
+		return 0
 	}
-	// The others meet spawn k-n, born in an earlier step: is it alive?
+	// A spawn of this step whose slot this step has already filled. (By
+	// the count: k0+n may be past the largest uint64.)
+	first := k1 - k0 // the spawns that are a slot's first of this step
+	if first > n {
+		replaced = first - n
+		first = n
+	}
+	// Those meet spawn k-n, born in an earlier step: is it alive?
 	lo, _ := p.LifeTicks()
-	for k := max(k0, n); k < k1; k++ {
+	for i := uint64(0); i < first; i++ {
+		k := k0 + i
+		if k < n {
+			continue // the slot's first spawn ever
+		}
 		j := k - n
 		if age := (s + 1) - p.birthOf(j); age < lo || age < p.lifeOf(j) {
 			replaced++
@@ -269,7 +316,7 @@ func (p *EmitterParams) coneSpan() float32 {
 func (p *EmitterParams) Spawn(k uint64, birth uint32) EmitterParticle {
 	i := uint32(k)
 	u := func(c uint32) float32 { return emitUnit(EmitRand(p.Seed, i, c)) }
-	speed := p.Speed[0] + (p.Speed[1]-p.Speed[0])*u(emitSpeed)
+	speed := p.Speed[0] + p.speedSpan()*u(emitSpeed)
 	ct := 1 - p.coneSpan()*u(emitCos)
 	st := float32(math.Sqrt(float64(max((1-ct)*(1+ct), 0))))
 	phi := float64(u(emitPhi) * (2 * math.Pi))
@@ -362,7 +409,10 @@ func (e *Emitter) Live() int {
 	return n
 }
 
-// Step advances the emitter by one tick.
+// Step advances the emitter by one tick. It writes at most a particle a
+// slot, whatever the rate asks for: of the step's spawns (the first
+// 2^32-1 of them, as in the compute pass) each slot keeps the last to
+// fall on it, and the spawns before that one are only counted.
 func (e *Emitter) Step() {
 	p := &e.P
 	now := e.Tick + 1
@@ -377,13 +427,26 @@ func (e *Emitter) Step() {
 		}
 	}
 	n := uint64(len(e.Parts))
-	k1 := p.SpawnTotal(now)
-	for k := e.Spawned; k < k1; k++ {
-		q := &e.Parts[k%n]
-		if q.Life != 0 {
-			e.Replaced++
+	k0, k1 := e.Spawned, p.SpawnTotal(now)
+	if k1 > k0 && n > 0 {
+		all := k1 - k0
+		w := min(all, stepSpawns)
+		end := k0 + w
+		if w > n {
+			// Every slot is spawned onto, and all but n of the spawns
+			// onto a slot this step has already filled.
+			e.Replaced += all - n
+			k0 = end - n
+		} else {
+			e.Replaced += all - w
 		}
-		*q = p.Spawn(k, now)
+		for k := k0; k < end; k++ {
+			q := &e.Parts[k%n]
+			if q.Life != 0 {
+				e.Replaced++
+			}
+			*q = p.Spawn(k, now)
+		}
 	}
 	e.Spawned, e.Tick = k1, now
 }

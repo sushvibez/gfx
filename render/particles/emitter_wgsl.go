@@ -180,7 +180,7 @@ func (p *EmitterParams) SimBlock(tick0 uint32, ticks int, reset bool) EmitterSim
 		LifeLo: lo, LifeSpan: hi - lo + 1,
 		Pos:     v4(p.Pos, p.tick()),
 		Extent:  v4(p.Extent, p.coneSpan()),
-		Speed:   [4]float32{p.Speed[0], p.Speed[1] - p.Speed[0], p.Drag, p.Bounce},
+		Speed:   [4]float32{p.Speed[0], p.speedSpan(), p.Drag, p.Bounce},
 		Gravity: v4(p.Gravity, p.Ground),
 		Wind:    v4(p.Wind, 0),
 		AcrossT: v4(t, 0), AcrossB: v4(b, 0), AlongD: v4(d, 0),
@@ -193,7 +193,7 @@ func (p *EmitterParams) SimBlock(tick0 uint32, ticks int, reset bool) EmitterSim
 	}
 	for s := 0; s < ticks; s++ {
 		k0, k1 := p.SpawnTotal(tick0+uint32(s)), p.SpawnTotal(tick0+uint32(s)+1)
-		blk.Spawns[s] = [4]uint32{uint32(k0 % n), uint32(min(k1-k0, 1<<32-1)), uint32(k0), 0}
+		blk.Spawns[s] = [4]uint32{uint32(k0 % n), uint32(min(k1-k0, stepSpawns)), uint32(k0), 0}
 	}
 	return blk
 }

@@ -116,9 +116,23 @@ var emitterFields = [...]emitterField{
 //   - bounds that are inverted: a BoundsLo over its BoundsHi on any axis.
 //     (Equal on every axis is no box: the emitter is then never culled.)
 //
-// A description it passes is one NewEmitter takes. It does not judge the
-// look: a rate the capacity cannot hold (the oldest are replaced), a Drag
-// the explicit step swings on, or bounds the particles leave.
+// A description it passes is one NewEmitter takes, and one that runs in
+// bounded time whatever its numbers: no rate, burst, speed, life or tick
+// is refused for being large, because the rules in particles hold for any
+// finite description (a step writes at most a particle a slot, on the CPU
+// as in the compute pass; the spawn count stops at the largest uint64 and
+// never goes down; the width of the speed range is at most the largest
+// float32; lifetimes and ticks are clamped where they become counts).
+//
+// It does not judge the look: a rate the capacity cannot hold (the oldest
+// are replaced; from Capacity particles a tick on, every slot is born
+// again every tick, and a rate over 2^32 a tick, 2.6e11 a second at 60
+// Hz, fills the spawn count within the life of the tick counter, after
+// which the emitter spawns nothing until it is restarted), a Drag the
+// explicit step swings on, bounds the particles leave, a Tick so short
+// that frames drop most of the steps asked for (EmitterMaxPending), or
+// numbers so large that positions and colours leave a float32's range in
+// flight (nothing checks those).
 func ValidateEmitter(p particles.EmitterParams) error {
 	bad := func(field, why string, v any) error {
 		return fmt.Errorf("render: emitter: %s %v %s", field, v, why)
