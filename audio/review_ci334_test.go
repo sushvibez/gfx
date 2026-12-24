@@ -117,21 +117,34 @@ func TestReviewCI334LateJudgedByLongWrites(t *testing.T) {
 		}
 		return 0
 	}
-	s, short, owed := reviewRun(slowDevice, 0)
-	t.Logf("a device that sleeps long: %d late, %d short writes, %d blocks overrun, worst write %v", s.Late, short, owed, s.WorstWrite)
-	if s.Late > owed+2 {
-		t.Errorf("a device that sleeps long: %d late, and it overran %d blocks: the bound would fail a healthy mixer", s.Late, owed)
-	}
-	// (Adapted after this failed once on the hosted Windows runner, run
-	// 51269214186: the machine was so slow in that half second that the
-	// device took 59 blocks, under TestStats's count of 70, and this
-	// demonstration takes each half second once. A half second in which
-	// the machine could not keep the device's pace is not judged here;
-	// TestStatsSlowDevice judges the same device with TestStats's tries.)
-	if s.Chunks < statsFewestBlocks {
-		t.Logf("this machine did not keep the device's pace in this half second (%d blocks of about 94): TestStats's conditions are not judged on it", s.Chunks)
-	} else if !reviewStatsVerdict(s, owed) {
-		t.Errorf("a device that sleeps long fails TestStats's conditions: stats %+v, %d short", s, short)
+	// (Adapted three times. As written this part took one half second and
+	// held it to "late <= blocks the device overran + 2" and to TestStats's
+	// conditions. On the hosted Windows runner that failed twice on main:
+	// run 51269214186, where the machine was so slow that the device took
+	// 59 blocks of about 94, and run 51320144448, 31 late with 27 overrun.
+	// What holds up the mixer's own thread between blocks is in no write
+	// of the device, which is what round 2 of #334 found and gave
+	// TestStats a control device for; the bound without one does not
+	// hold on that machine. So this part is judged as TestStats and
+	// TestStatsSlowDevice are: a control device runs beside it, the half
+	// second is held to TestStats's whole judgement (statsRun.faults,
+	// which allows the control's overruns too), and one that fails is
+	// taken again, statsTries at most.)
+	var s Stats
+	var short, owed int
+	for try := 1; ; try++ {
+		stop := startControl()
+		s, short, owed = reviewRun(slowDevice, 0)
+		r := statsRun{Stats: s, overran: owed, control: stop()}
+		t.Logf("a device that sleeps long: %d late, %d short writes, %d blocks overrun, the control device %d, worst write %v", s.Late, short, owed, r.control, s.WorstWrite)
+		faults := r.faults()
+		if len(faults) == 0 {
+			break
+		}
+		if try == statsTries {
+			t.Errorf("a device that sleeps long fails TestStats's judgement in %d half seconds; in the last, %v: %v", statsTries, r, faults)
+			break
+		}
 	}
 
 	s, short, owed = reviewRun(nil, 20*time.Millisecond)

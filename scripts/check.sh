@@ -234,9 +234,17 @@ shot() {
 }
 
 # have_wgpu: whether there is a wgpu-native library to render with, where
-# the tests and the examples look for it.
+# the tests and the examples look for it. Only this platform's file
+# counts (gpu/wgpu_native.go): a tree that holds another platform's
+# library alone, as one shared between Windows and WSL can, has none to
+# load, and every GPU test would skip under a bucket that said it passed.
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*) WGPU_FILE=wgpu_native.dll ;;
+  Darwin*) WGPU_FILE=libwgpu_native.dylib ;;
+  *) WGPU_FILE=libwgpu_native.so ;;
+esac
 have_wgpu() {
-  [ -f "build/wgpu/libwgpu_native.so" ] || [ -f "build/wgpu/wgpu_native.dll" ] || [ -n "${GFX_WGPU_LIB:-}" ]
+  [ -f "build/wgpu/$WGPU_FILE" ] || [ -n "${GFX_WGPU_LIB:-}" ]
 }
 nogpu=""
 NOGPU="check: wgpu-native missing and GFX_ALLOW_NO_GPU set: the GPU tests and the screenshots are skipped, so this is not the $BUCKET bucket (run scripts/fetch-wgpu.sh, or set GFX_WGPU_LIB)"

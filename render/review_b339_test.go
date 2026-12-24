@@ -223,3 +223,57 @@ func TestReviewB339WhatAMeanOfEightSees(t *testing.T) {
 		t.Errorf("the measurement says nothing: two runs of the same look differ by %.3f", noise)
 	}
 }
+
+// Round 2. The shader-module cache has two sides. That one source is
+// compiled once is modulesSharedOnDevice's (TestPostWarmDefaultLook), by
+// counts on a device of its own. The other side is the key: two sources
+// must never get one module, whatever label they come under. The two
+// tracing passes ask under one label for two sources (without and with the
+// mesh traversal), so a cache keyed by label would give a scene with
+// meshes the shader that does not trace them. With the key made the label
+// for those two passes (a scratch copy, 2026-12-23) the whole -short suite
+// passes and so does TestShaderModulesCompileOnce; this fails. It needs no
+// device of its own and counts nothing that another test compiled: it
+// compares the modules it is handed.
+func TestReviewB339R2ModuleCacheKey(t *testing.T) {
+	dev, _ := headlessDevice(t)
+	errs := gpu.ErrorCount()
+	const a = "@fragment fn fs() -> @location(0) vec4f { return vec4f(0.25); }\n"
+	const b = "@fragment fn fs() -> @location(0) vec4f { return vec4f(0.75); }\n"
+	get := func(label, src string) *gpu.ShaderModule {
+		t.Helper()
+		m, err := shaderModule(dev, label, src)
+		if err != nil || m == nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		return m
+	}
+	a1 := get("review-b339-one", a)
+	c0 := pipeCounts()
+	if again := get("review-b339-one", a); again != a1 {
+		t.Error("one source asked for twice under one label is two modules")
+	}
+	if other := get("review-b339-two", a); other != a1 {
+		t.Error("one source under two labels is two modules: the label is in the key")
+	}
+	if made := pipeCounts().since(c0); made.modules != 0 {
+		t.Errorf("asking again for a source that is compiled compiled %d modules", made.modules)
+	}
+	if b1 := get("review-b339-one", b); b1 == a1 {
+		t.Error("two sources under one label are one module: the source is not in the key")
+	}
+	// The passes that do ask under one label for two sources.
+	for _, pass := range []struct{ label, body string }{
+		{"post-bounce", postBounceWGSL},
+		{"post-reflect", postReflectWGSL},
+	} {
+		plain := get(pass.label, postCommonWGSL+traceWGSL+traceNearestWGSL(false)+pass.body)
+		mesh := get(pass.label, postCommonWGSL+traceWGSL+traceNearestWGSL(true)+pass.body)
+		if plain == mesh {
+			t.Errorf("%s: the pass without the mesh traversal and the one with it are one module", pass.label)
+		}
+	}
+	if n := gpu.ErrorCount(); n != errs {
+		t.Errorf("%d GPU errors", n-errs)
+	}
+}
