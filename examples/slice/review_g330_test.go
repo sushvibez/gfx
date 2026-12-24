@@ -1,0 +1,325 @@
+//go:build linux || windows
+
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sushvibez/gfx/content"
+	"github.com/sushvibez/gfx/render"
+	"github.com/sushvibez/gfx/render/particles"
+)
+
+// Reviewer's tests for roadmap G3-30, round 1: the slice's emitter from
+// cooked content that is not what its own cook writes, on a renderer that
+// has had a slice, and at ticks reached with frames at any cadence.
+
+// TestReviewG330CookerAddedLater: an output directory cooked once without
+// the emitter cooker (the emitter taken as plain data, which the slice
+// refuses, saying that the cook has to name the cooker) and then cooked
+// again with it, nothing else changed, holds an emitter: the incremental
+// cook does not reuse the entry the other cooker made.
+func TestReviewG330CookerAddedLater(t *testing.T) {
+	out := t.TempDir()
+	if _, _, err := content.CookReport("content", out, content.Options{NoMetaWrite: true}); err != nil {
+		t.Fatal(err)
+	}
+	m, rep, err := content.CookReport("content", out, cookOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := m.Find(content.PathID("fx/sparks.emitter.json"))
+	if e == nil || e.Kind != render.EmitterKind {
+		t.Fatalf("after the cook that names the cooker the entry is %+v (cooked %v)", e, rep.Cooked)
+	}
+	if strings.Join(rep.Cooked, ",") != "fx/sparks.emitter.json" {
+		t.Errorf("the second cook cooked %v, want the emitter alone", rep.Cooked)
+	}
+	c, err := openCooked(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	level, err := readJSON[levelDoc](c, "level.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := c.emitterParams(level.Emitter); err != nil || p.Rate != 240 {
+		t.Fatalf("the slice on that cook: %+v (%v)", p, err)
+	}
+	// And back: the cooker dropped again, the entry is data again.
+	m, _, err = content.CookReport("content", out, content.Options{NoMetaWrite: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := m.Find(content.PathID("fx/sparks.emitter.json")); e == nil || e.Kind != "data" {
+		t.Errorf("the cooker dropped again, the entry is %+v", e)
+	}
+}
+
+// rvLooseEmitterCooker writes a manifest entry of kind "emitter" whose
+// file is whatever the source held: a cook by another tool, or by a
+// cooker of another version, that did not validate.
+type rvLooseEmitterCooker struct{ render.EmitterCooker }
+
+func (rvLooseEmitterCooker) Cook(a content.Asset) (map[string][]byte, error) {
+	return map[string][]byte{render.EmitterOutput: a.Data}, nil
+}
+
+// TestReviewG330CookedFormCheckedAtLoad: the slice validates the cooked
+// emitter again when it loads it. A package whose manifest says "emitter"
+// over a file that is not one (a negative rate, bounds inside out, a
+// later version, not JSON at all, a capacity over the limit) is refused,
+// by the source's name and the reason, before an emitter is made.
+func TestReviewG330CookedFormCheckedAtLoad(t *testing.T) {
+	for name, c := range map[string]struct{ text, want string }{
+		"a negative rate":   {`{"version":1,"rate":-5}`, "rate -5 is negative"},
+		"bounds inside out": {`{"version":1,"rate":5,"boundsLo":[1,0,0],"boundsHi":[0,1,1]}`, "the bounds are inverted"},
+		"a later version":   {`{"version":2,"rate":5}`, "version 2"},
+		"not JSON":          {"sparks", "not a JSON object"},
+		"too many slots":    {`{"version":1,"capacity":2000000}`, "capacity 2000000 is over"},
+		"an unknown field":  {`{"version":1,"rate":5,"curve":[0,1]}`, `unknown field "curve"`},
+	} {
+		src := t.TempDir()
+		copyTree(t, "content", src)
+		if err := os.WriteFile(filepath.Join(src, "fx", "sparks.emitter.json"), []byte(c.text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out := t.TempDir()
+		opts := content.Options{NoMetaWrite: true, Cookers: append([]content.Cooker{rvLooseEmitterCooker{}}, content.DefaultCookers()...)}
+		if _, err := content.Cook(src, out, opts); err != nil {
+			t.Fatal(err)
+		}
+		ck, err := openCooked(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		level, err := readJSON[levelDoc](ck, "level.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := ck.emitterParams(level.Emitter)
+		if err == nil || !strings.Contains(err.Error(), "fx/sparks.emitter.json") || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: the slice took it as %+v (%v), want a refusal that says %q", name, p, err, c.want)
+		}
+		if p != (particles.EmitterParams{}) {
+			t.Errorf("%s: refused, with a description: %+v", name, p)
+		}
+	}
+}
+
+// TestReviewG330HandEditedCook: a cooked emitter changed by hand in the
+// output directory (a good emitter file, other values) under the manifest
+// the cook wrote. What does the slice run?
+func TestReviewG330HandEditedCook(t *testing.T) {
+	out := t.TempDir()
+	m, err := content.Cook("content", out, cookOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := m.Find(content.PathID("fx/sparks.emitter.json"))
+	path := filepath.Join(out, filepath.FromSlash(e.Outputs[0].Path))
+	good, _ := os.ReadFile(path)
+	edited := strings.Replace(string(good), `"rate":240`, `"rate":999`, 1)
+	if edited == string(good) {
+		t.Fatalf("the cooked file has no rate of 240: %s", good)
+	}
+	if err := os.WriteFile(path, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := openCooked(out)
+	if err != nil {
+		t.Logf("the pack does not open: %v", err)
+		return
+	}
+	level, err := readJSON[levelDoc](c, "level.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.emitterParams(level.Emitter)
+	t.Logf("a cooked emitter edited by hand (rate 999 under the cook's manifest): the slice reads rate %v, err %v", p.Rate, err)
+	if err == nil {
+		t.Errorf("the slice runs a cooked emitter that is not the one its manifest lists (rate %v): the output's hash is not checked when a cook's directory is read", p.Rate)
+	}
+}
+
+// TestReviewG330TwoSlicesOneRenderer: sliceEmitters, the package's map of
+// each renderer's emitter. A second slice on a renderer gets an emitter
+// of its own that runs; the first slice's is released by it (the first
+// slice then has none, and its report says so); a slice on a new renderer
+// after the first renderer was released works; and the map keeps an entry
+// for every renderer there has been.
+func TestReviewG330TwoSlicesOneRenderer(t *testing.T) {
+	long(t) // three slices on two devices: 6 s
+	needGPU(t)
+	c, err := cookTo(t, "content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := len(sliceEmitters)
+	o, s1, err := startWith(c, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := frameAt(o, s1, 20); err != nil {
+		t.Fatal(err)
+	}
+	e1 := s1.emitter
+	s2, err := newSlice(c, o.r3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.emitter == nil || s2.emitter == e1 || s2.emitter.Stats().Capacity != 2048 {
+		t.Fatalf("the second slice's emitter: %+v", s2.emitter)
+	}
+	if st := e1.Stats(); st.Capacity != 0 || st.GPU {
+		t.Errorf("the first slice's emitter is still the renderer's after a second slice: %+v", st)
+	}
+	if _, err := s1.emitterReport(); err == nil {
+		t.Error("the first slice reports on an emitter it no longer has")
+	} else {
+		t.Logf("the first slice after the second was made: %v", err)
+	}
+	if _, err := frameAt(o, s2, 40); err != nil {
+		t.Fatal(err)
+	}
+	slots, err := s2.emitter.ReadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oracle := particles.NewEmitter(s2.emitter.Params())
+	for i := 0; i < 40; i++ {
+		oracle.Step()
+	}
+	if got, want := stateOf(slots), stateOf(oracle.Parts); got.Hash != want.Hash || got.Live != want.Live || s2.emitter.Stats().Tick != 40 {
+		t.Errorf("the second slice's emitter at tick 40: %d live (%016x), the CPU rule %d (%016x)", got.Live, got.Hash, want.Live, want.Hash)
+	}
+	// The renderer goes first; then another slice on another.
+	o.r3.Release()
+	if st := s2.emitter.Stats(); st.Capacity != 0 {
+		t.Errorf("the renderer released, the slice's emitter is %+v", st)
+	}
+	o2, s3, err := startWith(c, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := frameAt(o2, s3, 10); err != nil {
+		t.Fatal(err)
+	}
+	if st := s3.emitter.Stats(); st.Tick != 10 || st.Capacity != 2048 {
+		t.Errorf("a slice on a new renderer: %+v", st)
+	}
+	o2.r3.Release()
+	t.Logf("sliceEmitters held %d renderers before the test and holds %d after it: both released ones are still keys", before, len(sliceEmitters))
+}
+
+// TestReviewG330EmitterTickIsTheRoutes: at route tick 300 the emitter is
+// at tick 300 with nothing dropped and the CPU rule's slots, whether
+// every tick was drawn, every third, every twentieth, or none.
+func TestReviewG330EmitterTickIsTheRoutes(t *testing.T) {
+	long(t) // four walks, a device each: 11 s
+	needGPU(t)
+	c, err := cookTo(t, "content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const last = 300
+	var want emitterState
+	for _, every := range []int{0, 1, 3, 20} {
+		o, s, err := startWith(c, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if every > 0 {
+			for s.tick < last {
+				s.step()
+				if s.tick%every == 0 {
+					if err := o.frame(s); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+		if _, err := frameAt(o, s, last); err != nil {
+			t.Fatal(err)
+		}
+		st := s.emitter.Stats()
+		slots, err := s.emitter.ReadState()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := stateOf(slots)
+		if want.Hash == 0 {
+			oracle := particles.NewEmitter(s.emitter.Params())
+			for i := 0; i < last; i++ {
+				oracle.Step()
+			}
+			want = stateOf(oracle.Parts)
+		}
+		if st.Tick != last || st.Dropped != 0 || st.Pending != 0 || got.Hash != want.Hash || got.Live != want.Live {
+			t.Errorf("a frame every %d ticks: tick %d, dropped %d, pending %d, %d live (%016x); the CPU rule: %d live (%016x)",
+				every, st.Tick, st.Dropped, st.Pending, got.Live, got.Hash, want.Live, want.Hash)
+		}
+		o.r3.Release()
+	}
+}
+
+// TestReviewG330FirstEmitterFrame: the route's first frames by CPU time,
+// with the emitter hidden and then shown. The renderer builds the
+// particle pass and the emitter's draw pipelines (a shader module and two
+// render pipelines) the first time an emitter is drawn, inside that frame;
+// PipelineCounts, the figure -check prints as "on the render path", counts
+// material pipelines and does not see them. The slice's first frame is
+// that frame (the emitter is in the view from route tick 1), so the first
+// frame of a slice that warmed its pipelines waits for them all the same.
+// The bound is loose on purpose (a shared GPU): the frame that first draws
+// the emitter may take ten times the first frame without it, and 50 ms.
+func TestReviewG330FirstEmitterFrame(t *testing.T) {
+	needGPU(t)
+	c, err := cookTo(t, "content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, s, err := startWith(c, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.r3.Release()
+	frame := func() time.Duration {
+		t.Helper()
+		s.step()
+		start := time.Now()
+		if err := o.frame(s); err != nil {
+			t.Fatal(err)
+		}
+		return time.Since(start)
+	}
+	s.emitter.Hidden = true
+	hidden := frame() // the slice's first frame, without the emitter
+	var quiet []time.Duration
+	for i := 0; i < 20; i++ {
+		quiet = append(quiet, frame())
+	}
+	s.emitter.Hidden = false
+	shown := frame() // the first frame that draws the emitter
+	if st := s.emitter.Stats(); st.Culled {
+		t.Skip("the emitter is not in the view at the route's start")
+	}
+	var after []time.Duration
+	for i := 0; i < 20; i++ {
+		after = append(after, frame())
+	}
+	sort.Slice(quiet, func(i, j int) bool { return quiet[i] < quiet[j] })
+	sort.Slice(after, func(i, j int) bool { return after[i] < after[j] })
+	warm, onPath := o.r3.PipelineCounts()
+	r := func(d time.Duration) time.Duration { return d.Round(10 * time.Microsecond) }
+	t.Logf("first frame, emitter hidden: %v (the next 20: p50 %v, worst %v); the first frame that draws the emitter: %v (the next 20: p50 %v, worst %v); PipelineCounts: %d warmed, %d on the render path",
+		r(hidden), r(quiet[10]), r(quiet[19]), r(shown), r(after[10]), r(after[19]), warm, onPath)
+	if shown > 50*time.Millisecond && shown > 10*hidden {
+		t.Errorf("the first frame that draws the slice's emitter takes %v of CPU time; the slice's first frame without it takes %v, and PipelineCounts says %d pipelines were built on the render path", r(shown), r(hidden), onPath)
+	}
+}
