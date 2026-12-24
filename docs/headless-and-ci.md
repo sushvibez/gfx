@@ -286,7 +286,7 @@ So `-short` is the regression bucket and no `-short` is the full one, in
 `grep -rn 'long(t)' --include='*_test.go' .` lists the long tests: today
 19 in `render` (the long temporal anti-aliasing runs, `Post.Warm` on four
 devices, the exact shader-module counts, the path cache and tessellation
-corpora, the effect toggles), `audio`'s `TestWinmmRecoversFromAStall`, two
+corpora, the effect toggles), `audio`'s `TestWinmmRecoversFromAStall`, four
 of `examples/slice` and three of `examples/fps`. A few older tests skip
 under `-short` with words of their own, for the same reason, and stay as
 they are: `TestSliceDesignerWorkflow`, `TestPackagedRouteRuns` and the
@@ -348,6 +348,7 @@ for the long one's ground.
 | `examples/fps`'s `TestFPSReportDeterministic`, `TestFPSReportGPUTimingOff` | `TestFPSReportFile`, `TestFPSTraceReplay`; `gpu`'s `TestTimestampPasses` one layer down | The report's determinism |
 | `examples/fps`'s `TestReviewG05CheckpointCapturesAreDecodable` | `TestBenchRendered`: the same rendered bench, seven frames and a trace written | That the captures decode at 1024 by 640 under their checkpoints' names, with draw telemetry in the trace |
 | `examples/slice`'s `TestSliceRouteNod`, `TestSliceCullRoute` | `TestSliceRoute`; `render`'s own tests of animation layers and of frustum culling | The nod on the slice's route; the route's picture with culling and without |
+| `examples/slice`'s `TestSliceShadowBudget` (the route to tick 300 three times: no limit on the shadow maps redrawn a frame, a limit of 1, of 2; a device for each walk; 7.8 to 8.2 s on 2026-12-24 with an editor at 12 to 13 % of the GPU, 11.1 to 11.5 s in the review of G3-13) and the reviewer's `TestReviewG313SliceMidRoute` | `TestSliceShadowBudgetStart` (2.7 to 2.9 s in the same runs): the first 60 ticks at a limit of 1 and without one, both walks on one device. The slice's `-shadow-budget` reaches the renderer, no frame draws more than the limit or puts a pass off past the bound, the walker's two passes take turns (30 frames each of 60), the depth draws are about half the unlimited walk's, and once the walker stands the picture is the unlimited one's. With the flag not passed on, with a limit that puts nothing off, or with a deferred pass never drawn again, it fails. `render`'s `TestShadowBudget*`, `TestShadowCasterElsewhere` and the short `TestReviewG313*` hold the renderer's side | The checkpoints at the doorway and in the yard under a limit; cells streaming in and out with lamps over them (the other three lamps' maps drawn 3, 2 and 2 times); a limit of 2; a walk on a device of its own under a limit; the reviewer's pictures in mid-route with a pass deferred |
 | `script/cmd/package`'s three tests, `TestSliceDesignerWorkflow`, `TestPackagedRouteRuns` (older `-short` skips) | nothing of packaging | Cooking, building and launching a packaged program |
 
 ### Where the long tests run
