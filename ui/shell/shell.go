@@ -95,6 +95,9 @@ type Options struct {
 	X, Y       int
 	Positioned bool
 	Fullscreen bool
+	// EmbedsWindows lets windows of another program show inside this one,
+	// as children of App.Win.HWND() (Windows; see app.Options).
+	EmbedsWindows bool
 
 	// Splash puts something on the window while Hooks.Init runs (making
 	// the 3D renderer, its pipelines and the app's first assets can take
@@ -1158,7 +1161,7 @@ func (o Options) window(hidden bool) app.Options {
 	return app.Options{Title: o.Title, Width: o.Width, Height: o.Height,
 		Undecorated: o.Undecorated, Transparent: o.Transparent, Hidden: hidden,
 		Unmovable: o.Unmovable, Unresizable: o.Unresizable, Unminimizable: o.Unminimizable,
-		X: o.X, Y: o.Y, Positioned: o.Positioned, Fullscreen: o.Fullscreen}
+		X: o.X, Y: o.Y, Positioned: o.Positioned, Fullscreen: o.Fullscreen, EmbedsWindows: o.EmbedsWindows}
 }
 
 // withDefaults fills the zero fields every runner defaults the same way.

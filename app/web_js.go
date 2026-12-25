@@ -38,6 +38,9 @@ type Options struct {
 	// on the web this only means the canvas starts at screen size — actual
 	// fullscreen needs a user gesture (see SetFullscreen).
 	Fullscreen bool
+	// EmbedsWindows lets child windows of other programs show; only the
+	// Win32 backend needs it (accepted here for API parity).
+	EmbedsWindows bool
 }
 
 // Window is a canvas plus the requestAnimationFrame pump.

@@ -49,6 +49,9 @@ type Options struct {
 	// Fullscreen requests a borderless window covering the target monitor;
 	// an Android surface is always fullscreen already.
 	Fullscreen bool
+	// EmbedsWindows lets child windows of other programs show; only the
+	// Win32 backend needs it (accepted here for API parity).
+	EmbedsWindows bool
 }
 
 // Window wraps the system ANativeWindow.

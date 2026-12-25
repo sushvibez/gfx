@@ -92,6 +92,7 @@ err := shell.RunUI(shell.Options{
 | `EventDriven` | a `FrameStart` hook that only reacts to events, so idle skipping stays on |
 | `Undecorated`, `ResizeBand`, `Transparent` | client-side decorations: the shell handles border resizing and `Hooks.DragRegion` moving |
 | `Unmovable`, `Unresizable`, `Unminimizable` | window hints (Windows; X11 through window-manager hints) |
+| `EmbedsWindows` | windows of another program show as children of this one (Windows, where they are invisible otherwise) |
 | `X`, `Y`, `Positioned`, `Fullscreen` | placement in virtual-desktop pixels, borderless over the monitor containing (X, Y) |
 
 The general form is `shell.Run(o, shell.Hooks{...})`:
@@ -203,6 +204,7 @@ more methods:
 | `Workbench.Empty`, `Say`, `Ask`, `OpenMenu`, `Colors`, `Icon` | what a pane needs to look like the frame around it |
 | `Workbench.Post` | hands work from any goroutine to the UI goroutine, at once |
 | `Tool.Keeper` | unsaved work: Save, Don't save or Cancel before the pane, the project or the window closes, shown or not; `WhenSaved` asks the same for a step of the program's own, such as opening another file |
+| `Workbench.ReservedKeys`, `Key`, `Options.EmbedsWindows` | for a pane that holds a window of another program: the shortcuts to catch there, where to hand them, and the window that shows such children |
 | `Workbench.OnProject` | a call after the project folder has changed |
 | `Workbench.FilesChanged` | the Files tool reads the open folders again, after the program has written there |
 | `AddCommand` | the command palette, a shortcut, the title bar's run list (`Runner`) |

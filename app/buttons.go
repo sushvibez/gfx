@@ -3,8 +3,8 @@ package app
 // heldButtons tracks the mouse buttons a window saw go down and not up,
 // so a focus loss can end them (MouseCancel) when their release goes to
 // another window: the browser never sends a canvas the mouseup of a press
-// released elsewhere, and Win32 delivers a button-up only to the window
-// under the pointer unless it captured the mouse.
+// released elsewhere, and on Win32 the mouse capture of a drag ends with
+// the focus.
 type heldButtons uint8
 
 // note updates the set from one event.

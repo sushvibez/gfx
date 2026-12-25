@@ -66,8 +66,19 @@ func (s *Workbench) WindowOptions() uishell.Options {
 	return uishell.Options{
 		Title: s.windowTitle(), Width: w, Height: h, FontSize: fontPx,
 		FontPaths: []string{findFont("Inter-Regular.ttf")}, ClearHex: 0x26282c,
-		Undecorated: true, EventDriven: true,
+		Undecorated: true, EventDriven: true, EmbedsWindows: s.opts.EmbedsWindows,
 	}
+}
+
+// ReservedKeys are the shortcuts that work whatever pane has the keyboard,
+// as they stand with the user's own ("Ctrl+Shift+P"). A pane whose window
+// belongs to another program has to catch them there and pass them to Key.
+func (s *Workbench) ReservedKeys() []string {
+	var out []string
+	for _, b := range s.keymap.Reserved() {
+		out = append(out, b.Keys)
+	}
+	return out
 }
 
 // Hooks connect the workbench to the runner. Encode3D is set only when a tool
