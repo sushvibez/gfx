@@ -441,3 +441,177 @@ func TestQuietCommand(t *testing.T) {
 		}
 	}
 }
+
+// -tests writes every test's verdict that was read, a line each: what a
+// run of one shard of a package is held to (internal/testshard -ran).
+// Tests and not subtests; a test whose package got no result line has "-"
+// for it; the file is this run's alone, written anew.
+func TestTestsFile(t *testing.T) {
+	dir := t.TempDir()
+	file := dir + "/tests.txt"
+	if err := os.WriteFile(file, []byte("PASS 9.99 old/run TestOfAnEarlierRun\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	in := fixture(t, "verbose.txt") + "=== RUN   TestCutOff\n--- PASS: TestCutOff (3.00s)\n=== RUN   TestRunning\n"
+	status := options{name: "run", testsPath: file}.run(strings.NewReader(in), io.Discard, io.Discard)
+	b, _ := os.ReadFile(file)
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	if status != 1 || len(lines) != 18 {
+		t.Fatalf("status %d, %d lines:\n%s", status, len(lines), b)
+	}
+	if lines[0] != "PASS 0.03 example.test/verbose/bad TestPasses" || lines[1] != "FAIL 0.02 example.test/verbose/bad TestFailsPlain" || lines[17] != "PASS 3.00 - TestCutOff" {
+		t.Errorf("the first two and the last: %q, %q, %q", lines[0], lines[1], lines[17])
+	}
+	wantIn(t, string(b), "SKIP 0.00 example.test/verbose/bad TestSkips\n", "SKIP 0.25 example.test/verbose/good TestSkipsLate\n", "PASS 1.10 example.test/verbose/good TestSlowWithSubtests\n")
+	for _, not := range []string{"/n2", "TestSlowWithSubtests/a", "TestHangs", "TestRunning", "TestOfAnEarlierRun"} {
+		if strings.Contains(string(b), not) {
+			t.Errorf("the file has %q:\n%s", not, b)
+		}
+	}
+	// Without -v the failing tests alone have verdicts, and a passing run
+	// none: the file is then empty, which nothing takes for a run of tests.
+	if status := (options{testsPath: file}).run(strings.NewReader("ok  \ta/a\t0.1s\n"), io.Discard, io.Discard); status != 0 {
+		t.Errorf("status %d", status)
+	}
+	if b, err := os.ReadFile(file); err != nil || len(b) != 0 {
+		t.Errorf("after a run without -v: %q, %v", b, err)
+	}
+	// A file that cannot be written is status 2, like a log or a summary.
+	if status := (options{testsPath: dir + "/no such dir/x"}).run(strings.NewReader("ok  \ta/a\t0.1s\n"), io.Discard, io.Discard); status != 2 {
+		t.Errorf("a file that cannot be written: status %d, want 2", status)
+	}
+	// The command's own flag.
+	if _, status := commandOn(t, verboseRun(1, []float64{0.5, 2}), "-quiet", "-tests", file); status != 0 {
+		t.Errorf("the command: status %d", status)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "PASS 0.50 a/p0 TestP0N0\nPASS 2.00 a/p0 TestP0N1\n" {
+		t.Errorf("the command wrote %q", b)
+	}
+}
+
+// -times puts the tests' times on the terminal after the output, where a
+// job's log keeps them: one list, slowest first, between two marker
+// lines, every line of it "seconds package test". The log file, which is
+// go test's output, does not get them.
+func TestTimesOnTheTerminal(t *testing.T) {
+	dir := t.TempDir()
+	on := func(in string, o options) (string, string) {
+		var out strings.Builder
+		o.name, o.logPath, o.times = "tests (framework)", dir+"/log.txt", true
+		os.Remove(o.logPath)
+		q := &quiet{w: &out}
+		o.run(strings.NewReader(in), q, io.Discard)
+		if err := q.end(); err != nil {
+			t.Fatal(err)
+		}
+		log, _ := os.ReadFile(o.logPath)
+		return out.String(), string(log)
+	}
+	// The fixture: its seven tests that took any time are fewer than 25, and
+	// the two of a second or more are among them.
+	in := fixture(t, "verbose.txt")
+	out, log := on(in, options{})
+	want := "== test times (tests (framework))\n" +
+		"Tests: 15 ran and 2 were skipped, in 2.9s by their own times. The 7 slowest took 2.9s of it (seconds, package, test):\n" +
+		"1.30 example.test/verbose/good TestSlowest\n" +
+		"1.10 example.test/verbose/good TestSlowWithSubtests\n" +
+		"0.25 example.test/verbose/good TestSkipsLate (skipped)\n" +
+		"0.12 example.test/verbose/good TestMiddling\n" +
+		"0.04 example.test/verbose/hang TestFine\n" +
+		"0.03 example.test/verbose/bad TestPasses\n" +
+		"0.02 example.test/verbose/bad TestFailsPlain (failed)\n" +
+		"== end of test times\n"
+	if !strings.HasSuffix(out, "FAIL\texample.test/verbose/hang\t4.835s\nFAIL\n"+want) {
+		t.Errorf("after the output:\n%s\nwant it to end with:\n%s", out[max(0, len(out)-900):], want)
+	}
+	if log != "== tests (framework)\n"+in {
+		t.Errorf("the log has %d bytes, want go test's %d and the heading", len(log), len(in))
+	}
+
+	// A passing run of 80 tests: the result lines, then the 25 slowest and
+	// after them the rest of the 72 of a second or more, in one list.
+	out, _ = on(verboseRun(2, quarters(40)), options{})
+	head := "ok  \ta/p0\t195.500s\nok  \ta/p1\t195.500s\n== test times (tests (framework))\n" +
+		"Tests: 80 ran and 0 were skipped, in 6m30s by their own times. The 25 slowest took 3m27s of it. " +
+		"Every test of 1 s or more, slowest first (seconds, package, test): 72 tests, 6m27s; the other 8 took 3.0s.\n" +
+		"9.75 a/p0 TestP0N39\n9.75 a/p1 TestP1N39\n9.50 a/p0 TestP0N38\n"
+	if !strings.HasPrefix(out, head) || !strings.HasSuffix(out, "1.00 a/p0 TestP0N4\n1.00 a/p1 TestP1N4\n== end of test times\n") {
+		t.Errorf("a passing run:\n%s", out)
+	}
+	if got := timesBetweenMarkers(t, out); len(got) != 72 || got[24] != "6.75 a/p0 TestP0N27" {
+		t.Errorf("%d tests between the markers, the 25th %q", len(got), got[min(24, len(got)-1)])
+	}
+
+	// On GitHub the same lines stand inside a group, which its page folds;
+	// the markers are still what a search of the log finds.
+	out, _ = on(verboseRun(1, []float64{0.5, 2}), options{group: true})
+	if want := "ok  \ta/p0\t3.000s\n::group::== test times (tests (framework))\n" +
+		"Tests: 2 ran and 0 were skipped, in 2.5s by their own times. The 2 slowest took 2.5s of it (seconds, package, test):\n" +
+		"2.00 a/p0 TestP0N1\n0.50 a/p0 TestP0N0\n== end of test times\n::endgroup::\n"; out != want {
+		t.Errorf("in a group: %q\nwant: %q", out, want)
+	}
+
+	// The list has the bound the summary's has.
+	long := make([]float64, 1200)
+	for i := range long {
+		long[i] = 2
+	}
+	out, _ = on(verboseRun(1, long), options{})
+	if got := timesBetweenMarkers(t, out); len(got) != listMax || !strings.Contains(out, "\n… 200 more of 1 s or more, in the log\n== end of test times\n") {
+		t.Errorf("%d tests between the markers, want %d and a line for the 200 left out", len(got), listMax)
+	}
+
+	// Tests that took no time, and output without -v, whose only verdicts
+	// are the failing tests': nothing to list, and for the second nothing
+	// at all.
+	out, _ = on(verboseRun(1, []float64{0, 0}), options{})
+	if want := "ok  \ta/p0\t0.500s\n== test times (tests (framework))\nTests: 2 ran and 0 were skipped, in 0.0s by their own times. None took 0.01 s.\n== end of test times\n"; out != want {
+		t.Errorf("no time at all: %q", out)
+	}
+	for _, file := range []string{"linux.txt", "mixed.txt"} {
+		in := fixture(t, file)
+		plain, _, _, _ := runOn(t, in, "")
+		if out, _ := on(in, options{}); out != plain {
+			t.Errorf("%s, which is not -v's: -times printed %d bytes where there were %d", file, len(out), len(plain))
+		}
+	}
+
+	// The command's flag, as check.sh passes it.
+	cmdOut, status := commandOn(t, verboseRun(1, []float64{0.5, 2}), "-quiet", "-times", "-name", "tests (examples)")
+	if got := timesBetweenMarkers(t, cmdOut); status != 0 || len(got) != 2 || got[0] != "2.00 a/p0 TestP0N1" || !strings.Contains(cmdOut, "== test times (tests (examples))\n") {
+		t.Errorf("the command: status %d, %q", status, cmdOut)
+	}
+}
+
+// quarters is n times: 0, 0.25, 0.5 … seconds.
+func quarters(n int) []float64 {
+	var secs []float64
+	for i := 0; i < n; i++ {
+		secs = append(secs, float64(i)/4)
+	}
+	return secs
+}
+
+// timesBetweenMarkers reads the tests' times back from what was printed,
+// as docs/headless-and-ci.md says to read them from a job's log: the
+// lines between the two markers that are "seconds package test".
+func timesBetweenMarkers(t *testing.T, out string) []string {
+	t.Helper()
+	_, rest, ok := strings.Cut(out, "== test times (")
+	body, _, ok2 := strings.Cut(rest, "\n"+timesEnd+"\n")
+	if !ok || !ok2 {
+		t.Fatalf("no markers in %q", out)
+	}
+	var tests []string
+	for _, line := range strings.Split(body, "\n")[1:] {
+		f := strings.Fields(line)
+		if len(f) < 3 || !strings.HasPrefix(f[2], "Test") {
+			continue
+		}
+		if _, err := fmt.Sscanf(f[0], "%f", new(float64)); err != nil {
+			t.Errorf("a line of the list does not start with seconds: %q", line)
+		}
+		tests = append(tests, line)
+	}
+	return tests
+}

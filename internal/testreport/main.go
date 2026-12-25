@@ -24,6 +24,17 @@
 // is a second format to read; the plain text is also what a log read back
 // holds.)
 //
+// -times prints the tests' times after the output as well, as plain text
+// between the lines "== test times (name)" and "== end of test times":
+// GitHub keeps a step's summary on the run's web page and nowhere a
+// terminal reads, and a job's log is one command away (gh run view --log).
+//
+// -tests file writes every test's verdict that was read, a line each, as
+// "VERDICT seconds package name" ("PASS 1.30 example.test/a TestX"; "-"
+// for the package of a test whose package got no result line): under -v
+// that is every test that ran or skipped itself, which is what a run of
+// one shard of a package is checked against (internal/testshard -ran).
+//
 // The log is written line by line as the input arrives, so a run that is
 // killed leaves what it had printed; the summary is written when the input
 // ends. A run that was cut off is summarised afterwards by reading its log
@@ -44,7 +55,8 @@
 // Exit status: 0 when no package failed, 1 when one did, or the output
 // ends in a failing test, a panic or go test's closing FAIL with no
 // package's result line after it, or -gostatus holds a status that is not
-// 0; 2 when the log or the summary could not be written.
+// 0; 2 when the log, the summary or the file of -tests could not be
+// written.
 package main
 
 import (
@@ -67,12 +79,16 @@ func main() {
 	hide := flag.String("hide", "", "do not pass on go test's own \"?\" lines (a package with no tests) containing this; they still reach the log, and a line a test printed is never hidden")
 	goStatus := flag.String("gostatus", "", "a file that holds go test's exit status by the time the input ends")
 	quietFlag := flag.Bool("quiet", false, "for go test -v: pass on a package's verbose output only when the package fails; one that passes is its \"ok\" line, as without -v. The log has every line")
+	testsPath := flag.String("tests", "", "write every test's verdict read to this file when the input ends: \"VERDICT seconds package name\", a line each")
+	times := flag.Bool("times", false, "for go test -v: after the output, print the tests' times as plain text between \"== test times (name)\" and \"== end of test times\": the slowest, and every test of 1 s or more. On GitHub (GITHUB_ACTIONS=true) inside a ::group::, which its page folds")
 	flag.Parse()
+	o := options{name: *name, logPath: *logPath, sumPath: *sumPath, hide: *hide, goStatus: *goStatus, testsPath: *testsPath,
+		times: *times, group: os.Getenv("GITHUB_ACTIONS") == "true"}
 	if !*quietFlag {
-		os.Exit(run(os.Stdin, os.Stdout, os.Stderr, *name, *logPath, *sumPath, *hide, *goStatus))
+		os.Exit(o.run(os.Stdin, os.Stdout, os.Stderr))
 	}
 	q := &quiet{w: os.Stdout}
-	status := run(os.Stdin, q, os.Stderr, *name, *logPath, *sumPath, *hide, *goStatus)
+	status := o.run(os.Stdin, q, os.Stderr)
 	if err := q.end(); err != nil {
 		fmt.Fprintln(os.Stderr, "testreport:", err)
 		status = 2
@@ -162,9 +178,23 @@ func (q *quiet) end() error {
 	return err
 }
 
+// options are the command's flags, but -quiet, which is a filter on its
+// standard output.
+type options struct {
+	name, logPath, sumPath, hide, goStatus, testsPath string
+	times                                             bool // -times: the tests' times after the output
+	group                                             bool // and inside GitHub's "::group::"
+}
+
+// run is the command without -tests, as most of its tests call it.
+func run(stdin io.Reader, stdout, stderr io.Writer, name, logPath, sumPath, hide, goStatus string) int {
+	return options{name: name, logPath: logPath, sumPath: sumPath, hide: hide, goStatus: goStatus}.run(stdin, stdout, stderr)
+}
+
 // run is the command: it copies in to out and to the log, and returns the
 // exit status.
-func run(stdin io.Reader, stdout, stderr io.Writer, name, logPath, sumPath, hide, goStatus string) int {
+func (o options) run(stdin io.Reader, stdout, stderr io.Writer) int {
+	name, logPath, sumPath, hide, goStatus := o.name, o.logPath, o.sumPath, o.hide, o.goStatus
 	var logw *os.File
 	var logErr error
 	if logPath != "" {
@@ -209,6 +239,12 @@ func run(stdin io.Reader, stdout, stderr io.Writer, name, logPath, sumPath, hide
 		}
 	}
 	rep.end()
+	// The tests' times follow the output they were read from. They are not
+	// go test's lines, and the log, which is those, does not get them.
+	if o.times {
+		out.WriteString(rep.timesText(name, o.group))
+		out.Flush()
+	}
 	// go test has returned when its output ends, so its status is there to
 	// be read. A file that is missing or holds no number says nothing.
 	if goStatus != "" {
@@ -239,7 +275,27 @@ func run(stdin io.Reader, stdout, stderr io.Writer, name, logPath, sumPath, hide
 			status = 2
 		}
 	}
+	if o.testsPath != "" {
+		if err := os.WriteFile(o.testsPath, []byte(rep.verdicts()), 0o644); err != nil {
+			fmt.Fprintln(stderr, "testreport:", err)
+			status = 2
+		}
+	}
 	return status
+}
+
+// verdicts is the file of -tests: every test's verdict read, in the order
+// read.
+func (r *report) verdicts() string {
+	var b strings.Builder
+	for _, t := range r.tests {
+		pkg := t.pkg
+		if pkg == "" {
+			pkg = "-"
+		}
+		fmt.Fprintf(&b, "%s %.2f %s %s\n", t.verdict, t.seconds, pkg, t.name)
+	}
+	return b.String()
 }
 
 // pkgResult is one package's line in the output and what came before it.
@@ -759,72 +815,147 @@ const (
 	listMax   = 1000 // lines of that list
 )
 
-// writeTests is where the time went, test by test, for output of go test
-// -v: how many tests ran, the slowest of them in a table, and under it,
-// folded, every test of listFrom seconds or more as "seconds package
-// test" lines, which is what a split of a package over several jobs is
-// worked out from. The times are go test's own, of tests and not of their
+// testTimes is where the time went, test by test, for output of go test
+// -v: the tests slowest first, and what the summary and the terminal say
+// of them. The times are go test's own, of tests and not of their
 // subtests; a package's time is more than its tests' sum by what it does
-// outside them. Output without -v has the failing tests' verdicts alone,
-// and gets nothing.
-func (r *report) writeTests(b *strings.Builder) {
+// outside them.
+type testTimes struct {
+	all          []timed // every verdict, slowest first
+	ran, skipped int
+	sum          float64 // seconds, of all
+	n            int     // the slowest that are shown whatever they took: slowTests at most, none of 0.00 s
+	top          float64 // seconds, of those n
+	listed       int     // tests of listFrom seconds or more
+	listedSum    float64
+}
+
+// times is the tests' times, or nil for output without -v, which has the
+// failing tests' verdicts alone.
+func (r *report) times() *testTimes {
 	if !r.verbose || len(r.tests) == 0 {
-		return
+		return nil
 	}
-	all := append([]timed{}, r.tests...)
-	sort.SliceStable(all, func(i, j int) bool { return all[i].seconds > all[j].seconds })
-	ran, skipped, sum, listed, listedSum := 0, 0, 0.0, 0, 0.0
-	for _, t := range all {
+	tt := &testTimes{all: append([]timed{}, r.tests...)}
+	sort.SliceStable(tt.all, func(i, j int) bool { return tt.all[i].seconds > tt.all[j].seconds })
+	for _, t := range tt.all {
 		if t.verdict == "SKIP" {
-			skipped++
+			tt.skipped++
 		} else {
-			ran++
+			tt.ran++
 		}
-		sum += t.seconds
+		tt.sum += t.seconds
 		if t.seconds >= listFrom {
-			listed++
-			listedSum += t.seconds
+			tt.listed++
+			tt.listedSum += t.seconds
 		}
 	}
-	n := 0
-	for n < len(all) && n < slowTests && all[n].seconds > 0 {
-		n++
+	for tt.n < len(tt.all) && tt.n < slowTests && tt.all[tt.n].seconds > 0 {
+		tt.top += tt.all[tt.n].seconds
+		tt.n++
 	}
+	return tt
+}
+
+// count is the sentence both forms start with.
+func (tt *testTimes) count() string {
 	were := "were"
-	if skipped == 1 {
+	if tt.skipped == 1 {
 		were = "was"
 	}
-	fmt.Fprintf(b, "Tests: %d ran and %d %s skipped, in %s by their own times.", ran, skipped, were, took(sum))
-	if n == 0 {
+	return fmt.Sprintf("Tests: %d ran and %d %s skipped, in %s by their own times.", tt.ran, tt.skipped, were, took(tt.sum))
+}
+
+// line is one test as "seconds package test", the form a list of tests is
+// read back in: by a person, and by whatever adds up the tests of a shard.
+func (t timed) line() string {
+	pkg := t.pkg
+	if pkg == "" {
+		pkg = "-"
+	}
+	return fmt.Sprintf("%.2f %s %s%s", t.seconds, pkg, t.name, verdictNote(t.verdict))
+}
+
+// writeTests is the tests' times in the summary: how many tests ran, the
+// slowest of them in a table, and under it, folded, every test of
+// listFrom seconds or more as "seconds package test" lines, which is what
+// a split of a package over several jobs is worked out from.
+func (r *report) writeTests(b *strings.Builder) {
+	tt := r.times()
+	if tt == nil {
+		return
+	}
+	b.WriteString(tt.count())
+	if tt.n == 0 {
 		b.WriteString(" None took 0.01 s.\n\n")
 		return
 	}
-	top := 0.0
-	for _, t := range all[:n] {
-		top += t.seconds
-	}
-	fmt.Fprintf(b, " The %d slowest took %s of it:\n\n| Seconds | Package | Test |\n|---:|---|---|\n", n, took(top))
-	for _, t := range all[:n] {
+	fmt.Fprintf(b, " The %d slowest took %s of it:\n\n| Seconds | Package | Test |\n|---:|---|---|\n", tt.n, took(tt.top))
+	for _, t := range tt.all[:tt.n] {
 		fmt.Fprintf(b, "| %.2f | %s | `%s`%s |\n", t.seconds, pkgCell(t.pkg), t.name, verdictNote(t.verdict))
 	}
 	b.WriteString("\n")
-	if listed <= n {
+	if tt.listed <= tt.n {
 		return // the table has them all
 	}
 	fmt.Fprintf(b, "<details><summary>Every test of %g s or more: %d tests, %s; the other %d took %s</summary>\n\n```\n",
-		listFrom, listed, took(listedSum), len(all)-listed, took(sum-listedSum))
-	for i, t := range all[:listed] {
+		listFrom, tt.listed, took(tt.listedSum), len(tt.all)-tt.listed, took(tt.sum-tt.listedSum))
+	for i, t := range tt.all[:tt.listed] {
 		if i == listMax {
-			fmt.Fprintf(b, "… %d more, in the log\n", listed-listMax)
+			fmt.Fprintf(b, "… %d more, in the log\n", tt.listed-listMax)
 			break
 		}
-		pkg := t.pkg
-		if pkg == "" {
-			pkg = "-"
-		}
-		fmt.Fprintf(b, "%.2f %s %s%s\n", t.seconds, pkg, t.name, verdictNote(t.verdict))
+		b.WriteString(t.line() + "\n")
 	}
 	b.WriteString("```\n\n</details>\n\n")
+}
+
+// The lines the tests' times stand between on the terminal: what reads a
+// job's log back looks for them.
+const (
+	timesStart = "== test times (%s)"
+	timesEnd   = "== end of test times"
+)
+
+// timesText is the tests' times as plain text, for the terminal and so
+// for a job's log (-times): the summary page is the one place GitHub keeps
+// a step's summary, and nothing reads it from a terminal, where a job's
+// log is one command away. One list, slowest first, of "seconds package
+// test" lines: the slowTests slowest, and after them every other test of
+// listFrom seconds or more, listMax lines at most. It stands between two
+// marker lines, and with group inside the "::group::" that makes GitHub's
+// page fold it. Output without -v gives nothing.
+func (r *report) timesText(name string, group bool) string {
+	tt := r.times()
+	if tt == nil {
+		return ""
+	}
+	var b strings.Builder
+	if group {
+		b.WriteString("::group::")
+	}
+	fmt.Fprintf(&b, timesStart+"\n%s", name, tt.count())
+	lines := max(tt.n, min(tt.listed, listMax))
+	switch {
+	case tt.n == 0:
+		b.WriteString(" None took 0.01 s.\n")
+	case tt.listed <= tt.n:
+		fmt.Fprintf(&b, " The %d slowest took %s of it (seconds, package, test):\n", tt.n, took(tt.top))
+	default:
+		fmt.Fprintf(&b, " The %d slowest took %s of it. Every test of %g s or more, slowest first (seconds, package, test): %d tests, %s; the other %d took %s.\n",
+			tt.n, took(tt.top), listFrom, tt.listed, took(tt.listedSum), len(tt.all)-tt.listed, took(tt.sum-tt.listedSum))
+	}
+	for _, t := range tt.all[:lines] {
+		b.WriteString(t.line() + "\n")
+	}
+	if tt.listed > lines {
+		fmt.Fprintf(&b, "… %d more of %g s or more, in the log\n", tt.listed-lines, listFrom)
+	}
+	b.WriteString(timesEnd + "\n")
+	if group {
+		b.WriteString("::endgroup::\n")
+	}
+	return b.String()
 }
 
 // pkgCell is a package in the table: its path, or what a test whose
