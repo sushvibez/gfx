@@ -381,7 +381,8 @@ reason it is not in the regression bucket.
 
 One script runs the smoke, regression and full buckets (above): `scripts/check.sh smoke`,
 `scripts/check.sh regression`, and `scripts/check.sh full` or no argument
-for the full sweep, which is what CI runs. Any other argument, an empty
+for the full sweep, which is what CI runs (as five jobs: `GFX_TEST_SHARD`,
+below). Any other argument, an empty
 one or a second one is an error: the usage line and status 2, before
 anything runs. `smoke` and `regression` end with status 3, before
 anything runs, on a machine without the wgpu-native library (Test
@@ -404,8 +405,8 @@ change the result:
 
 | Variable | What it does |
 |---|---|
-| `GFX_TEST_TIMEOUT` | `go test`'s `-timeout` for the framework module, which is one package's time, not the run's. 900s by default, for a real GPU: `render`, the slowest package by far, takes about ten minutes there (591 s on an idle laptop with an integrated GPU, 2026-12-23) and about 35 on software Vulkan, so the workflow sets 50m. |
-| `GFX_TEST_TIMEOUT_EXAMPLES` | The same for the examples module. Unset, it is `GFX_TEST_TIMEOUT` when that is set, else 300s (the slowest examples package takes 99 s on software Vulkan). The workflow sets 10m. |
+| `GFX_TEST_TIMEOUT` | `go test`'s `-timeout` for the framework module, which is one package's time, not the run's. 900s by default, for a real GPU: `render`, the slowest package by far, takes about ten minutes there (591 s on an idle laptop with an integrated GPU, 2026-12-23) and about 44 on software Vulkan (2,626 s, 2026-12-25), where the workflow splits it (`GFX_TEST_SHARD`, below) and sets 50m for a share and 10m for the other packages. |
+| `GFX_TEST_TIMEOUT_EXAMPLES` | The same for the examples module. Unset, it is `GFX_TEST_TIMEOUT` when that is set, else 300s (the slowest examples packages took 300 s each on software Vulkan on 2026-12-25). The workflow sets 15m. |
 | `GFX_SMOKE_TIMEOUT` | The time one program of the screenshot smoke gets (a number with `s` or `m`; 300s by default; they take seconds). `timeout` ends the program together with its `go run`, and the stage fails naming it. Where coreutils' `timeout` is not on the path (macOS without coreutils, a Windows shell that finds `timeout.exe` first) the programs run unbounded. |
 
 One lets `smoke` and `regression` run on a machine without a GPU:
@@ -425,11 +426,12 @@ stage fails, tries it before its first stage).
 | `GFX_TEST_SUMMARY` | A Markdown file that gets what failed: for the tests, each failing package and test with the lines it printed, a timeout with the tests that were running, a package that did not build with the compiler's lines; for any other stage its name and last 40 lines. For the tests it also gets, when they pass as when they fail, where the time went (below). `$GITHUB_STEP_SUMMARY` when unset, which is how a run on GitHub gets its summary page. |
 
 With either set the tests run under `go test -v`, which is the one way
-`go test` prints each test's time (`-json` turns `-v` on too). What is
-printed stays what it was for a run that passes: the report holds back
-what `-v` adds (`-quiet`), so a package that passes is its `ok` line. A
-package that fails prints everything, its passing tests too, where
-without a record it prints the failing tests alone. Under `-v`
+`go test` prints each test's time (`-json` turns `-v` on too). The
+report holds back what `-v` adds (`-quiet`), so a package that passes is
+its `ok` line, as before; a package that fails prints everything, its
+passing tests too, where without a record it prints the failing tests
+alone. After each module's packages the report prints the tests' times
+(`-times`, below). Under `-v`
 `testing.Verbose()` is true; nothing in the tree does more for that than
 log a line. (Five tests of `render` wrote the picture they had judged to
 the temporary directory under `-v` until 2026-12-25. They do it under
@@ -464,6 +466,60 @@ at 1 to 2 MB, not yet measured; a module's part of the summary grows by
 3 KB for the table and by 80 KB at most for the list, against the 1 MiB
 GitHub allows a step's summary.
 
+The same times are printed, as plain text, after each module's packages,
+because GitHub keeps a step's summary on the run's web page and nowhere a
+terminal reads (the check-run API returns none for an Actions job, and a
+passing job uploads no log), while what is printed is in the job's log:
+
+```
+== test times (tests -short (render, shard 2 of 4))
+Tests: 153 ran and 10 were skipped, in 55.0s by their own times. The 25 slowest took 47.5s of it (seconds, package, test):
+6.87 github.com/sushvibez/gfx/render TestNilMaterialDrawsShareOne
+4.31 github.com/sushvibez/gfx/render TestReviewG330ValidExtremesFrameWork
+…
+== end of test times
+```
+
+One list, slowest first: the 25 slowest, and after them every other test
+of 1 s or more (the first line then says how many those are and what the
+rest took), 1,000 lines at most. On GitHub the lines stand in a
+`::group::`, which the job's page folds. To read them from a terminal
+(`gh run view <id>` lists the jobs with their ids):
+
+```bash
+gh run view <id> --log --job <job-id> | cut -f3- | cut -d' ' -f2- |
+  sed -n '/== test times (/,/== end of test times/p'
+```
+
+One splits the tests over several runs. It is for CI, where `render`
+alone is too slow for one job (On GitHub, below); unset, which is how a
+developer's machine runs the script, nothing is split, and `render` is
+tested once, whole, with every other package:
+
+| Variable | What it does |
+|---|---|
+| `GFX_TEST_SHARD=i/n` | In `full` and `regression`: this run is shard `i` of `n` (1 to `n`) of `render`'s tests and nothing else of the bucket. Three stages: `render`'s tests are listed (`go test -list '.*' ./render`) and the `n` shards checked to hold each of them exactly once; the shard's tests run, chosen by a `-run` pattern of their names (`^(TestA|TestB|…)$`), under `-v` whatever else is set; and the tests whose verdicts the report read are checked to be the shard's, each once and no other (a test that skips itself has a verdict; one the pattern failed to choose has none). |
+| `GFX_TEST_SHARD=rest/n` | The bucket as it is, but for `render`'s tests, which it leaves to the `n` shards and says so in its first line, before the tests and in its last lines. Before the tests it makes the same check that the `n` shards hold every listed test once. `go test` is given the framework's packages by name, all but `render` (its subpackages, `render/gltf` and the others, are tested here). |
+
+`rest/n` and `1/n` to `n/n`, run side by side, are the bucket: every test
+once. Which shard a test is in is a function of its name and `n` alone,
+the 32-bit FNV-1a hash of the name modulo `n` (`internal/testshard`), so
+the runs agree without talking to each other, and a test that is added or
+removed moves no other. Examples and fuzz targets are shared out like
+tests, by name (`render` has neither today); benchmarks are in no shard,
+since `go test` does not run them without `-bench`; subtests stay with
+their test, since the pattern has no `/`. Anything else in the variable
+(`2`, `0/4`, `5/4`, `rest`, `01/4`, a space) ends the script with status 2
+before anything runs, and so does the variable with `smoke`, which runs no
+test. A list with no test in it, a shard that would have none, and a
+`render` that `go list ./...` does not name each fail the first stage:
+nothing runs on a guess. On the laptop (2026-12-25, `-short`, `n` = 4)
+the four shards ran 160, 163, 185 and 175 tests in 50, 42, 68 and 57 s,
+and what they ran was, name for name and verdict for verdict, what one run
+of `render` ran (683 tests, 50 of them skipping themselves, 187 s): the
+shards together take about a sixth longer than the one run, since each
+opens its own device and builds its own pipelines.
+
 `internal/testreport` is the command behind the summary. It reads `go
 test`'s plain output on its standard input, with `-v` or without, and
 passes it on, so it works on any run: `go test ./... 2>&1 | go run
@@ -473,7 +529,10 @@ for the tests' times with the terminal left as it is without `-v`. Under
 `-v` a failing test's lines are the ones printed under its name before its
 verdict, so each failing test and subtest is listed with its own lines. It
 does not read `-json`: that is a second format, with the same times, and
-a log that is read back is plain text. `go test` can fail with no package's
+a log that is read back is plain text. `-tests file` writes every test's
+verdict that was read, a line each (`PASS 1.30 package TestName`), which
+is what a shard's run is held to (`internal/testshard -ran`, above).
+`go test` can fail with no package's
 `FAIL` line (a `go.mod` it cannot read, a kill between two packages); the
 summary then says that a result line is missing and shows the last lines of
 the output, and with `-gostatus file` (`go test`'s exit status, written by
@@ -497,32 +556,55 @@ push's run and cancels nothing. (GitHub starts scheduled runs late when
 many are due, runs them on the default branch only, and stops scheduling
 them in a repository with no activity for 60 days.) A pull request from a
 `board/**` or `task/**` branch is checked twice, by its push and as a
-pull request (on its merge with the base). Two jobs:
+pull request (on its merge with the base). The jobs:
 
 | Job | What it runs |
 |---|---|
-| `linux` | `scripts/check.sh` whole on `ubuntu-24.04`, GPU tests and the screenshot smoke on Mesa lavapipe with the pinned wgpu-native. About 40 minutes, 35 of them the `render` suite. |
+| `linux rest` | `scripts/check.sh` on `ubuntu-24.04` under `GFX_TEST_SHARD=rest/4`: the whole sweep but for `render`'s tests, GPU tests and the screenshot smoke on Mesa lavapipe with the pinned wgpu-native. Expected to take about 13 minutes (not measured as a job of its own yet). |
+| `linux render-1` to `linux render-4` | The same job (one matrix) under `GFX_TEST_SHARD=1/4` to `4/4`: `render`'s tests, a share each, on the same software Vulkan. Not measured yet: an even split would be about 13 minutes of tests a share, and the worst share is expected between 15 and 22. |
 | `windows` | `go test ./...` in both modules on `windows-2022` with no wgpu-native library, so GPU tests skip and the Windows-only code runs: Windows with a GPU is not covered here (Test buckets, above). The examples are tested even when the framework's tests failed. About 2 minutes. |
 
-The full run is to take an hour at most, and whatever hangs is to be ended
-by the bound that can say what it was. On the Linux job `go test` ends a
-framework package after 50 minutes and an examples package after 10, with
-every goroutine's stack and the tests that were running; a smoke program
-is ended after 5; the job itself after 80, which is past the worst case the
-inner bounds still end themselves (a hung package in each module, 68
-minutes; the arithmetic is in the workflow's comments).
+`render` is split because one job could no longer hold it. Its tests took
+2,392 to 2,642 s there in four full runs on 2026-12-24 and 25 (2,626 s in
+run 51720599723, the last in one job; 1,591 to 2,049 s on a fast runner:
+the hosted runners differ by more than half), `go test` ended the package
+at 3,000 s, and the job took 31 to 53 minutes. So `render`'s tests run as
+four jobs side by side, each a share that is a hash of the tests' names
+(`GFX_TEST_SHARD`, above), and everything else as a fifth. Every one of
+the five checks that the four shares hold each of `render`'s tests exactly
+once, and each share checks that the tests it ran are the ones it was
+given, so a green run has run every test once. A part that fails does not
+stop the others.
+
+The full run is to take an hour at most, a share is to end in under half
+its timeout on a slow runner, and whatever hangs is to be ended by the
+bound that can say what it was. **The bounds in the workflow are
+provisional (2026-12-25)**: no split run has been measured yet, so each
+share keeps the 50 minutes `go test` gave `render` whole, which no split
+can fail that the whole did not, and its job ends at 60. They, and the
+number of shares, are to be set again from the first split run, whose
+logs have every test's time (above). `linux rest` ends a framework
+package after 10 minutes (its slowest took under 20 s), an examples
+package after 15 (`examples/fps` and `examples/slice` took 300 s each in
+run 51720599723, against 99 s on 2026-12-23, so 10 was no longer twice a
+slow runner's time), a smoke program after 5, and the job after 45. The
+arithmetic is in the workflow's comments.
 
 When a job fails, open the run: the summary page lists what failed, by job,
-as above. The whole output is the job's artifact (`check-linux`, which also
-holds what failing parity checks wrote, and `check-windows`). A job that
-was cancelled or ran out of time uploads it too, and gets a summary of what
-its log holds, headed "cut off before the end". From a terminal: `gh run list --workflow check --branch <branch>`, `gh run view
+as above. The whole output is the job's artifact (`check-linux-rest`,
+which also holds what failing parity checks wrote, `check-linux-render-1`
+to `check-linux-render-4`, and `check-windows`). A job that was cancelled
+or ran out of time uploads it too, and gets a summary of what its log
+holds, headed "cut off before the end"; a share's log has its tests as
+they ran, since `go test` passes one package's output on as it comes. From
+a terminal: `gh run list --workflow check --branch <branch>`, `gh run view
 <id>` for the jobs, `gh run view <id> --log-failed` for the failing step's
 log, `gh run download <id>` for the artifacts. A passing job's summary has
-one line a module and the slowest packages, and on `linux` (whose tests run
-through `check.sh`, and so under `-v`) the slowest tests under them, which
-is where to look when the tests near their timeout. A passing job keeps
-no log: the summary page is all that is left of its times.
+one line a module and the slowest packages, and on the `linux` jobs (whose
+tests run through `check.sh`, and so under `-v`) the slowest tests under
+them, which is where to look when the tests near their timeout. A passing
+job keeps no log file: its times are on the summary page and, printed, in
+the job's log (`gh run view <id> --log --job <job-id>`, as above).
 
 The layering test asks `go list` for every package's imports, so it covers
 test imports too; a new top-level directory has to be added to the `ranks`

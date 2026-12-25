@@ -62,12 +62,15 @@ the baseline before setting content and memory limits.
 ### Continuous integration
 `.github/workflows/check.yml` (2026-11-06; branches, the failure record
 and the baseline 2026-12-22; the timeouts, the record of a run that is
-cut off, the buckets and the daily run 2026-12-23): on pushes to `main`,
+cut off, the buckets and the daily run 2026-12-23; the tests' times and
+`render` split over four jobs 2026-12-25): on pushes to `main`,
 `board/**` and `task/**`, on pull requests, by hand and once a day on
 `main` (21:17 UTC), ubuntu runs `scripts/check.sh` whole (gofmt,
 build+vet for linux/windows/js, layering, every test, the screenshot
-smoke) on Mesa lavapipe with the pinned wgpu-native; windows runs both
-modules' tests. A failing run's summary names the failing packages and
+smoke) on Mesa lavapipe with the pinned wgpu-native, as five jobs side by
+side: `render`'s tests in four shares (`GFX_TEST_SHARD=1/4` … `4/4`,
+`internal/testshard`) and everything else in a fifth (`rest/4`); windows
+runs both modules' tests. A failing run's summary names the failing packages and
 tests with their messages (`internal/testreport`) and its artifact holds
 the whole output. It is green on GitHub: run 51109333460 on `f94471e` and
 run 51227984700 on `21d7481`. The three things that had failed every run
@@ -79,10 +82,19 @@ minutes of it): the Linux job 40 minutes, of which `render` 2,111 s
 tests 104 s and the smoke 13 s; the Windows job 2 minutes. On a GPU
 `render` takes about ten minutes (591 s on an idle laptop with an
 integrated GPU, 2026-12-23, 504 tests), which is why `check.sh`'s default
-timeout for a framework package is 900 s and no longer 300. The full run
-is to take an hour at most: on CI `go test` ends a framework package after
-50 minutes and an examples package after 10, each program of the smoke is
-ended after 5, and the job after 80 (the arithmetic is in the workflow).
+timeout for a framework package is 900 s and no longer 300. Since then
+`render` has grown and the runners have been slower: 2,392, 2,587, 2,642
+and 2,620 s in four full runs on 2026-12-24 and 25 (1,591 to 2,049 s on a
+fast runner), and in run 51720599723 on `441287f` (2026-12-25, the last in
+one job, 52 min 41 s of `check.sh`) `render` 2,626 s, the examples 318 s
+(`examples/fps` and `examples/slice` 300 s each), `check.sh` before its
+tests 164 s and the smoke 24 s. The full run is to take an hour at most,
+which one job no longer could with room: hence the split. The bounds in
+the workflow are provisional until a split run has been measured: `go
+test` ends a share of `render` after 50 minutes, another framework package
+after 10 and an examples package after 15, each program of the smoke is
+ended after 5, a share's job after 60 and the rest's after 45 (the
+arithmetic is in the workflow).
 The checks are in four buckets (2026-12-23; docs/headless-and-ci.md, "Test
 buckets"): point, a ticket's own tests by name, every round; smoke and
 regression, `scripts/check.sh smoke` and `scripts/check.sh regression`, on
@@ -172,10 +184,17 @@ Open (2026-12-23):
   38 runs for the reviewer, 2 of 20 starts of a regression run here) and
   every time is longer (`render -short` 371 s against 122). Nothing in
   `check.sh` looks at the GPU's use.
-- `render` on lavapipe is 35 of the job's 40 minutes, and 15 minutes from
-  its timeout: a suite that grows by two fifths fails there. On 4 cores in
-  WSL (2026-12-22, a run stopped after an hour) fourteen tests took over a
-  minute each and about half the hour between them:
+- `render` on lavapipe took 44 of the job's 53 minutes (2026-12-25) and
+  was six minutes from its timeout, so its tests are split over four jobs
+  (2026-12-25, #342). **Open: the number of shares and the timeouts are
+  provisional.** No split run has been measured; the first one's logs have
+  every test's time (`== test times`), and from them the worst share is
+  to be shown to end in under half its timeout on a slow runner (half as
+  slow again), or the number changed (the plain hash of the names first; a
+  salt only if no number to six does it). On 4 cores in WSL (2026-12-22,
+  a run stopped after an hour) fourteen tests took over a minute each and
+  about half the hour between them (by the hash they fall 370, 512, 763
+  and 70 s over four shares):
   `TestPostTogglesEffects` 195 s, `TestMaterialARMGateNeutral` 166,
   `TestReviewG315UncoverAndCover` 164, `TestInstanceLightCull` 158,
   `TestTAAFramesTranslucent` 152,
@@ -183,8 +202,17 @@ Open (2026-12-23):
   138, `TestTAAFramesMovers` 114, `TestPostSkipsIdlePasses` 106,
   `TestPostTargetBytes` 96, `TestTAAFramesPan` 81, `TestMaterialIdentity`
   71, `TestReviewG315R2SlowPanWithoutVectors` 70,
-  `TestEmitter3DUnderReconstruction` 62. Either those draw less on a
-  software adapter, or the suite is split over parallel jobs.
+  `TestEmitter3DUnderReconstruction` 62. Those drawing less on a
+  software adapter would shorten every share.
+- `examples/fps` and `examples/slice` took 300 s each on lavapipe in two
+  runs on 2026-12-25 (300.8 and 300.4 s in run 51716983054 on `2a97ee7`,
+  300.2 and 300.4 s in run 51720599723), against 127 and 152 s in the run
+  before on `4078b0d` (51709553306), 99 s two days earlier, and a timeout
+  of 10 minutes; the workflow now gives the examples 15. Four times within
+  a second of 300 look like something waiting five minutes, and nothing in
+  either package's tests says 300 s: which tests hold the time is not
+  known, and the first split run's `linux rest` log lists them (`== test
+  times (tests (examples))`).
 - Not yet seen on GitHub, because no run of the workflow as it now is has
   failed or been cut off: the summary page of a failing run and the
   `check-linux` and `check-windows` artifacts; a job that is cancelled or

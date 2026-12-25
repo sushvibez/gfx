@@ -8,7 +8,8 @@
 #                                every test that is not marked long
 #   scripts/check.sh [full]      everything: the smoke bucket's stages, with
 #                                every test (the long ones too) before the
-#                                screenshots. CI runs this
+#                                screenshots. CI runs this, as several
+#                                jobs (GFX_TEST_SHARD, below)
 #
 # smoke and regression are for a developer's machine with a GPU, when a
 # reviewer has passed a ticket, and are to take five minutes each at most;
@@ -31,6 +32,55 @@ case "$BUCKET" in
     exit 2
     ;;
 esac
+# GFX_TEST_SHARD splits the tests of the full or the regression bucket
+# over several runs, for CI, where render alone takes 40 minutes and more
+# on software Vulkan and its package's timeout was near (board ticket
+# #342). Unset, which is how a developer's machine runs this script,
+# nothing is split: render is tested once, whole, with every other
+# package. Set, it is one of
+#
+#   GFX_TEST_SHARD=i/n     shard i of n (1 to n) of render's tests, and
+#                          nothing else: no gofmt, build, vet, no other
+#                          package, no screenshot
+#   GFX_TEST_SHARD=rest/n  the bucket as it is but for render's tests,
+#                          which it leaves to the n shards and says so
+#
+# so that rest/n and 1/n to n/n, run side by side, are the bucket: every
+# test once. Which shard a test of render is in is a function of its name
+# and n alone (internal/testshard: a hash of the name, modulo n), so two
+# runs agree without talking to each other and a new test moves no other.
+# A shard lists render's tests (go test -list), runs its own by a -run
+# pattern of their names, under -v, and then checks that the tests that
+# ran are the ones it was given, each once. Every run under the variable
+# checks that the n shards hold every listed test exactly once. Benchmarks
+# are in no shard: go test does not run them without -bench. Subtests stay
+# with their test. Anything else in the variable is an error, before
+# anything runs, as is the variable with smoke, which runs no test.
+SHARD="${GFX_TEST_SHARD:-}"
+SHARD_I=""
+SHARD_N=""
+if [ -n "$SHARD" ]; then
+  SHARD_I="${SHARD%%/*}"
+  SHARD_N="${SHARD#*/}"
+  shard_ok=1
+  # Digits alone, no leading 0 (the shell would read it as octal), four at
+  # most; i is 1 to n, n is 1 to 64, as internal/testshard has it.
+  case "$SHARD" in */*) ;; *) shard_ok="" ;; esac
+  case "$SHARD_N" in '' | 0* | *[!0-9]* | ?????*) shard_ok="" ;; esac
+  if [ "$SHARD_I" != rest ]; then
+    case "$SHARD_I" in '' | 0* | *[!0-9]* | ?????*) shard_ok="" ;; esac
+  fi
+  if [ -n "$shard_ok" ] && [ "$SHARD_N" -gt 64 ]; then shard_ok=""; fi
+  if [ -n "$shard_ok" ] && [ "$SHARD_I" != rest ] && [ "$SHARD_I" -gt "$SHARD_N" ]; then shard_ok=""; fi
+  if [ -z "$shard_ok" ]; then
+    echo "check: GFX_TEST_SHARD='$SHARD' is neither i/n (shard i of n of render's tests, i from 1 to n, n to 64) nor rest/n (the bucket without render's tests)" >&2
+    exit 2
+  fi
+  if [ "$BUCKET" = smoke ]; then
+    echo "check: GFX_TEST_SHARD splits the tests, and smoke runs none" >&2
+    exit 2
+  fi
+fi
 # -short is what leaves the long tests out: each of them starts with its
 # package's long(t), which skips under it.
 #
@@ -69,10 +119,12 @@ TF="${GFX_TEST_FLAGS:-}"
 # the slowest package by far, 591 s on an idle laptop with an integrated
 # GPU (2026-12-23, 504 tests), and here it runs beside the other packages,
 # so the default is half as much again. On software Vulkan render takes
-# about 35 minutes, so the workflow sets its own.
+# about 44 minutes (2,626 s, 2026-12-25), so the workflow splits it
+# (GFX_TEST_SHARD) and sets its own.
 TIMEOUT="${GFX_TEST_TIMEOUT:-900s}"
 # GFX_TEST_TIMEOUT_EXAMPLES is the same for the examples module, whose
-# slowest package takes 99 s on software Vulkan. Unset, it is
+# slowest packages took 300 s on software Vulkan on 2026-12-25 (99 s two
+# days before), so the workflow sets its own here too. Unset, it is
 # GFX_TEST_TIMEOUT when that is set, else 300s. Two values because two
 # packages can hang in one run, one in each module, and CI has to be done
 # with both inside its job's own timeout.
@@ -95,7 +147,12 @@ SMOKE_TIMEOUT="${GFX_SMOKE_TIMEOUT:-300s}"
 # which is where to look when a package nears its timeout, and the log has
 # every test's lines. The report keeps -v's lines off the terminal (-quiet):
 # a package that passes prints its "ok" line as it does without -v, and one
-# that fails prints everything, its passing tests too. Under -v
+# that fails prints everything, its passing tests too. After each module's
+# packages the report prints the same tests' times as plain text (-times),
+# between the lines "== test times (tests (framework))" and "== end of
+# test times": the summary is a file here and a web page on GitHub, and
+# what is printed is in the job's log, which a terminal reads (gh run view
+# --log; docs/headless-and-ci.md has the command). Under -v
 # testing.Verbose() is true, and nothing in the tree does more for it than
 # log a line (render's debug pictures are GFX_TEST_PICS's). With neither
 # set nothing is different: no -v, and the output is go test's own.
@@ -112,7 +169,17 @@ MODULES=". examples"
 
 stagelog=$(mktemp)
 gostatus=$(mktemp)
-trap 'rm -f "$stagelog" "$gostatus"' EXIT
+# What a run under GFX_TEST_SHARD works from: render's tests as go test
+# lists them, the shard's -run pattern, the verdicts its run printed, and
+# for rest/n the packages that are not render.
+sharddir=$(mktemp -d)
+shardlist="$sharddir/list"
+shardpattern="$sharddir/pattern"
+shardran="$sharddir/ran"
+restpkgs="$sharddir/packages"
+trap 'rm -rf "$stagelog" "$gostatus" "$sharddir"' EXIT
+shardtool="$ROOT/build/testshard"
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) shardtool="$shardtool.exe" ;; esac
 
 # stage NAME FUNCTION [ARG...] runs one stage, stopping the sweep when it
 # fails. The stage's output is printed as it comes, appended to the log as
@@ -166,11 +233,51 @@ stage_gml() {
   go run $TF ./script/cmd/gmlcheck script/gml/testdata/parity script/cmd/gmlcheck/testdata/valid
 }
 
+# stage_shards is the first stage of every run under GFX_TEST_SHARD: it
+# lists render's tests and checks that the n shards hold each of them
+# exactly once, by name and by what their -run patterns choose. For a
+# shard it then writes the shard's pattern; for rest/n the packages to
+# test, which are all of the framework's but render. A list with no test
+# in it, a shard with none and a render that go list does not name each
+# fail the stage: nothing is run on a guess.
+stage_shards() {
+  local mod
+  mkdir -p build
+  go build $TF -o "$shardtool" ./internal/testshard
+  # Standard output alone is the list; what the build prints is not.
+  go test $TF -list '.*' ./render > "$shardlist"
+  "$shardtool" -check "$SHARD_N" < "$shardlist"
+  if [ "$SHARD_I" = rest ]; then
+    mod=$(go list -m)
+    go list ./... > "$sharddir/all"
+    if ! grep -Fxq "$mod/render" "$sharddir/all"; then
+      echo "check: $mod/render is not among the packages go list ./... names, so it cannot be left out"
+      exit 1
+    fi
+    grep -Fxv "$mod/render" "$sharddir/all" > "$restpkgs"
+    echo "check: render's tests are left to the shards (GFX_TEST_SHARD=1/$SHARD_N to $SHARD_N/$SHARD_N): this run tests the other $(wc -l < "$restpkgs" | tr -d ' ') packages of the framework, and the examples"
+  else
+    "$shardtool" -shard "$SHARD" < "$shardlist" > "$shardpattern"
+    echo "check: shard $SHARD_I of $SHARD_N is $("$shardtool" -shard "$SHARD" -names < "$shardlist" | wc -l | tr -d ' ') of them, chosen by a -run pattern of $(wc -c < "$shardpattern" | tr -d ' ') bytes"
+  fi
+}
+
+# stage_ran is a shard's last stage: the tests whose verdicts the report
+# read are the shard's, each once and no other.
+stage_ran() {
+  "$shardtool" -shard "$SHARD" -ran "$shardran" < "$shardlist"
+}
+
 # run_tests runs the tests of both modules, without the long ones ($SHORT)
 # in the regression bucket. It is not a stage: it tests both modules
 # whatever the first one's result, and then ends the run itself when
-# either failed.
+# either failed. Under GFX_TEST_SHARD=rest/n the framework's packages are
+# the ones stage_shards wrote, and under i/n the one run is render's with
+# the shard's pattern, under -v whatever else is set: the report then has
+# every test's verdict to write for stage_ran.
 run_tests() {
+  local mods="$MODULES" what v more
+  if [ -n "$SHARD_I" ] && [ "$SHARD_I" != rest ]; then mods="."; fi
   echo "== tests${SHORT:+ ($SHORT)}"
   # go test's output goes through internal/testreport, which passes it on
   # (without the "no test files" lines, and without what -v adds for a
@@ -191,24 +298,45 @@ run_tests() {
   # gets its tests run and judged: the output is then filtered as it used to
   # be, with no log and no summary.
   if ! "$report" </dev/null >/dev/null 2>&1; then
+    # A shard is held to its tests by what the report reads, so there is
+    # none without it.
+    if [ -n "$SHARD_I" ] && [ "$SHARD_I" != rest ]; then
+      echo "check: $report does not run here, and a shard is checked against the verdicts it reads: GFX_TEST_SHARD=$SHARD cannot run"
+      exit 1
+    fi
     echo "check: $report does not run here; test output is passed on without a log or a summary"
     report=""
   fi
   tests="tests${SHORT:+ $SHORT}"
   failed=""
   failedlabels=""
-  for m in $MODULES; do
+  for m in $mods; do
     label=framework
     t=$TIMEOUT
     if [ "$m" != . ]; then label=$m; t=$TIMEOUT_EXAMPLES; fi
+    # What go test is given, after its flags; the report's -v, and the
+    # report's flags after the usual ones.
+    what=(./...)
+    v=$VERBOSE
+    more=()
+    if [ "$m" = . ] && [ "$SHARD_I" = rest ]; then
+      label="framework, without render"
+      # Import paths, a line each: no space in any, so the words are they.
+      what=($(cat "$restpkgs"))
+    elif [ "$m" = . ] && [ -n "$SHARD_I" ]; then
+      label="render, shard $SHARD_I of $SHARD_N"
+      what=(-run "$(cat "$shardpattern")" ./render)
+      v=-v
+      more=(-tests "$shardran")
+    fi
     set +e
     if [ -n "$report" ]; then
       rm -f "$gostatus"
-      (cd "$m" || exit 1; go test $JOBS $TF $VERBOSE $SHORTFLAG -count=1 -timeout "$t" ./... 2>&1; s=$?; echo "$s" > "$gostatus"; exit "$s") |
-        "$report" -name "$tests ($label)" -hide 'no test files' -gostatus "$gostatus" ${VERBOSE:+-quiet} ${LOG:+-log "$LOG"} ${SUMMARY:+-summary "$SUMMARY"}
+      (cd "$m" || exit 1; go test $JOBS $TF $v $SHORTFLAG -count=1 -timeout "$t" "${what[@]}" 2>&1; s=$?; echo "$s" > "$gostatus"; exit "$s") |
+        "$report" -name "$tests ($label)" -hide 'no test files' -gostatus "$gostatus" ${v:+-quiet} ${v:+-times} ${LOG:+-log "$LOG"} ${SUMMARY:+-summary "$SUMMARY"} ${more[@]+"${more[@]}"}
       st=("${PIPESTATUS[@]}")
     else
-      (cd "$m" && go test $JOBS $TF $SHORTFLAG -count=1 -timeout "$t" ./... 2>&1) | { grep -v 'no test files' || true; }
+      (cd "$m" && go test $JOBS $TF $SHORTFLAG -count=1 -timeout "$t" "${what[@]}" 2>&1) | { grep -v 'no test files' || true; }
       st=("${PIPESTATUS[0]}" 0)
     fi
     set -e
@@ -353,22 +481,46 @@ if [ "$BUCKET" = smoke ] && [ -n "$SUMMARY" ] && ! : 2>/dev/null >> "$SUMMARY"; 
   exit 1
 fi
 
+# A run under GFX_TEST_SHARD says what part of the bucket it is, first.
+SHARDNOTE=""
+if [ "$SHARD_I" = rest ]; then
+  SHARDNOTE="check: GFX_TEST_SHARD=$SHARD: this run is the $BUCKET bucket without render's tests, which are left to the shards (GFX_TEST_SHARD=1/$SHARD_N to $SHARD_N/$SHARD_N)"
+elif [ -n "$SHARD_I" ]; then
+  SHARDNOTE="check: GFX_TEST_SHARD=$SHARD: this run is shard $SHARD_I of $SHARD_N of render's tests${SHORT:+ ($SHORT)} and nothing else of the $BUCKET bucket (GFX_TEST_SHARD=rest/$SHARD_N is the rest of it)"
+fi
+if [ -n "$SHARDNOTE" ]; then
+  echo "$SHARDNOTE"
+  if [ -n "$LOG" ]; then echo "$SHARDNOTE" >> "$LOG"; fi
+fi
+
 # The buckets. full is the sweep as it always was, in its order: the tests
 # come before the screenshots, and the first stage that fails ends the run.
-if [ "$BUCKET" != regression ]; then
-  stage "gofmt" stage_gofmt
-  stage "build+vet GOOS=linux" stage_build linux amd64
-  stage "build+vet GOOS=windows" stage_build windows amd64
-  stage "build+vet GOOS=js" stage_build js wasm
-  stage "layering" stage_layering
-  stage "gml diagnostics" stage_gml
-fi
-if [ "$BUCKET" != smoke ]; then
+# A shard of render's tests is three stages of its own and none of these.
+if [ -n "$SHARD_I" ] && [ "$SHARD_I" != rest ]; then
+  stage "render's tests, shared out over $SHARD_N" stage_shards
   run_tests
+  stage "shard $SHARD_I of $SHARD_N ran what it was given" stage_ran
+else
+  if [ "$BUCKET" != regression ]; then
+    stage "gofmt" stage_gofmt
+    stage "build+vet GOOS=linux" stage_build linux amd64
+    stage "build+vet GOOS=windows" stage_build windows amd64
+    stage "build+vet GOOS=js" stage_build js wasm
+    stage "layering" stage_layering
+    stage "gml diagnostics" stage_gml
+  fi
+  if [ "$BUCKET" != smoke ]; then
+    if [ "$SHARD_I" = rest ]; then
+      stage "render's tests, shared out over $SHARD_N" stage_shards
+    fi
+    run_tests
+  fi
+  if [ "$BUCKET" != regression ]; then
+    stage "headless screenshot smoke" stage_smoke
+  fi
 fi
-if [ "$BUCKET" != regression ]; then
-  stage "headless screenshot smoke" stage_smoke
-fi
+# What part of the bucket this was, again, where the last lines are read.
+if [ -n "$SHARDNOTE" ]; then echo "$SHARDNOTE"; fi
 # Said again where the run's last lines are read.
 if [ -n "$nogpu" ]; then echo "$NOGPU"; fi
 # How long the bucket took, and a word when smoke or regression is past its
@@ -377,5 +529,5 @@ if [ -n "$nogpu" ]; then echo "$NOGPU"; fi
 took=$SECONDS
 note=""
 if [ "$BUCKET" != full ] && [ "$took" -gt 300 ]; then note=", over the bucket's 5 minutes"; fi
-echo "== $BUCKET: $((took / 60)) min $((took % 60)) s$note"
+echo "== $BUCKET${SHARD:+ (GFX_TEST_SHARD=$SHARD)}: $((took / 60)) min $((took % 60)) s$note"
 echo "== all checks passed"

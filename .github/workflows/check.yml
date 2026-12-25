@@ -4,23 +4,31 @@
 # "Test buckets"): the smoke and regression buckets are run on a developer's
 # machine, with a GPU.
 #
-# linux: the full sweep (scripts/check.sh): gofmt, build+vet for linux,
-#   windows and js/wasm in both modules, the layering test, every test, and
-#   the headless screenshot smoke. GPU tests and screenshots run on Mesa's
-#   software Vulkan driver (lavapipe) through the pinned wgpu-native.
+# linux: the full sweep (scripts/check.sh), as several jobs side by side,
+#   because render's tests alone take 40 minutes and more on this runner:
+#   "linux rest" is the sweep but for render's tests (gofmt, build+vet for
+#   linux, windows and js/wasm in both modules, the layering test, every
+#   other package's tests, the examples, and the headless screenshot
+#   smoke), and "linux render-1" and the others are render's tests, a share
+#   each (GFX_TEST_SHARD; which share a test is in is a hash of its name).
+#   Together they run every test once: each job checks that the shares
+#   hold every test of render exactly once, and each share that the tests
+#   it ran are the ones it was given. GPU tests and screenshots run on
+#   Mesa's software Vulkan driver (lavapipe) through the pinned
+#   wgpu-native.
 # windows: every test of both modules natively (GPU tests skip without a
 #   wgpu-native library; the Windows-only code paths still run).
 #
 # A failing job says what failed on the run's summary page: each failing
 # package and test with the lines it printed (internal/testreport), or the
 # stage of check.sh that failed with its last lines. The whole output is in
-# the job's artifact (check-linux, check-windows), which a job that fails,
-# is cancelled or runs out of time uploads: the log is written as the
-# output comes, so it holds everything up to the moment the job stopped. A
-# passing job's summary has one line a module and its slowest packages,
-# and on linux the slowest tests as well: check.sh runs go test -v when a
-# log or a summary is kept, and a passing job keeps no log, so the summary
-# page is where its times are.
+# the job's artifact (check-linux-rest, check-linux-render-1 and so on,
+# check-windows), which a job that fails, is cancelled or runs out of time
+# uploads: the log is written as the output comes, so it holds everything
+# up to the moment the job stopped. A passing job's summary has one line a
+# module and its slowest packages, and on linux the slowest tests as well:
+# check.sh runs go test -v when a log or a summary is kept, and a passing
+# job keeps no log, so the summary page is where its times are.
 name: check
 
 on:
@@ -58,43 +66,80 @@ concurrency:
 
 jobs:
   linux:
-    # A pull request from a board/** or task/** branch is checked twice, by
-    # its push and as a pull request (on its merge with the base, which the
-    # push's run does not test). Skipping the second was tried for a day and
-    # taken out: a branch cut before this workflow has no push trigger of
-    # its own, so its pull request would have had no run at all.
-    runs-on: ubuntu-24.04
-    # The full run is to take an hour at most. Measured on this runner
-    # (run 51227984700, 2026-12-23; 51109333460 the same within three
-    # minutes): the job 40 min, of which 46 s before check.sh, 104 s of
-    # check.sh before its tests, the framework's tests 35 min 27 s (render
-    # alone 2,111 s, and 2,117 s in the other run), the examples' 101 s
-    # (examples/fps 99 s), the smoke 13 s.
+    # One job, five times (the matrix), side by side: "rest" is
+    # scripts/check.sh whole but for render's tests, and render-1 to
+    # render-4 are render's tests, a share each (GFX_TEST_SHARD, which
+    # check.sh explains). To change the number of shares, change the
+    # matrix: every line's n, and a line a share.
+    #
+    # Why: render's tests take 40 minutes and more here in one run (2,392
+    # to 2,642 s in four runs on 2026-12-24 and 25, 2,626 s in run
+    # 51720599723; 1,591 to 2,049 s on a fast runner), go test ended the
+    # package at 50, and the job took 31 to 53 minutes: a slow runner was
+    # six minutes from failing every run. The full run is to take an hour
+    # at most, and a share is to end in under half its timeout on a slow
+    # runner (half as slow again as the run measured).
+    #
+    # THE FIGURES BELOW ARE PROVISIONAL (2026-12-25): no run has been split
+    # yet, so nobody has measured a share. They are set so that a bad split
+    # cannot fail the run that measures it, and are to be set again, with
+    # the number of shares, from that run's logs (each job's log ends its
+    # tests with every test's time, under "== test times").
+    #
+    # What is known. Run 51720599723, the last in one job: 40 s before
+    # check.sh; 164 s of check.sh before its tests; render 2,626 s, and no
+    # other package of the framework over 20 s; the examples 318 s
+    # (examples/fps 300 s and examples/slice 300 s, side by side, as in the
+    # run before it; 127 and 152 s in the run before that, and nobody
+    # knows yet which tests hold the time: TODO.md); the smoke 24 s. On a laptop's GPU, with -short,
+    # four shares took 50, 42, 68 and 57 s where one run took 187: the
+    # shares together cost a sixth more, since each opens its own device
+    # and builds its own pipelines. What is not known is how render's time
+    # falls over the shares on software Vulkan: a share is a hash of the
+    # tests' names, and fourteen tests held half the time when they were
+    # last measured (TODO.md), so the shares will not be equal. An even
+    # split would be 11 minutes a share, 13 with the sixth; the worst
+    # share is expected between 15 and 22.
     #
     # The limits, innermost first, so that whatever hangs is ended by the
     # one that can say what it was:
-    #   50 min  GFX_TEST_TIMEOUT: go test ends a package of the framework
-    #           that runs this long, with every goroutine's stack. render
-    #           needs 35; if it ever needs 50 the job is at 55 and the hour
-    #           is gone, so that is a failure too.
-    #   10 min  GFX_TEST_TIMEOUT_EXAMPLES, the same for the examples
-    #           (three to six times the slowest: examples/fps took 208 s
-    #           and 99 s).
+    #   test_timeout  GFX_TEST_TIMEOUT: go test ends a package of the
+    #           framework that runs this long, with every goroutine's stack
+    #           and, in a share's log, every test that ran before.
+    #           A share: 50 min, which is what render had whole, so no
+    #           share can fail by it that the whole did not.
+    #           rest: 10 min, thirty times its slowest package.
+    #   15 min  GFX_TEST_TIMEOUT_EXAMPLES, the same for the examples. It
+    #           was 10 when they took 99 s; at 300 s a runner half as slow
+    #           again takes 450 s of those 600, and 15 is twice that.
     #    5 min  each program of the smoke (check.sh's GFX_SMOKE_TIMEOUT);
     #           the first that fails ends the smoke.
-    #   80 min  the job. The worst case that the limits above still end
-    #           themselves, a hung package in each module: 4 min to the
-    #           tests (measured 2.5), 52 for the framework (a package is
-    #           ended 50 minutes after it starts, and they start early:
-    #           render began 16 s into the tests and the tests ended 16 s
-    #           after it, so nothing waits for it), 11 for the examples,
-    #           then check.sh stops and the log is uploaded, 1: 68 min, 73
-    #           with nothing cached. Tests that pass and a smoke program
-    #           that hangs: 4 + 36 + 2 + 5 = 47 min.
-    # Past 80 minutes the job is cancelled; GitHub gives the steps that
-    # then still run (the upload, the summary) five minutes at most, so
-    # nothing runs past 85.
-    timeout-minutes: 80
+    #   minutes the job. The worst case that the limits above still end
+    #           themselves:
+    #           a share: 1 to check.sh, 3 to build render's tests and list
+    #           them, 50, then check.sh stops and the log is uploaded, 1:
+    #           55 min, so 60.
+    #           rest: 1 to check.sh, 4 to the tests (measured under 3),
+    #           2 to list render's tests, 11 for a package of the framework
+    #           that hangs, 16 for one of the examples, 1: 35 min, so 45.
+    #           Tests that pass and a smoke program that hangs: 1 + 4 + 2
+    #           + 3 + 6 + 5 = 21 min. Expected: 13 min.
+    # Past its minutes a job is cancelled; GitHub gives the steps that then
+    # still run (the upload, the summary) five minutes at most.
+    name: linux ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    strategy:
+      # A part that fails does not stop the others: one run is to say
+      # everything that is wrong.
+      fail-fast: false
+      matrix:
+        include:
+          - { part: rest, shard: rest/4, test_timeout: 10m, minutes: 45 }
+          - { part: render-1, shard: 1/4, test_timeout: 50m, minutes: 60 }
+          - { part: render-2, shard: 2/4, test_timeout: 50m, minutes: 60 }
+          - { part: render-3, shard: 3/4, test_timeout: 50m, minutes: 60 }
+          - { part: render-4, shard: 4/4, test_timeout: 50m, minutes: 60 }
+    timeout-minutes: ${{ matrix.minutes }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -112,37 +157,44 @@ jobs:
       - name: Check
         env:
           GFX_ARTIFACTS: ${{ runner.temp }}/gfx-artifacts
-          GFX_TEST_LOG: ${{ runner.temp }}/gfx-artifacts/check-linux.log
+          GFX_TEST_LOG: ${{ runner.temp }}/gfx-artifacts/check-linux-${{ matrix.part }}.log
+          # Which part of the full bucket this job is (scripts/check.sh).
+          GFX_TEST_SHARD: ${{ matrix.shard }}
           # go test's timeout for one package, by module: the arithmetic is
-          # at timeout-minutes above. check.sh's own defaults (900s, 300s)
-          # are for a real GPU, where render takes ten minutes.
-          GFX_TEST_TIMEOUT: 50m
-          GFX_TEST_TIMEOUT_EXAMPLES: 10m
+          # at the matrix above. check.sh's own defaults (900s, 300s) are
+          # for a real GPU, where render takes ten minutes.
+          GFX_TEST_TIMEOUT: ${{ matrix.test_timeout }}
+          GFX_TEST_TIMEOUT_EXAMPLES: 15m
         run: |
           mkdir -p "$GFX_ARTIFACTS"
           bash scripts/check.sh
       # The whole output of check.sh, and what failing parity and replay
       # checks write: the actual result and the diff, named by fixture and
       # checkpoint (roadmap UI-05). Also from a job that was cancelled or
-      # ran out of time, which failure() alone leaves out.
+      # ran out of time, which failure() alone leaves out. One artifact a
+      # part: two jobs cannot upload under one name.
       - name: Upload the log and failure artifacts
         if: ${{ failure() || cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: check-linux
+          name: check-linux-${{ matrix.part }}
           path: ${{ runner.temp }}/gfx-artifacts
           if-no-files-found: ignore
       # A job that is cancelled is stopped where it stands: the runner
       # signals the step's shell and nothing below it, so check.sh and the
       # report get no chance to sum up. The log has everything up to there,
-      # and the same report reads it back.
+      # and the same report reads it back. (A shard's log has its tests as
+      # they ran, not at the package's end: go test passes one package's
+      # output on as it comes.)
       - name: Summary of a run that was cut off
         if: ${{ cancelled() }}
+        env:
+          PART: ${{ matrix.part }}
         run: |
-          log="$RUNNER_TEMP/gfx-artifacts/check-linux.log"
+          log="$RUNNER_TEMP/gfx-artifacts/check-linux-$PART.log"
           if [ -s "$log" ]; then
             go build -o "$RUNNER_TEMP/testreport" ./internal/testreport
-            "$RUNNER_TEMP/testreport" -name "linux: cut off before the end; in its log" -summary "$GITHUB_STEP_SUMMARY" < "$log" > /dev/null || true
+            "$RUNNER_TEMP/testreport" -name "linux $PART: cut off before the end; in its log" -summary "$GITHUB_STEP_SUMMARY" < "$log" > /dev/null || true
           fi
 
   windows:
