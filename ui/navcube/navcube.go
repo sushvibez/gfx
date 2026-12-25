@@ -9,7 +9,10 @@
 // The cube knows nothing about the app's camera beyond its angles. The
 // convention is the usual orbit one: the eye sits at
 // target + d·(cos p·sin y, sin p, cos p·cos y) looking at the target with
-// +Y up, so yaw 0, pitch 0 looks along −Z at the Front face.
+// +Y up, so yaw 0, pitch 0 looks along −Z at the Front face. An app whose
+// world has +Z up says so with Options.Up: the eye then sits at
+// target + d·(cos p·sin y, −cos p·cos y, sin p), and yaw 0, pitch 0 looks
+// along +Y at Front (Right is +X either way).
 //
 // Use: New once on the GPU device; place Viewport(size, onSnap) in the
 // layout (an Overlay over the corner of the main 3D view, or wherever);
@@ -45,8 +48,26 @@ var (
 	LabelColor = color.RGBA{R: 0x55, G: 0x58, B: 0x5d, A: 0xff}
 )
 
+// Up is the world's up axis.
+type Up int
+
+const (
+	YUp Up = iota // +Y, Front facing +Z
+	ZUp           // +Z, Front facing −Y
+)
+
+// turn takes a direction of a Y-up world to where it is with u up.
+func (u Up) turn(v core.Vec3) core.Vec3 {
+	if u == ZUp {
+		return core.V3(v.X, -v.Z, v.Y)
+	}
+	return v
+}
+
 // Options configure New.
 type Options struct {
+	// Up is the world's up axis: +Y unless set.
+	Up Up
 	// Font is the TTF/OTF the face labels are drawn in; nil uses the Go
 	// font, which is always available.
 	Font []byte
@@ -74,6 +95,7 @@ type Cube struct {
 	facets     []facet
 	axes       [3]*render.Mesh // with Options.Axes
 	light      core.Vec3
+	up         Up
 	yaw, pitch float32 // the angles the cube was last rendered at
 }
 
@@ -159,9 +181,9 @@ func New(dev *gpu.Device, q *gpu.Queue, format gpu.TextureFormat, r2 *render.Ren
 	if err != nil {
 		return nil, err
 	}
-	c := &Cube{R3: r3, View: render.NewView3D(dev, r2, format), Hover: -1, light: opt.Light}
+	c := &Cube{R3: r3, View: render.NewView3D(dev, r2, format), Hover: -1, light: opt.Light, up: opt.Up}
 	if c.light == (core.Vec3{}) {
-		c.light = core.V3(-0.55, -1, -0.35)
+		c.light = c.up.turn(core.V3(-0.55, -1, -0.35))
 	}
 	c.View.Clear = gpu.Color{}
 	fontData := opt.Font
@@ -169,6 +191,10 @@ func New(dev *gpu.Device, q *gpu.Queue, format gpu.TextureFormat, r2 *render.Ren
 		fontData = goregular.TTF
 	}
 	for _, g := range Facets() {
+		g.Normal = c.up.turn(g.Normal)
+		for i, p := range g.Points {
+			g.Points[i] = c.up.turn(p)
+		}
 		f := facet{normal: g.Normal, mesh: mesh(r3, g)}
 		if g.Face >= 0 {
 			name := faceDefs[g.Face].name
@@ -251,18 +277,21 @@ func (c *Cube) Viewport(size float32, onSnap func(yaw, pitch float32)) *ui.Viewp
 
 // ViewProj is the cube's camera at the given angles for a w×h view: the
 // cube spans [-1, 1]³ in it (hosts draw beside it, an axis triad from a
-// corner, say).
-func ViewProj(yaw, pitch float32, w, h int) core.Mat4 {
-	vp, _ := viewProj(yaw, pitch, w, h)
+// corner, say). It is for a world with +Y up; Up.ViewProj takes either.
+func ViewProj(yaw, pitch float32, w, h int) core.Mat4 { return YUp.ViewProj(yaw, pitch, w, h) }
+
+// ViewProj is the camera of a cube made with Options.Up u.
+func (u Up) ViewProj(yaw, pitch float32, w, h int) core.Mat4 {
+	vp, _ := u.viewProj(yaw, pitch, w, h)
 	return vp
 }
 
 // viewProj is the cube's camera at the given angles.
-func viewProj(yaw, pitch float32, w, h int) (core.Mat4, core.Vec3) {
+func (u Up) viewProj(yaw, pitch float32, w, h int) (core.Mat4, core.Vec3) {
 	const d = 5.4
 	cp := math32.Cos(pitch)
-	eye := core.V3(d*cp*math32.Sin(yaw), d*math32.Sin(pitch), d*cp*math32.Cos(yaw))
-	view := core.Mat4LookAt(eye, core.Vec3{}, core.V3(0, 1, 0))
+	eye := u.turn(core.V3(d*cp*math32.Sin(yaw), d*math32.Sin(pitch), d*cp*math32.Cos(yaw)))
+	view := core.Mat4LookAt(eye, core.Vec3{}, u.turn(core.V3(0, 1, 0)))
 	proj := core.Mat4Perspective(math32.Pi/3, float32(w)/float32(max(h, 1)), 0.05, 500)
 	return proj.Mul(view), eye
 }
@@ -276,7 +305,7 @@ func (c *Cube) Render(enc *gpu.CommandEncoder, yaw, pitch float32) error {
 	if w == 0 || h == 0 {
 		return nil
 	}
-	vp, eye := viewProj(yaw, pitch, w, h)
+	vp, eye := c.up.viewProj(yaw, pitch, w, h)
 	c.R3.Begin(vp, c.light, eye)
 	model := core.Mat4Scale(core.V3(Scale, Scale, Scale))
 	for i, f := range c.facets {
@@ -306,7 +335,7 @@ func (c *Cube) Pick(x, y float32) int {
 	if w == 0 || h == 0 {
 		return -1
 	}
-	vp, _ := viewProj(c.yaw, c.pitch, w, h)
+	vp := c.up.ViewProj(c.yaw, c.pitch, w, h)
 	if o, d, ok := render.ScreenRay(vp, x, y, float32(w), float32(h)); ok {
 		if hit, ok := c.R3.Pick(o, d); ok && hit.Tag >= 0 && hit.Tag < len(c.facets) {
 			return hit.Tag
@@ -334,7 +363,7 @@ func (c *Cube) Tap(x, y float32) (yaw, pitch float32, ok bool) {
 	if i < 0 {
 		return 0, 0, false
 	}
-	yaw, pitch = SnapAngles(c.facets[i].normal)
+	yaw, pitch = c.up.SnapAngles(c.facets[i].normal)
 	return yaw, pitch, true
 }
 
@@ -365,8 +394,15 @@ func (c *Cube) Release() {
 
 // SnapAngles is the orbit yaw and pitch that look straight along −n (the
 // camera on n's side), pitch kept within ±1.5 rad so the orbit's up
-// vector never flips.
-func SnapAngles(n core.Vec3) (yaw, pitch float32) {
+// vector never flips. It is for a world with +Y up; Up.SnapAngles takes
+// either.
+func SnapAngles(n core.Vec3) (yaw, pitch float32) { return YUp.SnapAngles(n) }
+
+// SnapAngles is the angles that look along −n in a world with u up.
+func (u Up) SnapAngles(n core.Vec3) (yaw, pitch float32) {
+	if u == ZUp {
+		n = core.V3(n.X, n.Z, 0-n.Y) // 0-: a −0 would turn Top half round
+	}
 	yaw = math32.Atan2(n.X, n.Z)
 	pitch = min(max(math32.Asin(min(max(n.Y, -1), 1)), -1.5), 1.5)
 	return yaw, pitch
