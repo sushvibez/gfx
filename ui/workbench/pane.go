@@ -52,7 +52,9 @@ type Pane interface {
 type (
 	// FrameHandler gets the window's raw pointer input each frame, before
 	// the interface does: cameras and other direct input. It is called
-	// only while the pane shows, and not while a popup is open.
+	// only while the pane shows, and not while a popup is open. When that
+	// begins, and when the pane is hidden, it gets one last call with a
+	// MouseCancel for each button, since it will not see their release.
 	FrameHandler interface {
 		Frame(dt float32, mouse []app.MouseEvent)
 	}
@@ -71,6 +73,19 @@ type (
 	// window.
 	Busier interface{ Busy() string }
 )
+
+// Keeper knows what a tool has changed and not written to disk. The
+// workbench asks whether to save it before it closes the tool's pane, the
+// project or the window, whether or not the tool has been shown.
+type Keeper interface {
+	// Unsaved says what would be lost ("plan.txt has changes that are not
+	// saved."), "" for nothing.
+	Unsaved() string
+	// Save writes it. After an error nothing is closed.
+	Save() error
+	// Discard drops it, back to what is on disk.
+	Discard()
+}
 
 // Action is a button with an icon.
 type Action struct {
@@ -117,6 +132,8 @@ type Tool struct {
 	New func(Context) (Pane, error)
 	// Notice is the text shown while New is nil.
 	Notice string
+	// Keeper is asked about unsaved work; nil when there never is any.
+	Keeper Keeper
 	// Hidden keeps it off the menus until it is opened with an argument:
 	// for documents ("text:path").
 	Hidden bool
@@ -257,6 +274,23 @@ func (s *Workbench) closePanesOf(tool string) error {
 		}
 	}
 	return first
+}
+
+// keepers are the tools with unsaved work that closing the pane id would
+// lose ("": all of them), and what they say.
+func (s *Workbench) keepers(id string) (list []Keeper, text string) {
+	kind, _ := kindOf(id)
+	var lines []string
+	for _, tid := range s.toolOrder {
+		k := s.tools[tid].Keeper
+		if k == nil || id != "" && tid != kind {
+			continue
+		}
+		if what := k.Unsaved(); what != "" {
+			list, lines = append(list, k), append(lines, what)
+		}
+	}
+	return list, strings.Join(lines, "\n")
 }
 
 // busy lists what closing the panes would stop (id "": all of them).

@@ -15,7 +15,11 @@ import (
 type dialog struct {
 	title, text, yes string
 	run              func()
-	folder           *folderPick
+	// no is a second answer that also goes ahead ("Don't save"), "" for
+	// none; Cancel is always there.
+	no     string
+	runNo  func()
+	folder *folderPick
 }
 
 // Ask puts a question; run answers yes, whose button says yes.
@@ -77,7 +81,11 @@ func (s *Workbench) dialogView() ui.Element {
 	}
 	yes := ui.Div().Row().H(28).PadXY(14, 0).Rounded(5).ItemsCenter().Bg(c.Accent).OnClick(s.acceptDialog).
 		Role(ui.RoleButton, d.yes).Children(s.text(d.yes, c.OnAccent))
-	box.Children(ui.Div().Row().Gap(8).Padding(4, 0, 0, 0).Children(ui.Div().Grow(), s.outlineButton("", "Cancel", s.closeDialog), yes))
+	row := ui.Div().Row().Gap(8).Padding(4, 0, 0, 0).Children(ui.Div().Grow(), s.outlineButton("", "Cancel", s.closeDialog))
+	if d.no != "" {
+		row.Children(s.outlineButton("", d.no, func() { s.closeDialog(); d.runNo() }))
+	}
+	box.Children(row.Children(yes))
 	return ui.Modal(box, c.Shade, s.closeDialog)
 }
 

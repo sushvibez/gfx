@@ -193,7 +193,7 @@ more methods:
 | `Pane` | `ID`, `Title`, `View`, `SetFocused`, `HandleKey` (true: used), `Close` |
 | `Actioner` | buttons in its header |
 | `Busier` | a question before the pane, the project or the window is closed (Alt+F4 too) while it has work going on |
-| `FrameHandler` | the raw pointer input of a frame, for cameras |
+| `FrameHandler` | the raw pointer input of a frame, for cameras; a `MouseCancel` when a popup or a hidden pane ends it |
 | `Renderer3D` | a call to record offscreen 3D work (`Tool.Scene3D`) |
 | `Animator` | frames without input |
 
@@ -202,6 +202,8 @@ more methods:
 | `ListPane`, `Row` | a list or tree with selection, arrow keys and context menus: embed `NewListPane`'s result, set `Rows.Build`, write `View` |
 | `Workbench.Empty`, `Say`, `Ask`, `OpenMenu`, `Colors`, `Icon` | what a pane needs to look like the frame around it |
 | `Workbench.Post` | hands work from any goroutine to the UI goroutine, at once |
+| `Tool.Keeper` | unsaved work: Save, Don't save or Cancel before the pane, the project or the window closes, shown or not; `WhenSaved` asks the same for a step of the program's own, such as opening another file |
+| `Workbench.OnProject` | a call after the project folder has changed |
 | `AddCommand` | the command palette, a shortcut, the title bar's run list (`Runner`) |
 | `FilesTool`, `ProjectsTool`, `ProblemsTool`, `GitTool` | ready-made tool windows, each added only if asked for; set `Keys`, `Slot` or `Open` on the result |
 | `Options.Logo`, `FileIcon`, `Welcome`, `Tool.Badge`, `RegisterIcon`, `SetOpener` | what is the program's own |
