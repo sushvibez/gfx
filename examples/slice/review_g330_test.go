@@ -342,3 +342,100 @@ func TestReviewG330FirstEmitterFrame(t *testing.T) {
 		t.Errorf("the first frame that draws the slice's emitter takes %v of CPU time; the slice's first frame without it takes %v, and PipelineCounts says %d pipelines were built on the render path", r(shown), r(hidden), onPath)
 	}
 }
+
+// ---- Round 2 (the fix round, 0b5968c..4078b0d) ----
+
+// TestReviewG330R2CookedSizeAndNull: the two refusals the fix round gave
+// the decoder (a null inside a vector, more than 64 KiB of text) hold of
+// the cooked form when the slice loads it, by the source's name, and of
+// a source when the slice's own cook cooks it, by the file's name.
+func TestReviewG330R2CookedSizeAndNull(t *testing.T) {
+	for name, c := range map[string]struct{ text, want string }{
+		"a null in the bounds": {`{"version":1,"rate":5,"boundsLo":[null,0,0],"boundsHi":[1,1,1]}`, "boundsLo: null where number 1 of 3"},
+		"over the size":        {`{"version":1,"rate":` + strings.Repeat(" ", 70000) + `5}`, "bytes of text"},
+	} {
+		src := t.TempDir()
+		copyTree(t, "content", src)
+		if err := os.WriteFile(filepath.Join(src, "fx", "sparks.emitter.json"), []byte(c.text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// The slice's cook refuses the source.
+		if _, err := content.Cook(src, t.TempDir(), cookOptions()); err == nil || !strings.Contains(err.Error(), "fx/sparks.emitter.json") || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: the slice's cook: %v, want the file's name and %q", name, err, c.want)
+		}
+		// A cook that did not look: the slice refuses the cooked form.
+		out := t.TempDir()
+		opts := content.Options{NoMetaWrite: true, Cookers: append([]content.Cooker{rvLooseEmitterCooker{}}, content.DefaultCookers()...)}
+		if _, err := content.Cook(src, out, opts); err != nil {
+			t.Fatal(err)
+		}
+		ck, err := openCooked(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		level, err := readJSON[levelDoc](ck, "level.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := ck.emitterParams(level.Emitter)
+		if err == nil || !strings.Contains(err.Error(), "fx/sparks.emitter.json") || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: the slice took the cooked form as %+v (%v), want a refusal that says %q", name, p, err, c.want)
+		}
+	}
+}
+
+// TestReviewG330R2WhatAReleaseGivesBack: the slice owns its emitter and
+// release gives it back. Counted by the device's bytes: what a slice
+// takes of the device when it is made on a renderer that has had one,
+// what its release returns, and so what a released slice leaves with the
+// renderer (its models and textures, which "go with the renderer"). The
+// emitter must be all of what release returns and nothing of what is
+// left; the rest is logged for the note. And two slices alive on one
+// renderer: both emitters are the renderer's, and the first's stands
+// still in the second's frames (it is stepped by its own slice only).
+func TestReviewG330R2WhatAReleaseGivesBack(t *testing.T) {
+	needGPU(t)
+	c, err := cookTo(t, "content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, s1, err := startWith(c, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.r3.Release()
+	if _, err := frameAt(o, s1, 20); err != nil {
+		t.Fatal(err)
+	}
+	one := o.dev.AllocatedBytes()
+	s2, err := newSlice(c, o.r3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := frameAt(o, s2, 20); err != nil {
+		t.Fatal(err)
+	}
+	two := o.dev.AllocatedBytes()
+	if st1, st2 := s1.emitter.Stats(), s2.emitter.Stats(); st1.Tick != 20 || st2.Tick != 20 || st1.Capacity != 2048 || st2.Capacity != 2048 {
+		t.Errorf("two slices alive: the first's emitter %+v, the second's %+v", st1, st2)
+	}
+	if _, err := frameAt(o, s2, 40); err != nil {
+		t.Fatal(err)
+	}
+	if st1, st2 := s1.emitter.Stats(), s2.emitter.Stats(); st1.Tick != 20 || st2.Tick != 40 {
+		t.Errorf("the second slice walked on: the first's emitter is at tick %d (want 20, it is not the second's to step), the second's at %d", st1.Tick, st2.Tick)
+	}
+	two = max(two, o.dev.AllocatedBytes())
+	s2.release()
+	afterTwo := o.dev.AllocatedBytes()
+	s1.release()
+	none := o.dev.AllocatedBytes()
+	const slots = 2048 * 48
+	t.Logf("device bytes: one slice %d; a second slice on the same renderer +%d; its release gives back %d (the emitter's slots are %d); the first's release %d; two released slices leave %d with the renderer of the %d the two held",
+		one, two-one, two-afterTwo, slots, afterTwo-none, none, two)
+	for name, back := range map[string]int64{"the second": two - afterTwo, "the first": afterTwo - none} {
+		if back < slots || back > slots+4096 {
+			t.Errorf("%s slice's release gave back %d bytes, want its emitter's (%d and two small blocks)", name, back, slots)
+		}
+	}
+}

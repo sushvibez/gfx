@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -536,4 +537,400 @@ func TestReviewG330PreviewLifetime(t *testing.T) {
 			t.Errorf("the emitter of node %s has rate %v after the resource's rate was typed as 333", node, pe.em.Params().Rate)
 		}
 	}
+}
+
+// ---- Round 2 (the fix round, 0b5968c..4078b0d) ----
+
+// TestReviewG330R2SaveTypedCorners: "Ctrl+S saves what is on screen",
+// at its corners. The same number in another spelling is no edit (no
+// step of the history, the file not written); a field emptied refuses the
+// save, as a bad number does, and the save after it goes through; "NaN"
+// for a position refuses the save and writes neither file; each typed
+// field the save applied is one Ctrl+Z; what was typed for one object and
+// not entered is gone, not saved, when another is selected before the
+// save (logged: the screen then shows the other object).
+func TestReviewG330R2SaveTypedCorners(t *testing.T) {
+	path := writeEmitter(t, defaultEmitter())
+	before, _ := os.ReadFile(path)
+	h := newHarnessEmitter(t, path)
+	h.u.SetKeymap(h.e.Keymap())
+	scene := filepath.Join(t.TempDir(), "scene.json")
+	h.e.SavePath = scene
+	h.selectInOutliner("sparks")
+	h.ctrl('s', false)
+	scene0, err := os.ReadFile(scene)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The same value, spelled otherwise: an emitter's field and a position's.
+	h.rvTypeOnly("emitter-rate", "240.0")
+	h.rvTypeOnly("pos-x", "1.20")
+	h.ctrl('s', false)
+	if now, _ := os.ReadFile(path); !bytes.Equal(now, before) {
+		t.Errorf("240.0 typed over 240: the emitter's file changed")
+	}
+	if now, _ := os.ReadFile(scene); !bytes.Equal(now, scene0) {
+		t.Errorf("1.20 typed over 1.2: the scene's file changed")
+	}
+	// What Enter does with the same text is the measure ("as Enter
+	// would"): G-12's position field makes a step of an edit that moves
+	// nothing, the emitter's does not.
+	g := newHarnessEmitter(t, path)
+	g.selectInOutliner("sparks")
+	g.typeInto("pos-x", "1.20")
+	g.typeInto("emitter-rate", "240.0")
+	base := len(h.e.hist.done)
+	t.Logf("the same numbers typed in another spelling, Ctrl+S: %d steps of history (status %q); Enter on the same text makes %d", base, h.rvStatus(), len(g.e.hist.done))
+	if base != len(g.e.hist.done) {
+		t.Errorf("Ctrl+S made %d steps of the typed fields, Enter makes %d of the same text", base, len(g.e.hist.done))
+	}
+	if got := h.e.emFields[0].Text.Get() + " " + h.e.fields[0].Text.Get(); got != "240 1.2" {
+		t.Errorf("after the save the fields show %q", got)
+	}
+
+	// A field emptied.
+	if !h.u.FocusID("emitter-hi-y") {
+		t.Fatal("no field emitter-hi-y")
+	}
+	h.u.Key(app.KeyEvent{Down: true, Ctrl: true, Rune: 'a'})
+	h.u.Key(app.KeyEvent{Down: true, Key: app.KeyBackspace})
+	h.layout()
+	if got := h.e.emFields[5].Text.Get(); got != "" {
+		t.Fatalf("the field was not emptied: %q", got)
+	}
+	h.ctrl('s', false)
+	st := h.rvStatus()
+	t.Logf("a field emptied, Ctrl+S: status %q", st)
+	if !strings.HasSuffix(st, "; nothing was saved") || !strings.Contains(st, "hi") {
+		t.Errorf("an emptied field: status %q, want the field named and \"nothing was saved\"", st)
+	}
+	if now, _ := os.ReadFile(path); !bytes.Equal(now, before) {
+		t.Errorf("an emptied field: the emitter's file changed")
+	}
+	h.ctrl('s', false)
+	if st := h.rvStatus(); st != "saved scene.json" {
+		t.Errorf("the save after the refusal: status %q", st)
+	}
+
+	// Not a position.
+	for _, bad := range []string{"NaN", "Inf", "1e40", "1,5"} {
+		h.rvTypeOnly("emitter-rate", "300")
+		h.rvTypeOnly("pos-y", bad)
+		h.ctrl('s', false)
+		st = h.rvStatus()
+		if !strings.Contains(st, bad) || !strings.HasSuffix(st, "; nothing was saved") {
+			t.Errorf("%s typed for a position, Ctrl+S: status %q", bad, st)
+		}
+		if now, _ := os.ReadFile(scene); !bytes.Equal(now, scene0) {
+			t.Errorf("%s typed for a position: the scene's file changed", bad)
+		}
+		if now, _ := os.ReadFile(path); !bytes.Equal(now, before) {
+			t.Errorf("%s typed for a position: the emitter's file changed (the rate typed beside it was saved though the save was refused)", bad)
+		}
+		// The position comes first in the inspector: the rate typed after
+		// it keeps its text and is not applied.
+		if got, rate := h.e.emFields[0].Text.Get(), h.e.Emitters[sparksEmitterID].Rate; got != "300" || rate != 240 {
+			t.Errorf("%s typed for a position: the rate field shows %q and the rate is %v (want 300 still typed, 240)", bad, got, rate)
+		}
+		h.typeInto("emitter-rate", "240") // nothing typed is left
+		if n := len(h.e.hist.done); n != base {
+			t.Fatalf("%s: %d steps of history, were %d", bad, n, base)
+		}
+	}
+
+	// Each field the save applies is one undo.
+	h.rvTypeOnly("pos-z", "2.5")
+	h.rvTypeOnly("emitter-rate", "450")
+	h.rvTypeOnly("emitter-lo-x", "-3")
+	h.ctrl('s', false)
+	if n := len(h.e.hist.done) - base; n != 3 || readEmitter(t, path).Rate != 450 || readEmitter(t, path).BoundsLo[0] != -3 {
+		t.Fatalf("three fields typed, Ctrl+S: %d steps, the file holds rate %v and lo x %v (status %q)", n, readEmitter(t, path).Rate, readEmitter(t, path).BoundsLo[0], h.rvStatus())
+	}
+	// (With a field focused Ctrl+Z is the field's own, after a save as
+	// after Enter: the editor's undo needs the focus elsewhere.)
+	h.u.FocusID("")
+	h.layout()
+	h.ctrl('z', false)
+	if p := *h.e.Emitters[sparksEmitterID]; p.BoundsLo[0] != -1.5 || p.Rate != 450 {
+		t.Errorf("one Ctrl+Z after the save: lo x %v, rate %v (want the last field applied taken back, and no other)", p.BoundsLo[0], p.Rate)
+	}
+	h.ctrl('z', false)
+	h.ctrl('z', false)
+	pos, _ := h.e.Position(sparksNode)
+	if p := *h.e.Emitters[sparksEmitterID]; p != defaultEmitter() || pos.Z != 1.6 || len(h.e.hist.done) != base {
+		t.Errorf("three Ctrl+Z: the emitter %+v, z %v, %d steps", p, pos.Z, len(h.e.hist.done))
+	}
+	h.ctrl('s', false)
+	if now, _ := os.ReadFile(path); !bytes.Equal(now, before) {
+		t.Errorf("saved after the undos, the emitter's file is not what it was:\n%s", now)
+	}
+
+	// Typed for one object, another selected, then the save.
+	h.rvTypeOnly("emitter-rate", "999")
+	h.selectInOutliner("lamp")
+	h.ctrl('s', false)
+	t.Logf("999 typed for the sparks' rate, the lamp selected, Ctrl+S: status %q, the rate is %v, the file holds %v", h.rvStatus(), h.e.Emitters[sparksEmitterID].Rate, readEmitter(t, path).Rate)
+	if got := readEmitter(t, path).Rate; got != 240 && got != 999 {
+		t.Errorf("the file holds rate %v", got)
+	}
+	if h.e.Emitters[sparksEmitterID].Rate != readEmitter(t, path).Rate {
+		t.Errorf("after a save the open resource has rate %v and its file %v", h.e.Emitters[sparksEmitterID].Rate, readEmitter(t, path).Rate)
+	}
+}
+
+// rvFileID is the identity of the file at path, by a handle (so that it
+// is this file's and not whatever stands at the path later).
+func rvFileID(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// rvOnly fails if dir holds anything but names (a temporary file left).
+func rvOnly(t *testing.T, dir string, names ...string) {
+	t.Helper()
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range ents {
+		got = append(got, e.Name())
+	}
+	if strings.Join(got, " ") != strings.Join(names, " ") {
+		t.Errorf("%s holds %v, want %v", dir, got, names)
+	}
+}
+
+// TestReviewG330R2SaveReplacesTheFile: "a file is written whole or not
+// at all: to a temporary file beside it, renamed over it". Seen from
+// outside: after a save the path names another file than before (a save
+// that wrote into the old one would leave the same file there); a
+// read-only target is refused and keeps its content and its mode, with
+// nothing left beside it; the saved file has the old one's permissions;
+// and with the target held open by a reader, the save either replaces it
+// or fails whole, says so, leaves nothing behind and goes through once
+// the reader is gone.
+func TestReviewG330R2SaveReplacesTheFile(t *testing.T) {
+	path := writeEmitter(t, defaultEmitter())
+	dir := filepath.Dir(path)
+	h := newHarnessEmitter(t, path)
+	h.u.SetKeymap(h.e.Keymap())
+	h.selectInOutliner("sparks")
+
+	old := rvFileID(t, path)
+	h.typeInto("emitter-rate", "450")
+	h.ctrl('s', false)
+	if readEmitter(t, path).Rate != 450 {
+		t.Fatalf("not saved: %q", h.rvStatus())
+	}
+	if os.SameFile(old, rvFileID(t, path)) {
+		t.Errorf("after the save the path names the file it named before: the save wrote into it and did not replace it")
+	}
+	rvOnly(t, dir, "sparks.emitter.json")
+
+	// Permissions carried over (where the platform has them).
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.typeInto("emitter-rate", "460")
+		h.ctrl('s', false)
+		if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 || readEmitter(t, path).Rate != 460 {
+			t.Errorf("a file of mode 600 saved: mode %v, rate %v", st.Mode().Perm(), readEmitter(t, path).Rate)
+		}
+	}
+
+	// A reader holds the file.
+	held, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.typeInto("emitter-rate", "500")
+	h.ctrl('s', false)
+	st := h.rvStatus()
+	got := readEmitter(t, path).Rate
+	t.Logf("a save while another handle has the file open for reading: status %q, the file holds rate %v", st, got)
+	switch {
+	case got == 500 && st == "saved sparks.emitter.json":
+	case got != 500 && strings.HasPrefix(st, "not saved: sparks.emitter.json ("):
+	default:
+		t.Errorf("with a reader on the file: status %q, the file holds rate %v", st, got)
+	}
+	rvOnly(t, dir, "sparks.emitter.json")
+	held.Close()
+	h.ctrl('s', false)
+	if got := readEmitter(t, path).Rate; got != 500 {
+		t.Errorf("the reader gone, Ctrl+S: the file holds rate %v, status %q", got, h.rvStatus())
+	}
+	rvOnly(t, dir, "sparks.emitter.json")
+
+	// Read-only.
+	text, _ := os.ReadFile(path)
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(path, 0o644)
+	if f, err := os.OpenFile(path, os.O_WRONLY, 0); err == nil {
+		f.Close()
+		t.Skip("a read-only file can be written here (root?)")
+	}
+	ro := rvFileID(t, path)
+	h.typeInto("emitter-rate", "600")
+	h.ctrl('s', false)
+	if st := h.rvStatus(); !strings.HasPrefix(st, "not saved: sparks.emitter.json (") {
+		t.Errorf("a read-only file: status %q", st)
+	}
+	if now, _ := os.ReadFile(path); !bytes.Equal(now, text) || !os.SameFile(ro, rvFileID(t, path)) {
+		t.Errorf("a read-only file was replaced or changed")
+	}
+	if st, _ := os.Stat(path); st.Mode().Perm()&0o222 != 0 {
+		t.Errorf("the read-only file is now mode %v", st.Mode().Perm())
+	}
+	rvOnly(t, dir, "sparks.emitter.json")
+}
+
+// TestReviewG330R2SecondOfThreeFails: a scene and two emitter resources
+// to save, and the second file cannot be written. The designer is told
+// which file was not saved and why and which were; the one not written
+// stays changed and the next save, its file writable, writes it; SaveFiles
+// returns the same account.
+func TestReviewG330R2SecondOfThreeFails(t *testing.T) {
+	path := writeEmitter(t, defaultEmitter())
+	h := newHarnessEmitter(t, path)
+	h.u.SetKeymap(h.e.Keymap())
+	h.e.SavePath = filepath.Join(t.TempDir(), "scene.json")
+	otherID := content.PathID("sceneeditor/other.emitter.json")
+	other := filepath.Join(t.TempDir(), "other.emitter.json")
+	b, _ := render.EncodeEmitter(defaultEmitter())
+	if err := os.WriteFile(other, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.e.OpenEmitterFile(otherID, other); err != nil {
+		t.Fatal(err)
+	}
+	ids := h.e.emitterIDs()
+	if len(ids) != 2 {
+		t.Fatalf("%d emitters open", len(ids))
+	}
+	// The emitter saved first is the one whose file is blocked: a
+	// directory stands where its file should be.
+	first, second := ids[0], ids[1]
+	good := map[content.ID]string{sparksEmitterID: path, otherID: other}
+	blocked := filepath.Join(t.TempDir(), filepath.Base(good[first]))
+	if err := os.Mkdir(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.e.Sources[first] = blocked
+	for _, id := range ids {
+		p := *h.e.Emitters[id]
+		p.Rate = 700
+		if err := h.e.SetEmitter(id, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.layout()
+	h.ctrl('s', false)
+	st := h.rvStatus()
+	t.Logf("scene, a blocked emitter, another emitter: status %q", st)
+	want := "; saved scene.json " + filepath.Base(good[second])
+	if !strings.HasPrefix(st, "not saved: "+filepath.Base(blocked)+" (") || !strings.HasSuffix(st, want) {
+		t.Errorf("status %q, want \"not saved: %s (why)%s\"", st, filepath.Base(blocked), want)
+	}
+	if got := readEmitter(t, good[second]).Rate; got != 700 {
+		t.Errorf("the emitter after the one that failed was not saved: rate %v", got)
+	}
+	if _, err := os.Stat(h.e.SavePath); err != nil {
+		t.Errorf("the scene was not saved: %v", err)
+	}
+	wrote, err := h.e.SaveFiles()
+	if err == nil || !strings.Contains(err.Error(), blocked) || len(wrote) != 1 || wrote[0] != h.e.SavePath {
+		t.Errorf("SaveFiles with one emitter still blocked: wrote %v, %v", wrote, err)
+	}
+	h.e.Sources[first] = good[first]
+	h.ctrl('s', false)
+	if got := readEmitter(t, good[first]).Rate; got != 700 || h.rvStatus() != "saved scene.json "+filepath.Base(good[first]) {
+		t.Errorf("its file writable again: rate %v, status %q", got, h.rvStatus())
+	}
+}
+
+// TestReviewG330R2KeptSparksFile: the built-in sparks' file kept in the
+// temporary directory, when what is there is not an emitter file this
+// editor reads: another version, an empty file (a write cut short by
+// something else), a directory, a file over the size. The start stops
+// with the file's name and how to get the built-in sparks back, and the
+// file is left as it is, not replaced.
+func TestReviewG330R2KeptSparksFile(t *testing.T) {
+	tmp := t.TempDir()
+	for _, k := range []string{"TMP", "TEMP", "TMPDIR"} {
+		t.Setenv(k, tmp)
+	}
+	if got := filepath.Clean(os.TempDir()); got != filepath.Clean(tmp) {
+		t.Skipf("the temporary directory is %s, not the test's", got)
+	}
+	file := filepath.Join(tmp, "sceneeditor-sparks.emitter.json")
+	open := func() error {
+		doc, lib := defaultScene()
+		e, err := NewEditor(doc, lib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return openEmitters(e, "", "", true)
+	}
+	v2 := strings.Replace(string(mustEncode(t)), `"version": 1`, `"version": 2`, 1)
+	for name, text := range map[string]string{
+		"another version": v2,
+		"an empty file":   "",
+		"over the size":   `{"version": 1, "rate":` + strings.Repeat(" ", 70000) + `5}`,
+		"not JSON":        "rate = 5\n",
+	} {
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err := open()
+		if err == nil || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "remove the file") {
+			t.Errorf("%s kept from an earlier run: %v", name, err)
+		} else {
+			t.Logf("%s: %v", name, err)
+		}
+		if now, _ := os.ReadFile(file); string(now) != text {
+			t.Errorf("%s: the file was replaced", name)
+		}
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(file, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := open(); err == nil || !strings.Contains(err.Error(), "sceneeditor-sparks.emitter.json") {
+		t.Errorf("a directory where the kept file would be: %v", err)
+	} else {
+		t.Logf("a directory there: %v", err)
+	}
+	os.Remove(file)
+	if err := open(); err != nil {
+		t.Errorf("the file removed, the start: %v", err)
+	}
+	if got := readEmitter(t, file); got != defaultEmitter() {
+		t.Errorf("the file removed, the start wrote %+v", got)
+	}
+}
+
+func mustEncode(t *testing.T) []byte {
+	t.Helper()
+	b, err := render.EncodeEmitter(defaultEmitter())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

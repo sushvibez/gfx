@@ -2,9 +2,12 @@ package render
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
+	"hash/fnv"
 	"math"
 	"math/rand"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -650,5 +653,284 @@ func TestReviewG330SameMeaningSameBytes(t *testing.T) {
 	}
 	if !bytes.HasSuffix(want, []byte("}\n")) || bytes.Count(want, []byte("\n")) != 1 {
 		t.Errorf("the cooked form: %q", want)
+	}
+}
+
+// ---- Round 2 (the fix round, 0b5968c..4078b0d) ----
+
+// rvRealEffect is a description in the range effects use: up to 2048
+// slots, up to some tens of thousands a second (several times the slots a
+// tick at the small capacities, so overflow is in it), bursts up to three
+// times the slots, the ticks games step at, lives of a few ticks to a few
+// seconds.
+func rvRealEffect(r *rand.Rand) particles.EmitterParams {
+	p := fileSparks()
+	p.Seed = r.Uint32()
+	p.Capacity = []int{1, 7, 64, 100, 256, 2048}[r.Intn(6)]
+	p.Rate = []float32{0, 0.5, 30, 240, 450, 3840, 12345.678, 50000}[r.Intn(8)] * (0.5 + r.Float32())
+	p.Burst = []int{0, 0, 1, 7, p.Capacity, 3*p.Capacity + 5}[r.Intn(6)]
+	p.Tick = []float32{0, 1.0 / 60, 1.0 / 120, 0.01, 0.05}[r.Intn(5)]
+	lo := 0.02 + r.Float32()*1.5
+	p.Life = [2]float32{lo, lo + r.Float32()*2}
+	p.Speed = [2]float32{r.Float32() * 5, 5 + r.Float32()*5}
+	if r.Intn(8) == 0 {
+		p.Speed[0], p.Speed[1] = p.Speed[1], p.Speed[0]
+	}
+	p.HasGround = r.Intn(2) == 0
+	p.Cone = r.Float32() * 3
+	p.Drag = r.Float32()
+	return p
+}
+
+// TestReviewG330R2RuleUnchangedForRealEffects: the fix round rewrote
+// G3-29's rule (Emitter.Step, SpawnTotal, ReplacedInStep, birthOf, the
+// block's speed range). For 150 descriptions in the range effects use,
+// 120 steps each, everything the rule gives (every slot of every step to
+// the bit, the counts, LiveAt, ReplacedInStep, the compute pass's block
+// and the draw's) hashes to the number the code before the fix round
+// gives: that number was taken by running this test with
+// render/particles/emitter.go and emitter_wgsl.go as they are at 0b5968c
+// (go test -overlay), not from a copy of the old rule.
+func TestReviewG330R2RuleUnchangedForRealEffects(t *testing.T) {
+	const before = "bdd69df2d475978f" // at 0b5968c, through -overlay
+	r := rand.New(rand.NewSource(33002))
+	h := fnv.New64a()
+	put := func(v any) {
+		if err := binary.Write(h, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	overflowed, replaced := 0, uint64(0)
+	for i := 0; i < 150; i++ {
+		p := rvRealEffect(r)
+		e := particles.NewEmitter(p)
+		over := false
+		for s := uint32(0); s < 120; s++ {
+			e.Step()
+			put(e.Parts)
+			put(e.Spawned)
+			put(e.Replaced)
+			put(p.SpawnTotal(s + 1))
+			put(p.ReplacedInStep(s))
+			if s%10 == 9 {
+				put(int64(p.LiveAt(e.Tick)))
+				put(p.SimBlock(e.Tick, 1+int(s/10)%8, s%20 == 9))
+				put(p.DrawBlock(e.Tick, [3]float32{1, 2, 3}))
+			}
+			over = over || p.SpawnTotal(s+1)-p.SpawnTotal(s) > uint64(p.Slots())
+		}
+		if over {
+			overflowed++
+		}
+		replaced += e.Replaced
+	}
+	got := fmt.Sprintf("%016x", h.Sum64())
+	t.Logf("150 descriptions, 120 steps each: hash %s; %d of them ask for more spawns in a step than they have slots; %d replaced in all", got, overflowed, replaced)
+	if overflowed < 10 || replaced == 0 {
+		t.Errorf("the descriptions do not exercise overflow (%d over, %d replaced)", overflowed, replaced)
+	}
+	if got != before {
+		t.Errorf("the rule gives %s for these descriptions; before the fix round it gave %s", got, before)
+	}
+}
+
+// TestReviewG330R2CountsPastU32AStep: of more than 2^32-1 spawns in a
+// step the first 2^32-1 are the candidates for the slots (the fix round's
+// rule, as the compute pass has it). LiveAt and ReplacedInStep, which an
+// Emitter3D on the GPU reports (Live, Stats().Replaced), are worked out
+// from the seed; do they follow the same rule, that is, do they give what
+// the stepped emitter holds? With lives of one to four ticks, where which
+// spawn sits in a slot decides whether it is still alive. Under 2^32 a
+// step they must; over it what they give is logged.
+func TestReviewG330R2CountsPastU32AStep(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		rate float32
+	}{
+		{"under 2^32 a tick (1e11 a second)", 1e11},
+		{"over 2^32 a tick (1e12 a second)", 1e12},
+		{"1e18 a second", 1e18},
+		{"1e21 a second (full at the second step)", 1e21},
+	} {
+		p := fileSparks()
+		p.Capacity, p.Tick, p.Burst = 64, 1.0/60, 0
+		p.Rate = c.rate
+		p.Life = [2]float32{1.0 / 60, 4.0 / 60}
+		p = rvThroughFile(t, c.name, p)
+		e := particles.NewEmitter(p)
+		liveOff, replacedOff := 0, 0
+		var firstLive, firstReplaced string
+		for s := uint32(0); s < 40; s++ {
+			was := e.Replaced
+			e.Step()
+			if got, want := p.LiveAt(e.Tick), e.Live(); got != want {
+				if liveOff == 0 {
+					firstLive = fmt.Sprintf("tick %d: LiveAt says %d, %d slots are live", e.Tick, got, want)
+				}
+				liveOff++
+			}
+			if got, want := p.ReplacedInStep(s), e.Replaced-was; got != want {
+				if replacedOff == 0 {
+					firstReplaced = fmt.Sprintf("step %d: ReplacedInStep says %d, the step replaced %d", s, got, want)
+				}
+				replacedOff++
+			}
+		}
+		switch {
+		case liveOff+replacedOff == 0:
+		case float64(c.rate)/60 < 1<<32:
+			t.Errorf("%s: of 40 steps LiveAt is off in %d (%s) and ReplacedInStep in %d (%s)", c.name, liveOff, firstLive, replacedOff, firstReplaced)
+		default:
+			// Past 2^32-1 spawns a step: recorded, not failed (a nit in
+			// the note: no effect has such a rate, and the counts are off
+			// by a few in 1e10).
+			t.Logf("%s: of 40 steps LiveAt is off in %d (%s) and ReplacedInStep in %d (%s)", c.name, liveOff, firstLive, replacedOff, firstReplaced)
+		}
+	}
+}
+
+// TestReviewG330R2HandBuilt: an EmitterParams made in code, past the
+// validator, with numbers no file can hold (NaN, the infinities, the
+// largest and smallest integers). Nothing that runs it may hang or
+// panic, and the spawn count may not go down.
+func TestReviewG330R2HandBuilt(t *testing.T) {
+	nan, inf := float32(math.NaN()), float32(math.Inf(1))
+	for name, change := range map[string]func(p *particles.EmitterParams){
+		"rate NaN":                     func(p *particles.EmitterParams) { p.Rate = nan },
+		"rate +Inf":                    func(p *particles.EmitterParams) { p.Rate = inf },
+		"rate -Inf":                    func(p *particles.EmitterParams) { p.Rate = -inf },
+		"tick NaN":                     func(p *particles.EmitterParams) { p.Tick = nan },
+		"tick +Inf":                    func(p *particles.EmitterParams) { p.Tick = inf },
+		"tick +Inf, rate 1e-30":        func(p *particles.EmitterParams) { p.Tick, p.Rate = inf, 1e-30 },
+		"life NaN":                     func(p *particles.EmitterParams) { p.Life = [2]float32{nan, nan} },
+		"life +Inf":                    func(p *particles.EmitterParams) { p.Life = [2]float32{inf, inf} },
+		"life -Inf to +Inf":            func(p *particles.EmitterParams) { p.Life = [2]float32{-inf, inf} },
+		"speed -Inf to +Inf":           func(p *particles.EmitterParams) { p.Speed = [2]float32{-inf, inf} },
+		"speed NaN":                    func(p *particles.EmitterParams) { p.Speed = [2]float32{nan, nan} },
+		"burst the smallest":           func(p *particles.EmitterParams) { p.Burst = math.MinInt64 },
+		"burst the largest, rate +Inf": func(p *particles.EmitterParams) { p.Burst, p.Rate = math.MaxInt64, inf },
+		"capacity negative":            func(p *particles.EmitterParams) { p.Capacity = -5 },
+		"everything NaN": func(p *particles.EmitterParams) {
+			p.Rate, p.Tick, p.Life, p.Speed, p.Cone, p.Drag = nan, nan, [2]float32{nan, nan}, [2]float32{nan, nan}, nan, nan
+			p.Pos, p.Dir, p.Gravity, p.BoundsLo, p.BoundsHi = [3]float32{nan, nan, nan}, [3]float32{nan, nan, nan}, [3]float32{nan, nan, nan}, [3]float32{nan, nan, nan}, [3]float32{nan, nan, nan}
+		},
+	} {
+		p := fileSparks()
+		p.Capacity = 64
+		change(&p)
+		var panicked any
+		ok := rvWithin(5*time.Second, func() {
+			defer func() { panicked = recover() }()
+			e := particles.NewEmitter(p)
+			last := uint64(0)
+			for s := 0; s < 12; s++ {
+				e.Step()
+				if e.Spawned < last {
+					t.Errorf("%s: the spawn count goes down at step %d", name, s)
+				}
+				last = e.Spawned
+				p.ReplacedInStep(uint32(s))
+			}
+			if n := e.Live(); n > e.P.Slots() {
+				t.Errorf("%s: %d live in %d slots", name, n, e.P.Slots())
+			}
+			for _, tick := range rvTicks {
+				p.SimBlock(tick, 8, false)
+				p.DrawBlock(tick, [3]float32{})
+				p.SpawnTotal(tick)
+				if tick <= 100000 {
+					p.ReplacedInStep(tick)
+					p.LiveAt(tick)
+				}
+			}
+		})
+		if !ok {
+			t.Errorf("%s: not back within 5 s", name)
+		}
+		if panicked != nil {
+			t.Errorf("%s: panic: %v", name, panicked)
+		}
+	}
+}
+
+// TestReviewG330R2LiveWalk: LiveAt walks back a tick at a time through
+// the ticks of the longest life (left as it is by the fix round, and
+// listed as open). What that is for an effect whose particles stay (a
+// burst that lives for hours) after an hour and after a day at 60 Hz: the
+// time one Emitter3D.Live call takes then. Bounded here only loosely: the
+// figures are for the note.
+func TestReviewG330R2LiveWalk(t *testing.T) {
+	p := fileSparks()
+	p.Capacity, p.Tick, p.Rate, p.Burst = 256, 1.0/60, 0, 200
+	p.Life = [2]float32{1e6, 1e6}
+	p = rvThroughFile(t, "a burst that stays", p)
+	for _, c := range []struct {
+		name string
+		tick uint32
+	}{{"a minute", 3600}, {"an hour", 216000}, {"a day", 5184000}} {
+		start := time.Now()
+		live := p.LiveAt(c.tick)
+		d := time.Since(start)
+		t.Logf("a burst of 200 that stays, after %s (tick %d): LiveAt %d in %v", c.name, c.tick, live, d)
+		if live != 200 {
+			t.Errorf("%s: %d live, want 200", c.name, live)
+		}
+		if d > 2*time.Second {
+			t.Errorf("%s: one LiveAt took %v", c.name, d)
+		}
+	}
+}
+
+// TestReviewG330R2FileSize: the bound on a file's text. The longest file
+// EncodeEmitter can write (every number at its longest spelling) is far
+// under it; a file over it is refused by its size, by DecodeEmitter and
+// by the cooker, and the cook's error names the file; so is a cooked
+// form over it.
+func TestReviewG330R2FileSize(t *testing.T) {
+	long := float32(-1.1754944e-38) // 14 characters, as long as a float32 is written
+	p := particles.EmitterParams{
+		Seed: math.MaxUint32, Capacity: EmitterMaxCapacity, Tick: -long, Rate: -long, Burst: math.MaxInt64,
+		Pos: [3]float32{long, long, long}, Extent: [3]float32{long, long, long}, Dir: [3]float32{long, long, long}, Cone: -long,
+		Speed: [2]float32{long, long}, Life: [2]float32{-long, -long},
+		Gravity: [3]float32{long, long, long}, Wind: [3]float32{long, long, long}, Drag: -long,
+		HasGround: true, Ground: long, Bounce: -long,
+		Kind: particles.Glow, Size: [2]float32{-long, -long}, Emit: [2]float32{-long, -long},
+		Color:    [2][4]float32{{-long, -long, -long, -long}, {-long, -long, -long, -long}},
+		Additive: true,
+		BoundsLo: [3]float32{long, long, long}, BoundsHi: [3]float32{-long, -long, -long},
+	}
+	text, err := EncodeEmitter(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the longest file EncodeEmitter writes: %d bytes (the bound is %d)", len(text), EmitterFileMaxBytes)
+	if len(text) > EmitterFileMaxBytes/16 {
+		t.Errorf("the longest file is %d bytes, over a sixteenth of the bound", len(text))
+	}
+	if got, err := DecodeEmitter(text); err != nil || !rvBitsEqual(got, p) {
+		t.Errorf("the longest file does not read back: %v", err)
+	}
+	// Over the bound: a good file with a field of 70,000 spaces in it.
+	over := []byte(strings.Replace(fileSparksText, `"rate": 900`, `"rate":`+strings.Repeat(" ", 70000)+`900`, 1))
+	if _, err := DecodeEmitter(over); err == nil || !strings.Contains(err.Error(), "bytes of text") {
+		t.Errorf("a file of %d bytes: %v", len(over), err)
+	}
+	if _, err := (EmitterCooker{}).Cook(content.Asset{Source: "fx/big.emitter.json", Data: over}); err == nil {
+		t.Error("the cooker took a source over the bound")
+	}
+	for file, c := range map[string]struct{ text, want string }{
+		"big.emitter.json":  {string(over), "bytes of text"},
+		"null.emitter.json": {rvWith("boundsLo", "[null,0,2]"), "null where number 1 of 3"},
+	} {
+		src, out := t.TempDir(), t.TempDir()
+		writeFile(t, filepath.Join(src, "fx", file), c.text)
+		_, rep, err := cookEmitters(t, src, out, true)
+		if err == nil {
+			t.Fatalf("a cook of %s: no error (%+v)", file, rep)
+		}
+		t.Logf("the cook's error: %v", err)
+		if !strings.Contains(err.Error(), "fx/"+file) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("the cook's error does not name fx/%s and say %q", file, c.want)
+		}
 	}
 }
