@@ -314,8 +314,8 @@ func (s *InputState) keyEdit(ev app.KeyEvent) {
 	case ev.Key == app.KeyEnd:
 		s.moveCaret(n, ev.Shift)
 	// AltGr (intl layouts) arrives as Ctrl+Alt+rune: those chars must
-	// insert; plain Ctrl chords must not.
-	case ev.Key == app.KeyNone && ev.Rune >= ' ' && (!ev.Ctrl || ev.Alt):
+	// insert; plain Ctrl and plain Alt chords must not.
+	case ev.Key == app.KeyNone && ev.Rune >= ' ' && ev.Ctrl == ev.Alt:
 		runes, _ = s.deleteSelection(runes)
 		typed := append(runes[:s.caret:s.caret], append([]rune{ev.Rune}, runes[s.caret:]...)...)
 		// A rejected keystroke leaves the field exactly as it was: the

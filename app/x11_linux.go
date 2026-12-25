@@ -834,15 +834,15 @@ func (w *Window) apply(ev *xEvent) {
 			Key:   x11Keys[keysym],
 			Shift: state&1 != 0,
 			Ctrl:  state&4 != 0,
+			Alt:   state&8 != 0, // Mod1; AltGr is Mod5 and only changes the character
 		}
 		// XLookupString yields Latin-1; printable range only. With
 		// Ctrl held, suppress the control-char rune (e.g. ^A = 0x01).
 		if ke.Key == KeyNone && !ke.Ctrl && n > 0 && buf[0] >= 0x20 && buf[0] != 0x7F {
 			ke.Rune = rune(buf[0])
 		}
-		// Surface Ctrl+letter as the bare letter rune for shortcuts.
-		if ke.Ctrl && keysym >= 'a' && keysym <= 'z' {
-			ke.Rune = rune(keysym)
+		if ke.Ctrl && ke.Key == KeyNone {
+			ke.Rune = ctrlRune(keysym)
 		}
 		// A release carries the rune its press typed: XLookupString reads
 		// the key again with the CURRENT Shift state, so Shift+1 pressed
@@ -865,6 +865,19 @@ func (w *Window) apply(ev *xEvent) {
 			w.keys = append(w.keys, ke)
 		}
 	}
+}
+
+// ctrlRune is the character of a key pressed with Ctrl, for shortcuts, and 0
+// for a key that has none: a letter in lower case whatever Shift is, a digit
+// or a symbol as the layout types it. The keysyms of ASCII are its codes.
+func ctrlRune(keysym uintptr) rune {
+	switch {
+	case keysym >= 'A' && keysym <= 'Z':
+		return rune(keysym) + 'a' - 'A'
+	case keysym >= 0x20 && keysym < 0x7F:
+		return rune(keysym)
+	}
+	return 0
 }
 
 // KeyEvents returns and clears the key events received since the last

@@ -136,6 +136,11 @@ const (
 // physical key). A release whose press went to another window carries the
 // key's unshifted rune where the platform can tell, or none.
 //
+// With Ctrl or Alt held, Rune names the key for a shortcut and is not text:
+// a letter in lower case, a digit, or the symbol the layout types with it
+// (Ctrl+[, Ctrl+Shift+- as '_'). Both held is how Windows reports AltGr,
+// whose Rune is text.
+//
 // Repeat marks an auto-repeat Down of a printable key that is already
 // down. It types text like any Down (and may type a different rune than
 // the first press, when a modifier changed in between), but it starts no
