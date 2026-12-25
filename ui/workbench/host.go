@@ -122,7 +122,10 @@ func (s *Workbench) encode3D(enc *gpu.CommandEncoder) error {
 // mayClose answers a request to close the window that did not come from the
 // workbench: Alt+F4, the taskbar. Work in a pane is asked about first.
 func (s *Workbench) mayClose() bool {
-	if s.closing || s.busy("") == "" {
+	if s.closing {
+		return true
+	}
+	if keep, _ := s.keepers(""); s.busy("") == "" && len(keep) == 0 {
 		return true
 	}
 	s.quit()

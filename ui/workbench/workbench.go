@@ -102,6 +102,10 @@ type Workbench struct {
 	problems Problems
 	git      gitState
 	openers  map[string]func(path string)
+	// onProject are told of a change of project.
+	onProject []func(path string)
+	// framed are the panes that got the last frame's pointer input.
+	framed []string
 
 	// Drawn last, for hit tests.
 	arr      dock.Arrangement
@@ -313,9 +317,17 @@ func (s *Workbench) openProject(path string) {
 	if s.app != nil && s.app.Win != nil {
 		s.app.Win.SetTitle(s.windowTitle())
 	}
+	for _, f := range s.onProject {
+		f(path)
+	}
 	s.focusShown()
 	s.Redraw()
 }
+
+// OnProject calls f after the project has changed, before its panes are
+// made: with the folder, "" when it was closed. The project that is open
+// already is not told.
+func (s *Workbench) OnProject(f func(path string)) { s.onProject = append(s.onProject, f) }
 
 func (s *Workbench) windowTitle() string {
 	switch name := s.opts.Name; {
@@ -411,14 +423,44 @@ func (s *Workbench) ClosePane(id string) {
 }
 
 // whenIdle runs f, after a question when it would stop work in a pane
-// (id "": in any).
+// (id "": in any), and another when it would lose some.
 func (s *Workbench) whenIdle(id, what string, f func()) {
 	why := s.busy(id)
 	if why == "" {
+		s.WhenSaved(id, what, f)
+		return
+	}
+	s.Ask(what+"?", why+"\nThis will stop it.", what, func() { s.WhenSaved(id, what, f) })
+}
+
+// WhenSaved runs f, which ends what the pane id shows (what names it:
+// "Open another file"). With unsaved work in it (Tool.Keeper; id "": in any
+// tool) it asks first whether to save, and f does not run on Cancel or when
+// saving fails.
+func (s *Workbench) WhenSaved(id, what string, f func()) {
+	keep, text := s.keepers(id)
+	if len(keep) == 0 {
 		f()
 		return
 	}
-	s.Ask(what+"?", why+"\nThis will stop it.", what, f)
+	s.menu, s.palette = nil, nil
+	s.dialog = &dialog{title: what + "?", text: text, yes: "Save", no: "Don't save",
+		run: func() {
+			for _, k := range keep {
+				if err := k.Save(); err != nil {
+					s.Say("Not saved: " + err.Error())
+					return
+				}
+			}
+			f()
+		},
+		runNo: func() {
+			for _, k := range keep {
+				k.Discard()
+			}
+			f()
+		}}
+	s.Redraw()
 }
 
 // shownNow lists the panes on screen.
@@ -498,14 +540,19 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 			s.cancelDrag()
 		}
 	}
+	var framed []string
 	if !s.popup() && !s.drag.on {
-		for _, id := range s.shownNow() {
-			if h := s.panes[id]; h != nil {
-				if f, ok := h.pane.(FrameHandler); ok {
-					f.Frame(dt, mouse)
-				}
-			}
+		framed = s.shownNow()
+	}
+	for _, id := range s.framed {
+		if !slices.Contains(framed, id) {
+			s.framePane(id, dt, []app.MouseEvent{{Kind: app.MouseCancel, Button: 1},
+				{Kind: app.MouseCancel, Button: 2}, {Kind: app.MouseCancel, Button: 3}})
 		}
+	}
+	s.framed = framed
+	for _, id := range framed {
+		s.framePane(id, dt, mouse)
 	}
 	for i := range ks {
 		if s.Key(ks[i]) {
@@ -513,6 +560,15 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 		}
 	}
 	core.SetExternalAnimation(s, s.animating())
+}
+
+// framePane gives a pane its pointer input, if it is one that takes it.
+func (s *Workbench) framePane(id string, dt float32, mouse []app.MouseEvent) {
+	if h := s.panes[id]; h != nil {
+		if f, ok := h.pane.(FrameHandler); ok {
+			f.Frame(dt, mouse)
+		}
+	}
 }
 
 func (s *Workbench) popup() bool { return s.menu != nil || s.palette != nil || s.dialog != nil }
