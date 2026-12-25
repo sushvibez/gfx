@@ -448,6 +448,18 @@ func (u *UI) Hit(x, y float32) Element {
 	return u.hitTest(x, y)
 }
 
+// PopupOpen reports whether a menu, dropdown or dialog of the interface is
+// up, one that Escape or a click outside closes. A host that reads keys
+// itself leaves them to the interface then.
+func (u *UI) PopupOpen() bool {
+	for _, o := range u.ctx.overlays {
+		if s, ok := o.(*scrimEl); ok && s.dismiss != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Click delivers a full press-and-release at pixel (x, y) to the topmost
 // handler in the last laid-out tree. It reports whether anything consumed
 // the click. (Synthetic input; real streams go through Mouse.)
