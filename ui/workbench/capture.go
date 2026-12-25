@@ -26,6 +26,7 @@ type Capture struct {
 	Scale float32 // pixels to a logical pixel; 0 is 1
 
 	release []func()
+	inst    *gpu.Instance
 	device  *gpu.Device
 	queue   *gpu.Queue
 	target  *gpu.Texture
@@ -52,6 +53,7 @@ func NewCapture(s *Workbench, w, h int, scale float32) (_ *Capture, err error) {
 	if err != nil {
 		return nil, err
 	}
+	c.inst = inst
 	c.release = append(c.release, inst.Release)
 	adapter, err := inst.RequestAdapter(nil)
 	if err != nil {
