@@ -62,6 +62,7 @@
 //	Unmovable/Unresizable/Unminim.    yes*  yes    n/a    n/a
 //	X, Y + Positioned, Fullscreen     yes*  yes    no     always
 //	SetBackground, RetainDisplay      yes   no     no     no
+//	Wake (from any goroutine)         yes   yes    no-op  no-op
 //
 //	* through window-manager hints, which a WM may ignore.
 //

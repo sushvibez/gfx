@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -367,6 +366,7 @@ type Window struct {
 	// windows (itself + siblings) by window id. Siblings share the display and
 	// don't poll independently.
 	siblings      []*Window
+	waker         *waker // Wake's way in from other goroutines; siblings share it
 	ownsDisp      bool
 	retainDisplay bool // see RetainDisplay
 
@@ -449,6 +449,7 @@ func NewWindow(o Options) (*Window, error) {
 		return nil, err
 	}
 	w.ownsDisp = true
+	w.waker = newWaker()
 	// Monitors() reuses the first window's connection rather than opening
 	// its own (see procDisplay).
 	if procDisplay == 0 {
@@ -670,6 +671,7 @@ func (w *Window) NewChild(o Options) (*Window, error) {
 		xMoveResizeWindow(w.display, c.win, cx, cy, uint32(c.width), uint32(c.height))
 		xFlush(w.display)
 	}
+	c.waker = w.waker // the primary's wait is the child's too
 	w.siblings = append(w.siblings, c)
 	return c, nil
 }
@@ -832,15 +834,15 @@ func (w *Window) apply(ev *xEvent) {
 			Key:   x11Keys[keysym],
 			Shift: state&1 != 0,
 			Ctrl:  state&4 != 0,
+			Alt:   state&8 != 0, // Mod1; AltGr is Mod5 and only changes the character
 		}
 		// XLookupString yields Latin-1; printable range only. With
 		// Ctrl held, suppress the control-char rune (e.g. ^A = 0x01).
 		if ke.Key == KeyNone && !ke.Ctrl && n > 0 && buf[0] >= 0x20 && buf[0] != 0x7F {
 			ke.Rune = rune(buf[0])
 		}
-		// Surface Ctrl+letter as the bare letter rune for shortcuts.
-		if ke.Ctrl && keysym >= 'a' && keysym <= 'z' {
-			ke.Rune = rune(keysym)
+		if ke.Ctrl && ke.Key == KeyNone {
+			ke.Rune = ctrlRune(keysym)
 		}
 		// A release carries the rune its press typed: XLookupString reads
 		// the key again with the CURRENT Shift state, so Shift+1 pressed
@@ -863,6 +865,19 @@ func (w *Window) apply(ev *xEvent) {
 			w.keys = append(w.keys, ke)
 		}
 	}
+}
+
+// ctrlRune is the character of a key pressed with Ctrl, for shortcuts, and 0
+// for a key that has none: a letter in lower case whatever Shift is, a digit
+// or a symbol as the layout types it. The keysyms of ASCII are its codes.
+func ctrlRune(keysym uintptr) rune {
+	switch {
+	case keysym >= 'A' && keysym <= 'Z':
+		return rune(keysym) + 'a' - 'A'
+	case keysym >= 0x20 && keysym < 0x7F:
+		return rune(keysym)
+	}
+	return 0
 }
 
 // KeyEvents returns and clears the key events received since the last
@@ -1026,21 +1041,13 @@ func xftDPIScale(display uintptr) float32 {
 // is shared by sibling windows, so any window's input, expose, configure or
 // focus traffic wakes it. Same-goroutine state can't change while blocked
 // and animations disable idle skipping, so nothing repaint-worthy can happen
-// without an X event; maxWait only bounds staleness against misuse (property
-// writes from foreign goroutines without Post).
+// without an X event or a Wake from another goroutine; maxWait only bounds
+// staleness against misuse (property writes from foreign goroutines).
 func (w *Window) WaitEvent(maxWait time.Duration) {
 	if w.display == 0 || w.closed || xPending(w.display) > 0 {
 		return
 	}
-	fd := xConnectionNumber(w.display)
-	if fd < 0 || int(fd) >= 64*len(syscall.FdSet{}.Bits) {
-		time.Sleep(4 * time.Millisecond) // can't select: degrade to the old poll pace
-		return
-	}
-	var rf syscall.FdSet
-	rf.Bits[fd/64] |= 1 << (uint(fd) % 64)
-	tv := syscall.NsecToTimeval(maxWait.Nanoseconds())
-	_, _ = syscall.Select(int(fd)+1, &rf, nil, nil, &tv)
+	w.waker.wait(int(xConnectionNumber(w.display)), maxWait)
 }
 
 // TouchEvents reports multi-touch input; the X11 backend has none wired yet
@@ -1067,6 +1074,9 @@ func (w *Window) Destroy() {
 	if w.display == 0 {
 		w.closed = true
 		return
+	}
+	if w.ownsDisp {
+		w.waker.stop()
 	}
 	if w.win != 0 {
 		xDestroyWindow(w.display, w.win)

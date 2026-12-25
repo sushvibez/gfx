@@ -449,6 +449,11 @@ func (w *Window) TakeDamage() bool { return false }
 // browser delivers events between frames.
 func (w *Window) WaitEvent(time.Duration) {}
 
+// Wake does nothing: the browser calls the frame loop at every
+// refresh, so it never waits.
+// Any goroutine may call it.
+func (w *Window) Wake() {}
+
 func (w *Window) Close()          {}
 func (w *Window) Minimize()       {}
 func (w *Window) ToggleMaximize() {}

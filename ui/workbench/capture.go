@@ -1,0 +1,187 @@
+//go:build linux || windows
+
+package workbench
+
+import (
+	"image"
+	"image/png"
+	"os"
+	"time"
+
+	"golang.org/x/image/font/gofont/goregular"
+
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/gpu"
+	"github.com/sushvibez/gfx/gpu/plat"
+	"github.com/sushvibez/gfx/render"
+	"github.com/sushvibez/gfx/ui"
+	uishell "github.com/sushvibez/gfx/ui/shell"
+)
+
+// Capture draws a workbench without a window, at a display scale, and sends
+// it input: for tests and pictures. (shell.Screenshot draws at 1:1 only.)
+type Capture struct {
+	W, H  int     // pixels of the picture
+	Scale float32 // pixels to a logical pixel; 0 is 1
+
+	release []func()
+	device  *gpu.Device
+	queue   *gpu.Queue
+	target  *gpu.Texture
+	view    *gpu.TextureView
+	msaa    *gpu.TextureView
+	r       *render.Renderer2D
+	app     *uishell.App
+	s       *Workbench
+}
+
+// NewCapture sets up a renderer of its own and attaches s to it. The error
+// is about the GPU: there is none, or its library is missing.
+func NewCapture(s *Workbench, w, h int, scale float32) (_ *Capture, err error) {
+	if scale <= 0 {
+		scale = 1
+	}
+	c := &Capture{W: w, H: h, Scale: scale, s: s}
+	defer func() {
+		if err != nil {
+			c.free()
+		}
+	}()
+	inst, err := gpu.NewInstance(plat.LibPaths()...)
+	if err != nil {
+		return nil, err
+	}
+	c.release = append(c.release, inst.Release)
+	adapter, err := inst.RequestAdapter(nil)
+	if err != nil {
+		return nil, err
+	}
+	c.release = append(c.release, adapter.Release)
+	if c.device, err = adapter.RequestDevice(); err != nil {
+		return nil, err
+	}
+	c.release = append(c.release, c.device.Release)
+	c.queue = c.device.Queue()
+	c.release = append(c.release, c.queue.Release)
+	c.target = c.device.CreateRenderTexture(w, h, gpu.FormatRGBA8Unorm)
+	c.view = c.target.CreateView()
+	ms := c.device.CreateMSAATexture(w, h, gpu.FormatRGBA8Unorm, 4)
+	c.msaa = ms.CreateView()
+	c.release = append(c.release, func() { c.msaa.Release(); ms.Release(); c.view.Release(); c.target.Release() })
+	if c.r, err = render.New2DMSAA(c.device, c.queue, gpu.FormatRGBA8Unorm, 4); err != nil {
+		return nil, err
+	}
+	c.release = append(c.release, c.r.Release)
+	ttf, err := os.ReadFile(findFont("Inter-Regular.ttf"))
+	if err != nil {
+		ttf = goregular.TTF // the letters differ, the layout works
+	}
+	font, err := c.r.NewFont(ttf, fontPx)
+	if err != nil {
+		return nil, err
+	}
+	c.release = append(c.release, font.Release)
+	c.r.SetScale(scale)
+	c.app = &uishell.App{Device: c.device, Queue: c.queue, Format: gpu.FormatRGBA8Unorm, GPU: adapter.Name(),
+		R2: c.r, Font: font, W: int(float32(w) / scale), H: int(float32(h) / scale)}
+	c.app.UI = ui.New(c.r, font, s.View)
+	s.attach(c.app)
+	core.SetVirtualClock(true)
+	c.release = append(c.release, func() { core.SetVirtualClock(false) })
+	return c, c.Frame()
+}
+
+// UI is the toolkit's side of the window, to send it clicks.
+func (c *Capture) UI() *ui.UI { return c.app.UI }
+
+// Send delivers input the way the window's frame loop does, then draws.
+func (c *Capture) Send(mouse []app.MouseEvent, ks []app.KeyEvent) error {
+	c.s.frame(1.0/60, mouse, ks)
+	c.app.UI.Mouse(mouse)
+	for _, k := range ks {
+		c.app.UI.Key(k)
+	}
+	return c.Frame()
+}
+
+// Frame draws until nothing moves, for at most two seconds of animation.
+func (c *Capture) Frame() error {
+	last := ^uint64(0)
+	for range 120 {
+		core.TickAnimations(time.Second / 60)
+		c.s.frame(1.0/60, nil, nil)
+		if err := c.draw(); err != nil {
+			return err
+		}
+		if core.Revision() == last && !core.AnimationsRunning() && !core.ExternalAnimating() {
+			break
+		}
+		last = core.Revision()
+	}
+	return nil
+}
+
+func (c *Capture) draw() error {
+	w, h := float32(c.W)/c.Scale, float32(c.H)/c.Scale
+	u := c.app.UI
+	c.r.SetScale(c.Scale)
+	u.Layout(w, h)
+	u.RenderLayers()
+	enc := c.device.CreateCommandEncoder()
+	if err := c.s.encode3D(enc); err != nil {
+		return err
+	}
+	c.r.Begin(c.W, c.H)
+	c.r.SetScale(c.Scale)
+	u.Frame(w, h)
+	pass := enc.BeginRenderPassResolve(c.msaa, c.view, gpu.Color{A: 1})
+	if err := c.r.Flush(pass); err != nil {
+		return err
+	}
+	pass.End()
+	c.queue.Submit(enc.Finish())
+	return nil
+}
+
+// Image reads the picture back.
+func (c *Capture) Image() (*image.RGBA, error) {
+	pix, err := c.device.ReadTexture(c.queue, c.target, c.W, c.H)
+	if err != nil {
+		return nil, err
+	}
+	return &image.RGBA{Pix: pix, Stride: c.W * 4, Rect: image.Rect(0, 0, c.W, c.H)}, nil
+}
+
+// Save writes the picture as a PNG.
+func (c *Capture) Save(path string) error {
+	img, err := c.Image()
+	if err != nil {
+		return err
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	err = png.Encode(f, img)
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	return err
+}
+
+// Close closes the panes and frees the renderer.
+func (c *Capture) Close() error {
+	c.device.WaitIdle()
+	err := c.s.Close()
+	c.free()
+	c.s.app = nil
+	return err
+}
+
+func (c *Capture) free() {
+	for i := len(c.release) - 1; i >= 0; i-- {
+		c.release[i]()
+	}
+	c.release = nil
+}

@@ -128,7 +128,7 @@ func (s *InputState) editKind(ev app.KeyEvent) string {
 		return "replace" // typing or deleting over a selection: a step of its own
 	case !ev.Ctrl && (ev.Key == app.KeyBackspace || ev.Key == app.KeyDelete):
 		return "delete"
-	case ev.Key == app.KeyNone && ev.Rune >= ' ' && (!ev.Ctrl || ev.Alt),
+	case ev.Key == app.KeyNone && ev.Rune >= ' ' && ev.Ctrl == ev.Alt,
 		ev.Key == app.KeyEnter && s.multiline:
 		return "type"
 	}

@@ -1,0 +1,276 @@
+// Package workbench is the window of a desktop tool that is worked in all
+// day, after today's code editors: a title bar with the project, rails of
+// icons, tool windows docked at the left, the right and the bottom, tabs
+// that split, a status bar, menus, a command palette with rebindable
+// shortcuts, a dark and a light theme. The user moves the panes, and each
+// project folder keeps its layout.
+//
+// The program supplies panes: a Tool names one, says where it starts and
+// makes it when it is first shown. Files, Projects, Problems and Git are
+// ready-made tools to add.
+//
+//	w := workbench.New(workbench.Options{
+//		Name:      "sketchbook",
+//		ConfigDir: workbench.ConfigDir("sketchbook"),
+//		Tools: []workbench.Tool{
+//			workbench.FilesTool(),
+//			{ID: "page", Title: "Page", Icon: "image", Open: true, New: newPage},
+//		},
+//	})
+//	err := w.Run()
+//
+// The layout itself is plain data in ui/dock, and who gets a key press is
+// decided in ui/keys. examples/workbench is a small program.
+//
+// On the web there are no folders and no git: the Files window opens
+// nothing and Git says so. The rest works as on the desktop.
+package workbench
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/gpu"
+	"github.com/sushvibez/gfx/ui"
+	uishell "github.com/sushvibez/gfx/ui/shell"
+
+	"github.com/sushvibez/gfx/ui/dock"
+)
+
+// Pane is the content of a tool window or a tab.
+type Pane interface {
+	ID() string                  // stable, used to save the layout
+	Title() string               //
+	View() ui.Element            // built every frame, on the UI goroutine
+	SetFocused(bool)             //
+	HandleKey(app.KeyEvent) bool // true when used
+	Close() error                // releases processes and GPU objects
+}
+
+// What a pane may do besides; the workbench looks for these methods.
+type (
+	// FrameHandler gets the window's raw pointer input each frame, before
+	// the interface does: cameras and other direct input. It is called
+	// only while the pane shows, and not while a popup is open.
+	FrameHandler interface {
+		Frame(dt float32, mouse []app.MouseEvent)
+	}
+	// Renderer3D records offscreen 3D work (a render.View3D) each frame,
+	// after layout and before the interface is painted. Its tool must be
+	// registered with Scene3D.
+	Renderer3D interface {
+		Encode3D(enc *gpu.CommandEncoder) error
+	}
+	// Animator reports whether the pane needs frames without input.
+	Animator interface{ Animating() bool }
+	// Actioner puts buttons in the pane's header.
+	Actioner interface{ Actions() []Action }
+	// Busier names work that closing the pane would stop ("an export is
+	// running"), or "". The workbench asks before it closes such a pane, or the
+	// window.
+	Busier interface{ Busy() string }
+)
+
+// Action is a button with an icon.
+type Action struct {
+	Icon, Tip string
+	Run       func()
+}
+
+// Context is what a pane is made with.
+type Context struct {
+	// ID is the pane's id: the tool's, or "tool:arg" for one of several.
+	// Pane.ID must return it.
+	ID, Arg string
+	// Project is the open folder, "" when none is.
+	Project string
+	Shell   *Workbench // the window it is in
+	// App has the window, GPU device, renderer and fonts. In a test with
+	// no renderer it is nil.
+	App *uishell.App
+	// Post runs f on the UI goroutine soon, from any goroutine, and
+	// redraws. Everything else here is for the UI goroutine only.
+	Post func(f func())
+	// Redraw asks for a frame after a change of state that is not a
+	// core.Property.
+	Redraw func()
+}
+
+// Tool registers a kind of pane.
+type Tool struct {
+	ID    string
+	Title string
+	Icon  string // see HasIcon and RegisterIcon
+	// Slot is where it is first docked. Main (or "") makes it a tab.
+	Slot dock.Slot
+	// Open shows it in a project's first layout.
+	Open bool
+	// Scene3D says its panes implement Renderer3D.
+	Scene3D bool
+	// Keys opens it or closes it. Reserved keys also work while a terminal
+	// or a 3D view has focus: keep them few.
+	Keys     string
+	Reserved bool
+	// New makes a pane, the first time it is shown. Nil, with a Notice,
+	// holds the place of a pane whose provider is not there yet.
+	New func(Context) (Pane, error)
+	// Notice is the text shown while New is nil.
+	Notice string
+	// Hidden keeps it off the menus until it is opened with an argument:
+	// for documents ("text:path").
+	Hidden bool
+	// Badge puts a dot on the icon while ok: something in the tool wants
+	// attention. The colour is the severity's. It is asked every frame.
+	Badge func(*Workbench) (s Severity, ok bool)
+}
+
+// kindOf splits a pane id into its tool and argument.
+func kindOf(id string) (tool, arg string) {
+	tool, arg, _ = strings.Cut(id, ":")
+	return tool, arg
+}
+
+// Register adds a tool, or replaces the one with the same id: a provider
+// registers the real pane over a placeholder. Call it before
+// Run, or later on the UI goroutine.
+func (s *Workbench) Register(t Tool) error {
+	if t.ID == "" || strings.Contains(t.ID, ":") {
+		return fmt.Errorf("workbench: %q is not a tool id", t.ID)
+	}
+	if t.New == nil && t.Notice == "" {
+		return fmt.Errorf("workbench: tool %q has neither New nor Notice", t.ID)
+	}
+	if t.Slot == "" {
+		t.Slot = dock.Main
+	}
+	old, replaced := s.tools[t.ID]
+	if replaced {
+		if err := s.closePanesOf(t.ID); err != nil {
+			s.Say(err.Error())
+		}
+		s.keymap.Unbind("tool." + old.ID)
+	} else {
+		s.toolOrder = append(s.toolOrder, t.ID)
+	}
+	s.tools[t.ID] = &t
+	s.placeTool(&t)
+	var err error
+	if !t.Hidden {
+		id := t.ID
+		err = s.AddCommand(Command{ID: "tool." + id, Title: t.Title, Icon: t.Icon, Keys: t.Keys, Reserved: t.Reserved,
+			Run: func() { s.ToggleTool(id) }})
+	}
+	s.Redraw()
+	return err
+}
+
+// placeTool gives a tool its first place in the layout.
+func (s *Workbench) placeTool(t *Tool) {
+	if t.Slot != dock.Main {
+		s.layout.AddTool(t.ID, t.Slot, t.Open && s.freshLayout)
+	} else if t.Open && s.freshLayout && s.layout.GroupOf(t.ID) == nil {
+		s.layout.MoveToMain(t.ID, 0, -1)
+	}
+}
+
+// known reports whether a pane can be shown: its tool is registered.
+func (s *Workbench) known(id string) bool {
+	kind, arg := kindOf(id)
+	t := s.tools[kind]
+	return t != nil && (!t.Hidden || arg != "")
+}
+
+// title and iconOf describe a pane, made or not.
+func (s *Workbench) title(id string) string {
+	if p := s.panes[id]; p != nil && p.pane != nil {
+		if t := p.pane.Title(); t != "" {
+			return t
+		}
+	}
+	kind, _ := kindOf(id)
+	if t := s.tools[kind]; t != nil {
+		return t.Title
+	}
+	return id
+}
+
+func (s *Workbench) iconOf(id string) string {
+	kind, _ := kindOf(id)
+	if t := s.tools[kind]; t != nil && t.Icon != "" {
+		return t.Icon
+	}
+	return "file"
+}
+
+// held is a pane the workbench has made, or why it could not.
+type held struct {
+	pane Pane
+	err  error
+}
+
+// pane returns the pane with that id, making it on first use.
+func (s *Workbench) pane(id string) *held {
+	if h := s.panes[id]; h != nil {
+		return h
+	}
+	kind, arg := kindOf(id)
+	t := s.tools[kind]
+	if t == nil {
+		return &held{err: fmt.Errorf("nothing shows %q", id)}
+	}
+	h := &held{}
+	if t.New != nil {
+		h.pane, h.err = t.New(Context{ID: id, Arg: arg, Project: s.project, Shell: s, App: s.app, Post: s.Post, Redraw: s.Redraw})
+		if h.err == nil && h.pane == nil {
+			h.err = fmt.Errorf("%s has nothing to show", t.Title)
+		}
+	}
+	s.panes[id] = h
+	if h.pane != nil {
+		h.pane.SetFocused(s.focus == id)
+	}
+	return h
+}
+
+func (s *Workbench) closePane(id string) error {
+	h := s.panes[id]
+	delete(s.panes, id)
+	if h == nil || h.pane == nil {
+		return nil
+	}
+	if err := h.pane.Close(); err != nil {
+		return fmt.Errorf("closing %s: %w", id, err)
+	}
+	return nil
+}
+
+// closePanesOf closes the panes of a tool ("": all panes).
+func (s *Workbench) closePanesOf(tool string) error {
+	var first error
+	for id := range s.panes {
+		if kind, _ := kindOf(id); tool != "" && kind != tool {
+			continue
+		}
+		if err := s.closePane(id); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// busy lists what closing the panes would stop (id "": all of them).
+func (s *Workbench) busy(id string) string {
+	var out []string
+	for pid, h := range s.panes {
+		if id != "" && id != pid || h.pane == nil {
+			continue
+		}
+		if b, ok := h.pane.(Busier); ok {
+			if why := b.Busy(); why != "" {
+				out = append(out, why)
+			}
+		}
+	}
+	return strings.Join(out, "\n")
+}

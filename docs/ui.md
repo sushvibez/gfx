@@ -111,6 +111,14 @@ opens a secondary window sharing the device, renderer and fonts; it returns a
 `OnClose` callback and its own `Encode3D`. Child windows are X11-only today;
 other backends return the app layer's error.
 
+An idle window sleeps in its event wait, for 250 ms at most. A goroutine
+that has something for the window queues it under a lock of its own (UI state
+belongs to the loop's goroutine) and calls `a.Win.Wake()`, the one window
+method any goroutine may call; `FrameStart` then takes the queue at once and
+changes the state. To ask before the window closes, set
+`a.Win.OnCloseRequest`: returning false keeps it open after Alt+F4 or the
+title bar's close button, and `Win.Close()` closes it later.
+
 ### Headless rendering and screenshots
 
 Every runner has a windowless twin that renders offscreen and writes a PNG,
@@ -150,6 +158,73 @@ and `shell.RunGame2` / `RunGame2Deferred` open two windows on one device
 frame-cap and `MSDFText` options as `Run`; an `Undecorated` game window
 resizes from its border and moves by `Frame.DragRegion`. `LineHeight` and
 `EventDriven` concern the retained tree and only `Run` reads them.
+
+## A window of dockable panes: `ui/workbench`
+
+A tool that is worked in all day (an editor, a CAD program, a console) needs
+more window than `shell.RunUI` gives. `ui/workbench` is that window: a title
+bar with the project switcher, rails of icons, tool windows docked at the
+left, the right and the bottom, tabs that split side by side and stacked, a
+status bar, menus, a command palette, a dark and a light theme.
+`examples/workbench` is a complete small program.
+
+```go
+w := workbench.New(workbench.Options{
+    Name:      "sketchbook",
+    ConfigDir: workbench.ConfigDir("sketchbook"), // settings, layouts, shortcuts
+    Project:   folder,
+    Tools: []workbench.Tool{
+        workbench.FilesTool(),
+        workbench.GitTool(),
+        {ID: "page", Title: "Page", Icon: "image", Open: true, New: newPage},
+        {ID: "log", Title: "Log", Icon: "text", Slot: dock.Bottom, Keys: "Alt+3", New: newLog},
+    },
+})
+err := w.Run()
+```
+
+A `Tool` names a kind of pane and says where it starts; `New` makes the
+`Pane` when it is first shown. With `Hidden` and an id such as
+`"text:notes.md"` one tool opens many documents. A pane may do more by having
+more methods:
+
+| Interface | What the pane gets |
+|---|---|
+| `Pane` | `ID`, `Title`, `View`, `SetFocused`, `HandleKey` (true: used), `Close` |
+| `Actioner` | buttons in its header |
+| `Busier` | a question before the pane, the project or the window is closed (Alt+F4 too) while it has work going on |
+| `FrameHandler` | the raw pointer input of a frame, for cameras |
+| `Renderer3D` | a call to record offscreen 3D work (`Tool.Scene3D`) |
+| `Animator` | frames without input |
+
+| Part of the package | Use |
+|---|---|
+| `ListPane`, `Row` | a list or tree with selection, arrow keys and context menus: embed `NewListPane`'s result, set `Rows.Build`, write `View` |
+| `Workbench.Empty`, `Say`, `Ask`, `OpenMenu`, `Colors`, `Icon` | what a pane needs to look like the frame around it |
+| `Workbench.Post` | hands work from any goroutine to the UI goroutine, at once |
+| `AddCommand` | the command palette, a shortcut, the title bar's run list (`Runner`) |
+| `FilesTool`, `ProjectsTool`, `ProblemsTool`, `GitTool` | ready-made tool windows, each added only if asked for; set `Keys`, `Slot` or `Open` on the result |
+| `Options.Logo`, `FileIcon`, `Welcome`, `Tool.Badge`, `RegisterIcon`, `SetOpener` | what is the program's own |
+| `NewCapture` | the window without a window, for tests and `-screenshot`, at a display scale |
+
+Keys go to the focused pane first, except shortcuts marked `Reserved`, which
+work over a terminal or a 3D view as well: keep them few. `ConfigDir` holds
+`settings.json`, `projects.json`, `keymap.json` (command id to shortcuts, the
+user's own) and `layouts/`, one file per project folder; nothing is written
+into a project. A damaged layout file is set aside, and a pane whose tool is
+not registered keeps its place for the day it is.
+
+The Files window reads a folder when it is expanded and not before, and Git
+is not asked by itself about a folder that looks cloud-synced, since reading
+files there can download them.
+
+Two packages under it stand alone: `ui/dock` is the layout as plain data
+(places, splits, sizes, drop targets, the files), and `ui/keys` decides
+whether the window, the pane or the toolkit gets a key press.
+
+On the web there are no folders and no git, so Files stays empty and Git says
+so. The rest is compiled for js/wasm on every check, but has not been tried
+in a browser.
 
 ## The element catalogue
 
