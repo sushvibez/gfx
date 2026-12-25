@@ -204,6 +204,7 @@ more methods:
 | `Workbench.Post` | hands work from any goroutine to the UI goroutine, at once |
 | `Tool.Keeper` | unsaved work: Save, Don't save or Cancel before the pane, the project or the window closes, shown or not; `WhenSaved` asks the same for a step of the program's own, such as opening another file |
 | `Workbench.OnProject` | a call after the project folder has changed |
+| `Workbench.FilesChanged` | the Files tool reads the open folders again, after the program has written there |
 | `AddCommand` | the command palette, a shortcut, the title bar's run list (`Runner`) |
 | `FilesTool`, `ProjectsTool`, `ProblemsTool`, `GitTool` | ready-made tool windows, each added only if asked for; set `Keys`, `Slot` or `Open` on the result |
 | `Options.Logo`, `FileIcon`, `Welcome`, `Tool.Badge`, `RegisterIcon`, `SetOpener` | what is the program's own |

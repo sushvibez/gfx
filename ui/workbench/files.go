@@ -121,6 +121,16 @@ func (f *files) refresh() {
 	f.Shell.Redraw()
 }
 
+// FilesChanged has the Files tool read the project's expanded folders
+// again: a program calls it after it has written there.
+func (s *Workbench) FilesChanged() {
+	if h := s.panes[FilesID]; h != nil {
+		if f, ok := h.pane.(*files); ok {
+			f.refresh()
+		}
+	}
+}
+
 func (f *files) collapse() {
 	var visit func(n *fileNode)
 	visit = func(n *fileNode) {

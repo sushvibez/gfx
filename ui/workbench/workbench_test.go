@@ -499,7 +499,7 @@ func TestFilesReadOnlyWhatIsExpanded(t *testing.T) {
 		t.Fatalf("expanding a read %v and shows %s", read, labels())
 	}
 	read = nil
-	f.refresh()
+	w.s.FilesChanged()
 	slices.Sort(read)
 	if !slices.Equal(read, []string{".", "a"}) || labels() != "a deep b z.txt" {
 		t.Fatalf("refreshing read %v and shows %s", read, labels())
