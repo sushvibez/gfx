@@ -383,11 +383,12 @@ func TestKeysReachThePane(t *testing.T) {
 }
 
 func TestReservedSetIsSmall(t *testing.T) {
-	var got []string
-	for _, b := range New(withTools(Options{})).keymap.Reserved() {
-		got = append(got, b.Keys)
-	}
+	s := New(withTools(Options{EmbedsWindows: true}))
+	got := s.ReservedKeys()
 	slices.Sort(got)
+	if !s.WindowOptions().EmbedsWindows || New(withTools(Options{})).WindowOptions().EmbedsWindows {
+		t.Error("EmbedsWindows does not reach the window")
+	}
 	if want := []string{"Alt+F12", "Ctrl+Shift+F12", "Ctrl+Shift+P", "Ctrl+Shift+Tab", "Ctrl+Tab"}; !slices.Equal(got, want) {
 		t.Errorf("reserved: %v", got)
 	}

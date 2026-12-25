@@ -61,6 +61,7 @@ const (
 	wsOverlappedWindow = 0x00CF0000
 	wsPopup            = 0x80000000
 	wsVisible          = 0x10000000
+	wsClipChildren     = 0x02000000
 	wsExNoRedirBitmap  = 0x00200000 // WS_EX_NOREDIRECTIONBITMAP
 	pmRemove           = 0x0001
 	idcArrow           = 32512
@@ -93,6 +94,8 @@ var (
 	setWindowTextW            func(hwnd uintptr, text *uint16) int32
 	showWindow                func(hwnd uintptr, cmd int32) int32
 	isZoomed                  func(hwnd uintptr) int32
+	setCapture                func(hwnd uintptr) uintptr
+	getCapture                func() uintptr
 	releaseCapture            func() int32
 	sendMessageW              func(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr
 	getCursorPos              func(pt *winPoint) int32
@@ -298,6 +301,8 @@ var loadWin32 = sync.OnceValue(func() error {
 	user32.Bind(&setWindowTextW, "SetWindowTextW")
 	user32.Bind(&showWindow, "ShowWindow")
 	user32.Bind(&isZoomed, "IsZoomed")
+	user32.Bind(&setCapture, "SetCapture")
+	user32.Bind(&getCapture, "GetCapture")
 	user32.Bind(&releaseCapture, "ReleaseCapture")
 	user32.Bind(&sendMessageW, "SendMessageW")
 	user32.Bind(&getCursorPos, "GetCursorPos")
@@ -424,6 +429,13 @@ type Options struct {
 	// monitor that contains (X, Y) — or the primary monitor when Positioned
 	// is false. The display mode is not changed.
 	Fullscreen bool
+	// EmbedsWindows is for a program that shows windows of another program
+	// inside its own, as child windows of HWND: a game's viewport, an
+	// editor that runs as a process of its own. Without it such children
+	// are there and take input but cannot be seen, because the window is
+	// made without the surface they draw to. It costs a surface of the
+	// window's size in memory.
+	EmbedsWindows bool
 }
 
 // Window is a native Win32 window plus its message pump.
@@ -691,9 +703,9 @@ var wndProc = sync.OnceValue(func() uintptr {
 				// Releases from here on go to another window: end every
 				// held key now, in the event stream (see pressRunes.cancel).
 				w.keys = append(w.keys, w.pressed.cancel()...)
-				// And the mouse buttons: without a capture, a release over
-				// another window never comes here.
+				// And the mouse buttons, whose capture ends here too.
 				w.mouse = append(w.mouse, w.held.cancel()...)
+				w.endDrag()
 			}
 			return 0
 		case wmPaint:
@@ -852,6 +864,14 @@ var wndProc = sync.OnceValue(func() uintptr {
 					Button: button, Shift: wparam&0x4 != 0, Ctrl: wparam&0x8 != 0}
 				w.held.note(ev)
 				w.mouse = append(w.mouse, ev)
+				// A drag goes on outside the window, or over a child of
+				// another program, until the last button is up.
+				const buttons = 0x1 | 0x2 | 0x10 // MK_LBUTTON, MK_RBUTTON, MK_MBUTTON
+				if kind == MouseDown && setCapture != nil {
+					setCapture(hwnd)
+				} else if kind == MouseUp && wparam&buttons == 0 {
+					w.endDrag()
+				}
 			}
 			return 0
 		case wmSetCursor:
@@ -992,7 +1012,11 @@ func newWindow(o Options, owner uintptr) (*Window, error) {
 		}
 	}
 	exStyle := uint32(0)
-	if noRedirectionBitmap() {
+	if o.EmbedsWindows {
+		// Children of other programs draw into the redirection bitmap, and
+		// ours must not be drawn over them.
+		style |= wsClipChildren
+	} else if noRedirectionBitmap() {
 		exStyle |= wsExNoRedirBitmap
 	}
 	// Owned (child) windows open centered within their owner instead of at
@@ -1152,7 +1176,23 @@ func (w *Window) KeyEvents() []KeyEvent {
 
 // SetCursor sets the window's mouse-pointer shape; applied on the next
 // WM_SETCURSOR.
-func (w *Window) SetCursor(c Cursor) { w.cursor = c }
+func (w *Window) SetCursor(c Cursor) {
+	if c == w.cursor {
+		return
+	}
+	w.cursor = c
+	// While a drag holds the mouse, Windows does not ask for the shape.
+	if getCapture != nil && w.hwnd != 0 && getCapture() == w.hwnd {
+		setCursorW(loadCursorW(0, idc[c]))
+	}
+}
+
+// endDrag gives the mouse back after a drag.
+func (w *Window) endDrag() {
+	if getCapture != nil && w.hwnd != 0 && getCapture() == w.hwnd {
+		releaseCapture()
+	}
+}
 
 // EachFrame runs fn once per frame until fn returns false or the window is
 // closed; pacing comes from the FIFO present inside fn. fn is also exposed

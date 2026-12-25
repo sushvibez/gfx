@@ -300,6 +300,9 @@ type Options struct {
 	// No display mode is changed; this is the borderless-fullscreen shape
 	// every modern app uses.
 	Fullscreen bool
+	// EmbedsWindows lets child windows of other programs show; only the
+	// Win32 backend needs it (accepted here for API parity).
+	EmbedsWindows bool
 }
 
 // xSizeHints mirrors Xlib's XSizeHints (LP64: long flags, then ints).

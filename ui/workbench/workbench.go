@@ -52,6 +52,9 @@ type Options struct {
 	Theme string
 	// PickFolder replaces the workbench's own folder picker.
 	PickFolder func() (string, bool)
+	// EmbedsWindows is for panes that hold a window of another program
+	// (Windows; see app.Options).
+	EmbedsWindows bool
 	// Sync runs background work at once, for tests and captures.
 	Sync bool
 }

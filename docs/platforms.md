@@ -35,6 +35,7 @@ no-op or returns an error.
 | `Monitors()`, `SetFullscreen`, `MonitorIndex` | XRandR | `EnumDisplayMonitors` | `window.screen`; `requestFullscreen` is only granted from a user-gesture handler, so a call from frame code is silently rejected | The activity surface; `SetFullscreen` is a no-op and `MonitorIndex` is 0 |
 | `RetainDisplay` | Keeps the X connection open after `Destroy` (the Vulkan ICD hooks it) | No-op | No-op | No-op |
 | `Options.Transparent` (per-pixel alpha) | ARGB visual; needs a compositor | Accepted, not implemented | Accepted, not implemented | Accepted, not implemented |
+| `Options.EmbedsWindows` (children of other programs) | Not needed; accepted | Keeps the redirection bitmap and clips children, without which such a child cannot be seen | Accepted | Accepted |
 | `Options.Hidden` | Created unmapped, mapped by `Show` | Created without `WS_VISIBLE` | Canvas starts `visibility: hidden` | Accepted (the system shows the window) |
 | `Unmovable`, `Unresizable`, `Unminimizable` | Motif and `WM_NORMAL_HINTS` hints, which a window manager may ignore | Implemented | Accepted (the browser owns the canvas) | Accepted |
 | `Scale()` (DPI) | `Xft.dpi` at creation | Per-monitor DPI | `devicePixelRatio` at creation | The display's density / 160, at least 1 |
