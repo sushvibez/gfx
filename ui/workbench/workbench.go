@@ -1,0 +1,649 @@
+package workbench
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/render"
+	"github.com/sushvibez/gfx/ui"
+	uishell "github.com/sushvibez/gfx/ui/shell"
+
+	"github.com/sushvibez/gfx/ui/dock"
+	"github.com/sushvibez/gfx/ui/keys"
+)
+
+// Options configures a workbench. The zero value is a window with no tools
+// that remembers nothing.
+type Options struct {
+	// Name is the program's, for the window's title.
+	Name string
+	// Logo is drawn at the left end of the title bar, 20x20. Nil: none.
+	Logo *render.SVG
+	// Width and Height are the window's first size, 1280x800 if zero.
+	Width, Height int
+
+	// Tools and Commands are registered before the project is opened, the
+	// tools in the order of their icons. Register and AddCommand add
+	// others later. New panics when two of these, or one and a command of
+	// the workbench, want the same keys: that is a mistake in the program.
+	Tools    []Tool
+	Commands []Command
+	// Welcome are ids of commands to offer, by their titles, where no tab
+	// is open. They follow the workbench's own: open a folder, open each
+	// tool that is a tab, search commands, show files.
+	Welcome []string
+	// FileIcon names the icon of a file in the Files window by its name,
+	// "" for the usual one.
+	FileIcon func(name string) string
+
+	// ConfigDir keeps settings, recent projects, the user's shortcuts and
+	// layouts. "" keeps nothing (see ConfigDir).
+	ConfigDir string
+	// Project is the folder to open; "" opens none.
+	Project string
+	// Theme is "dark" or "light"; "" is the saved one, dark at first.
+	Theme string
+	// PickFolder replaces the workbench's own folder picker.
+	PickFolder func() (string, bool)
+	// Sync runs background work at once, for tests and captures.
+	Sync bool
+}
+
+// Command is something the user can run: from the command palette, a
+// menu, a key or the title bar.
+type Command struct {
+	ID    string // "layout.reset"
+	Title string // "Reset layout"
+	Icon  string
+	Keys  string // its shortcut, "" for none
+	// Reserved shortcuts work while a terminal or a 3D view has focus.
+	Reserved bool
+	// Enabled is asked before it is offered; nil means always.
+	Enabled func() bool
+	Run     func()
+	// Runner offers it in the title bar's run list.
+	Runner bool
+}
+
+// Workbench is the window's state. It belongs to the UI goroutine, except
+// Post.
+type Workbench struct {
+	opts   Options
+	cfg    config
+	app    *uishell.App
+	colors Colors
+	rev    core.Property[int]
+	w, h   float32 // window size, logical
+
+	tools     map[string]*Tool
+	toolOrder []string
+	panes     map[string]*held
+	focus     string // the pane with the keyboard
+
+	project     string
+	recent      []string
+	layout      *dock.Layout
+	freshLayout bool // no saved layout: tools open where they ask to
+
+	commands map[string]*Command
+	cmdOrder []string
+	keymap   keys.Map
+	userKeys map[string][]string
+	router   keys.Router
+	runner   string // the title bar's chosen command
+
+	problems Problems
+	git      gitState
+	openers  map[string]func(path string)
+
+	// Drawn last, for hit tests.
+	arr      dock.Arrangement
+	rails    []dock.Rail
+	tabRects map[int][]dock.Rect
+	titleL   *ui.DivEl
+	titleR   *ui.DivEl
+
+	glow *render.Image
+
+	menu    *menu
+	palette *palette
+	dialog  *dialog
+	drag    paneDrag
+	resize  dock.Splitter // as it was when its drag began
+	// resizing: that drag is going on.
+	resizing bool
+	tips     map[tipKey]*tipState
+	build    uint64  // counts View calls
+	part     string  // the part of the window View is at, for tip
+	partW    float32 // its width, 0 outside panels, for empty
+
+	message   string // the status bar's transient text
+	messageAt time.Time
+	closing   bool // the window may close without asking
+
+	jobMu sync.Mutex
+	jobs  []func()
+	wake  func() // ends the window's wait for input
+}
+
+// New makes a workbench with the project opened. Register what else it
+// shows, then Run.
+func New(o Options) *Workbench {
+	s := &Workbench{opts: o, cfg: config{dir: o.ConfigDir}, tools: map[string]*Tool{}, panes: map[string]*held{},
+		commands: map[string]*Command{}, layout: dock.New(), freshLayout: true, w: 1280, h: 800,
+		tips: map[tipKey]*tipState{}, openers: map[string]func(string){}, tabRects: map[int][]dock.Rect{}}
+	s.router.Map = &s.keymap
+	s.problems.s = s
+
+	var set settings
+	var notes []string
+	note := func(what string, err error) {
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("Could not read %s: %v", what, err))
+		}
+	}
+	note("settings.json", s.cfg.read("settings.json", &set))
+	note("projects.json", s.cfg.read("projects.json", &s.recent))
+	user := map[string][]string{}
+	note("keymap.json", s.cfg.read("keymap.json", &user))
+	if o.Theme != "" {
+		set.Theme = o.Theme
+	}
+	s.applyTheme(set.Theme)
+
+	s.addBuiltinCommands()
+	for _, t := range o.Tools {
+		if err := s.Register(t); err != nil {
+			panic(err)
+		}
+	}
+	for _, c := range o.Commands {
+		if err := s.AddCommand(c); err != nil {
+			panic(err)
+		}
+	}
+	s.userKeys = user // from here on: these commands have theirs
+	notes = append(notes, s.keymap.Override(user)...)
+	s.openProject(o.Project)
+	var list []Problem
+	for _, n := range notes {
+		list = append(list, Problem{Severity: Warning, Text: n})
+	}
+	s.problems.Set("Settings", list)
+	if len(notes) > 0 && s.tools[ProblemsID] == nil {
+		s.Say(notes[0])
+	}
+	return s
+}
+
+// Colors is the palette in use.
+func (s *Workbench) Colors() Colors { return s.colors }
+
+func (s *Workbench) applyTheme(name string) {
+	s.colors = darkColors()
+	if name == "light" {
+		s.colors = lightColors()
+	}
+	ui.SetTheme(s.colors.uiTheme())
+	s.Redraw()
+}
+
+// SetTheme switches to "dark" or "light" and saves the choice.
+func (s *Workbench) SetTheme(name string) {
+	s.applyTheme(name)
+	if err := s.cfg.write("settings.json", settings{Theme: name}); err != nil {
+		s.Say("Could not save the settings: " + err.Error())
+	}
+}
+
+// Redraw asks for a frame. UI goroutine only; elsewhere use Post.
+func (s *Workbench) Redraw() { s.rev.Set(s.rev.Get() + 1) }
+
+// Say shows a line in the status bar for a while.
+func (s *Workbench) Say(text string) {
+	s.message, s.messageAt = text, time.Now()
+	s.Redraw()
+}
+
+// messageFor is how long a status message stays.
+const messageFor = 8 * time.Second
+
+// ---- work from other goroutines -----------------------------------------
+
+// Post runs f on the UI goroutine soon and redraws. Any goroutine may call
+// it.
+func (s *Workbench) Post(f func()) {
+	s.jobMu.Lock()
+	s.jobs = append(s.jobs, f)
+	wake := s.wake
+	s.jobMu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
+
+// background runs work on its own goroutine, and what it returns on the UI
+// goroutine.
+func (s *Workbench) background(work func() func()) {
+	if s.opts.Sync {
+		if f := work(); f != nil {
+			f()
+		}
+		s.Redraw()
+		return
+	}
+	go func() {
+		f := work()
+		s.Post(func() {
+			if f != nil {
+				f()
+			}
+		})
+	}()
+}
+
+// runPosted runs what Post queued.
+func (s *Workbench) runPosted() {
+	s.jobMu.Lock()
+	jobs := s.jobs
+	s.jobs = nil
+	s.jobMu.Unlock()
+	for _, f := range jobs {
+		f()
+	}
+	if len(jobs) > 0 {
+		s.Redraw()
+	}
+}
+
+// ---- projects -----------------------------------------------------------
+
+// Project is the open folder, "" when none is.
+func (s *Workbench) Project() string { return s.project }
+
+// OpenProject switches to a folder, asking first if that would stop work.
+func (s *Workbench) OpenProject(path string) {
+	if path != "" && s.project != "" && SamePath(path, s.project) {
+		return
+	}
+	s.whenIdle("", "Switch project", func() { s.openProject(path) })
+}
+
+func (s *Workbench) openProject(path string) {
+	if path != "" {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		if st, err := os.Stat(path); err != nil || !st.IsDir() {
+			s.Say("Could not open " + path + ": it is not a folder that can be read")
+			path = ""
+			if s.project != "" {
+				return
+			}
+		}
+	}
+	if err := s.closePanesOf(""); err != nil {
+		s.Say(err.Error())
+	}
+	s.project, s.focus, s.git = path, "", gitState{}
+	s.layout, s.freshLayout = dock.New(), true
+	if s.cfg.dir != "" {
+		l, err := s.cfg.layouts().Load(path)
+		if err != nil {
+			s.Say(err.Error())
+		}
+		if l != nil {
+			s.layout, s.freshLayout = l, false
+		}
+	}
+	for _, id := range s.toolOrder {
+		s.placeTool(s.tools[id])
+	}
+	if path != "" {
+		s.recent = addRecent(s.recent, path)
+		s.saveRecent()
+	}
+	if s.app != nil && s.app.Win != nil {
+		s.app.Win.SetTitle(s.windowTitle())
+	}
+	s.focusShown()
+	s.Redraw()
+}
+
+func (s *Workbench) windowTitle() string {
+	switch name := s.opts.Name; {
+	case s.project == "":
+		return name
+	case name == "":
+		return filepath.Base(s.project)
+	default:
+		return filepath.Base(s.project) + " - " + name
+	}
+}
+
+func (s *Workbench) saveRecent() {
+	if err := s.cfg.write("projects.json", s.recent); err != nil {
+		s.Say("Could not save the recent projects: " + err.Error())
+	}
+}
+
+// layoutChanged saves the layout and redraws. Every change of the layout
+// ends here.
+func (s *Workbench) layoutChanged() {
+	s.freshLayout = false
+	if s.cfg.dir != "" {
+		if err := s.cfg.layouts().Save(s.project, s.layout); err != nil {
+			s.Say("Could not save the layout: " + err.Error())
+		}
+	}
+	s.Redraw()
+}
+
+// ResetLayout puts every tool window back where it started.
+func (s *Workbench) ResetLayout() {
+	var tabs []string
+	for _, g := range s.layout.Groups() {
+		tabs = append(tabs, g.Tabs...)
+	}
+	s.layout, s.freshLayout = dock.New(), true
+	for _, id := range s.toolOrder {
+		s.placeTool(s.tools[id])
+	}
+	for _, id := range tabs { // open documents stay open
+		if s.layout.HomeOf(id) == "" && s.layout.GroupOf(id) == nil {
+			s.layout.MoveToMain(id, 0, -1)
+		}
+	}
+	s.layoutChanged()
+	s.focusShown()
+}
+
+// ---- panes --------------------------------------------------------------
+
+// Open shows a pane and gives it the keyboard. id is a tool's id, or
+// "tool:arg" for one of several.
+func (s *Workbench) Open(id string) {
+	if !s.known(id) {
+		s.Say("Nothing can show " + id)
+		return
+	}
+	s.layout.Show(id)
+	s.layoutChanged()
+	s.setFocus(id)
+}
+
+// ToggleTool opens a tool window and focuses it, or hides it when it has
+// focus already.
+func (s *Workbench) ToggleTool(id string) {
+	switch place := s.layout.PlaceOf(id); {
+	case place == "" || place == dock.Main || s.focus != id:
+		s.Open(id)
+	default:
+		s.hide(id)
+	}
+}
+
+func (s *Workbench) hide(id string) {
+	s.layout.Hide(id)
+	s.layoutChanged()
+	s.focusShown()
+}
+
+// ClosePane closes a tab, asking first if that would stop work. A tool
+// window goes back to its rail.
+func (s *Workbench) ClosePane(id string) {
+	s.whenIdle(id, "Close "+s.title(id), func() {
+		s.layout.CloseTab(id)
+		s.layout.Hide(id)
+		if err := s.closePane(id); err != nil {
+			s.Say(err.Error())
+		}
+		s.layoutChanged()
+		s.focusShown()
+	})
+}
+
+// whenIdle runs f, after a question when it would stop work in a pane
+// (id "": in any).
+func (s *Workbench) whenIdle(id, what string, f func()) {
+	why := s.busy(id)
+	if why == "" {
+		f()
+		return
+	}
+	s.Ask(what+"?", why+"\nThis will stop it.", what, f)
+}
+
+// shownNow lists the panes on screen.
+func (s *Workbench) shownNow() []string {
+	a := s.arrange()
+	var out []string
+	for _, p := range a.Panels {
+		out = append(out, p.ID)
+	}
+	for _, g := range a.Groups {
+		if g.Active != "" {
+			out = append(out, g.Active)
+		}
+	}
+	return out
+}
+
+// focusShown moves the keyboard off a pane that is no longer on screen, to
+// the current tab.
+func (s *Workbench) focusShown() {
+	on := s.shownNow()
+	if slices.Contains(on, s.focus) {
+		return
+	}
+	next := ""
+	if g := s.layout.Current(); slices.Contains(on, g.Active) {
+		next = g.Active
+	} else if len(on) > 0 {
+		next = on[len(on)-1]
+	}
+	s.setFocus(next)
+}
+
+// Focused is the id of the pane with the keyboard.
+func (s *Workbench) Focused() string { return s.focus }
+
+func (s *Workbench) setFocus(id string) {
+	if g := s.layout.GroupOf(id); g != nil && s.layout.Group != g.ID {
+		s.layout.Group = g.ID
+	}
+	if id == s.focus {
+		return
+	}
+	if h := s.panes[s.focus]; h != nil && h.pane != nil {
+		h.pane.SetFocused(false)
+	}
+	s.focus = id
+	if h := s.panes[id]; h != nil && h.pane != nil {
+		h.pane.SetFocused(true)
+	}
+	s.Redraw()
+}
+
+// SetOpener tells the Files window what opens a kind of file, by its
+// extension (".txt"). "" is for every other file.
+func (s *Workbench) SetOpener(ext string, open func(path string)) { s.openers[ext] = open }
+
+// ---- input --------------------------------------------------------------
+
+// frame takes a frame's input before the toolkit does. Keys the window or
+// a pane used are blanked in place: the runner hands the same slice on.
+func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) {
+	s.runPosted()
+	if s.message != "" && time.Since(s.messageAt) > messageFor {
+		s.message = ""
+		s.Redraw()
+	}
+	for _, m := range mouse {
+		switch m.Kind {
+		case app.MouseDown:
+			if !s.popup() {
+				if id := s.arr.At(m.X, m.Y); id != "" {
+					s.setFocus(id)
+				}
+			}
+		case app.MouseCancel:
+			s.cancelDrag()
+		}
+	}
+	if !s.popup() && !s.drag.on {
+		for _, id := range s.shownNow() {
+			if h := s.panes[id]; h != nil {
+				if f, ok := h.pane.(FrameHandler); ok {
+					f.Frame(dt, mouse)
+				}
+			}
+		}
+	}
+	for i := range ks {
+		if s.Key(ks[i]) {
+			ks[i] = app.KeyEvent{}
+		}
+	}
+	core.SetExternalAnimation(s, s.animating())
+}
+
+func (s *Workbench) popup() bool { return s.menu != nil || s.palette != nil || s.dialog != nil }
+
+func (s *Workbench) animating() bool {
+	for _, id := range s.shownNow() {
+		if h := s.panes[id]; h != nil {
+			if a, ok := h.pane.(Animator); ok && a.Animating() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Key routes one key, reporting whether the window or a pane used it.
+func (s *Workbench) Key(ev app.KeyEvent) bool {
+	if s.drag.on {
+		if ev.Down && ev.Key == app.KeyEscape {
+			s.cancelDrag()
+		}
+		return true
+	}
+	f := keys.Focus{Do: s.RunCommand}
+	switch {
+	case s.dialog != nil:
+		f.Popup = s.dialogKey
+	case s.menu != nil:
+		f.Popup = s.menuKey
+	case s.palette != nil:
+		f.Popup = s.paletteKey
+	}
+	if s.app != nil && s.app.UI != nil {
+		f.TextField = s.app.UI.TextFocused()
+	}
+	if h := s.panes[s.focus]; h != nil && h.pane != nil {
+		f.Pane = h.pane.HandleKey
+	}
+	return s.router.Route(ev, f)
+}
+
+// ---- commands -----------------------------------------------------------
+
+// AddCommand registers a command, replacing one with the same id. A
+// shortcut another command has is an error; the command itself is added.
+func (s *Workbench) AddCommand(c Command) error {
+	if s.commands[c.ID] == nil {
+		s.cmdOrder = append(s.cmdOrder, c.ID)
+	}
+	s.keymap.Unbind(c.ID)
+	s.commands[c.ID] = &c
+	if c.Runner && s.runner == "" {
+		s.runner = c.ID
+	}
+	seqs := []string{c.Keys}
+	if u, ok := s.userKeys[c.ID]; ok {
+		seqs = u
+	}
+	for _, seq := range seqs {
+		if seq == "" {
+			continue
+		}
+		if err := s.keymap.Bind(c.ID, seq, c.Reserved); err != nil {
+			return fmt.Errorf("workbench: command %q: %w", c.ID, err)
+		}
+	}
+	return nil
+}
+
+// Commands lists the ids of the registered commands, sorted.
+func (s *Workbench) Commands() []string { return slices.Sorted(maps.Keys(s.commands)) }
+
+// RunCommand runs a command, reporting false when there is none or it is
+// not to be had now.
+func (s *Workbench) RunCommand(id string) bool {
+	c := s.commands[id]
+	if c == nil || c.Enabled != nil && !c.Enabled() {
+		return false
+	}
+	c.Run()
+	return true
+}
+
+func (s *Workbench) addBuiltinCommands() {
+	inProject := func() bool { return s.project != "" }
+	tabFocused := func() bool { return s.layout.PlaceOf(s.focus) == dock.Main }
+	split := func(e dock.Edge) func() {
+		return func() {
+			if s.layout.Split(s.focus, s.layout.Current().ID, e) {
+				s.layoutChanged()
+			}
+		}
+	}
+	canSplit := func() bool { return tabFocused() && len(s.layout.Current().Tabs) > 1 }
+	for _, c := range []Command{
+		{ID: "palette", Title: "Search commands", Icon: "search", Keys: "Ctrl+Shift+P", Reserved: true, Run: s.openPalette},
+		{ID: "project.open", Title: "Open folder...", Icon: "files", Keys: "Ctrl+Shift+O", Enabled: s.canPickFolder, Run: s.pickFolder},
+		{ID: "project.close", Title: "Close folder", Icon: "close", Enabled: inProject, Run: func() { s.OpenProject("") }},
+		{ID: "tab.next", Title: "Next tab", Icon: "right", Keys: "Ctrl+Tab", Reserved: true, Run: func() { s.stepTab(1) }},
+		{ID: "tab.previous", Title: "Previous tab", Icon: "right", Keys: "Ctrl+Shift+Tab", Reserved: true, Run: func() { s.stepTab(-1) }},
+		{ID: "tab.close", Title: "Close tab", Icon: "close", Keys: "Ctrl+W", Enabled: tabFocused, Run: func() { s.ClosePane(s.focus) }},
+		{ID: "tab.splitRight", Title: "Split right", Icon: "splitR", Enabled: canSplit, Run: split(dock.EdgeRight)},
+		{ID: "tab.splitDown", Title: "Split down", Icon: "splitD", Enabled: canSplit, Run: split(dock.EdgeBottom)},
+		{ID: "layout.hideTools", Title: "Hide or show all tool windows", Icon: "max", Keys: "Ctrl+Shift+F12", Reserved: true, Run: func() {
+			s.layout.HideTools()
+			s.layoutChanged()
+			s.focusShown()
+		}},
+		{ID: "layout.reset", Title: "Reset layout", Icon: "refresh", Run: s.ResetLayout},
+		{ID: "theme.dark", Title: "Use dark theme", Icon: "settings", Enabled: func() bool { return !s.colors.Dark }, Run: func() { s.SetTheme("dark") }},
+		{ID: "theme.light", Title: "Use light theme", Icon: "settings", Enabled: func() bool { return s.colors.Dark }, Run: func() { s.SetTheme("light") }},
+		{ID: "app.quit", Title: "Quit", Icon: "close", Keys: "Ctrl+Q", Run: s.quit},
+	} {
+		if err := s.AddCommand(c); err != nil {
+			panic(err) // two built-in shortcuts clash
+		}
+	}
+}
+
+func (s *Workbench) stepTab(step int) {
+	if id := s.layout.NextTab(step, s.known); id != "" {
+		s.layoutChanged()
+		s.setFocus(id)
+	}
+}
+
+func (s *Workbench) quit() {
+	s.whenIdle("", "Quit", func() {
+		s.closing = true
+		if s.app != nil && s.app.Win != nil {
+			s.app.Win.Close()
+		}
+	})
+}

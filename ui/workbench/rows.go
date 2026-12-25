@@ -1,0 +1,232 @@
+package workbench
+
+import (
+	"fmt"
+
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/ui"
+)
+
+// Row is a line of a list or tree.
+type Row struct {
+	Depth      int
+	Icon       string  // a registered icon's name
+	IconColor  ui.RGBA // zero: the usual colour
+	Avatar     string  // a name, drawn as its coloured initial in place of Icon
+	Label      string
+	LabelColor ui.RGBA // zero: the text colour
+	Detail     string  // after the label, dim
+	Chip       string  // at the end, in a box
+	Expandable bool
+	Expanded   bool
+	Heading    bool // a section title: not selectable
+	// Key stays with the line when others come and go, and no two lines
+	// share one: the selected line is found by it.
+	Key any
+	// Open is the line's action, Toggle expands and collapses it, Menu is
+	// its context menu. Each may be nil.
+	Open, Toggle func()
+	Menu         func() []MenuItem
+}
+
+// RowList draws rows and moves through them with the keyboard. A ListPane
+// has one.
+type RowList struct {
+	// Build lists the rows as they are now. It is called for every frame
+	// and every key.
+	Build func() []Row
+	// Selected is the Key of the selected row, nil for none.
+	Selected any
+
+	s    *Workbench
+	pane string // the pane it is in: decides the selection's colour
+	h    float32
+	list ui.ListState
+	rows []Row
+}
+
+func (l *RowList) index() int {
+	for i, r := range l.rows {
+		if !r.Heading && r.Key == l.Selected && l.Selected != nil {
+			return i
+		}
+	}
+	return -1
+}
+
+func (l *RowList) pick(i int) {
+	l.Selected = l.rows[i].Key
+	l.list.ScrollToRow(i)
+	l.s.Redraw()
+}
+
+// HandleKey moves the selection, expands and opens. False leaves the key to
+// the window.
+func (l *RowList) HandleKey(ev app.KeyEvent) bool {
+	if !ev.Down || ev.Ctrl || ev.Alt || l.Build == nil {
+		return false
+	}
+	l.rows = l.Build()
+	i, n := l.index(), len(l.rows)
+	move := func(from, d int) {
+		for j := from; j >= 0 && j < n; j += d {
+			if !l.rows[j].Heading {
+				l.pick(j)
+				return
+			}
+		}
+	}
+	switch ev.Key {
+	case app.KeyDown:
+		move(i+1, 1)
+	case app.KeyUp:
+		if i < 0 {
+			i = n
+		}
+		move(i-1, -1)
+	case app.KeyHome:
+		move(0, 1)
+	case app.KeyEnd:
+		move(n-1, -1)
+	case app.KeyRight:
+		if i >= 0 && l.rows[i].Expandable && !l.rows[i].Expanded {
+			l.rows[i].Toggle()
+		} else if i >= 0 && l.rows[i].Expandable {
+			move(i+1, 1)
+		}
+	case app.KeyLeft:
+		if i >= 0 && l.rows[i].Expanded {
+			l.rows[i].Toggle()
+			break
+		}
+		for j := i - 1; j >= 0; j-- {
+			if l.rows[j].Depth < l.rows[i].Depth && !l.rows[j].Heading {
+				l.pick(j)
+				break
+			}
+		}
+	case app.KeyEnter:
+		if i >= 0 {
+			l.activate(l.rows[i])
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+func (l *RowList) activate(r Row) {
+	switch {
+	case r.Open != nil:
+		r.Open()
+	case r.Toggle != nil:
+		r.Toggle()
+	}
+	l.s.Redraw()
+}
+
+// View draws the rows. A double click opens one, or with dbl false a click.
+func (l *RowList) View(dbl bool) ui.Element {
+	s, c := l.s, l.s.colors
+	l.rows = l.Build()
+	rows := l.rows
+	focused := s.focus == l.pane
+	return ui.Div().Col().Grow().Padding(0, 6, 6, 6).Children(ui.List(&l.list, l.h, len(rows), func(i int) ui.Element {
+		r := rows[i]
+		if r.Heading {
+			return ui.Div().Row().H(l.h).PadXY(8, 0).ItemsCenter().Children(ui.Text(r.Label, c.Faint).SizePx(12))
+		}
+		box := ui.Div().Key(r.Key).Row().H(l.h).Padding(0, 8, 0, 6+float32(r.Depth)*18).Gap(6).Rounded(5).ItemsCenter().Clip().
+			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
+		switch {
+		case r.Key == l.Selected && focused:
+			box.Bg(c.RowFocus)
+		case r.Key == l.Selected:
+			box.Bg(c.Row)
+		default:
+			box.HoverBg(c.Hover)
+		}
+		box.OnClick(func() {
+			l.Selected = r.Key
+			if !dbl {
+				l.activate(r)
+			}
+			s.Redraw()
+		})
+		if dbl {
+			box.OnDoubleClick(func() { l.activate(r) })
+		}
+		if r.Menu != nil {
+			box.OnSecondaryClick(func() {
+				l.Selected = r.Key
+				b := box.Rect()
+				s.OpenMenu(b.X+24, b.Y+b.H, r.Menu())
+			})
+		}
+		if r.Expandable || r.Depth > 0 {
+			arrow := ui.Div().Size(16, l.h).JustifyCenter().ItemsCenter()
+			if r.Expandable {
+				name := "right"
+				if r.Expanded {
+					name = "down"
+				}
+				arrow.OnClick(r.Toggle).Children(Icon(name, 14, c.Muted))
+			}
+			box.Children(arrow)
+		}
+		if r.Avatar != "" {
+			box.Children(s.avatar(r.Avatar, 18))
+		} else if r.Icon != "" {
+			col := r.IconColor
+			if col.A == 0 {
+				col = c.Icon
+			}
+			box.Children(Icon(r.Icon, 16, col))
+		}
+		col := r.LabelColor
+		if col.A == 0 {
+			col = c.Text
+		}
+		// The last text takes the rest of the line and is shortened to it.
+		if r.Detail != "" {
+			box.Children(s.text(r.Label, col), s.text(r.Detail, c.Faint).Grow().Truncate())
+		} else {
+			box.Children(s.text(r.Label, col).Grow().Truncate())
+		}
+		if r.Chip != "" {
+			box.Children(ui.Div().Row().H(20).PadXY(6, 0).Rounded(4).Bg(c.Chip).ItemsCenter().Children(s.text(r.Chip, c.ChipText)))
+		}
+		return box
+	}).Grow().AutoHideBar())
+}
+
+// count is "1 problem", "3 problems".
+func count(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// ListPane is a Pane that is a list or a tree, but for its View: embed it,
+// give Rows a Build, and return Rows.View, or Shell.Empty when there is
+// nothing to list.
+type ListPane struct {
+	Shell *Workbench
+	Rows  RowList
+
+	id, title string
+}
+
+// NewListPane starts the pane a Tool's New is asked for. rowH is a row's
+// height: 24 for dense lists, 28 for short ones.
+func NewListPane(c Context, rowH float32) ListPane {
+	kind, _ := kindOf(c.ID)
+	return ListPane{Shell: c.Shell, id: c.ID, title: c.Shell.tools[kind].Title, Rows: RowList{s: c.Shell, pane: c.ID, h: rowH}}
+}
+
+func (p *ListPane) ID() string                     { return p.id }
+func (p *ListPane) Title() string                  { return p.title }
+func (p *ListPane) SetFocused(bool)                {}
+func (p *ListPane) HandleKey(ev app.KeyEvent) bool { return p.Rows.HandleKey(ev) }
+func (p *ListPane) Close() error                   { return nil }

@@ -337,5 +337,6 @@ after N frames.
 | `triangle` | One triangle through the full stack; the phase-0 example that runs native, web and Android from one `go build`. | `-frames` |
 | `types` | The `.gml` type system: `color` properties, `var` holding parsed JSON, `id.property` references. | `-screenshot`, `-frames` |
 | `viewport3d` | `ui.Viewport3D`: a live 3D scene embedded in a 2D layout as an ordinary element, with ray picking. | `-screenshot`, `-frames` |
+| `workbench` | `ui/workbench`: a window of dockable tool windows and tabs, with the ready-made Files, Projects, Problems and Git windows and three small panes of the program's own (a list, a tab with background work, a log). An argument is the folder to open. | `-screenshot`, `-frames` |
 | `xwarp` | Moves the X11 pointer to a root-window point and exits; a Linux-only dev tool for the QML comparison harness. | none |
 | `internal/orbit` | Not an example: the drag-to-orbit camera the 3D examples share. | |
