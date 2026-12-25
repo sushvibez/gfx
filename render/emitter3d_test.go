@@ -771,7 +771,7 @@ func TestEmitter3DUnsorted(t *testing.T) {
 	}
 	t.Logf("a blended fountain of %d particles, unsorted (emitter) against sorted (SetParticles): %d of %d covered pixels differ by more than 8/255, worst %d/255, mean %.2f/255 over the covered pixels",
 		len(sprites(p, 60)), over, covered, worst, float64(sum)/float64(3*max(covered, 1)))
-	if testing.Verbose() {
+	if debugPics() {
 		dumpPNG(t, gpuPic, emW, emH, "emitter-unsorted")
 		dumpPNG(t, cpuPic, emW, emH, "emitter-sorted")
 	}

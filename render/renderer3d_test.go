@@ -162,7 +162,15 @@ func TestRenderer3DShadow(t *testing.T) {
 	}
 }
 
-// dumpPNG writes test pixels for eyeball debugging.
+// debugPics reports whether the tests that end by writing the picture they
+// judged, for the eye, do so: with GFX_TEST_PICS set to anything. It was
+// testing.Verbose() until the checks began to pass -v for every test's time
+// (scripts/check.sh), and a run that keeps a record is not to draw more
+// than one that does not.
+func debugPics() bool { return os.Getenv("GFX_TEST_PICS") != "" }
+
+// dumpPNG writes test pixels for eyeball debugging, to the temporary
+// directory as gfx-<name>.png.
 func dumpPNG(t *testing.T, pix []byte, w, h int, name string) {
 	t.Helper()
 	img := &image.RGBA{Pix: pix, Stride: w * 4, Rect: image.Rect(0, 0, w, h)}

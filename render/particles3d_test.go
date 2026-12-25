@@ -72,7 +72,7 @@ func TestRenderer3DParticles(t *testing.T) {
 	if gpu.ErrorCount() != before {
 		t.Fatal("GPU validation errors")
 	}
-	if testing.Verbose() {
+	if debugPics() {
 		dumpPNG(t, soft, w, h, "particles-soft")
 	}
 }

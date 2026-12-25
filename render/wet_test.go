@@ -104,7 +104,7 @@ func TestRainDrops(t *testing.T) {
 	if frac := float64(n) / float64(w*h); frac < 0.002 || frac > 0.5 {
 		t.Fatalf("drops cover %.2f%% of the picture", frac*100)
 	}
-	if testing.Verbose() {
+	if debugPics() {
 		dumpPNG(t, rain, w, h, "rain-drops")
 	}
 }
@@ -153,7 +153,7 @@ func TestSnowFlakes(t *testing.T) {
 	if float64(open)/float64(no) < 2*float64(under)/float64(nu) {
 		t.Fatalf("the roof does not stop the snow: %d of %d pixels under it, %d of %d in the open", under, nu, open, no)
 	}
-	if testing.Verbose() {
+	if debugPics() {
 		dumpPNG(t, snow, w, h, "snow-flakes")
 	}
 }

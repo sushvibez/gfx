@@ -100,7 +100,7 @@ func TestSceneReflection(t *testing.T) {
 	if sOn > sOff+12 || sOn < sOff-12 {
 		t.Fatalf("the floor beside the block changed: red %v with reflections, %v without", sOn, sOff)
 	}
-	if testing.Verbose() {
+	if debugPics() {
 		dumpPNG(t, on, w, h, "ssr-on")
 	}
 }
