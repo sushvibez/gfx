@@ -111,6 +111,14 @@ opens a secondary window sharing the device, renderer and fonts; it returns a
 `OnClose` callback and its own `Encode3D`. Child windows are X11-only today;
 other backends return the app layer's error.
 
+An idle window sleeps in its event wait, for 250 ms at most. A goroutine
+that has something for the window queues it under a lock of its own (UI state
+belongs to the loop's goroutine) and calls `a.Win.Wake()`, the one window
+method any goroutine may call; `FrameStart` then takes the queue at once and
+changes the state. To ask before the window closes, set
+`a.Win.OnCloseRequest`: returning false keeps it open after Alt+F4 or the
+title bar's close button, and `Win.Close()` closes it later.
+
 ### Headless rendering and screenshots
 
 Every runner has a windowless twin that renders offscreen and writes a PNG,

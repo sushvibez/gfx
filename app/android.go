@@ -353,6 +353,10 @@ func (w *Window) TakeDamage() bool { return false }
 // wired yet, so idle loops keep the old short-poll pace.
 func (w *Window) WaitEvent(time.Duration) { time.Sleep(4 * time.Millisecond) }
 
+// Wake does nothing: WaitEvent here returns within 4 ms anyway.
+// Any goroutine may call it.
+func (w *Window) Wake() {}
+
 func (w *Window) Close()          {}
 func (w *Window) Minimize()       {}
 func (w *Window) ToggleMaximize() {}

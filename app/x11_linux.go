@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -367,6 +366,7 @@ type Window struct {
 	// windows (itself + siblings) by window id. Siblings share the display and
 	// don't poll independently.
 	siblings      []*Window
+	waker         *waker // Wake's way in from other goroutines; siblings share it
 	ownsDisp      bool
 	retainDisplay bool // see RetainDisplay
 
@@ -449,6 +449,7 @@ func NewWindow(o Options) (*Window, error) {
 		return nil, err
 	}
 	w.ownsDisp = true
+	w.waker = newWaker()
 	// Monitors() reuses the first window's connection rather than opening
 	// its own (see procDisplay).
 	if procDisplay == 0 {
@@ -670,6 +671,7 @@ func (w *Window) NewChild(o Options) (*Window, error) {
 		xMoveResizeWindow(w.display, c.win, cx, cy, uint32(c.width), uint32(c.height))
 		xFlush(w.display)
 	}
+	c.waker = w.waker // the primary's wait is the child's too
 	w.siblings = append(w.siblings, c)
 	return c, nil
 }
@@ -1026,21 +1028,13 @@ func xftDPIScale(display uintptr) float32 {
 // is shared by sibling windows, so any window's input, expose, configure or
 // focus traffic wakes it. Same-goroutine state can't change while blocked
 // and animations disable idle skipping, so nothing repaint-worthy can happen
-// without an X event; maxWait only bounds staleness against misuse (property
-// writes from foreign goroutines without Post).
+// without an X event or a Wake from another goroutine; maxWait only bounds
+// staleness against misuse (property writes from foreign goroutines).
 func (w *Window) WaitEvent(maxWait time.Duration) {
 	if w.display == 0 || w.closed || xPending(w.display) > 0 {
 		return
 	}
-	fd := xConnectionNumber(w.display)
-	if fd < 0 || int(fd) >= 64*len(syscall.FdSet{}.Bits) {
-		time.Sleep(4 * time.Millisecond) // can't select: degrade to the old poll pace
-		return
-	}
-	var rf syscall.FdSet
-	rf.Bits[fd/64] |= 1 << (uint(fd) % 64)
-	tv := syscall.NsecToTimeval(maxWait.Nanoseconds())
-	_, _ = syscall.Select(int(fd)+1, &rf, nil, nil, &tv)
+	w.waker.wait(int(xConnectionNumber(w.display)), maxWait)
 }
 
 // TouchEvents reports multi-touch input; the X11 backend has none wired yet
@@ -1067,6 +1061,9 @@ func (w *Window) Destroy() {
 	if w.display == 0 {
 		w.closed = true
 		return
+	}
+	if w.ownsDisp {
+		w.waker.stop()
 	}
 	if w.win != 0 {
 		xDestroyWindow(w.display, w.win)

@@ -102,6 +102,7 @@ var (
 	peekMessageW              func(msg *msgW, hwnd uintptr, filterMin, filterMax, remove uint32) int32
 	translateMessage          func(msg *msgW) int32
 	dispatchMessageW          func(msg *msgW) uintptr
+	postMessageW              func(hwnd uintptr, msg uint32, wparam, lparam uintptr) int32
 	loadCursorW               func(instance uintptr, name uintptr) uintptr
 	setCursorW                func(cursor uintptr) uintptr
 	getKeyState               func(vk int32) int16
@@ -304,6 +305,7 @@ var loadWin32 = sync.OnceValue(func() error {
 	user32.Bind(&peekMessageW, "PeekMessageW")
 	user32.Bind(&translateMessage, "TranslateMessage")
 	user32.Bind(&dispatchMessageW, "DispatchMessageW")
+	user32.Bind(&postMessageW, "PostMessageW")
 	user32.Bind(&loadCursorW, "LoadCursorW")
 	user32.Bind(&setCursorW, "SetCursor")
 	user32.Bind(&getKeyState, "GetKeyState")
@@ -447,6 +449,7 @@ type Window struct {
 	damaged        bool                // WM_PAINT arrived: contents need repainting (TakeDamage)
 	focused        bool                // WM_SETFOCUS/WM_KILLFOCUS; animations may pause unfocused
 	scaleF         float32             // DPI scale (physical px per logical px); 1 pre-Win10
+	waker          *waker              // Wake's way in from other goroutines
 	highSurrogate  rune                // pending WM_CHAR UTF-16 high half (emoji etc.)
 	pressed        pressRunes[uintptr] // the rune each held virtual key typed (WM_CHAR)
 	held           heldButtons         // mouse buttons down in this window
@@ -1004,7 +1007,7 @@ func newWindow(o Options, owner uintptr) (*Window, error) {
 	if hwnd == 0 {
 		return nil, fmt.Errorf("app: CreateWindowExW failed")
 	}
-	w := &Window{hwnd: hwnd, hinstance: hinstance, focused: true,
+	w := &Window{hwnd: hwnd, hinstance: hinstance, focused: true, waker: &waker{hwnd: hwnd},
 		scaleF: float32(dpi) / 96, unmovable: o.Unmovable, unminimizable: o.Unminimizable,
 		fullscreen: o.Fullscreen}
 	// The window may have landed on a monitor whose DPI differs from the
@@ -1047,6 +1050,9 @@ func (w *Window) Poll() bool {
 	for peekMessageW(&msg, 0, 0, 0, pmRemove) != 0 {
 		translateMessage(&msg)
 		dispatchMessageW(&msg)
+	}
+	for _, x := range windows {
+		x.waker.taken()
 	}
 	return !w.closed
 }
@@ -1132,7 +1138,7 @@ func (w *Window) TakeDamage() bool {
 
 // WaitEvent blocks until a message is queued for this thread or maxWait
 // elapses — the idle frame loop's true-0%-CPU sleep (QS_ALLINPUT wakes on
-// any input, paint, or posted message).
+// any input, paint, or posted message, and Wake posts one).
 func (w *Window) WaitEvent(maxWait time.Duration) {
 	if w.closed {
 		return
@@ -1158,6 +1164,7 @@ func (w *Window) SetTitle(title string) {
 }
 
 func (w *Window) Destroy() {
+	w.waker.stop()
 	if w.hwnd != 0 {
 		destroyWindow(w.hwnd)
 		delete(windows, w.hwnd)
@@ -1194,6 +1201,7 @@ func (w *Window) CloseChild(c *Window) {
 	if c == nil || c.hwnd == 0 {
 		return
 	}
+	c.waker.stop()
 	delete(windows, c.hwnd)
 	destroyWindow(c.hwnd)
 	c.hwnd = 0
