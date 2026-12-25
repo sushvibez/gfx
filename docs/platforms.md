@@ -148,7 +148,7 @@ cd examples/settings/web && python3 -m http.server 8000
 Examples build for the web when their `main.go` build tag includes `js`
 (`animation`, `counter`, `cubes`, `devcheck`, `frost`, `interact`,
 `kitchensink`, `materials`, `model`, `msdftext`, `overlays`, `paint`,
-`particles`, `pong`, `settings`, `sink2d`, `triangle`, and `qmlgo/*`).
+`particles`, `pong`, `settings`, `sink2d`, `triangle`, `workbench`, and `qmlgo/*`).
 
 **Files on the web** (`scripts/web/gfxfs.js`, 2026-12-02). Go's js/wasm
 runtime sends `os.Open`, `os.ReadFile`, `os.Stat` and `os.ReadDir` to

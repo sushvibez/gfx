@@ -1,0 +1,229 @@
+package workbench
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/sushvibez/gfx/ui"
+	"github.com/sushvibez/gfx/ui/dock"
+)
+
+// files is the Files window: the open folder as a tree. A folder is read
+// when it is expanded and not before, one level at a time, and files are
+// never opened, so the tree cannot pull content out of a synced folder.
+type files struct {
+	ListPane
+	root *fileNode
+}
+
+type fileNode struct {
+	name, path    string
+	dir           bool
+	open          bool // expanded
+	read, reading bool
+	err           string
+	kids          []*fileNode
+	generation    int // of the read under way
+}
+
+// readDir is os.ReadDir; a test counts the calls.
+var readDir = os.ReadDir
+
+// FilesTool shows the open folder as a tree. SetOpener says what opens a
+// file, Options.FileIcon what one looks like.
+func FilesTool() Tool {
+	return Tool{ID: FilesID, Title: "Files", Icon: "files", Slot: dock.Left, Open: true, New: newFiles}
+}
+
+func newFiles(c Context) (Pane, error) {
+	f := &files{ListPane: NewListPane(c, 24)}
+	f.Rows.Build = f.list
+	if c.Project != "" {
+		f.root = &fileNode{name: filepath.Base(c.Project), path: c.Project, dir: true}
+		f.expand(f.root)
+	}
+	return f, nil
+}
+
+// expand opens a folder and reads it the first time.
+func (f *files) expand(n *fileNode) {
+	n.open = true
+	if !n.read {
+		f.load(n)
+	}
+	f.Shell.Redraw()
+}
+
+func (f *files) load(n *fileNode) {
+	n.reading = true
+	n.generation++
+	gen := n.generation
+	f.Shell.background(func() func() {
+		des, err := readDir(n.path)
+		kids := make([]*fileNode, 0, len(des))
+		for _, d := range des {
+			if d.Name() == ".git" {
+				continue
+			}
+			kids = append(kids, &fileNode{name: d.Name(), path: filepath.Join(n.path, d.Name()), dir: d.IsDir()})
+		}
+		slices.SortFunc(kids, func(a, b *fileNode) int {
+			if a.dir != b.dir {
+				if a.dir {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
+		})
+		return func() {
+			if gen != n.generation {
+				return
+			}
+			old := map[string]*fileNode{}
+			for _, k := range n.kids {
+				old[k.name] = k
+			}
+			for i, k := range kids { // a refresh keeps what was expanded
+				if o := old[k.name]; o != nil && o.dir == k.dir {
+					kids[i] = o
+				}
+			}
+			n.kids, n.read, n.reading, n.err = kids, true, false, ""
+			if err != nil {
+				n.err = "Could not read this folder: " + err.Error()
+			}
+		}
+	})
+}
+
+// refresh reads the expanded folders again; the others at their next
+// expansion.
+func (f *files) refresh() {
+	var visit func(n *fileNode)
+	visit = func(n *fileNode) {
+		if !n.open {
+			n.read = false
+			return
+		}
+		for _, k := range n.kids {
+			if k.dir {
+				visit(k)
+			}
+		}
+		f.load(n)
+	}
+	if f.root != nil {
+		visit(f.root)
+	}
+	f.Shell.Redraw()
+}
+
+func (f *files) collapse() {
+	var visit func(n *fileNode)
+	visit = func(n *fileNode) {
+		for _, k := range n.kids {
+			k.open = false
+			visit(k)
+		}
+	}
+	if f.root != nil {
+		visit(f.root)
+	}
+	f.Shell.Redraw()
+}
+
+func (f *files) list() []Row {
+	var out []Row
+	var visit func(n *fileNode, depth int)
+	visit = func(n *fileNode, depth int) {
+		r := Row{Depth: depth, Label: n.name, Key: n.path, Icon: f.icon(n), Expandable: n.dir, Expanded: n.dir && n.open}
+		if n.dir {
+			r.Toggle = func() {
+				if n.open {
+					n.open = false
+					f.Shell.Redraw()
+				} else {
+					f.expand(n)
+				}
+			}
+			if n.path != f.root.path {
+				r.Menu = func() []MenuItem {
+					return []MenuItem{{Label: "Open as project", Icon: "projects", Run: func() { f.Shell.OpenProject(n.path) }}}
+				}
+			}
+		} else {
+			r.Open = func() { f.openFile(n.path) }
+		}
+		if depth == 0 {
+			r.Detail = filepath.Dir(n.path)
+		}
+		out = append(out, r)
+		if !r.Expanded {
+			return
+		}
+		switch {
+		case n.err != "":
+			out = append(out, Row{Depth: depth + 1, Icon: "warning", IconColor: f.Shell.colors.Yellow, Label: n.err, LabelColor: f.Shell.colors.Muted, Key: n.path + "\x00error"})
+		case n.reading && !n.read:
+			out = append(out, Row{Depth: depth + 1, Label: "Reading...", LabelColor: f.Shell.colors.Faint, Key: n.path + "\x00reading"})
+		case len(n.kids) == 0:
+			out = append(out, Row{Depth: depth + 1, Label: "Empty folder", LabelColor: f.Shell.colors.Faint, Key: n.path + "\x00empty"})
+		}
+		for _, k := range n.kids {
+			visit(k, depth+1)
+		}
+	}
+	if f.root != nil {
+		visit(f.root, 0)
+	}
+	return out
+}
+
+func (f *files) openFile(path string) {
+	open := f.Shell.openers[strings.ToLower(filepath.Ext(path))]
+	if open == nil {
+		open = f.Shell.openers[""]
+	}
+	if open == nil {
+		f.Shell.Say("Nothing here opens " + filepath.Base(path) + " yet")
+		return
+	}
+	open(path)
+}
+
+func (f *files) icon(n *fileNode) string {
+	if n.dir {
+		return "files"
+	}
+	if own := f.Shell.opts.FileIcon; own != nil {
+		if name := own(n.name); name != "" {
+			return name
+		}
+	}
+	switch strings.ToLower(filepath.Ext(n.name)) {
+	case ".go", ".rs", ".c", ".h", ".cpp", ".js", ".ts", ".py", ".sh", ".ps1", ".json", ".yml", ".yaml", ".toml", ".xml", ".html", ".css":
+		return "code"
+	case ".md", ".txt", ".mod", ".sum":
+		return "text"
+	case ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp":
+		return "image"
+	}
+	return "file"
+}
+
+func (f *files) Actions() []Action {
+	if f.root == nil {
+		return nil
+	}
+	return []Action{{"collapse", "Collapse all", f.collapse}, {"refresh", "Refresh", f.refresh}}
+}
+
+func (f *files) View() ui.Element {
+	if f.root == nil {
+		return f.Shell.offerFolder("No folder is open.", "Open a folder to see its files.")
+	}
+	return f.Rows.View(true)
+}
