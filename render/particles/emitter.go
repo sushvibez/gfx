@@ -155,8 +155,9 @@ func (p *EmitterParams) SpawnTotal(s uint32) uint64 {
 	burst := uint64(max(p.Burst, 0))
 	room := math.MaxUint64 - burst
 	// Compared as floats before the conversion, which Go leaves to the
-	// platform out of range. float64(room) is room or the next float64
-	// above it, so a count below it is at most room.
+	// platform out of range. float64(room) is the float64 nearest room,
+	// above it or below; the next float64 under that one is under room
+	// either way, so a count below float64(room) is at most room.
 	rated := math.Floor(p.perTick() * float64(s))
 	if !(rated < float64(room)) { // NaN too
 		return math.MaxUint64

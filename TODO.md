@@ -529,6 +529,9 @@ recorded here (2026-12-11).
   tick, so a `tick` other than 1/60 plays at another speed in the game;
   the editor says nothing when a typed rate is more than the capacity
   holds (every slot is then replaced each tick) and draws no bounds;
+  a failed rename's status has two full paths before the reason, and a
+  kept sparks' file is announced "as an earlier run saved it" also when
+  it never was;
   `fps -sparks` makes its emitter in a frame, which now carries the
   pipelines' build (about 0.4 s once; the events say "warmed", since no
   draw was waiting, though a frame was); `particles.LiveAt` walks back a tick at

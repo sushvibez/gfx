@@ -189,7 +189,10 @@ func (e *Emitter3D) Params() particles.EmitterParams { return e.p }
 // emitter, since its counts are functions of those; anything else (where
 // it stands, the cone, the forces, the look) applies to the steps and
 // frames that follow, and a run is then a function of the seed and of
-// when the changes came.
+// when the changes came. A change of Kind to a blend this renderer has
+// not drawn an emitter with builds that blend's pipelines here, as
+// NewEmitter does (a few milliseconds once the first emitter's are
+// built): change it at load, not in a frame that matters.
 func (e *Emitter3D) SetParams(p particles.EmitterParams) {
 	if e.r == nil {
 		return
