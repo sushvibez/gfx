@@ -1,0 +1,276 @@
+package workbench
+
+import (
+	"path/filepath"
+
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/ui"
+
+	"github.com/sushvibez/gfx/ui/dock"
+)
+
+// MenuItem is a line of a popup menu. An empty Label is a separator; a
+// line without Run is a heading.
+type MenuItem struct {
+	Label, Keys, Icon string
+	Avatar            string // a name, drawn as its coloured initial in place of Icon
+	Checked, Disabled bool
+	Run               func()
+}
+
+type menu struct {
+	items []MenuItem
+	x, y  float32
+	right bool // x is the menu's right edge
+	hl    int  // the item the arrow keys are on, -1 none
+}
+
+// OpenMenu opens a menu with its top left corner at a window position.
+func (s *Workbench) OpenMenu(x, y float32, items []MenuItem) {
+	s.menu = &menu{items: items, x: x, y: y, hl: -1}
+	s.Redraw()
+}
+
+// OpenMenuRight opens a menu with its top right corner there.
+func (s *Workbench) OpenMenuRight(x, y float32, items []MenuItem) {
+	s.OpenMenu(x, y, items)
+	s.menu.right = true
+}
+
+func (s *Workbench) closeMenu() { s.menu = nil; s.Redraw() }
+
+func (it MenuItem) can() bool { return it.Run != nil && !it.Disabled }
+
+func (s *Workbench) pickMenu(i int) {
+	it := s.menu.items[i]
+	if !it.can() {
+		return
+	}
+	s.closeMenu()
+	it.Run()
+}
+
+// menuKey moves through the open menu.
+func (s *Workbench) menuKey(ev app.KeyEvent) bool {
+	m := s.menu
+	step := func(d int) {
+		for n, i := 0, m.hl; n < len(m.items); n++ {
+			if i += d; i < 0 {
+				i = len(m.items) - 1
+			} else if i >= len(m.items) {
+				i = 0
+			}
+			if m.items[i].can() {
+				m.hl = i
+				break
+			}
+		}
+		s.Redraw()
+	}
+	switch ev.Key {
+	case app.KeyDown:
+		step(1)
+	case app.KeyUp:
+		step(-1)
+	case app.KeyEnter:
+		if m.hl >= 0 {
+			s.pickMenu(m.hl)
+		}
+	case app.KeyEscape:
+		s.closeMenu()
+	}
+	return true
+}
+
+func (s *Workbench) menuView() ui.Element {
+	c, m := s.colors, s.menu
+	w := float32(170)
+	for _, it := range m.items {
+		need := 12 + 24 + s.textWidth(it.Label) + 16
+		if it.Keys != "" {
+			need += 24 + s.textWidth(it.Keys)
+		}
+		w = max(w, need+12)
+	}
+	w = min(w, 420, s.w-8)
+	box := ui.Div().Col().W(w).P(6).Rounded(8).Bg(c.Popup).Border(1, c.PopupLine).Shadow(20, 0, 8, ui.RGBA{A: 0.4}).Role(ui.RoleMenu, "")
+	for i, it := range m.items {
+		if it.Label == "" {
+			box.Children(ui.Div().H(9).PadXY(6, 4).Children(ui.Div().H(1).Bg(c.PopupLine)))
+			continue
+		}
+		if it.Run == nil {
+			box.Children(ui.Div().Row().H(24).PadXY(8, 0).ItemsCenter().Children(ui.Text(it.Label, c.Faint).SizePx(12)))
+			continue
+		}
+		fg, ic := c.Text, c.Icon
+		row := ui.Div().Row().H(28).PadXY(8, 0).Gap(8).Rounded(5).ItemsCenter()
+		if it.Disabled {
+			fg, ic = c.Faint, c.Faint
+		} else {
+			row.HoverBg(c.RowFocus).OnClick(func() { s.pickMenu(i) })
+		}
+		if m.hl == i {
+			row.Bg(c.RowFocus)
+		}
+		row.Access(ui.Access{Role: ui.RoleMenuItem, Name: it.Label, Disabled: it.Disabled, Checked: -1, Expanded: -1})
+		switch {
+		case it.Avatar != "":
+			row.Children(s.avatar(it.Avatar, 16))
+		case it.Checked:
+			row.Children(Icon("check", 16, ic))
+		case it.Icon != "":
+			row.Children(Icon(it.Icon, 16, ic))
+		default:
+			row.Children(ui.Div().Size(16, 16))
+		}
+		room := w - 12 - 16 - 24 - 8
+		if it.Keys != "" {
+			room -= s.textWidth(it.Keys) + 24
+		}
+		row.Children(s.text(s.elide(it.Label, room), fg), ui.Div().Grow())
+		if it.Keys != "" {
+			row.Children(s.text(it.Keys, c.Faint))
+		}
+		box.Children(row)
+	}
+	x := m.x
+	if m.right {
+		x -= w
+	}
+	return ui.PositionedModal(box, max(x, 4), m.y, ui.RGBA{}, s.closeMenu)
+}
+
+// commandItem is a command as a menu line.
+func (s *Workbench) commandItem(id string) MenuItem {
+	c := s.commands[id]
+	return MenuItem{Label: c.Title, Icon: c.Icon, Keys: s.keymap.Text(id), Disabled: c.Enabled != nil && !c.Enabled(), Run: c.Run}
+}
+
+func (s *Workbench) mainMenu() []MenuItem {
+	return []MenuItem{
+		s.commandItem("project.open"), s.commandItem("project.close"), {},
+		s.commandItem("palette"), {},
+		s.commandItem("tab.close"), s.commandItem("tab.splitRight"), s.commandItem("tab.splitDown"), {},
+		s.commandItem("layout.hideTools"), s.commandItem("layout.reset"), {},
+		s.commandItem("app.quit"),
+	}
+}
+
+func (s *Workbench) settingsMenu() []MenuItem {
+	theme := func(name, label string, on bool) MenuItem {
+		return MenuItem{Label: label, Checked: on, Run: func() { s.SetTheme(name) }}
+	}
+	return []MenuItem{
+		{Label: "Theme"}, theme("dark", "Dark", s.colors.Dark), theme("light", "Light", !s.colors.Dark), {},
+		s.commandItem("layout.reset"), s.commandItem("palette"),
+	}
+}
+
+func (s *Workbench) projectMenu(x, y float32) {
+	items := []MenuItem{s.commandItem("project.open")}
+	if s.project != "" {
+		items = append(items, s.commandItem("project.close"))
+	}
+	if len(s.recent) > 0 {
+		items = append(items, MenuItem{}, MenuItem{Label: "Recent projects"})
+		for i, p := range s.recent {
+			if i == 8 {
+				break
+			}
+			items = append(items, MenuItem{Label: filepath.Base(p), Avatar: filepath.Base(p),
+				Disabled: s.project != "" && SamePath(p, s.project), Run: func() { s.OpenProject(p) }})
+		}
+	}
+	s.OpenMenu(x, y, items)
+}
+
+func (s *Workbench) runMenu(x, y float32) {
+	items := []MenuItem{{Label: "Run"}}
+	for _, id := range s.cmdOrder {
+		if c := s.commands[id]; c.Runner {
+			items = append(items, MenuItem{Label: c.Title, Icon: c.Icon, Checked: id == s.runner,
+				Run: func() { s.runner = id; s.Redraw() }})
+		}
+	}
+	s.OpenMenu(x, y, items)
+}
+
+// toolsMenu lists every tool window: also those a short rail leaves out.
+func (s *Workbench) toolsMenu() []MenuItem {
+	items := []MenuItem{{Label: "Tool windows"}}
+	var tabs []MenuItem
+	for _, id := range s.toolOrder {
+		t := s.tools[id]
+		if t.Hidden {
+			continue
+		}
+		it := MenuItem{Label: t.Title, Icon: t.Icon, Keys: s.keymap.Text("tool." + id), Checked: s.layout.PlaceOf(id) != "",
+			Run: func() { s.Open(id) }}
+		if s.layout.HomeOf(id) == "" {
+			tabs = append(tabs, it)
+		} else {
+			items = append(items, it)
+		}
+	}
+	if len(tabs) > 0 {
+		items = append(append(items, MenuItem{}, MenuItem{Label: "Tabs"}), tabs...)
+	}
+	return items
+}
+
+func (s *Workbench) tabsMenu(g dock.GroupBox) []MenuItem {
+	var items []MenuItem
+	for _, id := range g.Tabs {
+		items = append(items, MenuItem{Label: s.title(id), Icon: s.iconOf(id), Checked: id == g.Active, Run: func() { s.Open(id) }})
+	}
+	return items
+}
+
+// paneMenu is what can be done with a pane's place.
+func (s *Workbench) paneMenu(id string) []MenuItem {
+	place := s.layout.PlaceOf(id)
+	move := func(label string, slot dock.Slot) MenuItem {
+		return MenuItem{Label: label, Checked: place == slot, Run: func() { s.MovePane(id, slot) }}
+	}
+	items := []MenuItem{{Label: "Move to"}, move("Left", dock.Left), move("Right", dock.Right), move("Bottom left", dock.Bottom),
+		move("Bottom right", dock.BottomRight), move("Main tab", dock.Main)}
+	if g := s.layout.GroupOf(id); g != nil {
+		split := func(label, ic string, e dock.Edge) MenuItem {
+			return MenuItem{Label: label, Icon: ic, Disabled: len(g.Tabs) < 2, Run: func() {
+				if s.layout.Split(id, g.ID, e) {
+					s.layoutChanged()
+					s.setFocus(id)
+				}
+			}}
+		}
+		others := func() {
+			for _, t := range append([]string(nil), g.Tabs...) {
+				if t != id {
+					s.ClosePane(t)
+				}
+			}
+		}
+		return append(items, MenuItem{}, split("Split right", "splitR", dock.EdgeRight), split("Split down", "splitD", dock.EdgeBottom), MenuItem{},
+			MenuItem{Label: "Close", Icon: "close", Keys: s.keymap.Text("tab.close"), Run: func() { s.ClosePane(id) }},
+			MenuItem{Label: "Close other tabs", Disabled: len(g.Tabs) < 2, Run: others})
+	}
+	if place != "" {
+		items = append(items, MenuItem{}, MenuItem{Label: "Hide", Icon: "hide", Keys: s.keymap.Text("tool." + id), Run: func() { s.hide(id) }})
+	}
+	return items
+}
+
+// MovePane docks a pane at a side, or makes it a tab (dock.Main).
+func (s *Workbench) MovePane(id string, slot dock.Slot) {
+	if s.layout.PlaceOf(id) == slot {
+		return
+	}
+	if slot == dock.Main {
+		s.layout.MoveToMain(id, 0, -1)
+	} else {
+		s.layout.MoveTool(id, slot, -1)
+	}
+	s.layoutChanged()
+	s.setFocus(id)
+}

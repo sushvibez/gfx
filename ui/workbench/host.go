@@ -1,0 +1,145 @@
+//go:build linux || windows || js
+
+package workbench
+
+import (
+	"os"
+	"path/filepath"
+
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/gpu"
+	"github.com/sushvibez/gfx/render"
+	"github.com/sushvibez/gfx/ui"
+	uishell "github.com/sushvibez/gfx/ui/shell"
+)
+
+// findFont looks for a font in build/fonts beside the program and in the
+// folders above it and the working folder. It tries exact paths only.
+func findFont(name string) string {
+	var dirs []string
+	if exe, err := os.Executable(); err == nil {
+		dirs = append(dirs, filepath.Dir(exe))
+	}
+	if wd, err := os.Getwd(); err == nil {
+		dirs = append(dirs, wd)
+	}
+	for _, d := range dirs {
+		for range 6 {
+			for _, p := range []string{filepath.Join(d, "build", "fonts", name), filepath.Join(d, "fonts", name)} {
+				if _, err := os.Stat(p); err == nil {
+					return p
+				}
+			}
+			up := filepath.Dir(d)
+			if up == d {
+				break
+			}
+			d = up
+		}
+	}
+	return ""
+}
+
+// setFonts registers the interface's other faces. One that is missing
+// falls back to the interface font.
+func setFonts(r *render.Renderer2D) {
+	for family, file := range map[string]string{familySemibold: "Inter-SemiBold.ttf", FamilyCode: "JetBrainsMono-Regular.ttf"} {
+		if b, err := os.ReadFile(findFont(file)); err == nil {
+			r.RegisterFont(family, b)
+		}
+	}
+	if b, err := os.ReadFile(findFont("JetBrainsMono-Medium.ttf")); err == nil {
+		r.RegisterFontStyled(FamilyCode, render.StyleBold, b)
+	}
+}
+
+// WindowOptions are the options Run opens the window with. The interface is
+// set in Inter and code in JetBrains Mono, from build/fonts or fonts beside
+// the program or in a folder above it (scripts/fetch-fonts.sh gets them);
+// a face that is missing falls back to the system's.
+func (s *Workbench) WindowOptions() uishell.Options {
+	w, h := s.opts.Width, s.opts.Height
+	if w <= 0 || h <= 0 {
+		w, h = 1280, 800
+	}
+	return uishell.Options{
+		Title: s.windowTitle(), Width: w, Height: h, FontSize: fontPx,
+		FontPaths: []string{findFont("Inter-Regular.ttf")}, ClearHex: 0x26282c,
+		Undecorated: true, EventDriven: true,
+	}
+}
+
+// Hooks connect the workbench to the runner. Encode3D is set only when a tool
+// draws 3D, since it costs the window its partial repaints.
+func (s *Workbench) Hooks() uishell.Hooks {
+	h := uishell.Hooks{
+		Init: func(a *uishell.App) (func() ui.Element, error) {
+			s.attach(a)
+			return s.View, nil
+		},
+		FrameStart: func(a *uishell.App, dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) { s.frame(dt, mouse, ks) },
+		DragRegion: func(_ *uishell.App, x, y float32) bool { return s.dragRegion(x, y) },
+		MinSize:    func(*uishell.App) (int, int) { return 480, 320 },
+		Close:      func(*uishell.App) { _ = s.Close() },
+	}
+	for _, t := range s.tools {
+		if t.Scene3D {
+			h.Offscreen3D = true
+			h.Active = func(*uishell.App) bool { return s.animating() }
+			h.Encode3D = func(_ *uishell.App, enc *gpu.CommandEncoder, _, _ *gpu.TextureView) error { return s.encode3D(enc) }
+		}
+	}
+	return h
+}
+
+// attach gives the workbench its renderer and window.
+func (s *Workbench) attach(a *uishell.App) {
+	s.app = a
+	setFonts(a.R2)
+	s.glow = glowImage(a.R2)
+	if a.Win != nil {
+		s.jobMu.Lock()
+		s.wake = a.Win.Wake
+		s.jobMu.Unlock()
+		a.Win.OnCloseRequest = s.mayClose
+	}
+}
+
+func (s *Workbench) encode3D(enc *gpu.CommandEncoder) error {
+	for _, id := range s.shownNow() {
+		if h := s.panes[id]; h != nil {
+			if r, ok := h.pane.(Renderer3D); ok {
+				if err := r.Encode3D(enc); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// mayClose answers a request to close the window that did not come from the
+// workbench: Alt+F4, the taskbar. Work in a pane is asked about first.
+func (s *Workbench) mayClose() bool {
+	if s.closing || s.busy("") == "" {
+		return true
+	}
+	s.quit()
+	return false
+}
+
+// Run opens the window and returns when it is closed.
+func (s *Workbench) Run() error { return uishell.Run(s.WindowOptions(), s.Hooks()) }
+
+// Close closes every pane.
+func (s *Workbench) Close() error {
+	s.build++
+	s.dropTips()
+	core.SetExternalAnimation(s, false)
+	if s.glow != nil {
+		s.glow.Release()
+		s.glow = nil
+	}
+	return s.closePanesOf("")
+}

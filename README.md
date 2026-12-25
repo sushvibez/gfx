@@ -73,7 +73,7 @@ Strictly layered; every package depends only on the layers below it, and
 | [`ecs`](ecs) | sparse-set ECS with GPU-sharable columns |
 | [`render`](render) | render graph, 2D batcher, 3D renderer, glTF/FBX, text, paths, SVG, PDF |
 | [`scene`](scene) | node tree over `ecs` |
-| [`ui`](ui) | the widget toolkit and `ui/shell`, the window and frame-loop helpers |
+| [`ui`](ui) | the widget toolkit; `ui/shell`, the window and frame-loop helpers; `ui/workbench`, a window of dockable panes for tools |
 | [`physics`](physics) | `physics/p3`: shapes, queries, a kinematic character, rigid dynamics |
 | [`audio`](audio) | decoding and software mixing over ALSA, WinMM, AAudio, and Web Audio |
 | [`md`](md) | CommonMark + GFM parser, layout and a `ui` element |

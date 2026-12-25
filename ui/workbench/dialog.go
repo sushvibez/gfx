@@ -1,0 +1,195 @@
+package workbench
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/ui"
+)
+
+// dialog is the open modal: a question, or the folder picker.
+type dialog struct {
+	title, text, yes string
+	run              func()
+	folder           *folderPick
+}
+
+// Ask puts a question; run answers yes, whose button says yes.
+func (s *Workbench) Ask(title, text, yes string, run func()) {
+	s.menu, s.palette = nil, nil
+	s.dialog = &dialog{title: title, text: text, yes: yes, run: run}
+	s.Redraw()
+}
+
+func (s *Workbench) closeDialog() {
+	s.dialog = nil
+	if s.app != nil && s.app.UI != nil {
+		s.app.UI.Focus(nil)
+	}
+	s.Redraw()
+}
+
+func (s *Workbench) acceptDialog() {
+	d := s.dialog
+	if d.folder != nil {
+		path := strings.TrimSpace(d.folder.input.Text.Get())
+		if path == "" {
+			return
+		}
+		s.closeDialog()
+		s.OpenProject(path)
+		return
+	}
+	s.closeDialog()
+	d.run()
+}
+
+func (s *Workbench) dialogKey(ev app.KeyEvent) bool {
+	switch ev.Key {
+	case app.KeyEscape:
+		s.closeDialog()
+	case app.KeyEnter:
+		s.acceptDialog()
+	default:
+		return s.dialog.folder == nil // the picker's field takes the rest
+	}
+	return true
+}
+
+func (s *Workbench) dialogView() ui.Element {
+	c, d := s.colors, s.dialog
+	w := min(440, s.w-24)
+	if d.folder != nil {
+		w = min(560, s.w-24)
+	}
+	box := ui.Div().Col().W(w).P(18).Gap(12).Rounded(10).Bg(c.Popup).Border(1, c.PopupLine).Shadow(28, 0, 10, ui.RGBA{A: 0.45})
+	box.Children(s.heading(d.title))
+	if d.folder != nil {
+		s.folderView(box, d.folder, w-36)
+	} else {
+		for _, line := range strings.Split(d.text, "\n") {
+			box.Children(ui.Wrapped(line, c.Muted, w-36).SizePx(fontPx))
+		}
+	}
+	yes := ui.Div().Row().H(28).PadXY(14, 0).Rounded(5).ItemsCenter().Bg(c.Accent).OnClick(s.acceptDialog).
+		Role(ui.RoleButton, d.yes).Children(s.text(d.yes, c.OnAccent))
+	box.Children(ui.Div().Row().Gap(8).Padding(4, 0, 0, 0).Children(ui.Div().Grow(), s.outlineButton("", "Cancel", s.closeDialog), yes))
+	return ui.Modal(box, c.Shade, s.closeDialog)
+}
+
+// ---- folder picker ------------------------------------------------------
+
+// folderPick is the workbench's folder picker: the toolkit has a system dialog
+// for files only. It lists one folder at a time, and only when asked to go
+// there.
+type folderPick struct {
+	input *ui.InputState
+	dir   string
+	names []string
+	err   string
+	list  ui.ListState
+}
+
+// web: the program runs in a browser, which has no folders to open.
+const web = runtime.GOOS == "js"
+
+func (s *Workbench) canPickFolder() bool { return !web || s.opts.PickFolder != nil }
+
+// offerFolder is Empty with a button that opens a folder.
+func (s *Workbench) offerFolder(title, hint string) ui.Element {
+	if !s.canPickFolder() {
+		return s.Empty(title, "Folders need the desktop program.", "", nil)
+	}
+	return s.Empty(title, hint, "Open folder", s.pickFolder)
+}
+
+func (s *Workbench) pickFolder() {
+	if s.opts.PickFolder != nil {
+		if p, ok := s.opts.PickFolder(); ok {
+			s.OpenProject(p)
+		}
+		return
+	}
+	start := ""
+	if s.project != "" {
+		start = filepath.Dir(s.project)
+	} else if len(s.recent) > 0 {
+		start = filepath.Dir(s.recent[0])
+	} else if wd, err := os.Getwd(); err == nil {
+		start = wd
+	}
+	f := &folderPick{input: ui.NewInput(start)}
+	s.menu, s.palette = nil, nil
+	s.dialog = &dialog{title: "Open folder", yes: "Open", folder: f}
+	s.goFolder(f, start)
+}
+
+// goFolder lists a folder's folders.
+func (s *Workbench) goFolder(f *folderPick, dir string) {
+	f.dir = dir
+	f.input.SetText(dir)
+	f.names, f.err = nil, ""
+	s.Redraw()
+	if cloudSynced(dir, cloudRoots()) {
+		f.err = "This folder is synced to a cloud drive, so its content is not listed."
+		return
+	}
+	s.background(func() func() {
+		des, err := os.ReadDir(dir)
+		var names []string
+		for _, d := range des {
+			if d.IsDir() && !strings.HasPrefix(d.Name(), ".") {
+				names = append(names, d.Name())
+			}
+		}
+		slices.SortFunc(names, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+		return func() {
+			if f.dir != dir {
+				return
+			}
+			f.names = names
+			if err != nil {
+				f.err = "Could not read this folder: " + err.Error()
+			}
+			f.list.SetOffset(0)
+		}
+	})
+}
+
+func (s *Workbench) folderView(box *ui.DivEl, f *folderPick, w float32) {
+	c := s.colors
+	box.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(
+		ui.Input(f.input, w-68).SizePx(fontPx).Border(1, c.Outline).Bg(c.Panel).Focus(),
+		s.button("up", "Parent folder", 28, c.Icon, func() {
+			if up := filepath.Dir(f.dir); up != f.dir {
+				s.goFolder(f, up)
+			}
+		}),
+		s.button("right", "Go to the typed folder", 28, c.Icon, func() { s.goFolder(f, strings.TrimSpace(f.input.Text.Get())) })))
+	h := min(280, s.h-220)
+	inner := ui.Div().Col().Size(w, h).Rounded(6).Border(1, c.PopupLine).Bg(c.Panel).P(4).Clip()
+	switch {
+	case f.err != "":
+		inner.Children(s.Empty(f.err, "", "", nil))
+	case len(f.names) == 0:
+		inner.Children(s.Empty("No folders in here.", "", "", nil))
+	default:
+		inner.Children(ui.List(&f.list, 26, len(f.names), func(i int) ui.Element {
+			path := filepath.Join(f.dir, f.names[i])
+			row := ui.Div().Row().H(26).PadXY(8, 0).Gap(8).Rounded(5).ItemsCenter().
+				OnClick(func() { f.input.SetText(path); s.Redraw() }).OnDoubleClick(func() { s.goFolder(f, path) })
+			if f.input.Text.Get() == path {
+				row.Bg(c.RowFocus)
+			} else {
+				row.HoverBg(c.Hover)
+			}
+			return row.Children(Icon("files", 16, c.Icon), s.text(s.elide(f.names[i], w-60), c.Text))
+		}).W(w - 8).H(h - 8))
+	}
+	box.Children(inner)
+	box.Children(ui.Text("Click a folder to choose it, double-click to look inside.", c.Faint).SizePx(12))
+}
