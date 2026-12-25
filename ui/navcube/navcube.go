@@ -340,6 +340,13 @@ func (c *Cube) Tap(x, y float32) (yaw, pitch float32, ok bool) {
 
 // Release frees the cube's GPU resources.
 func (c *Cube) Release() {
+	for _, f := range c.facets {
+		f.mesh.Release()
+		if f.label != nil {
+			f.label.Release()
+		}
+	}
+	c.facets = nil
 	for a, m := range c.axes {
 		if m != nil {
 			m.Release()

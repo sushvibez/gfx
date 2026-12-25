@@ -66,6 +66,7 @@ func DefaultLibNames() []string {
 
 func bindAll(lib *ffi.Lib) {
 	bindABI(lib) // request fns: struct-by-value (SysV) vs by-pointer (Win64)
+	addrGenerateReport = lib.MustSym("wgpuGenerateReport")
 }
 
 // adapterInfo mirrors WGPUAdapterInfo: StringView fields, then ids. Strings

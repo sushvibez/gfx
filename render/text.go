@@ -291,6 +291,8 @@ func (f *Font) pick(r rune) *Font {
 	return f
 }
 
+// Release frees what the font has on the GPU, with that of the sizes and
+// fallbacks derived from it.
 func (f *Font) Release() {
 	for _, s := range f.pages {
 		s.release()
@@ -303,9 +305,15 @@ func (f *Font) Release() {
 	}
 	// The family sheet belongs to the face, not the size: only the font
 	// that made it hands it back, and the derived sizes it was shared
-	// with are being released alongside.
+	// with are released first.
 	for _, g := range f.sizes {
 		g.fam = nil
+		g.Release()
+	}
+	f.sizes = nil
+	if f.fb != nil {
+		f.fb.Release()
+		f.fb = nil
 	}
 	f.fam.release()
 	f.fam = nil
