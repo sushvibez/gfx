@@ -395,7 +395,7 @@ of them but `tests`, regression is `tests` alone, with `-p 4 -short`:
 | `gofmt` | `gofmt -l .` minus `build/` | Any file is unformatted |
 | build+vet | `go build ./... && go vet ./...` for the root module and `examples/`, for `GOOS=linux`, `GOOS=windows` and `GOOS=js GOARCH=wasm` | Any platform does not build or vet: platform code must live behind build tags, `app.Window` methods must exist on every backend, and js needs stubs for readback |
 | layering | `go test ./internal/layering/...` | A package imports a layer of equal or higher rank (`core`/`mem`/`ffi` 0, `app`/`physics`/`audio` 1, `gpu` 2, `ecs`/`render` 3, `scene`/`ui` 4, `md` 5, `script`/`markdown` 6), or a top-level directory is missing from the rank table |
-| tests | `go test -short=false -count=1 -timeout … ./...` in both modules (the timeout is one package's: `$GFX_TEST_TIMEOUT` for the framework, `$GFX_TEST_TIMEOUT_EXAMPLES` for the examples), the output passed through `internal/testreport`, which drops the `no test files` lines. Both modules are tested whatever the first one's result. `-short=false` is `go test`'s default, said aloud so that a `-short` in `GOFLAGS` or `GFX_TEST_FLAGS` cannot make the full bucket the regression bucket without a word; regression says `-p 4 -short` in its place | Any package fails: `go test`'s own exit status and the report's both count |
+| tests | `go test -short=false -count=1 -timeout … ./...` in both modules (the timeout is one package's: `$GFX_TEST_TIMEOUT` for the framework, `$GFX_TEST_TIMEOUT_EXAMPLES` for the examples), the output passed through `internal/testreport`, which drops the `no test files` lines. Both modules are tested whatever the first one's result. `-short=false` is `go test`'s default, said aloud so that a `-short` in `GOFLAGS` or `GFX_TEST_FLAGS` cannot make the full bucket the regression bucket without a word; regression says `-p 4 -short` in its place. A run that keeps a record (`GFX_TEST_LOG`, `GFX_TEST_SUMMARY`, below) says `-v` too, for the tests' times | Any package fails: `go test`'s own exit status and the report's both count |
 | screenshot smoke | `go run ./settings`, `./kitchensink`, `./frost` and `./controls -screenshot` into a temp dir (`frost` covers the offscreen-layer path, a second render pass), then the two parity fixtures. Each program is ended after `$GFX_SMOKE_TIMEOUT` | A program fails or does not end, or a PNG is missing or empty. Skipped with a message when neither this platform's library in `build/wgpu/` (`libwgpu_native.so`, `wgpu_native.dll` or `libwgpu_native.dylib`; another platform's file does not count) nor `GFX_WGPU_LIB` exists: in `full`, and in `smoke` when `GFX_ALLOW_NO_GPU` let it start |
 
 Three variables bound the run, in every bucket that has the stage. A
@@ -414,22 +414,66 @@ One lets `smoke` and `regression` run on a machine without a GPU:
 |---|---|
 | `GFX_ALLOW_NO_GPU` | Set to anything, it lets `smoke` and `regression` start with no wgpu-native library. The screenshots and the GPU tests are then skipped, and the run says so in its first line and again before its last two. It does not excuse a `GFX_WGPU_LIB` that names a missing file, and `full` does not read it. |
 
-Two more make a record of the run. They change nothing that is printed,
-and a run passes or fails as it would without them, with one exception: a
-log or a summary that cannot be written fails the run (`smoke`, which
-writes to the summary only when a stage fails, tries it before its first
-stage).
+Two more make a record of the run. A run passes or fails as it would
+without them, with one exception: a log or a summary that cannot be
+written fails the run (`smoke`, which writes to the summary only when a
+stage fails, tries it before its first stage).
 
 | Variable | What it does |
 |---|---|
-| `GFX_TEST_LOG` | A file (absolute path) that every stage's whole output is appended to as it comes, so a run that is killed leaves what it had printed. |
-| `GFX_TEST_SUMMARY` | A Markdown file that gets what failed: for the tests, each failing package and test with the lines it printed, a timeout with the tests that were running, a package that did not build with the compiler's lines; for any other stage its name and last 40 lines. `$GITHUB_STEP_SUMMARY` when unset, which is how a run on GitHub gets its summary page. |
+| `GFX_TEST_LOG` | A file (absolute path) that every stage's whole output is appended to as it comes, so a run that is killed leaves what it had printed. Of the tests it has every test's lines, those that passed too. |
+| `GFX_TEST_SUMMARY` | A Markdown file that gets what failed: for the tests, each failing package and test with the lines it printed, a timeout with the tests that were running, a package that did not build with the compiler's lines; for any other stage its name and last 40 lines. For the tests it also gets, when they pass as when they fail, where the time went (below). `$GITHUB_STEP_SUMMARY` when unset, which is how a run on GitHub gets its summary page. |
+
+With either set the tests run under `go test -v`, which is the one way
+`go test` prints each test's time (`-json` turns `-v` on too). What is
+printed stays what it was for a run that passes: the report holds back
+what `-v` adds (`-quiet`), so a package that passes is its `ok` line. A
+package that fails prints everything, its passing tests too, where
+without a record it prints the failing tests alone. Under `-v`
+`testing.Verbose()` is true; nothing in the tree does more for that than
+log a line. (Five tests of `render` wrote the picture they had judged to
+the temporary directory under `-v` until 2026-12-25. They do it under
+`GFX_TEST_PICS=1` now, with or without `-v`.) With neither variable set
+nothing is different from before: no `-v`, and the output is `go test`'s
+own.
+
+The summary of the tests then ends, for each module, with the tests'
+count and the slowest of them:
+
+```
+Tests: 633 ran and 50 were skipped, in 2m52s by their own times. The 25 slowest took 1m23s of it:
+
+| Seconds | Package | Test |
+|---:|---|---|
+| 6.38 | `github.com/sushvibez/gfx/render` | `TestReviewG315R2PlainDrawBandWithVectorsBound` |
+| 5.48 | `github.com/sushvibez/gfx/render` | `TestReviewG312R2BuildAtCorners` |
+…
+```
+
+(`render` under `-short` on the laptop, 2026-12-25, with other programs
+on its GPU.) Under the table, folded, is every test of 1 s or more as
+`seconds package test` lines, 1,000 of them at most: enough to add up any
+set of tests from the page, which is what a split of a package over
+several jobs is worked out from.
+The times are `go test`'s own, of tests and not of their subtests (a
+subtest's time is inside its test's); a test that failed or was skipped is
+marked. What this costs, measured on the laptop the same day: `render`'s
+`-short` run prints 2,585 lines (206 KB) under `-v` where it printed one,
+so the log of a full run of both modules (about 2,100 tests) is estimated
+at 1 to 2 MB, not yet measured; a module's part of the summary grows by
+3 KB for the table and by 80 KB at most for the list, against the 1 MiB
+GitHub allows a step's summary.
 
 `internal/testreport` is the command behind the summary. It reads `go
-test`'s plain output on its standard input and passes it on, so it works on
-any run: `go test ./... 2>&1 | go run ./internal/testreport -summary out.md
--log out.log`. It does not use `-json`, which would turn `-v` on and with it
-the debug images some tests write. `go test` can fail with no package's
+test`'s plain output on its standard input, with `-v` or without, and
+passes it on, so it works on any run: `go test ./... 2>&1 | go run
+./internal/testreport -summary out.md -log out.log`, or `go test -v ./...
+2>&1 | go run ./internal/testreport -quiet -summary out.md -log out.log`
+for the tests' times with the terminal left as it is without `-v`. Under
+`-v` a failing test's lines are the ones printed under its name before its
+verdict, so each failing test and subtest is listed with its own lines. It
+does not read `-json`: that is a second format, with the same times, and
+a log that is read back is plain text. `go test` can fail with no package's
 `FAIL` line (a `go.mod` it cannot read, a kill between two packages); the
 summary then says that a result line is missing and shows the last lines of
 the output, and with `-gostatus file` (`go test`'s exit status, written by
@@ -475,8 +519,10 @@ was cancelled or ran out of time uploads it too, and gets a summary of what
 its log holds, headed "cut off before the end". From a terminal: `gh run list --workflow check --branch <branch>`, `gh run view
 <id>` for the jobs, `gh run view <id> --log-failed` for the failing step's
 log, `gh run download <id>` for the artifacts. A passing job's summary has
-one line a module and the slowest packages, which is where to look when the
-tests near their timeout.
+one line a module and the slowest packages, and on `linux` (whose tests run
+through `check.sh`, and so under `-v`) the slowest tests under them, which
+is where to look when the tests near their timeout. A passing job keeps
+no log: the summary page is all that is left of its times.
 
 The layering test asks `go list` for every package's imports, so it covers
 test imports too; a new top-level directory has to be added to the `ranks`

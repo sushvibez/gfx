@@ -8,8 +8,21 @@
 //
 //	go test ./... 2>&1 | testreport -name "linux: framework" -log out/test.log -summary "$GITHUB_STEP_SUMMARY"
 //
-// It reads the output a person reads, so the tests run exactly as they do
-// by hand: -json would turn on -v, and some tests do more under -v.
+// It reads the output a person reads, with -v or without. Without, a test
+// that passes prints nothing, so the summary can say how long each package
+// took and no more. With -v every test has a line with its time, and the
+// summary, of a passing run as of a failing one, ends with the slowest
+// tests: which is how a run that nears its timeout says where the time
+// went. -v prints a great deal (each test's name twice and everything a
+// passing test logs), and -quiet keeps that off the terminal:
+//
+//	go test -v ./... 2>&1 | testreport -quiet -log out/test.log -summary out.md
+//
+// passes on what go test would have printed without -v for a package that
+// passes (its "ok" line) and everything for one that fails; the log has
+// every line either way. (-json has the same times, turns on -v too, and
+// is a second format to read; the plain text is also what a log read back
+// holds.)
 //
 // The log is written line by line as the input arrives, so a run that is
 // killed leaves what it had printed; the summary is written when the input
@@ -36,6 +49,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
@@ -52,8 +66,100 @@ func main() {
 	sumPath := flag.String("summary", "", "append the Markdown summary to this file when the input ends")
 	hide := flag.String("hide", "", "do not pass on go test's own \"?\" lines (a package with no tests) containing this; they still reach the log, and a line a test printed is never hidden")
 	goStatus := flag.String("gostatus", "", "a file that holds go test's exit status by the time the input ends")
+	quietFlag := flag.Bool("quiet", false, "for go test -v: pass on a package's verbose output only when the package fails; one that passes is its \"ok\" line, as without -v. The log has every line")
 	flag.Parse()
-	os.Exit(run(os.Stdin, os.Stdout, os.Stderr, *name, *logPath, *sumPath, *hide, *goStatus))
+	if !*quietFlag {
+		os.Exit(run(os.Stdin, os.Stdout, os.Stderr, *name, *logPath, *sumPath, *hide, *goStatus))
+	}
+	q := &quiet{w: os.Stdout}
+	status := run(os.Stdin, q, os.Stderr, *name, *logPath, *sumPath, *hide, *goStatus)
+	if err := q.end(); err != nil {
+		fmt.Fprintln(os.Stderr, "testreport:", err)
+		status = 2
+	}
+	os.Exit(status)
+}
+
+// quiet is the standard output under -quiet. What go test -v prints for a
+// package starts at its first "=== RUN" line and ends at the package's
+// result line; quiet holds those lines back until the result is read. A
+// package that passed is then its "ok" line alone, which is all go test
+// prints for it without -v, and one that failed is everything it printed.
+// Lines outside a package's verbose output (the compiler's, go's own, a
+// package's "?" line) go straight through, so output that is not -v's
+// passes unchanged, and so does the order of the lines that are passed.
+// What is held when the input ends had no result line and is passed on
+// by end.
+type quiet struct {
+	w       io.Writer
+	part    []byte   // the start of a line whose end has not been written yet
+	held    []string // a package's verbose output so far
+	holding bool
+}
+
+// verboseStart is the first line of a package's output under -v: its first
+// test, or, for a package none of whose tests were chosen, the lines go
+// test -v prints in their place.
+var verboseStart = regexp.MustCompile(`^(=== RUN\s|PASS$|testing: warning: no tests to run$)`)
+
+func (q *quiet) Write(p []byte) (int, error) {
+	n := len(p)
+	for {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			q.part = append(q.part, p...)
+			return n, nil
+		}
+		line := string(append(q.part, p[:i]...))
+		q.part, p = q.part[:0], p[i+1:]
+		if err := q.line(line); err != nil {
+			return 0, err
+		}
+	}
+}
+
+// line takes one line, without its newline.
+func (q *quiet) line(s string) error {
+	switch {
+	case okLine.MatchString(s):
+		q.held, q.holding = q.held[:0], false
+	case failLine.MatchString(s):
+		if err := q.flush(); err != nil {
+			return err
+		}
+	case skipLine.MatchString(s):
+		// Another package's, with nothing of the one that is held.
+	case q.holding || verboseStart.MatchString(s):
+		q.held, q.holding = append(q.held, s), true
+		return nil
+	}
+	_, err := io.WriteString(q.w, s+"\n")
+	return err
+}
+
+// flush passes on what is held.
+func (q *quiet) flush() error {
+	for _, s := range q.held {
+		if _, err := io.WriteString(q.w, s+"\n"); err != nil {
+			return err
+		}
+	}
+	q.held, q.holding = q.held[:0], false
+	return nil
+}
+
+// end passes on what is still held when the input has ended: the output
+// of a package that never got its result line.
+func (q *quiet) end() error {
+	if err := q.flush(); err != nil {
+		return err
+	}
+	if len(q.part) == 0 {
+		return nil
+	}
+	_, err := q.w.Write(append(q.part, '\n'))
+	q.part = nil
+	return err
 }
 
 // run is the command: it copies in to out and to the log, and returns the
@@ -153,6 +259,16 @@ type failed struct {
 	lines      []string
 }
 
+// timed is one test's verdict line: what the test ended as and how long it
+// ran, by go test's own count. Tests have one each under -v (without it
+// only the failing ones do); their subtests' verdicts are indented, are
+// not read, and their time is inside the test's.
+type timed struct {
+	pkg, name string
+	verdict   string // PASS, FAIL or SKIP
+	seconds   float64
+}
+
 type report struct {
 	block   []string            // lines since the last package's result line
 	build   map[string][]string // lines under a "# package" heading, by package
@@ -172,6 +288,14 @@ type report struct {
 	afterFailed bool
 
 	goStatus int // go test's own exit status, when the caller gave it; else 0
+
+	// The tests' own times. verbose says the output is go test -v's (it has
+	// a "=== RUN" line), so every test that ran has a verdict line and the
+	// slowest of them mean something; without -v the only verdicts are the
+	// failing tests'.
+	verbose bool
+	pending []timed // verdicts since the last package's result line
+	tests   []timed // every verdict read, with the package whose result line followed
 }
 
 var (
@@ -183,6 +307,15 @@ var (
 	position  = regexp.MustCompile(`:\d+(:\d+)?:( |$)`)
 	testFail  = regexp.MustCompile(`^(\s*)--- FAIL: (\S+) \(([^)]*)\)`)
 	testOther = regexp.MustCompile(`^\s*(--- (PASS|SKIP|BENCH): |=== )`)
+	// testMark is the line go test -v prints when a test starts, pauses or
+	// goes on, and when the lines after it are another test's than the
+	// lines before ("=== NAME"): what follows it, up to the next mark or
+	// verdict, is what the test it names printed.
+	testMark = regexp.MustCompile(`^=== (RUN|PAUSE|CONT|NAME)\s+(\S+)\s*$`)
+	// testTime is a test's verdict with its time: at the start of a line,
+	// or glued to a print that had no newline. An indented one is a
+	// subtest's, or a line of a message.
+	testTime = regexp.MustCompile(`^(?:\S.*)?--- (PASS|FAIL|SKIP): (\S+) \((\d+(?:\.\d+)?)s\)\s*$`)
 	// testGlued is a test's own verdict after something the test printed
 	// without a newline ("progress 99%--- FAIL: TestX (0.00s)").
 	testGlued = regexp.MustCompile(`^\S.*--- FAIL: (\S+) \(([^)]*)\)\s*$`)
@@ -209,6 +342,16 @@ func compilerLine(s string) bool {
 
 // line takes one line of go test's output.
 func (r *report) line(s string) {
+	if strings.HasPrefix(s, "=== ") {
+		if testMark.MatchString(s) {
+			r.verbose = true
+		}
+	} else if strings.Contains(s, "--- ") {
+		if m := testTime.FindStringSubmatch(s); m != nil {
+			sec, _ := strconv.ParseFloat(m[3], 64)
+			r.pending = append(r.pending, timed{name: m[2], verdict: m[1], seconds: sec})
+		}
+	}
 	if r.held != nil {
 		// A heading is the compiler's when the compiler's lines follow it. A
 		// test binary can print "# Title" too, and that line is its own.
@@ -236,6 +379,7 @@ func (r *report) line(s string) {
 		r.results++
 		r.passed = append(r.passed, pkgResult{path: m[1], seconds: seconds(m[2])})
 		r.block = r.block[:0]
+		r.settle(m[1])
 		return
 	}
 	if m := failLine.FindStringSubmatch(s); m != nil {
@@ -248,6 +392,7 @@ func (r *report) line(s string) {
 		p.read(r.block)
 		r.failed = append(r.failed, p)
 		r.block = r.block[:0]
+		r.settle(m[1])
 		return
 	}
 	if skipLine.MatchString(s) {
@@ -268,9 +413,21 @@ func (r *report) line(s string) {
 	r.block = append(r.block, s)
 }
 
+// settle gives the verdicts read since the last result line their
+// package: the one whose result line has just been read, or none ("")
+// when the output ended without one.
+func (r *report) settle(pkg string) {
+	for _, t := range r.pending {
+		t.pkg = pkg
+		r.tests = append(r.tests, t)
+	}
+	r.pending = r.pending[:0]
+}
+
 // end gives the packages that did not build their compiler output, and
 // reads what came after the last package's result line.
 func (r *report) end() {
+	r.settle("")
 	r.block = append(r.block, r.held...)
 	r.held = nil
 	// go test ends a failing run with the line "FAIL". Anything else after
@@ -310,9 +467,51 @@ func (r *report) end() {
 	}
 }
 
+// verboseLines is what each test printed before its verdict, by name, in
+// output of go test -v: there a test's lines come as it prints them, under
+// the mark that names it, and not after its verdict. Everything from a
+// mark to the next mark or verdict is the named test's, a line the test
+// printed itself (not through t.Log) included, since nothing else says
+// whose it is and a message can be glued to such a print. Output without
+// marks (no -v) gives nothing.
+func verboseLines(block []string) map[string][]string {
+	var said map[string][]string
+	now := "" // the test whose lines these are
+	for _, s := range block {
+		if strings.HasPrefix(s, "=== ") {
+			if m := testMark.FindStringSubmatch(s); m != nil {
+				now = m[2]
+				if m[1] == "PAUSE" {
+					now = ""
+				}
+				continue
+			}
+		}
+		if now == "" {
+			continue
+		}
+		// A verdict that is not indented ends the test's lines (under -v the
+		// subtests' verdicts come after it, and an indented one before it is
+		// a line of a message); so does whatever ends the binary.
+		if s == "FAIL" || s == "PASS" || strings.HasPrefix(s, "panic: ") || strings.HasPrefix(s, "fatal error: ") ||
+			strings.Contains(s, "--- ") && testTime.MatchString(s) {
+			now = ""
+			continue
+		}
+		if t := strings.TrimSpace(s); t != "" {
+			if said == nil {
+				said = map[string][]string{}
+			}
+			said[now] = append(said[now], t)
+		}
+	}
+	return said
+}
+
 // read finds the failing tests, and a panic or timeout, in the lines a
 // failing package printed.
 func (p *pkgResult) read(block []string) {
+	said := verboseLines(block)
 	cur := -1 // the test whose lines are being read
 	top := "" // the last failing test whose verdict was not indented
 	for i := 0; i < len(block); i++ {
@@ -324,7 +523,7 @@ func (p *pkgResult) read(block []string) {
 			if m[1] == "" {
 				top = m[2]
 			}
-			p.tests = append(p.tests, failed{name: m[2], took: m[3]})
+			p.tests = append(p.tests, failed{name: m[2], took: m[3], lines: said[m[2]]})
 			cur = len(p.tests) - 1
 			continue
 		}
@@ -334,12 +533,18 @@ func (p *pkgResult) read(block []string) {
 		// verdict is a test's log line, and those are indented.)
 		if m := testGlued.FindStringSubmatch(s); m != nil {
 			top = m[1]
-			p.tests = append(p.tests, failed{name: m[1], took: m[2]})
+			p.tests = append(p.tests, failed{name: m[1], took: m[2], lines: said[m[1]]})
 			cur = len(p.tests) - 1
 			continue
 		}
 		if testOther.MatchString(s) {
 			cur = -1
+			// Under -v a test's subtests have their verdicts straight after
+			// its own: past the next test's mark an indented verdict is a line
+			// of a message again, whatever it names.
+			if strings.HasPrefix(s, "=== ") {
+				top = ""
+			}
 			continue
 		}
 		if strings.HasPrefix(s, "panic: ") || strings.HasPrefix(s, "fatal error: ") {
@@ -468,8 +673,8 @@ func (p *pkgResult) write(b *strings.Builder, loose bool) {
 // whose output ends with no package's result line, or whose go test is
 // known to have failed, is never summed up as packages that passed: the
 // heading says which, and the last lines of the output follow. All end
-// with the slowest packages, which is where to look when a run nears its
-// timeout.
+// with the slowest packages, and a -v run with its slowest tests under
+// them (writeTests), which is where to look when a run nears its timeout.
 func (r *report) markdown(name string) string {
 	var b strings.Builder
 	total := len(r.passed) + len(r.failed)
@@ -544,7 +749,102 @@ func (r *report) markdown(name string) string {
 	if len(slow) > 0 {
 		fmt.Fprintf(&b, "Slowest: %s\n\n", strings.Join(slow, ", "))
 	}
+	r.writeTests(&b)
 	return b.String()
+}
+
+const (
+	slowTests = 25   // tests in the summary's table
+	listFrom  = 1.0  // a test of this many seconds or more is in the list under the table
+	listMax   = 1000 // lines of that list
+)
+
+// writeTests is where the time went, test by test, for output of go test
+// -v: how many tests ran, the slowest of them in a table, and under it,
+// folded, every test of listFrom seconds or more as "seconds package
+// test" lines, which is what a split of a package over several jobs is
+// worked out from. The times are go test's own, of tests and not of their
+// subtests; a package's time is more than its tests' sum by what it does
+// outside them. Output without -v has the failing tests' verdicts alone,
+// and gets nothing.
+func (r *report) writeTests(b *strings.Builder) {
+	if !r.verbose || len(r.tests) == 0 {
+		return
+	}
+	all := append([]timed{}, r.tests...)
+	sort.SliceStable(all, func(i, j int) bool { return all[i].seconds > all[j].seconds })
+	ran, skipped, sum, listed, listedSum := 0, 0, 0.0, 0, 0.0
+	for _, t := range all {
+		if t.verdict == "SKIP" {
+			skipped++
+		} else {
+			ran++
+		}
+		sum += t.seconds
+		if t.seconds >= listFrom {
+			listed++
+			listedSum += t.seconds
+		}
+	}
+	n := 0
+	for n < len(all) && n < slowTests && all[n].seconds > 0 {
+		n++
+	}
+	were := "were"
+	if skipped == 1 {
+		were = "was"
+	}
+	fmt.Fprintf(b, "Tests: %d ran and %d %s skipped, in %s by their own times.", ran, skipped, were, took(sum))
+	if n == 0 {
+		b.WriteString(" None took 0.01 s.\n\n")
+		return
+	}
+	top := 0.0
+	for _, t := range all[:n] {
+		top += t.seconds
+	}
+	fmt.Fprintf(b, " The %d slowest took %s of it:\n\n| Seconds | Package | Test |\n|---:|---|---|\n", n, took(top))
+	for _, t := range all[:n] {
+		fmt.Fprintf(b, "| %.2f | %s | `%s`%s |\n", t.seconds, pkgCell(t.pkg), t.name, verdictNote(t.verdict))
+	}
+	b.WriteString("\n")
+	if listed <= n {
+		return // the table has them all
+	}
+	fmt.Fprintf(b, "<details><summary>Every test of %g s or more: %d tests, %s; the other %d took %s</summary>\n\n```\n",
+		listFrom, listed, took(listedSum), len(all)-listed, took(sum-listedSum))
+	for i, t := range all[:listed] {
+		if i == listMax {
+			fmt.Fprintf(b, "… %d more, in the log\n", listed-listMax)
+			break
+		}
+		pkg := t.pkg
+		if pkg == "" {
+			pkg = "-"
+		}
+		fmt.Fprintf(b, "%.2f %s %s%s\n", t.seconds, pkg, t.name, verdictNote(t.verdict))
+	}
+	b.WriteString("```\n\n</details>\n\n")
+}
+
+// pkgCell is a package in the table: its path, or what a test whose
+// package never got a result line is filed under.
+func pkgCell(pkg string) string {
+	if pkg == "" {
+		return "(no result line)"
+	}
+	return "`" + pkg + "`"
+}
+
+// verdictNote marks a test in the lists that did not pass.
+func verdictNote(v string) string {
+	switch v {
+	case "FAIL":
+		return " (failed)"
+	case "SKIP":
+		return " (skipped)"
+	}
+	return ""
 }
 
 func took(s float64) string {

@@ -17,7 +17,10 @@
 # the job's artifact (check-linux, check-windows), which a job that fails,
 # is cancelled or runs out of time uploads: the log is written as the
 # output comes, so it holds everything up to the moment the job stopped. A
-# passing job's summary has one line a module and its slowest packages.
+# passing job's summary has one line a module and its slowest packages,
+# and on linux the slowest tests as well: check.sh runs go test -v when a
+# log or a summary is kept, and a passing job keeps no log, so the summary
+# page is where its times are.
 name: check
 
 on:

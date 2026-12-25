@@ -118,9 +118,13 @@ Open (2026-12-23):
     more: "render TestX 5.6 s, not marked long: time it by the rule".
     It names candidates; the rule's three runs decide. It must not fail
     the run: one test is 4.6 s in one run and 6 in the next, and beside
-    another program on the GPU anything is slow. Needed first: five test
-    files of `render` write debug images under `testing.Verbose()`, which
-    has to become a variable of its own before `check.sh` can pass `-v`.
+    another program on the GPU anything is slow. What it needs is there
+    since 2026-12-25 (#342): `render`'s debug images are
+    `GFX_TEST_PICS`'s and no longer `testing.Verbose()`'s, `check.sh`
+    passes `-v` whenever a log or a summary is kept, and the report reads
+    every test's time, lists the slowest in the summary and keeps `-v`'s
+    lines off the terminal (`-quiet`). `-slow` and its sentence are what
+    is left to build.
   - Second part, in the daily run on `main` only, the one place where
     nothing else uses the machine: after the full bucket, the regression
     bucket's own command with `-v` (its cost on lavapipe has to be
@@ -193,8 +197,9 @@ Open (2026-12-23):
   clean in run 51255773219.
 - The report's summary, not its status, is still wrong in two cases a
   review found on real output: a parent's message printed after its
-  subtests is listed under the last subtest, and an example's `got:` and
-  `want:` lines are missing. On Windows the gofmt
+  subtests is listed under the last subtest (without `-v` only: under
+  `-v`, which a run that keeps a record now is, each has its own lines),
+  and an example's `got:` and `want:` lines are missing. On Windows the gofmt
   stage of `scripts/check.sh` does not leave out `build/` (`gofmt -l`
   prints `build\…` there). `TestStats` in `audio` with `GOMAXPROCS=1`
   cannot tell a mixer that spins before a block from a late machine.

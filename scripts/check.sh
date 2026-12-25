@@ -86,11 +86,23 @@ SMOKE_TIMEOUT="${GFX_SMOKE_TIMEOUT:-300s}"
 # GFX_TEST_SUMMARY (GitHub's $GITHUB_STEP_SUMMARY when unset) a Markdown
 # file that gets what failed: for the tests each failing package and test
 # with the lines it printed (internal/testreport), for any other stage its
-# name and its last lines. Neither changes what is printed, and a run
-# passes or fails as it would without them, except that a log or a summary
-# that cannot be written fails it.
+# name and its last lines. A run passes or fails as it would without them,
+# except that a log or a summary that cannot be written fails it.
+#
+# With either set the tests run under go test -v, which is the one way go
+# test prints each test's time: the summary of the tests, of a run that
+# passes too, then ends with the slowest tests (package, test, seconds),
+# which is where to look when a package nears its timeout, and the log has
+# every test's lines. The report keeps -v's lines off the terminal (-quiet):
+# a package that passes prints its "ok" line as it does without -v, and one
+# that fails prints everything, its passing tests too. Under -v
+# testing.Verbose() is true, and nothing in the tree does more for it than
+# log a line (render's debug pictures are GFX_TEST_PICS's). With neither
+# set nothing is different: no -v, and the output is go test's own.
 LOG="${GFX_TEST_LOG:-}"
 SUMMARY="${GFX_TEST_SUMMARY:-${GITHUB_STEP_SUMMARY:-}}"
+VERBOSE=""
+if [ -n "$LOG" ] || [ -n "$SUMMARY" ]; then VERBOSE="-v"; fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -161,7 +173,8 @@ stage_gml() {
 run_tests() {
   echo "== tests${SHORT:+ ($SHORT)}"
   # go test's output goes through internal/testreport, which passes it on
-  # (without the "no test files" lines) and writes the log and the summary.
+  # (without the "no test files" lines, and without what -v adds for a
+  # package that passes) and writes the log and the summary.
   # Two statuses decide the stage, and neither is the filter's alone: go
   # test's own, and the report's, which is 1 when it read a failing package.
   # (Piping go test straight into grep once threw its status away, and a
@@ -191,8 +204,8 @@ run_tests() {
     set +e
     if [ -n "$report" ]; then
       rm -f "$gostatus"
-      (cd "$m" || exit 1; go test $JOBS $TF $SHORTFLAG -count=1 -timeout "$t" ./... 2>&1; s=$?; echo "$s" > "$gostatus"; exit "$s") |
-        "$report" -name "$tests ($label)" -hide 'no test files' -gostatus "$gostatus" ${LOG:+-log "$LOG"} ${SUMMARY:+-summary "$SUMMARY"}
+      (cd "$m" || exit 1; go test $JOBS $TF $VERBOSE $SHORTFLAG -count=1 -timeout "$t" ./... 2>&1; s=$?; echo "$s" > "$gostatus"; exit "$s") |
+        "$report" -name "$tests ($label)" -hide 'no test files' -gostatus "$gostatus" ${VERBOSE:+-quiet} ${LOG:+-log "$LOG"} ${SUMMARY:+-summary "$SUMMARY"}
       st=("${PIPESTATUS[@]}")
     else
       (cd "$m" && go test $JOBS $TF $SHORTFLAG -count=1 -timeout "$t" ./... 2>&1) | { grep -v 'no test files' || true; }

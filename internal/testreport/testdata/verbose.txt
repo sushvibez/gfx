@@ -1,0 +1,147 @@
+=== RUN   TestPasses
+    a_test.go:11: a passing test's line
+--- PASS: TestPasses (0.03s)
+=== RUN   TestFailsPlain
+    a_test.go:16: first line
+    a_test.go:18: got 1, want 2
+        and a second line of the message
+    a_test.go:19: stopped here
+--- FAIL: TestFailsPlain (0.02s)
+=== RUN   TestTable
+=== RUN   TestTable/n1
+    a_test.go:25: case 1
+=== RUN   TestTable/n2
+    a_test.go:25: case 2
+    a_test.go:27: got 2, want odd
+=== RUN   TestTable/n3
+    a_test.go:25: case 3
+=== NAME  TestTable
+    a_test.go:31: the parent's own line, after its subtests
+--- FAIL: TestTable (0.00s)
+    --- PASS: TestTable/n1 (0.00s)
+    --- FAIL: TestTable/n2 (0.00s)
+    --- PASS: TestTable/n3 (0.00s)
+=== RUN   TestParallelGroup
+=== RUN   TestParallelGroup/a
+=== PAUSE TestParallelGroup/a
+=== RUN   TestParallelGroup/b
+=== PAUSE TestParallelGroup/b
+=== RUN   TestParallelGroup/c
+=== PAUSE TestParallelGroup/c
+=== CONT  TestParallelGroup/a
+=== CONT  TestParallelGroup/c
+=== CONT  TestParallelGroup/b
+    a_test.go:39: b logs after the pause
+=== NAME  TestParallelGroup/c
+    a_test.go:39: c logs after the pause
+=== NAME  TestParallelGroup/a
+    a_test.go:39: a logs after the pause
+=== NAME  TestParallelGroup/b
+    a_test.go:41: b fails
+--- FAIL: TestParallelGroup (0.00s)
+    --- PASS: TestParallelGroup/c (0.01s)
+    --- PASS: TestParallelGroup/a (0.01s)
+    --- FAIL: TestParallelGroup/b (0.01s)
+=== RUN   TestSkips
+    a_test.go:48: not here
+--- SKIP: TestSkips (0.00s)
+=== RUN   TestPrintsDirectly
+printed to stdout by the test
+printed to stderr by the test
+progress 99%    a_test.go:55: after a print with no newline
+--- FAIL: TestPrintsDirectly (0.00s)
+=== RUN   TestDeepFail
+=== RUN   TestDeepFail/outer
+=== RUN   TestDeepFail/outer/inner
+    a_test.go:61: deep
+--- FAIL: TestDeepFail (0.00s)
+    --- FAIL: TestDeepFail/outer (0.00s)
+        --- FAIL: TestDeepFail/outer/inner (0.00s)
+=== RUN   TestBoom
+--- PASS: TestBoom (0.00s)
+=== RUN   TestAfterBoom
+--- PASS: TestAfterBoom (0.00s)
+FAIL
+FAIL	example.test/verbose/bad	0.861s
+=== RUN   TestBefore
+    a_test.go:6: first
+    a_test.go:7: second, and it fails
+--- FAIL: TestBefore (0.00s)
+=== RUN   TestBoom
+    a_test.go:11: about to write to a nil map
+--- FAIL: TestBoom (0.00s)
+panic: assignment to entry in nil map [recovered, repanicked]
+
+goroutine 35 [running]:
+testing.tRunner.func1.2({0x7ff61f245a90, 0x7ff61f27e350})
+	/usr/local/go/src/testing/testing.go:2125 +0x239
+testing.tRunner.func1()
+	/usr/local/go/src/testing/testing.go:2128 +0x329
+panic({0x7ff61f245a90?, 0x7ff61f27e350?})
+	/usr/local/go/src/runtime/panic.go:859 +0x125
+example.test/verbose/boom.TestBoom(0x186021334400?)
+	/work/verbose/boom/a_test.go:13 +0x53
+testing.tRunner(0x186021334400, 0x7ff61f263820)
+	/usr/local/go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	/usr/local/go/src/testing/testing.go:2260 +0x4b4
+FAIL	example.test/verbose/boom	0.792s
+=== RUN   TestQuick
+    a_test.go:9: a passing test's line
+--- PASS: TestQuick (0.00s)
+=== RUN   TestSlowest
+--- PASS: TestSlowest (1.30s)
+=== RUN   TestSlowWithSubtests
+=== RUN   TestSlowWithSubtests/a
+    a_test.go:20: a is done
+=== RUN   TestSlowWithSubtests/b
+    a_test.go:20: b is done
+--- PASS: TestSlowWithSubtests (1.10s)
+    --- PASS: TestSlowWithSubtests/a (0.55s)
+    --- PASS: TestSlowWithSubtests/b (0.55s)
+=== RUN   TestSkipsLate
+    a_test.go:27: no device here
+--- SKIP: TestSkipsLate (0.25s)
+=== RUN   TestMiddling
+--- PASS: TestMiddling (0.12s)
+PASS
+ok  	example.test/verbose/good	3.564s
+=== RUN   TestFine
+--- PASS: TestFine (0.04s)
+=== RUN   TestHangs
+    a_test.go:13: about to wait for what never comes
+panic: test timed out after 4s
+	running tests:
+		TestHangs (4s)
+
+goroutine 9 [running]:
+testing.(*M).startAlarm.func1()
+	/usr/local/go/src/testing/testing.go:2961 +0x34a
+created by time.goFunc
+	/usr/local/go/src/time/sleep.go:182 +0x2d
+
+goroutine 1 [chan receive]:
+testing.(*T).Run(0xdf2de186200, {0x7ff7b113a048?, 0xdf2de205aa8?}, 0x7ff7b12c37c8)
+	/usr/local/go/src/testing/testing.go:2268 +0x4d2
+testing.runTests.func1(0xdf2de186200)
+	/usr/local/go/src/testing/testing.go:2744 +0x37
+testing.tRunner(0xdf2de186200, 0xdf2de205bc8)
+	/usr/local/go/src/testing/testing.go:2195 +0xc3
+testing.runTests({0x7ff7b113f68f, 0x18}, {0x7ff7b1145ee9, 0x2e}, 0xdf2de18e138, {0x7ff7b12e5180, 0x3, 0x3}, {0xc2c39752657aa614, 0xee6fbf01, ...})
+	/usr/local/go/src/testing/testing.go:2742 +0x505
+testing.(*M).Run(0xdf2de21c1e0)
+	/usr/local/go/src/testing/testing.go:2602 +0x6af
+main.main()
+	_testmain.go:50 +0x9b
+
+goroutine 8 [sleep]:
+time.Sleep(0x34630b8a000)
+	/usr/local/go/src/runtime/time.go:368 +0x167
+example.test/verbose/hang.TestHangs(0xdf2de186600?)
+	/work/verbose/hang/a_test.go:14 +0x48
+testing.tRunner(0xdf2de186600, 0x7ff7b12c37c8)
+	/usr/local/go/src/testing/testing.go:2195 +0xc3
+created by testing.(*T).Run in goroutine 1
+	/usr/local/go/src/testing/testing.go:2260 +0x4b4
+FAIL	example.test/verbose/hang	4.835s
+FAIL
