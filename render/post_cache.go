@@ -113,6 +113,32 @@ func postPipeline(device *gpu.Device, label, src, entry string, format gpu.Textu
 	return pl.Share(), nil
 }
 
+// basePipeline is device's pipeline that every Renderer3D of a target format
+// starts with, built once and shared as postPipeline's are: a second
+// renderer on the device (another view, a view cube) does not compile them
+// again. name tells apart those of one source, and with src and format it
+// decides all of desc, whose Shader is filled in here.
+func basePipeline(device *gpu.Device, label, src, name string, format gpu.TextureFormat, desc gpu.RenderPipelineDesc) (*gpu.RenderPipeline, error) {
+	k := postPipeKey{device, src, "base " + name, format}
+	postPipes.Lock()
+	defer postPipes.Unlock()
+	if pl, ok := postPipes.m[k]; ok {
+		return pl.Share(), nil
+	}
+	m, err := shaderModuleLocked(device, label, src)
+	if err != nil {
+		return nil, err
+	}
+	desc.Shader = m
+	pl, err := device.CreateRenderPipeline(&desc)
+	if err != nil {
+		return nil, err
+	}
+	pipeBuilds.pipelines.Add(1)
+	postPipes.m[k] = pl
+	return pl.Share(), nil
+}
+
 // releasePostPipes drops the cache's references to device's pipelines and
 // its modules.
 func releasePostPipes(device *gpu.Device) {

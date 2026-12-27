@@ -672,31 +672,30 @@ fn vs_skin(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) u
 
 // New3D builds the renderer for a target format.
 func New3D(device *gpu.Device, queue *gpu.Queue, format gpu.TextureFormat) (*Renderer3D, error) {
-	// The device's one module of this source (post_cache.go): the skinned
-	// base pipeline is made from it too (ensureLegacySkin).
-	m, err := shaderModule(device, "renderer3d", shader3D)
-	if err != nil {
-		return nil, err
+	// The device's one set of these (post_cache.go); the skinned base
+	// pipeline is made from the same module (ensureLegacySkin).
+	base := func(name string, desc gpu.RenderPipelineDesc) (*gpu.RenderPipeline, error) {
+		return basePipeline(device, "renderer3d", shader3D, name, format, desc)
 	}
 	layouts := vertexLayout3D(3)
-	pipeline, err := device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
-		Shader: m, VertexEntry: "vs", FragmentEntry: "fs",
+	pipeline, err := base("solid", gpu.RenderPipelineDesc{
+		VertexEntry: "vs", FragmentEntry: "fs",
 		Format: format, DepthTest: true, CullBack: true,
 		VertexLayouts: layouts,
 	})
 	if err != nil {
 		return nil, err
 	}
-	shadowPL, err := device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
-		Shader: m, VertexEntry: "vs_shadow",
-		DepthTest: true, CullBack: true,
+	shadowPL, err := base("shadow", gpu.RenderPipelineDesc{
+		VertexEntry: "vs_shadow",
+		DepthTest:   true, CullBack: true,
 		VertexLayouts: vertexLayout3D(4),
 	})
 	if err != nil {
 		return nil, err
 	}
-	linePL, err := device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
-		Shader: m, VertexEntry: "vs", FragmentEntry: "fs",
+	linePL, err := base("lines", gpu.RenderPipelineDesc{
+		VertexEntry: "vs", FragmentEntry: "fs",
 		Format: format, DepthTest: true, Lines: true,
 		VertexLayouts: layouts,
 	})
@@ -756,16 +755,16 @@ func vertexLayout3D(attrs int) []gpu.VertexLayout {
 // variants plus a depth-only shadow pipeline, and allocates the per-draw,
 // light and fallback-texture resources they need.
 func (r *Renderer3D) initMaterialPass(format gpu.TextureFormat) error {
-	// The device's one module of this source (post_cache.go): the skinned
-	// variants are made from it too (ensureMatSkin).
-	m, err := shaderModule(r.device, "renderer3d-material", shaderMaterial)
-	if err != nil {
-		return err
+	// The device's one set of these (post_cache.go); the skinned variants are
+	// made from the same module (ensureMatSkin).
+	base := func(name string, desc gpu.RenderPipelineDesc) (*gpu.RenderPipeline, error) {
+		return basePipeline(r.device, "renderer3d-material", shaderMaterial, name, format, desc)
 	}
+	var err error
 	layouts := vertexLayout3D(5)
 	for v := range matSkinBit {
-		pl, err := r.device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
-			Shader: m, VertexEntry: "vs", FragmentEntry: "fs",
+		pl, err := base(fmt.Sprint("material ", v), gpu.RenderPipelineDesc{
+			VertexEntry: "vs", FragmentEntry: "fs",
 			Format: format, DepthTest: true,
 			CullBack:      v&1 == 0,
 			AlphaBlend:    v&2 != 0,
@@ -778,17 +777,17 @@ func (r *Renderer3D) initMaterialPass(format gpu.TextureFormat) error {
 		r.matLayout[v] = pl.BindGroupLayout(0)
 		r.matTexLayout[v] = pl.BindGroupLayout(1)
 	}
-	r.matShadowPL, err = r.device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
-		Shader: m, VertexEntry: "vs_shadow",
-		DepthTest: true, CullBack: true,
+	r.matShadowPL, err = base("material shadow", gpu.RenderPipelineDesc{
+		VertexEntry: "vs_shadow",
+		DepthTest:   true, CullBack: true,
 		VertexLayouts: layouts,
 	})
 	if err != nil {
 		return err
 	}
 	r.matShLayout = r.matShadowPL.BindGroupLayout(0)
-	r.matMaskPL, err = r.device.CreateRenderPipeline(&gpu.RenderPipelineDesc{
-		Shader: m, VertexEntry: "vs_shadow_mask", FragmentEntry: "fs_shadow_mask",
+	r.matMaskPL, err = base("material mask", gpu.RenderPipelineDesc{
+		VertexEntry: "vs_shadow_mask", FragmentEntry: "fs_shadow_mask",
 		NoColorTarget: true, Format: format,
 		DepthTest: true, CullBack: true,
 		VertexLayouts: layouts,
