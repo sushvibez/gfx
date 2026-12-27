@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
@@ -87,6 +88,15 @@ func newDiff(c Context) (Pane, error) {
 func (d *diffPane) ID() string      { return d.c.ID }
 func (d *diffPane) SetFocused(bool) {}
 func (d *diffPane) Close() error    { return nil }
+
+// Selection: the file, the lines, and which change it is.
+func (d *diffPane) Selection() (where, text string) {
+	if d.text == nil {
+		return "", ""
+	}
+	_, what, _ := strings.Cut(d.Title(), " (")
+	return d.spec.Path + linesOf(d.view) + " (" + what, d.view.Selected()
+}
 
 func (d *diffPane) Title() string {
 	what := d.spec.Hash[:min(8, len(d.spec.Hash))]

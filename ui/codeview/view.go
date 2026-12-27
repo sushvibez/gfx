@@ -679,6 +679,34 @@ func (v *View) Selected() string {
 	return out.String()
 }
 
+// SelectedLines are the numbers of the first and the last selected line, 0
+// for none. In a difference they are the new file's, and the old one's
+// where only removed lines are selected.
+func (v *View) SelectedLines() (from, to int) {
+	a, b := v.selection()
+	if a == b {
+		return 0, 0
+	}
+	last := b.Row
+	if b.Byte == 0 && b.Row > a.Row {
+		last-- // it ends before that line begins
+	}
+	for a.Row > 0 && v.src.Row(a.Row).Cont {
+		a.Row--
+	}
+	for col := 1; col >= 0 && from == 0; col-- {
+		for i := a.Row; i <= last && i < v.src.Rows(); i++ {
+			if n := v.src.Row(i).Num[col]; n > 0 {
+				if from == 0 {
+					from = n
+				}
+				to = n
+			}
+		}
+	}
+	return from, to
+}
+
 // CopySelection copies the selected text, reporting false for none.
 func (v *View) CopySelection() bool {
 	s := v.Selected()

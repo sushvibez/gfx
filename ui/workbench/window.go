@@ -503,6 +503,7 @@ func (s *Workbench) leave() {
 	if s.app != nil && s.app.UI != nil {
 		s.app.UI.Focus(nil)
 	}
+	s.saveNotes()
 	s.hidden = true
 	for _, f := range s.onShow {
 		f(false)

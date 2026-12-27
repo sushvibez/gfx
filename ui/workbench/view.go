@@ -441,7 +441,8 @@ func (s *Workbench) actions(id string) []Action {
 
 // body is a pane's content, or what to say in its place.
 func (s *Workbench) body(id string, h float32) ui.Element {
-	box := ui.Div().Col().H(max(h, 0)).Clip()
+	s.partH = max(h, 0)
+	box := ui.Div().Col().H(s.partH).Clip()
 	p := s.pane(id)
 	kind, _ := kindOf(id)
 	switch {

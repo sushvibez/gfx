@@ -124,6 +124,10 @@ func (s *Workbench) openDocument(path string) *filePane {
 // PaneWidth is the width of the pane whose View is being called, 0 outside.
 func (s *Workbench) PaneWidth() float32 { return s.partW }
 
+// PaneHeight is the height of the pane that is being drawn, below its
+// header.
+func (s *Workbench) PaneHeight() float32 { return s.partH }
+
 // CodeStyle is the look of a codeview in the workbench's colours.
 func (s *Workbench) CodeStyle() codeview.Style {
 	c := s.colors
@@ -168,6 +172,10 @@ func (s *Workbench) NewCodeView() *codeview.View {
 			{Label: "Find...", Icon: "search", Keys: "Ctrl+F", Run: v.OpenFind}}
 		if _, ok := v.Source().(*codeview.Text); ok {
 			items = append(items, MenuItem{Label: "Go to line...", Keys: "Ctrl+G", Run: v.OpenGoTo})
+		}
+		if s.tools[ToolNotes] != nil {
+			items = append(items, MenuItem{}, MenuItem{Label: "Add to notes", Icon: "notes", Keys: s.keymap.Text("notes.add"),
+				Disabled: v.Selected() == "", Run: func() { s.RunCommand("notes.add") }})
 		}
 		s.OpenMenu(x, y, items)
 	}}
@@ -234,6 +242,36 @@ func newFile(c Context, viewers []Viewer) (Pane, error) {
 func (f *filePane) ID() string      { return f.c.ID }
 func (f *filePane) Title() string   { return filepath.Base(f.path) }
 func (f *filePane) SetFocused(bool) {}
+
+// Selection: the file, in the project, and the lines.
+func (f *filePane) Selection() (where, text string) {
+	where = f.path
+	if in, err := filepath.Rel(f.c.Project, f.path); f.c.Project != "" && err == nil && filepath.IsLocal(in) {
+		where = filepath.ToSlash(in)
+	}
+	if f.mode == asPage {
+		if p, ok := f.page.(interface{ Selection() string }); ok {
+			return where, p.Selection()
+		}
+		return where, ""
+	}
+	if f.text == nil {
+		return where, ""
+	}
+	return where + linesOf(f.text), f.text.Selected()
+}
+
+// linesOf is the selected lines: ":12-14", or "" for lines without numbers.
+func linesOf(v *codeview.View) string {
+	switch from, to := v.SelectedLines(); {
+	case from == 0:
+		return ""
+	case from == to:
+		return fmt.Sprintf(":%d", from)
+	default:
+		return fmt.Sprintf(":%d-%d", from, to)
+	}
+}
 
 func (f *filePane) Close() error {
 	if f.page == nil {
@@ -479,6 +517,8 @@ func (s *Workbench) refreshDocuments() {
 				if f.read {
 					f.load()
 				}
+			case *notesPane:
+				f.n.refresh()
 			case *diffPane:
 				if f.spec.Which != git.OfCommit && f.text != nil {
 					f.load()

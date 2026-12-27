@@ -110,6 +110,14 @@ func (p *page) View() ui.Element {
 		ui.Div().Col().ItemsCenter().Padding(20, 28, 40, 28).Children(p.view.Element(max(min(w-56, textW), 80))))
 }
 
+// Selection is the selected text.
+func (p *page) Selection() string {
+	if p.view == nil {
+		return ""
+	}
+	return p.view.Selection()
+}
+
 func (p *page) HandleKey(ev app.KeyEvent) bool {
 	if !ev.Down || ev.Alt || p.view == nil {
 		return false

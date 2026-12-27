@@ -222,6 +222,7 @@ func (s *Workbench) Close() error {
 		s.mark = nil
 	}
 	err := s.closePanesOf("")
+	s.saveNotes()
 	list := s.onClose
 	s.onClose = nil
 	for _, f := range slices.Backward(list) {

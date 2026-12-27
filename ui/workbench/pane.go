@@ -27,6 +27,7 @@
 package workbench
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -143,6 +144,11 @@ type Tool struct {
 	// Badge puts a dot on the icon while ok: something in the tool wants
 	// attention. The colour is the severity's. It is asked every frame.
 	Badge func(*Workbench) (s Severity, ok bool)
+	// Tab, with a side as Slot, puts the icon on that side's rail and
+	// opens the tool as a tab. Where the user moves it, it opens from then.
+	Tab bool
+
+	notes *NotesOptions
 }
 
 // kindOf splits a pane id into its tool and argument.
@@ -181,13 +187,20 @@ func (s *Workbench) Register(t Tool) error {
 		err = s.AddCommand(Command{ID: "tool." + id, Title: t.Title, Icon: t.Icon, Keys: t.Keys, Reserved: t.Reserved,
 			Run: func() { s.ToggleTool(id) }})
 	}
+	if t.notes != nil {
+		err = errors.Join(err, s.AddCommand(s.notesCommand()))
+	}
 	s.Redraw()
 	return err
 }
 
 // placeTool gives a tool its first place in the layout.
 func (s *Workbench) placeTool(t *Tool) {
-	if t.Slot != dock.Main {
+	if t.Slot != dock.Main && t.Tab {
+		if s.layout.AddTabTool(t.ID, t.Slot) && t.Open && s.freshLayout {
+			s.layout.AddTab(t.ID)
+		}
+	} else if t.Slot != dock.Main {
 		s.layout.AddTool(t.ID, t.Slot, t.Open && s.freshLayout)
 	} else if t.Open && s.freshLayout && s.layout.GroupOf(t.ID) == nil {
 		s.layout.MoveToMain(t.ID, 0, -1)

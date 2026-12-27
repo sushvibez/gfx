@@ -149,6 +149,8 @@ type Workbench struct {
 	build    uint64  // counts View calls
 	part     string  // the part of the window View is at, for tip
 	partW    float32 // its width, 0 outside panels, for empty
+	partH    float32 // the height of the pane's content
+	notes    *pad    // nil until they are asked for
 
 	message   string // the status bar's transient text
 	messageAt time.Time
@@ -597,6 +599,9 @@ func (s *Workbench) setFocus(id string) {
 		h.pane.SetFocused(false)
 	}
 	s.focus = id
+	if s.app != nil && s.app.UI != nil && s.app.UI.TextFocused() {
+		s.app.UI.Focus(nil) // a field of the pane that was left; a press gives it to another after this
+	}
 	if h := s.panes[id]; h != nil && h.pane != nil && !s.hidden { // else enter tells it
 		h.pane.SetFocused(true)
 	}
@@ -632,6 +637,8 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 		if on := s.app.Win.Focused(); on != s.inFront {
 			if s.inFront = on; on {
 				s.Refresh() // other programs had their turn
+			} else {
+				s.saveNotes()
 			}
 		}
 	}

@@ -35,6 +35,8 @@ func (s Slot) Valid() bool { return slices.Contains(Slots, s) }
 type Tool struct {
 	ID   string `json:"id"`
 	Slot Slot   `json:"slot"`
+	// Tab: it opens as a tab, until the user moves it to a side.
+	Tab bool `json:"tab,omitempty"`
 }
 
 // Node is a tab group, or (with A and B) a split of the main area.
@@ -99,10 +101,20 @@ func (l *Layout) AddTool(id string, slot Slot, open bool) bool {
 	if id == "" || !slot.Valid() || l.tool(id) >= 0 {
 		return false
 	}
-	l.Tools = append(l.Tools, Tool{id, slot})
+	l.Tools = append(l.Tools, Tool{ID: id, Slot: slot})
 	if open && l.Open[slot] == "" && l.GroupOf(id) == nil {
 		l.Open[slot] = id
 	}
+	return true
+}
+
+// AddTabTool is AddTool for a tool that has its icon on a rail and opens as
+// a tab.
+func (l *Layout) AddTabTool(id string, slot Slot) bool {
+	if !l.AddTool(id, slot, false) {
+		return false
+	}
+	l.Tools[len(l.Tools)-1].Tab = true
 	return true
 }
 
@@ -169,7 +181,7 @@ func (l *Layout) Show(id string) {
 		g.Active, l.Group = id, g.ID
 		return
 	}
-	if home := l.HomeOf(id); home != "" {
+	if home := l.HomeOf(id); home != "" && !l.Tools[l.tool(id)].Tab {
 		l.Open[home] = id
 		l.Stashed = nil
 		return
@@ -228,7 +240,7 @@ func (l *Layout) MoveTool(id string, slot Slot, index int) {
 			n++
 		}
 	}
-	l.Tools = slices.Insert(l.Tools, at, Tool{id, slot})
+	l.Tools = slices.Insert(l.Tools, at, Tool{ID: id, Slot: slot})
 	l.Open[slot] = id
 }
 
@@ -312,7 +324,7 @@ func (l *Layout) MoveToMain(id string, group, index int) {
 // other there it shows. A pane that has a place already stays there. It
 // reports whether it added one.
 func (l *Layout) AddTab(id string) bool {
-	if id == "" || l.GroupOf(id) != nil || l.HomeOf(id) != "" {
+	if i := l.tool(id); id == "" || l.GroupOf(id) != nil || i >= 0 && !l.Tools[i].Tab {
 		return false
 	}
 	g := l.Current()

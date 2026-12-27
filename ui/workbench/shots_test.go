@@ -5,7 +5,9 @@ package workbench
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
@@ -114,6 +116,17 @@ func TestScreens(t *testing.T) {
 			s.MovePane(chatID, dock.Bottom)
 			s.Open(ProjectsID)
 		}},
+		{"notes", []size{std, narrow}, func(s *Workbench) {
+			if err := s.Register(NotesTool(NotesOptions{Send: "Send to the chat", Hint: "Write here"})); err != nil {
+				t.Fatal(err)
+			}
+			s.Open(ToolNotes)
+			n := s.pad()
+			n.state.AppendText("The list should keep its place when it is refreshed.\n\n" + strings.Repeat("A longer remark that has to go over several lines in a narrow window. ", 5) + "\n\nlayout.go:12-14\n> func (l *Layout) Show(id string) {\n")
+			n.notice, n.refused, n.sentOpen = "Not sent. The program there would take several lines one by one.", "x", true
+			n.keep(sentNote{Time: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local), To: "Rounded corners", Text: "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight"})
+			n.keep(sentNote{Time: time.Date(2026, 1, 3, 9, 30, 0, 0, time.Local), To: "Rounded corners", Text: "The corners are too round."})
+		}},
 		{"palette", []size{std, narrow}, func(s *Workbench) { s.openPalette() }},
 		{"menu", []size{std}, func(s *Workbench) { s.OpenMenuRight(1390, 90, s.paneMenu(chatID)) }},
 		{"mainmenu", []size{std}, func(s *Workbench) { s.OpenMenu(40, 40, s.mainMenu()) }},
@@ -129,7 +142,7 @@ func TestScreens(t *testing.T) {
 		{"noproject", []size{std}, func(s *Workbench) { s.openProject("") }},
 	} {
 		for _, theme := range []string{"dark", "light"} {
-			if theme == "light" && sc.name != "first" && sc.name != "full" {
+			if theme == "light" && sc.name != "first" && sc.name != "full" && sc.name != "notes" {
 				continue // the same shapes in the same colours as those
 			}
 			for _, z := range sc.sizes {

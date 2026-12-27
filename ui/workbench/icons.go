@@ -11,6 +11,7 @@ import (
 // colour. They are in the program, so there are no files to load.
 var iconBodies = map[string]string{
 	"menu":     `<path d="M3 5.5H17M3 10H17M3 14.5H17"/>`,
+	"notes":    `<path d="M4.500 3H15.500V12.500L11.500 17H4.500ZM15.500 12.500H11.500V17M7 6.500H13M7 9.500H13M7 12.500H9.500"/>`,
 	"files":    `<path d="M2.5 15V5A1.5 1.5 0 0 1 4 3.5H7.4L9.4 6H16A1.5 1.5 0 0 1 17.5 7.500V15A1.500 1.500 0 0 1 16 16.500H4A1.500 1.500 0 0 1 2.500 15Z"/>`,
 	"projects": `<path d="M3 7.500H17V15.500A1 1 0 0 1 16 16.500H4A1 1 0 0 1 3 15.500ZM5 5H15M7 2.500H13"/>`,
 	"problems": `<path d="M10 3L17.500 16.500H2.500ZM10 8V12M10 14V14.300"/>`,
