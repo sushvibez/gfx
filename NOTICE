@@ -53,7 +53,8 @@ This product contains code adapted from other projects:
 Go module dependencies (each under its own licence, see the module cache):
 github.com/ebitengine/purego (MIT), github.com/chewxy/math32 (BSD-2-Clause),
 github.com/hajimehoshi/go-mp3 (Apache-2.0), github.com/jfreymuth/oggvorbis
-and github.com/jfreymuth/vorbis (MIT), golang.org/x/image and
+and github.com/jfreymuth/vorbis (MIT), github.com/godbus/dbus
+(BSD-2-Clause, Linux only), golang.org/x/image and
 golang.org/x/text (BSD-3-Clause). The examples module also uses
 modernc.org/sqlite (BSD-3-Clause).
 

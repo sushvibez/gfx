@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `app/tray` is an icon in the system tray, with a menu and a tooltip, and the system's notifications with a click handler. It needs no window and no graphics library. Windows: the shell's notification icon, sharp at every scale, there again when the Explorer has started anew. Linux: `org.freedesktop.Notifications` and StatusNotifierItem over D-Bus, without a C library; `HasPlace` says whether the desktop has a place for icons. The web: `ErrNone`. New dependency, on Linux only: github.com/godbus/dbus/v5 (BSD-2-Clause).
 - `ui/workbench`: a double click on a tab gives its group the whole window; another, Esc where nothing else takes it, or showing something outside the group brings back what was there. Also "Expand" in the tab's menu and Shift+F12 (`tab.expand`). `ui/dock`: `Layout.Expand`, `Expanded` and `Restore`; it is not saved.
 - `ui/workbench`: `AskCareful` asks about what can't be undone: Enter is Cancel.
 - `ui/workbench`: `EditName` and `NameField` edit a name where it stands: Enter keeps it, Esc gives up.
