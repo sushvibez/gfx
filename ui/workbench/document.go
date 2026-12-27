@@ -132,7 +132,7 @@ func (s *Workbench) PaneHeight() float32 { return s.partH }
 func (s *Workbench) CodeStyle() codeview.Style {
 	c := s.colors
 	st := codeview.Style{Family: FamilyCode, Size: 13, Back: c.Panel, Text: c.Text, Number: c.Faint, Muted: c.Muted,
-		Field: c.Back, FieldLine: c.Line, Bar: alpha(0x808080, 0.45), HunkText: c.Muted}
+		Field: c.Back, FieldLine: c.Line, Bar: barColor, HunkText: c.Muted}
 	hex := func(k syntax.Kind, dark, light uint32) {
 		if !c.Dark {
 			dark = light

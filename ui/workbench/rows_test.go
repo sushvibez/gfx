@@ -1,0 +1,151 @@
+//go:build linux || windows
+
+package workbench
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/sushvibez/gfx/app"
+)
+
+// manyFiles makes a folder with n short names and, if wide, a long one.
+func manyFiles(t *testing.T, n int, wide bool) (dir, long string) {
+	t.Helper()
+	dir = t.TempDir()
+	names := []string{}
+	for i := range n {
+		names = append(names, fmt.Sprintf("file%03d.txt", i))
+	}
+	if wide {
+		long = "a name that is far longer than the pane is wide, " + strings.Repeat("and longer ", 6) + "end.txt"
+		names = append(names, long)
+	}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir, long
+}
+
+// TestTreeBars: the file tree shows a scrollbar for as long as it overflows,
+// each way by itself and both.
+func TestTreeBars(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		n          int
+		down, wide bool
+	}{
+		{"neither", 3, false, false}, {"down", 90, true, false}, {"across", 3, false, true}, {"both", 90, true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir, long := manyFiles(t, c.n, c.wide)
+			w := open(t, Options{Project: dir})
+			w.frame()
+			l := &w.s.panes[FilesID].pane.(*files).Rows
+			sc := l.list.Scroll()
+			if down, wide := sc.MaxY() > 0, sc.MaxX() > 0; down != c.down || wide != c.wide {
+				t.Fatalf("overflows down %v, across %v", down, wide)
+			}
+			// A wide row's middle is out of sight.
+			p := w.s.arrange().Panels[0].Rect
+			_, first := w.find(filepath.Base(dir))
+			x, y := p.X+60, first
+			wheel := func(dx, dy float32) {
+				w.send([]app.MouseEvent{{Kind: app.MouseScroll, X: x, Y: y, ScrollX: dx, ScrollY: dy}})
+			}
+			wheel(1e4, 0)
+			if sc.X != sc.MaxX() {
+				t.Errorf("scrolled sideways to %v of %v", sc.X, sc.MaxX())
+			}
+			if c.wide {
+				// All of the longest name is in sight at the end.
+				if need := l.width(Row{Label: long, Depth: 1, Icon: "file"}); sc.ContentW() < need || sc.ContentW() > need+20 {
+					t.Errorf("%v wide for a row of %v", sc.ContentW(), need)
+				}
+				// A key brings the row's beginning back.
+				w.s.setFocus(FilesID)
+				w.key(0, app.KeyHome, "")
+				w.key(0, app.KeyDown, "")
+				if sc.X > indent(Row{Depth: 1}) {
+					t.Errorf("the selected row begins out of sight: %v", sc.X)
+				}
+				wheel(-1e4, 0)
+			}
+			if c.down {
+				w.s.setFocus(FilesID)
+				w.key(0, app.KeyEnd, "")
+				if sc.Y != sc.MaxY() {
+					t.Errorf("the last row is not in view: %v of %v", sc.Y, sc.MaxY())
+				}
+				wheel(0, -1e4)
+			}
+
+			// The thumbs are dragged. The bars are at the panel's edges.
+			top := first - l.h/2
+			right, bottom := p.X+p.W-barRoom/2, top+sc.ViewH()+barRoom/2
+			was := l.Selected
+			if c.down {
+				w.drag(right, top+4, right, top+4+sc.ViewH(), true)
+				if sc.Y != sc.MaxY() {
+					t.Errorf("dragged down to %v of %v", sc.Y, sc.MaxY())
+				}
+				w.click(right, top+2) // beside the thumb
+				if sc.Y > 1 {
+					t.Errorf("a press at the top goes to %v", sc.Y)
+				}
+			}
+			if c.wide {
+				w.drag(p.X+12, bottom, p.X+12+sc.ViewW(), bottom, true)
+				if sc.X != sc.MaxX() {
+					t.Errorf("dragged across to %v of %v", sc.X, sc.MaxX())
+				}
+			}
+			if l.Selected != was {
+				t.Error("a press on a bar selects a row")
+			}
+		})
+	}
+}
+
+// TestTreeBarsLook draws them, at the scale of a laptop's screen.
+func TestTreeBarsLook(t *testing.T) {
+	for _, theme := range []string{"dark", "light"} {
+		for _, c := range []struct {
+			name string
+			n    int
+			wide bool
+		}{{"neither", 3, false}, {"down", 90, false}, {"across", 3, true}, {"both", 90, true}} {
+			dir, _ := manyFiles(t, c.n, c.wide)
+			s := New(withTools(Options{Project: dir, Theme: theme, Sync: true}))
+			cap, err := NewCapture(s, 1440, 900, 2)
+			if err != nil {
+				s.Close()
+				t.Skip("no GPU: ", err)
+			}
+			if err := cap.Frame(); err != nil {
+				t.Fatal(err)
+			}
+			l := &s.panes[FilesID].pane.(*files).Rows
+			l.Selected = l.rows[2].Key
+			if c.wide && c.n > 10 {
+				l.list.Scroll().X = 60
+			}
+			s.Redraw()
+			if err := cap.Frame(); err != nil {
+				t.Error(err)
+			}
+			if out := os.Getenv("WORKBENCH_SHOTS"); out != "" {
+				if err := cap.Save(filepath.Join(out, "bars-"+theme+"-"+c.name+".png")); err != nil {
+					t.Error(err)
+				}
+			}
+			cap.Close()
+			s.Close()
+		}
+	}
+}

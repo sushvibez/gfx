@@ -48,6 +48,8 @@ type ListState struct {
 	est, gap float32
 	head     float32
 	count    int
+
+	across bool // the bar that is dragged is the one below (Bars)
 }
 
 // InsertRows tells a Measured list that the model gained n rows at index
@@ -288,6 +290,7 @@ type ListEl struct {
 
 	grow     float32
 	rect     Rect
+	view     Rect      // where the rows are: rect without the room of Bars
 	rows     []Element // built visible rows
 	first    int       // index of rows[0]
 	barC     RGBA
@@ -300,8 +303,11 @@ type ListEl struct {
 	// header and footer scroll with the rows, before the first and after
 	// the last (see Header); their sizes along the list, this layout.
 	header, footer Element
-	headSz, footSz float32
-	holdAnchor     bool // this layout keeps the scroll anchor (ListEl.anchor)
+
+	barRoom, barMargin float32 // see Bars
+	contentW           float32 // see ContentWidth
+	headSz, footSz     float32
+	holdAnchor         bool // this layout keeps the scroll anchor (ListEl.anchor)
 }
 
 // Measured lets each row be as tall as it builds itself — QML's ListView,
@@ -391,6 +397,8 @@ func (e *ListEl) setExtent(content float32, r Rect) {
 	}
 	s.contentH, s.viewH = content, r.H
 	s.Y = min(max(s.Y, 0), s.maxY())
+	s.contentW, s.viewW = max(e.contentW, r.W), r.W
+	s.X = min(max(s.X, 0), s.maxX())
 }
 
 // place lays el out at content position pos (along the list, from the
@@ -411,7 +419,7 @@ func (e *ListEl) place(ctx *Context, el Element, r Rect, off, pos, size float32)
 		el.layout(ctx, Rect{r.X + p, r.Y, size, h})
 		return
 	}
-	el.layout(ctx, Rect{r.X, r.Y + p, r.W, size})
+	el.layout(ctx, Rect{r.X - e.st.scroll.X, r.Y + p, max(e.contentW, r.W), size})
 }
 
 func (e *ListEl) layout(ctx *Context, r Rect) {
@@ -421,7 +429,6 @@ func (e *ListEl) layout(ctx *Context, r Rect) {
 	pos := e.offset()
 	e.holdAnchor = e.st.AnchorScroll && e.st.anchorOK && pos == e.st.anchorY && pos > 0
 	pitch := e.rowH + e.gap
-	view := e.mainOf(r.W, r.H)
 	// The header and footer, measured for their length along the list.
 	e.headSz, e.footSz = 0, 0
 	if e.header != nil {
@@ -435,6 +442,9 @@ func (e *ListEl) layout(ctx *Context, r Rect) {
 		e.syncRows()
 	}
 	rowsLen := e.contentHeight()
+	r = e.fitBars(r, e.headSz+rowsLen+e.footSz)
+	e.view = r
+	view := e.mainOf(r.W, r.H)
 	e.setExtent(e.headSz+rowsLen+e.footSz, r)
 	e.anchor()
 	off := e.offset()
@@ -467,6 +477,9 @@ func (e *ListEl) layout(ctx *Context, r Rect) {
 	// Before the rows: see ScrollEl.layout — regions register
 	// outermost-first so the wheel reaches the innermost one.
 	ctx.scrolls = append(ctx.scrolls, e)
+	if e.barRoom > 0 {
+		ctx.drags = append(ctx.drags, listBars{e})
+	}
 	e.rows = e.rows[:0]
 	built := make([]Element, 0, max(last-first, 0))
 	buildRow := func(i int) Element {
@@ -615,6 +628,9 @@ func (e *ListEl) paintSig() uint64 {
 	h.col(e.barC)
 	h.b(e.hasBarC)
 	h.b(e.autoHide)
+	h.f32(e.barRoom)
+	h.f32(e.st.scroll.contentH)
+	h.f32(e.st.scroll.contentW)
 	return uint64(h)
 }
 
@@ -622,7 +638,11 @@ func (e *ListEl) paint(ctx *Context) {
 	if ctx.culled(e) {
 		return
 	}
-	ctx.R.PushClip(e.rect.X, e.rect.Y, e.rect.W, e.rect.H)
+	ctx.R.PushClip(e.view.X, e.view.Y, e.view.W, e.view.H)
+	mx, my := ctx.MouseX, ctx.MouseY
+	if e.barRoom > 0 && !e.view.contains(mx, my) {
+		ctx.MouseX, ctx.MouseY = noPointer, noPointer // over a bar it is over no row
+	}
 	if e.header != nil {
 		e.header.paint(ctx)
 	}
@@ -631,6 +651,12 @@ func (e *ListEl) paint(ctx *Context) {
 	}
 	if e.footer != nil {
 		e.footer.paint(ctx)
+	}
+	ctx.MouseX, ctx.MouseY = mx, my
+	if e.barRoom > 0 && !e.horiz {
+		ctx.R.PopClip()
+		e.paintBars(ctx)
+		return
 	}
 	if m := e.st.scroll.maxX(); e.horiz && m > 0 {
 		// A horizontal list's bar runs along the bottom.
@@ -662,7 +688,7 @@ func (e *ListEl) paint(ctx *Context) {
 }
 
 func (e *ListEl) hit(x, y float32) Element {
-	if !e.rect.contains(x, y) {
+	if !e.view.contains(x, y) {
 		return nil
 	}
 	for i := len(e.rows) - 1; i >= 0; i-- {
@@ -715,15 +741,12 @@ func (e *ListEl) scroll(dy float32) bool {
 
 // scrollX takes a sideways wheel (Shift+wheel, a tilt wheel).
 func (e *ListEl) scrollX(dx float32) bool {
-	if e.horiz {
-		return e.st.scroll.scrollByX(dx)
-	}
-	return false
+	return e.st.scroll.scrollByX(dx)
 }
 func (e *ListEl) viewRect() Rect { return e.rect }
 func (e *ListEl) thumbRect() Rect {
-	if e.horiz {
-		return Rect{} // no draggable thumb along the bottom
+	if e.horiz || e.barRoom > 0 {
+		return Rect{} // no draggable thumb along the bottom; see listBars
 	}
 	return thumbRectFor(e.rect, &e.st.scroll)
 }

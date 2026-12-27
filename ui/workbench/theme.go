@@ -47,6 +47,9 @@ type Colors struct {
 
 func alpha(hex uint32, a float32) ui.RGBA { c := ui.RGB(hex); c.A = a; return c }
 
+// barColor is a scrollbar's thumb, on any surface.
+var barColor = alpha(0x808080, 0.45)
+
 // The palettes are designed for this package: greys that lean to plum, a violet
 // accent, amber and coral for marks.
 func darkColors() Colors {

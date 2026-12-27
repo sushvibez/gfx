@@ -47,6 +47,10 @@ type RowList struct {
 	part string
 	list ui.ListState
 	rows []Row
+	// How wide the widest row is, of those that were looked at, and what
+	// says that the rows are others now.
+	widest float32
+	of     [2]int
 }
 
 // take gives this list of several the keyboard.
@@ -68,7 +72,65 @@ func (l *RowList) index() int {
 func (l *RowList) pick(i int) {
 	l.Selected = l.rows[i].Key
 	l.list.ScrollToRow(i)
+	// Sideways only as far as its beginning needs.
+	x, sc := indent(l.rows[i]), l.list.Scroll()
+	if part := x + min(120, sc.ViewW()/2) - sc.ViewW(); sc.X < part {
+		sc.X = part
+	}
+	sc.X = min(sc.X, x)
 	l.s.Redraw()
+}
+
+const (
+	rowGap   = 6
+	arrowW   = 16
+	depthW   = 18
+	chipPad  = 6
+	rowEnd   = 8  // free at a row's right end
+	barRoom  = 10 // of a scrollbar
+	paneSide = 6  // free at a list's sides
+)
+
+// indent is where a row's first part begins.
+func indent(r Row) float32 { return paneSide + float32(r.Depth)*depthW }
+
+// width is what a row needs. The dim text after its label is shortened to
+// what is left and does not count.
+func (l *RowList) width(r Row) float32 {
+	if r.Heading {
+		return 0
+	}
+	w := indent(r) + l.s.textWidth(r.Label) + rowEnd
+	if r.Expandable || r.Depth > 0 {
+		w += arrowW + rowGap
+	}
+	if r.Avatar != "" || r.Icon != "" {
+		w += depthW + rowGap
+	}
+	if r.Chip != "" {
+		w += l.s.textWidth(r.Chip) + 2*chipPad + rowGap
+	}
+	return w + 1 // for rounding
+}
+
+// contentWidth is the widest row's width. A list can be very long, so only
+// the row that looks widest by its number of letters is measured, and those
+// that are drawn; the width grows if one of them needs more.
+func (l *RowList) contentWidth() float32 {
+	at, most := -1, 0
+	for i := range l.rows {
+		r := &l.rows[i]
+		if n := len(r.Label) + len(r.Chip) + 3*r.Depth; !r.Heading && n > most {
+			at, most = i, n
+		}
+	}
+	if of := [2]int{len(l.rows), most}; of != l.of {
+		l.of, l.widest = of, 0
+	}
+	if at >= 0 {
+		l.widest = max(l.widest, l.width(l.rows[at]))
+	}
+	return l.widest
 }
 
 // HandleKey moves the selection, expands and opens. False leaves the key to
@@ -142,12 +204,20 @@ func (l *RowList) View(dbl bool) ui.Element {
 	l.rows = l.Build()
 	rows := l.rows
 	focused := s.focus == l.pane && (l.keys == nil || *l.keys == l.part)
-	return ui.Div().Col().Grow().Padding(0, 6, 6, 6).Children(ui.List(&l.list, l.h, len(rows), func(i int) ui.Element {
+	return ui.Div().Col().Grow().Padding(0, 0, 0, paneSide).Children(ui.List(&l.list, l.h, len(rows), func(i int) ui.Element {
 		r := rows[i]
 		if r.Heading {
 			return ui.Div().Row().H(l.h).PadXY(8, 0).ItemsCenter().Children(ui.Text(r.Label, c.Faint).SizePx(12))
 		}
-		box := ui.Div().Key(r.Key).Row().H(l.h).Padding(0, 8, 0, 6+float32(r.Depth)*18).Gap(6).Rounded(5).ItemsCenter().Clip().
+		if w := l.width(r); w > l.widest {
+			l.widest = w
+			s.Redraw()
+		}
+		// The end of the line is the end of what is in sight, wherever the
+		// list is scrolled to: the dim text and the chip stay there.
+		sc := l.list.Scroll()
+		hidden := max(sc.MaxX()-sc.X, 0)
+		box := ui.Div().Key(r.Key).Row().H(l.h).Padding(0, rowEnd+hidden, 0, indent(r)).Gap(rowGap).Rounded(5).ItemsCenter().Clip().
 			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
 		switch {
 		case r.Key == l.Selected && focused:
@@ -177,7 +247,7 @@ func (l *RowList) View(dbl bool) ui.Element {
 			})
 		}
 		if r.Expandable || r.Depth > 0 {
-			arrow := ui.Div().Size(16, l.h).JustifyCenter().ItemsCenter()
+			arrow := ui.Div().Size(arrowW, l.h).JustifyCenter().ItemsCenter()
 			if r.Expandable {
 				name := "right"
 				if r.Expanded {
@@ -200,17 +270,13 @@ func (l *RowList) View(dbl bool) ui.Element {
 		if col.A == 0 {
 			col = c.Text
 		}
-		// The last text takes the rest of the line and is shortened to it.
-		if r.Detail != "" {
-			box.Children(s.text(r.Label, col), s.text(r.Detail, c.Faint).Grow().Truncate())
-		} else {
-			box.Children(s.text(r.Label, col).Grow().Truncate())
-		}
+		// The dim text takes the rest of the line and is shortened to it.
+		box.Children(s.text(r.Label, col), s.text(r.Detail, c.Faint).Grow().Truncate())
 		if r.Chip != "" {
-			box.Children(ui.Div().Row().H(20).PadXY(6, 0).Rounded(4).Bg(c.Chip).ItemsCenter().Children(s.text(r.Chip, c.ChipText)))
+			box.Children(ui.Div().Row().H(20).PadXY(chipPad, 0).Rounded(4).Bg(c.Chip).ItemsCenter().Children(s.text(r.Chip, c.ChipText)))
 		}
 		return box
-	}).Grow().AutoHideBar())
+	}).Grow().Bars(barRoom, paneSide).ContentWidth(l.contentWidth()).BarColor(barColor))
 }
 
 // count is "1 problem", "3 problems".
