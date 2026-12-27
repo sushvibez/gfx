@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `core/textbuf` holds a text while it is edited, without a user interface: a rope with a line index, so that an edit costs the same in a file of a hundred lines and of two million, or in one line of a megabyte. `Buffer` has undo by words with several cursors and a limited memory, and knows when the text is again what was saved. `Read` and `File.Write` keep every byte that was not touched (line ends, also mixed ones, byte order mark, bytes that are no UTF-8; UTF-16 and Windows-1252 as well) and never write over what another program has changed meanwhile.
+- `core/files`: `Rewrite` replaces a file's contents by way of a new file beside it, and keeps its mode, owner, access list and links.
 - `ui/workbench`: a pane with a `Header` method has something of its own, such as its tabs, beside the title of its docked tool window.
 - `ui/theme`: `Colors.PopupRow` is the row of a menu under the pointer, and always differs from the menu; in Dracula and Solarized dark it could not be seen. `ui/workbench` uses it for menus, the palette and lists in dialogs.
 - `core/watch` tells which files and folders have changed, by the system's notices (Windows, Linux) and never by looking again and again: gathered for a moment, with one "look at everything" where the system has lost some. `ErrNone` says that there are none here. `core/files`: `Open` reads a file without keeping others from renaming or deleting it.
