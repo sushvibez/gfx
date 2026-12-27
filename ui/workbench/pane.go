@@ -70,6 +70,13 @@ type (
 	Animator interface{ Animating() bool }
 	// Actioner puts buttons in the pane's header.
 	Actioner interface{ Actions() []Action }
+	// Header puts something of the pane's own, such as its tabs, beside the
+	// title in the header of a docked tool window, in at most that width; nil
+	// for nothing. It is asked just before View, and not at all where the
+	// pane has no header: among the tabs of the main area.
+	Header interface {
+		Header(width float32) ui.Element
+	}
 	// Busier names work that closing the pane would stop ("an export is
 	// running"), or "". The workbench asks before it closes such a pane, or the
 	// window.
