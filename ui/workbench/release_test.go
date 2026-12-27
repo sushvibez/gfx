@@ -31,10 +31,14 @@ func TestCloseReleasesTheGPU(t *testing.T) {
 			made = err == nil
 			return cubePane{c}, err
 		}}}})
-	c, err := NewCapture(w, 900, 600, 1.25)
+	r, err := NewCaptureRenderer()
 	if err != nil {
 		w.Close()
 		t.Skip("no GPU to draw with: ", err)
+	}
+	c, err := r.Capture(w, 900, 600, 1.25)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for range 3 {
 		if err := c.Frame(); err != nil {
@@ -44,11 +48,12 @@ func TestCloseReleasesTheGPU(t *testing.T) {
 	if !made {
 		t.Fatal("the cube was not made")
 	}
-	inst, held := c.inst, "not asked"
-	c.release[0] = func() { held = inst.Held(); inst.Release() }
+	held := "not asked"
+	r.free[0] = func() { held = r.inst.Held(); r.inst.Release() }
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
+	r.Release()
 	if held != "" {
 		t.Error("still held: ", held)
 	}

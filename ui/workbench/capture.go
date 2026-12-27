@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"slices"
 	"time"
 
 	"golang.org/x/image/font/gofont/goregular"
@@ -25,20 +26,112 @@ type Capture struct {
 	W, H  int     // pixels of the picture
 	Scale float32 // pixels to a logical pixel; 0 is 1
 
-	release []func()
-	inst    *gpu.Instance
 	device  *gpu.Device
 	queue   *gpu.Queue
+	r       *render.Renderer2D
+	release []func()
 	target  *gpu.Texture
 	view    *gpu.TextureView
 	msaa    *gpu.TextureView
-	r       *render.Renderer2D
 	app     *uishell.App
 	s       surface
 }
 
-// NewCapture sets up a renderer of its own and attaches s to it. The error
-// is about the GPU: there is none, or its library is missing.
+// CaptureRenderer is what a Capture draws with: a GPU device, a renderer
+// with its pipelines, and the fonts. Making one takes most of the time of a
+// short test, and several captures can use one, also at the same time.
+type CaptureRenderer struct {
+	inst   *gpu.Instance
+	device *gpu.Device
+	queue  *gpu.Queue
+	name   string
+	r      *render.Renderer2D
+	font   *render.Font
+	free   []func()
+}
+
+// NewCaptureRenderer makes one. The error is about the GPU: there is none,
+// or its library is missing.
+func NewCaptureRenderer() (_ *CaptureRenderer, err error) {
+	c := &CaptureRenderer{}
+	defer func() {
+		if err != nil {
+			c.Release()
+		}
+	}()
+	if c.inst, err = gpu.NewInstance(plat.LibPaths()...); err != nil {
+		return nil, err
+	}
+	c.free = append(c.free, c.inst.Release)
+	adapter, err := c.inst.RequestAdapter(nil)
+	if err != nil {
+		return nil, err
+	}
+	c.name = adapter.Name()
+	c.free = append(c.free, adapter.Release)
+	if c.device, err = adapter.RequestDevice(); err != nil {
+		return nil, err
+	}
+	c.free = append(c.free, c.device.Release)
+	c.queue = c.device.Queue()
+	c.free = append(c.free, c.queue.Release)
+	if c.r, err = render.New2DMSAA(c.device, c.queue, gpu.FormatRGBA8Unorm, 4); err != nil {
+		return nil, err
+	}
+	c.free = append(c.free, c.r.Release)
+	ttf, err := os.ReadFile(findFont("Inter-Regular.ttf"))
+	if err != nil {
+		ttf = goregular.TTF // the letters differ, the layout works
+	}
+	if c.font, err = c.r.NewFont(ttf, fontPx); err != nil {
+		return nil, err
+	}
+	c.free = append(c.free, c.font.Release)
+	return c, nil
+}
+
+// Release frees it. Close its captures first.
+func (r *CaptureRenderer) Release() {
+	for _, f := range slices.Backward(r.free) {
+		f()
+	}
+	r.free = nil
+}
+
+// Capture draws a workbench with it.
+func (r *CaptureRenderer) Capture(s *Workbench, w, h int, scale float32) (*Capture, error) {
+	return r.capture(s, w, h, scale)
+}
+
+// CaptureWindow draws a window with several projects with it.
+func (r *CaptureRenderer) CaptureWindow(s *Window, w, h int, scale float32) (*Capture, error) {
+	return r.capture(s, w, h, scale)
+}
+
+// captures has the renderer of every NewCapture after ShareCaptures.
+var captures struct {
+	on  bool
+	r   *CaptureRenderer
+	err error
+}
+
+// ShareCaptures lets every NewCapture and NewWindowCapture from here on use
+// one renderer, made when the first asks for it. It is for a program of
+// tests: call it before they run, and what it returns after them. A test
+// about the renderer itself makes a NewCaptureRenderer of its own.
+func ShareCaptures() (release func()) {
+	captures.on = true
+	return func() {
+		if captures.r != nil {
+			captures.r.device.WaitIdle()
+			captures.r.Release()
+		}
+		captures.on, captures.r, captures.err = false, nil, nil
+	}
+}
+
+// NewCapture sets up a renderer of its own, unless they are shared, and
+// attaches s to it. The error is about the GPU, as NewCaptureRenderer's.
 func NewCapture(s *Workbench, w, h int, scale float32) (*Capture, error) {
 	return newCapture(s, w, h, scale)
 }
@@ -48,59 +141,51 @@ func NewWindowCapture(s *Window, w, h int, scale float32) (*Capture, error) {
 	return newCapture(s, w, h, scale)
 }
 
-func newCapture(s surface, w, h int, scale float32) (_ *Capture, err error) {
+func newCapture(s surface, w, h int, scale float32) (*Capture, error) {
+	if captures.on {
+		if captures.r == nil && captures.err == nil {
+			captures.r, captures.err = NewCaptureRenderer()
+		}
+		if captures.err != nil {
+			return nil, captures.err
+		}
+		return captures.r.capture(s, w, h, scale)
+	}
+	r, err := NewCaptureRenderer()
+	if err != nil {
+		return nil, err
+	}
+	c, err := r.capture(s, w, h, scale)
+	if err != nil {
+		r.Release()
+		return nil, err
+	}
+	c.release = slices.Insert(c.release, 0, r.Release)
+	return c, nil
+}
+
+func (r *CaptureRenderer) capture(s surface, w, h int, scale float32) (*Capture, error) {
 	if scale <= 0 {
 		scale = 1
 	}
-	c := &Capture{W: w, H: h, Scale: scale, s: s}
-	defer func() {
-		if err != nil {
-			c.free()
-		}
-	}()
-	inst, err := gpu.NewInstance(plat.LibPaths()...)
-	if err != nil {
-		return nil, err
-	}
-	c.inst = inst
-	c.release = append(c.release, inst.Release)
-	adapter, err := inst.RequestAdapter(nil)
-	if err != nil {
-		return nil, err
-	}
-	c.release = append(c.release, adapter.Release)
-	if c.device, err = adapter.RequestDevice(); err != nil {
-		return nil, err
-	}
-	c.release = append(c.release, c.device.Release)
-	c.queue = c.device.Queue()
-	c.release = append(c.release, c.queue.Release)
+	c := &Capture{W: w, H: h, Scale: scale, device: r.device, queue: r.queue, r: r.r, s: s}
 	c.target = c.device.CreateRenderTexture(w, h, gpu.FormatRGBA8Unorm)
 	c.view = c.target.CreateView()
 	ms := c.device.CreateMSAATexture(w, h, gpu.FormatRGBA8Unorm, 4)
 	c.msaa = ms.CreateView()
 	c.release = append(c.release, func() { c.msaa.Release(); ms.Release(); c.view.Release(); c.target.Release() })
-	if c.r, err = render.New2DMSAA(c.device, c.queue, gpu.FormatRGBA8Unorm, 4); err != nil {
-		return nil, err
-	}
-	c.release = append(c.release, c.r.Release)
-	ttf, err := os.ReadFile(findFont("Inter-Regular.ttf"))
-	if err != nil {
-		ttf = goregular.TTF // the letters differ, the layout works
-	}
-	font, err := c.r.NewFont(ttf, fontPx)
-	if err != nil {
-		return nil, err
-	}
-	c.release = append(c.release, font.Release)
 	c.r.SetScale(scale)
-	c.app = &uishell.App{Device: c.device, Queue: c.queue, Format: gpu.FormatRGBA8Unorm, GPU: adapter.Name(),
-		R2: c.r, Font: font, W: int(float32(w) / scale), H: int(float32(h) / scale)}
-	c.app.UI = ui.New(c.r, font, s.View)
+	c.app = &uishell.App{Device: c.device, Queue: c.queue, Format: gpu.FormatRGBA8Unorm, GPU: r.name,
+		R2: c.r, Font: r.font, W: int(float32(w) / scale), H: int(float32(h) / scale)}
+	c.app.UI = ui.New(c.r, r.font, s.View)
 	s.attach(c.app)
 	core.SetVirtualClock(true)
 	c.release = append(c.release, func() { core.SetVirtualClock(false) })
-	return c, c.Frame()
+	if err := c.Frame(); err != nil {
+		c.done()
+		return nil, err
+	}
+	return c, nil
 }
 
 // UI is the toolkit's side of the window, to send it clicks.
@@ -185,14 +270,14 @@ func (c *Capture) Save(path string) error {
 func (c *Capture) Close() error {
 	c.device.WaitIdle()
 	err := c.s.Close()
-	c.free()
+	c.done()
 	c.s.detach()
 	return err
 }
 
-func (c *Capture) free() {
-	for i := len(c.release) - 1; i >= 0; i-- {
-		c.release[i]()
+func (c *Capture) done() {
+	for _, f := range slices.Backward(c.release) {
+		f()
 	}
 	c.release = nil
 }
