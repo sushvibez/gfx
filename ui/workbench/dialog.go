@@ -15,6 +15,8 @@ import (
 type dialog struct {
 	title, text, yes string
 	run              func()
+	// undo takes back what the dialog has already done, when it is cancelled.
+	undo func()
 	// others are more answers that also go ahead ("Don't save"); Cancel is
 	// always there.
 	others []Choice
@@ -71,6 +73,15 @@ func (s *Workbench) closeDialog() {
 	s.Redraw()
 }
 
+// cancelDialog is Esc, Cancel and a click beside the dialog.
+func (s *Workbench) cancelDialog() {
+	d := s.dialog
+	s.closeDialog()
+	if d != nil && d.undo != nil {
+		d.undo()
+	}
+}
+
 func (s *Workbench) acceptDialog() {
 	d := s.dialog
 	if d.folder != nil {
@@ -90,10 +101,10 @@ func (s *Workbench) dialogKey(ev app.KeyEvent) bool {
 	d := s.dialog
 	switch ev.Key {
 	case app.KeyEscape:
-		s.closeDialog()
+		s.cancelDialog()
 	case app.KeyEnter:
 		if d.careful && !d.chosen {
-			s.closeDialog()
+			s.cancelDialog()
 			break
 		}
 		s.acceptDialog()
@@ -144,17 +155,17 @@ func (s *Workbench) dialogView() ui.Element {
 	row := ui.Div().Row().Gap(8).Padding(4, 0, 0, 0).Children(ui.Div().Grow())
 	switch {
 	case d.careful && !d.chosen:
-		row.Children(filled("Cancel", s.closeDialog))
+		row.Children(filled("Cancel", s.cancelDialog))
 		yes = s.outlineButton("", d.yes, s.acceptDialog)
-	case d.themes == nil:
-		row.Children(s.outlineButton("", "Cancel", s.closeDialog))
+	default:
+		row.Children(s.outlineButton("", "Cancel", s.cancelDialog))
 	}
 	for i := len(d.others) - 1; i >= 0; i-- { // the first is next to yes
 		x := d.others[i]
 		row.Children(s.outlineButton("", x.Label, func() { s.closeDialog(); x.Run() }))
 	}
 	box.Children(row.Children(yes))
-	return ui.Modal(box, c.Shade, s.closeDialog)
+	return ui.Modal(box, c.Shade, s.cancelDialog)
 }
 
 // ---- folder picker ------------------------------------------------------

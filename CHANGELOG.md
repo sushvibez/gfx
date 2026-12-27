@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `ui/workbench`: `Window.SetTitleButton` puts a button of the program's own into the title bar, for something that is there only at times. `Window.QuitThen` closes the window for a reason of the program's, asking only about work in the panes, and `WindowConfig.Front` is called whenever the window comes to the front. `Choose` takes any number of answers. `ChooseFolder` asks for a folder with the workbench's picker, for more than opening it.
+- `ui/workbench`: Esc, Cancel and a click beside the chooser of themes go back to the theme and the switches of before; "Done" keeps what was picked.
 - `ui/workbench`: "Delete..." in the Files menu and the Del key delete a file or a folder, after a question that says what is in it, what of it is open and what Git does not have; Enter is Cancel there. It goes to the system's bin, and only where there is none, and after saying so, for good. Links are deleted and not followed. The project's folder and `.git` can't be deleted.
 - `ui/workbench`: a tab closes when its file is gone and stays away for two seconds, whoever deleted it, with one line in the status bar; it stays with unsaved work in it, and when a whole drive is away. Remembered tabs whose files are gone don't come back. `Filer` does the same for a pane of a program's own.
 - `core/files`: `Replace` renames a file over another and, on Windows, tries again for a quarter of a second while a program such as a virus scanner reads the old one. Settings, window layouts, notes and saved games are written with it.

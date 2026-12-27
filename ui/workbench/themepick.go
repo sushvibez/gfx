@@ -32,8 +32,31 @@ func (s *Workbench) openThemes() {
 		p.switches = append(p.switches, on)
 	}
 	s.menu, s.palette = nil, nil
-	s.dialog = &dialog{title: "Themes", yes: "Done", run: func() {}, themes: p}
+	s.dialog = &dialog{title: "Themes", yes: "Done", run: func() {}, undo: s.themesUndo(), themes: p}
 	s.Redraw()
+}
+
+// themesUndo goes back to the themes and switches of now: a theme is applied
+// as soon as it is picked, and Cancel means that none was.
+func (s *Workbench) themesUndo() func() {
+	was := s.set
+	on := make([]bool, len(s.opts.ThemeSwitches))
+	for i, x := range s.opts.ThemeSwitches {
+		on[i] = x.On()
+	}
+	return func() {
+		set := s.set
+		set.Theme, set.Dark, set.Light = was.Theme, was.Dark, was.Light
+		if set != s.set {
+			s.change(set)
+			s.askSystem(true)
+		}
+		for i, x := range s.opts.ThemeSwitches {
+			if x.On() != on[i] {
+				x.Set(on[i])
+			}
+		}
+	}
 }
 
 // followSystem turns System on, with the theme in use as the one for its side,
