@@ -10,6 +10,9 @@
 //
 // Ctrl+S saves, Ctrl+F finds, Ctrl+H replaces, Ctrl+G goes to a line. Without
 // a file it shows a text of its own, which is not saved anywhere.
+//
+// With -folder, Ctrl+P opens a file of the folder by a few letters of its
+// name, and Ctrl+Shift+F and Ctrl+Shift+H find and replace in all its files.
 package main
 
 import (
@@ -62,6 +65,12 @@ type editor struct {
 	message string
 	leaving bool // asks whether to close
 
+	tree    *tree  // nil without a folder (folder.go)
+	ui      *ui.UI // nil without a window
+	opening int    // counts the files that were asked for
+	watched bool   // files are watched while they are open
+	unwatch func() // this one no more
+
 	mu   sync.Mutex
 	jobs []func()
 }
@@ -71,7 +80,13 @@ func newEditor(path, themeID string) (*editor, error) {
 	if !ok {
 		return nil, fmt.Errorf("no theme %q", themeID)
 	}
-	e := &editor{path: path, t: p.Theme()}
+	if path != "" {
+		var err error
+		if path, err = filepath.Abs(path); err != nil {
+			return nil, err
+		}
+	}
+	e := &editor{path: path, t: p.Theme(), unwatch: func() {}}
 	if path == "" {
 		e.doc = codeview.NewDoc("sample.go", sample)
 	} else {
@@ -120,7 +135,7 @@ func (e *editor) frame(keys []app.KeyEvent) {
 	for _, k := range keys {
 		if k.Down && k.Ctrl && !k.Alt && !k.Shift && unicode.ToLower(k.Rune) == 's' {
 			e.save(nil)
-		} else if e.view.HandleKey(k) {
+		} else if !e.key(k) && e.view.HandleKey(k) {
 			e.message = ""
 			e.redraw()
 		}
@@ -186,18 +201,18 @@ func (e *editor) check() {
 
 // watch looks at the file when something happens to it. Where the system
 // does not tell, Save still notices.
-func (e *editor) watch() (stop func()) {
-	if e.path == "" {
-		return func() {}
+func (e *editor) watch() {
+	if e.path == "" || !e.watched {
+		return
 	}
 	w, err := watch.New(200*time.Millisecond, func(watch.Change) { e.post(e.check) })
 	if err != nil {
-		return func() {}
+		return
 	}
 	if err := w.Set([]watch.Folder{{Path: filepath.Dir(e.path)}}); err != nil {
 		e.message = err.Error()
 	}
-	return w.Close
+	e.unwatch = func() { w.Close(); e.unwatch = func() {} }
 }
 
 // mayClose is asked before the window closes.
@@ -262,7 +277,19 @@ func (e *editor) screen() ui.Element {
 	if q := e.question(); q != nil {
 		root.Children(q)
 	}
-	return root.Children(e.view.View(),
+	inText := true
+	if f := e.tree; f != nil && f.mode != closed {
+		inText = !f.inList && !f.typing()
+		if f.mode == quick {
+			root.Children(e.quickOpen())
+		}
+	}
+	e.view.SetFocused(inText)
+	root.Children(e.view.View())
+	if f := e.tree; f != nil && f.mode >= finding {
+		root.Children(e.findPanel())
+	}
+	return root.Children(
 		ui.Div().Row().CrossFill().H(26).PadXY(12, 0).Gap(16).ItemsCenter().Bg(c.Back).BorderTop(1, c.Line).Children(
 			ui.Text(name, c.Text).SizePx(12), small(e.message), ui.Div().Grow(),
 			small(fmt.Sprintf("Line %d, column %d", line, column)), small(e.doc.Format().Encoding.String()), small(ends), small(lang)))
@@ -271,12 +298,20 @@ func (e *editor) screen() ui.Element {
 func (e *editor) hooks() shell.Hooks {
 	return shell.Hooks{
 		Init: func(a *shell.App) (func() ui.Element, error) {
+			e.ui = a.UI
 			if e.win = a.Win; a.Win != nil {
 				a.Win.OnCloseRequest = e.mayClose
 			}
 			return e.screen, nil
 		},
-		FrameStart: func(_ *shell.App, _ float32, _ []app.MouseEvent, keys []app.KeyEvent) { e.frame(keys) },
+		FrameStart: func(_ *shell.App, _ float32, mouse []app.MouseEvent, keys []app.KeyEvent) {
+			for _, m := range mouse {
+				if m.Kind == app.MouseDown {
+					e.press(m.Y)
+				}
+			}
+			e.frame(keys)
+		},
 	}
 }
 
@@ -288,8 +323,9 @@ func main() {
 	themeID := flag.String("theme", "dark", "the colours: "+themes())
 	shot := flag.String("screenshot", "", "render headless to this PNG and exit")
 	frames := flag.Int("frames", 0, "exit after N frames")
+	dir := flag.String("folder", "", "a folder to open files from and to search")
 	flag.Parse()
-	if err := run(*themeID, *shot, *frames, flag.Arg(0)); err != nil {
+	if err := run(*themeID, *shot, *frames, *dir, flag.Arg(0)); err != nil {
 		fmt.Fprintln(os.Stderr, "editor:", err)
 		os.Exit(1)
 	}
@@ -306,16 +342,29 @@ func themes() string {
 	return s
 }
 
-func run(themeID, shot string, frames int, path string) error {
+func run(themeID, shot string, frames int, dir, path string) error {
 	e, err := newEditor(path, themeID)
 	if err != nil {
 		return err
+	}
+	if dir != "" {
+		if err := e.openFolder(dir); err != nil {
+			return err
+		}
+		defer e.tree.close()
 	}
 	o := e.options()
 	if shot != "" {
 		return shell.Screenshot(o, e.hooks(), shot)
 	}
-	defer e.watch()()
+	e.watched = true
+	e.watch()
+	defer func() { e.unwatch() }()
+	if e.tree != nil {
+		if err := e.tree.list.Watch(); err != nil {
+			e.message = err.Error()
+		}
+	}
 	o.MaxFrames = frames
 	return shell.Run(o, e.hooks())
 }
