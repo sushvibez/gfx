@@ -193,7 +193,7 @@ func (r *Renderer3D) initParticles() bool {
 }
 
 // particleFrameBinds (re)builds the particles' frame groups: at first use,
-// and when the clouds' shadow map changes.
+// and when the sun's shadow map or the clouds' changes.
 func (r *Renderer3D) particleFrameBinds() {
 	st := &r.pt
 	if st.camBuf == nil {

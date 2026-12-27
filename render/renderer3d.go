@@ -185,6 +185,9 @@ type Renderer3D struct {
 	skyMap   *gpu.Texture
 	skyView  *gpu.TextureView
 	skyFrame *gpu.Buffer
+	// Whether the maps have their size yet (shadowmaps.go).
+	sunSized, skySized bool
+	spotSized          [MaxSpotShadows]bool
 	skyBind  *gpu.BindGroup
 	skyOn    bool
 	// The trace scene (trace.go): the BVH and its shapes, for traced light.
@@ -718,8 +721,7 @@ func New3D(device *gpu.Device, queue *gpu.Queue, format gpu.TextureFormat) (*Ren
 		shadowRadius:  10,
 	}
 	r.shadowSize = shadowMapSize
-	r.shadowMap = device.CreateShadowMap(shadowMapSize)
-	r.shadowView = r.shadowMap.CreateView()
+	r.makeShadowMaps()
 	r.frame = device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, int(unsafe.Sizeof(frameUniforms{})))
 	r.white = r.NewImage3D(1, 1, []byte{255, 255, 255, 255}) // before the groups: it stands in for the clouds' shadow map
 	r.growDraws(24 * 1024)
@@ -800,9 +802,7 @@ func (r *Renderer3D) initMaterialPass(format gpu.TextureFormat) error {
 	// The plain block, and room after it for every light a frame can keep.
 	r.lightBuf = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, int(unsafe.Sizeof(lightBlock{}))+clusterLightsMax*int(unsafe.Sizeof(gpuLight{})))
 	r.SetLightClusters(r.clusterCfg) // the default grid, and its buffer
-	for i := range r.spotMaps {
-		r.spotMaps[i] = r.device.CreateShadowMap(spotShadowSize)
-		r.spotViews[i] = r.spotMaps[i].CreateView()
+	for i := range r.spotFrames {
 		r.spotFrames[i] = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, int(unsafe.Sizeof(frameUniforms{})))
 	}
 	r.SetTraceScene(nil) // the empty scene: the buffers the shader binds
@@ -810,8 +810,6 @@ func (r *Renderer3D) initMaterialPass(format gpu.TextureFormat) error {
 	if err := r.SetProbes(nil); err != nil {
 		return err
 	}
-	r.skyMap = r.device.CreateShadowMap(skyMapSize)
-	r.skyView = r.skyMap.CreateView()
 	r.skyFrame = r.device.CreateBuffer(gpu.BufferStorage|gpu.BufferCopyDst, int(unsafe.Sizeof(frameUniforms{})))
 	r.mipSampler = r.device.CreateSamplerMip(true, 8)
 	r.flatNormal = r.NewImage3D(1, 1, []byte{128, 128, 255, 255})
@@ -1260,22 +1258,16 @@ func (r *Renderer3D) SetRenderSize(w, h int) {
 // SetShadowMapSize sets the sun's shadow map to n texels a side (2048 by
 // default; a quality tier's QualityBudget.ShadowSize): a smaller map is
 // cheaper and blurrier over the same area. The map and every bind group
-// that reads it are remade when the size changes.
+// that reads it are remade when the size changes. Until something first
+// casts a shadow the map takes no memory, whatever its size.
 func (r *Renderer3D) SetShadowMapSize(n int) {
 	if n <= 0 || n == r.shadowSize {
 		return
 	}
-	rel(r.shadowView)
-	rel(r.shadowMap)
 	r.shadowSize = n
-	r.shadowMap = r.device.CreateShadowMap(n)
-	r.shadowView = r.shadowMap.CreateView()
-	r.sc.valid[maskSun] = false // a new map holds nothing
-	r.growDraws(r.draws.Size())
-	r.rebuildMDraws()
-	items := r.pt.items
-	r.releaseParticles() // rebuilt with the new map at the next frame that has particles
-	r.pt.items = items
+	if r.sunSized {
+		r.sizeSunMap()
+	}
 }
 
 // SetShadowArea centers the directional light's shadow volume; everything
@@ -1320,6 +1312,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	// The sky map looks straight down on the camera's surroundings, snapped
 	// to its own texels so the edge of a roof's shelter holds still.
 	r.skyOn = fs.Wetness > 0 || fs.Rain > 0 || fs.Snow > 0 || ((fs.SkyOcclusion > 0 || fs.SkyView > 0) && fs.SkyLight != RGBA{})
+	r.sizeMaps(r.spotShadows, r.skyOn)
 	r.lights.RainVP = core.Mat4{}
 	if r.skyOn {
 		const texel = 2.0 * skyMapRadius / skyMapSize
@@ -1745,6 +1738,9 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 		pass.End()
 		enc.PassLabel("")
 		return nil
+	}
+	if !r.sunSized && r.sunCasts() {
+		r.sizeSunMap() // before the uploads: it makes their buffers again
 	}
 	if len(r.items) > 0 {
 		data := floatBytes(r.data)

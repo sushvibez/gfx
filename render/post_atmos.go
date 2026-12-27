@@ -197,6 +197,10 @@ func (p *Post) UseShadow(r *Renderer3D) {
 		p.taa.from, p.sunFrom = nil, nil
 		return
 	}
+	if !r.sunSized {
+		r.sizeSunMap()
+	}
+	r.sizeMaps(MaxSpotShadows, true)
 	p.taa.from = r // its movers, read when the frame is rendered
 	p.sunFrom = r  // its sun's map and matrix, until UseSunShadow
 	if p.shadowView != r.shadowView || p.lightBuf != r.lightBuf || p.skyView != r.skyView || p.spotViews != r.spotViews {
