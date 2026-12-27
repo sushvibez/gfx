@@ -695,6 +695,17 @@ func (v *View) SelectAll() {
 	v.o.Redraw()
 }
 
+// Mark is the row that SetMark chose, or where the selection begins.
+func (v *View) Mark() int { from, _ := v.selection(); return from.Row }
+
+// SetMark selects nothing and puts the place to go on from at a row, which
+// it brings into view.
+func (v *View) SetMark(row int) {
+	v.anchor = v.inside(Pos{Row: row})
+	v.caret = v.anchor
+	v.ShowRow(v.anchor.Row)
+}
+
 // GoTo shows a line of a Text and selects it; lines count from 1.
 func (v *View) GoTo(line int) {
 	row := line - 1

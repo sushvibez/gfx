@@ -41,8 +41,19 @@ type RowList struct {
 	s    *Workbench
 	pane string // the pane it is in: decides the selection's colour
 	h    float32
+	// In a pane of several lists, keys names the one with the keyboard and
+	// part this one.
+	keys *string
+	part string
 	list ui.ListState
 	rows []Row
+}
+
+// take gives this list of several the keyboard.
+func (l *RowList) take() {
+	if l.keys != nil {
+		*l.keys = l.part
+	}
 }
 
 func (l *RowList) index() int {
@@ -130,7 +141,7 @@ func (l *RowList) View(dbl bool) ui.Element {
 	s, c := l.s, l.s.colors
 	l.rows = l.Build()
 	rows := l.rows
-	focused := s.focus == l.pane
+	focused := s.focus == l.pane && (l.keys == nil || *l.keys == l.part)
 	return ui.Div().Col().Grow().Padding(0, 6, 6, 6).Children(ui.List(&l.list, l.h, len(rows), func(i int) ui.Element {
 		r := rows[i]
 		if r.Heading {
@@ -147,6 +158,7 @@ func (l *RowList) View(dbl bool) ui.Element {
 			box.HoverBg(c.Hover)
 		}
 		box.OnClick(func() {
+			l.take()
 			l.Selected = r.Key
 			if !dbl {
 				l.activate(r)
@@ -158,6 +170,7 @@ func (l *RowList) View(dbl bool) ui.Element {
 		}
 		if r.Menu != nil {
 			box.OnSecondaryClick(func() {
+				l.take()
 				l.Selected = r.Key
 				b := box.Rect()
 				s.OpenMenu(b.X+24, b.Y+b.H, r.Menu())

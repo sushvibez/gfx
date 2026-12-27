@@ -1,27 +1,25 @@
 package workbench
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"os/exec"
-	"path"
 	"strconv"
 	"strings"
-	"time"
 
-	"github.com/sushvibez/gfx/ui"
 	"github.com/sushvibez/gfx/ui/dock"
+	"github.com/sushvibez/gfx/ui/git"
 )
 
 // gitState is what the workbench knows about the open folder's repository. It
-// is read when the Git window is first shown and when the user asks.
+// is read when the Git window is first shown, when the user asks, and from
+// then on in Refresh.
 type gitState struct {
 	branch        string
 	upstream      string
 	ahead, behind int
 	files         []gitFile
 	read, reading bool
+	again         bool   // asked for while reading
 	none          bool   // not in a repository
 	err           string // what git said
 }
@@ -78,24 +76,17 @@ func parseStatus(out []byte) gitState {
 // runGit asks git for the folder's status. It takes no locks and writes
 // nothing, not even a refreshed index.
 var runGit = func(dir string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "-c", "core.fsmonitor=false",
-		"status", "--porcelain=v2", "--branch", "-z")
-	cmd.Dir = dir
-	hideWindow(cmd)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil && stderr.Len() > 0 {
-		err = errors.New(strings.TrimSpace(stderr.String()))
-	}
-	return out, err
+	return git.Repo{Dir: dir}.Run("", "status", "--porcelain=v2", "--branch", "-z")
 }
 
-// refreshGit reads the status in the background.
+// refreshGit reads the status in the background, once at a time, and then
+// has the Git window look at the branches again.
 func (s *Workbench) refreshGit() {
-	if s.project == "" || s.git.reading {
+	if s.project == "" {
+		return
+	}
+	if s.git.reading {
+		s.git.again = true
 		return
 	}
 	dir := s.project
@@ -106,11 +97,12 @@ func (s *Workbench) refreshGit() {
 			if s.project != dir {
 				return
 			}
+			again := s.git.again
 			g := gitState{}
 			switch {
 			case errors.Is(err, exec.ErrNotFound):
 				g.err = "Git is not installed, or is not on the PATH."
-			case err != nil && strings.Contains(err.Error(), "not a git repository"):
+			case errors.Is(err, git.ErrNone):
 				g.none = true
 			case err != nil:
 				g.err = err.Error()
@@ -119,30 +111,30 @@ func (s *Workbench) refreshGit() {
 			}
 			g.read = true
 			s.git = g
+			if again {
+				s.refreshGit()
+				return
+			}
+			if h := s.panes[GitID]; h != nil && err == nil {
+				if p, ok := h.pane.(*gitPane); ok {
+					p.refresh()
+				}
+			}
 		}
 	})
 	s.Redraw()
 }
 
-type gitPane struct{ ListPane }
-
-// GitTool shows the branch and the changed files of the open folder. It
-// only reads. The branch also shows in the title bar and the status bar.
+// GitTool shows the log with its graph, the branches, commits and what they
+// changed, the changed files of the open folder, and the worktrees. It only
+// reads. The branch also shows in the title bar and the status bar. DiffTool
+// shows the differences that it opens.
 func GitTool() Tool {
 	t := Tool{ID: GitID, Title: "Git", Icon: "git", Slot: dock.Bottom, New: newGit}
 	if web {
 		t.New, t.Notice = nil, "Git needs the desktop program."
 	}
 	return t
-}
-
-func newGit(c Context) (Pane, error) {
-	p := &gitPane{NewListPane(c, 24)}
-	p.Rows.Build = p.list
-	if !cloudSynced(c.Project, cloudRoots()) { // git reads the files it compares
-		c.Shell.refreshGit()
-	}
-	return p, nil
 }
 
 // gitWord describes a status letter.
@@ -164,99 +156,4 @@ func gitWord(b byte) string {
 		return "conflict"
 	}
 	return ""
-}
-
-func (p *gitPane) list() []Row {
-	c, g := p.Shell.colors, p.Shell.git
-	head := Row{Key: "branch", Icon: "git", Label: g.branch}
-	switch {
-	case g.upstream == "":
-		head.Detail = "no upstream"
-	case g.ahead == 0 && g.behind == 0:
-		head.Detail = "up to date with " + g.upstream
-	default:
-		head.Detail = strconv.Itoa(g.ahead) + " ahead, " + strconv.Itoa(g.behind) + " behind " + g.upstream
-	}
-	out := []Row{head}
-	color := func(b byte) ui.RGBA {
-		switch b {
-		case 'A', 'C':
-			return c.Green
-		case 'D':
-			return c.Muted
-		case 'U', '?':
-			return c.Red
-		}
-		return c.Blue
-	}
-	section := func(title string, state func(gitFile) byte) {
-		var rows []Row
-		for _, f := range g.files {
-			b := state(f)
-			if b == 0 || b == '.' {
-				continue
-			}
-			name := strings.TrimSuffix(f.path, "/") // an untracked folder ends in one
-			detail := path.Dir(name)
-			if detail == "." {
-				detail = ""
-			}
-			detail = strings.TrimSpace(gitWord(b) + "  " + detail)
-			if f.from != "" && b == 'R' {
-				detail += " (was " + f.from + ")"
-			}
-			ic := "file"
-			if name != f.path {
-				ic = "files"
-			}
-			rows = append(rows, Row{Key: [2]string{title, f.path}, Icon: ic, Label: path.Base(name), LabelColor: color(b), Detail: detail})
-		}
-		if len(rows) > 0 {
-			out = append(append(out, Row{Heading: true, Label: title + "  " + strconv.Itoa(len(rows))}), rows...)
-		}
-	}
-	only := func(b, want byte) byte {
-		if b == want {
-			return b
-		}
-		return 0
-	}
-	change := func(b byte) byte {
-		if b == '?' || b == 'U' {
-			return 0
-		}
-		return b
-	}
-	section("Conflicts", func(f gitFile) byte { return only(f.index, 'U') })
-	section("Staged", func(f gitFile) byte { return change(f.index) })
-	section("Changed", func(f gitFile) byte { return change(f.worktree) })
-	section("Untracked", func(f gitFile) byte { return only(f.index, '?') })
-	if len(g.files) == 0 {
-		out = append(out, Row{Heading: true, Label: "No changes"})
-	}
-	return out
-}
-
-func (p *gitPane) Actions() []Action {
-	if p.Shell.project == "" {
-		return nil
-	}
-	return []Action{{"refresh", "Refresh", p.Shell.refreshGit}}
-}
-
-func (p *gitPane) View() ui.Element {
-	s, g := p.Shell, p.Shell.git
-	switch {
-	case s.project == "":
-		return s.offerFolder("No folder is open.", "Open a folder to see its changes.")
-	case !g.read && g.reading:
-		return s.Empty("Reading the status...", "", "", nil)
-	case !g.read:
-		return s.Empty("This folder is synced to a cloud drive.", "Reading its status can download files.", "Read status", s.refreshGit)
-	case g.none:
-		return s.Empty("This folder is not in a Git repository.", "", "", nil)
-	case g.err != "":
-		return s.Empty("Git could not read the status.", g.err, "Try again", s.refreshGit)
-	}
-	return p.Rows.View(true)
 }

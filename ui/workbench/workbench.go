@@ -112,6 +112,7 @@ type Workbench struct {
 	openers  map[string]func(path string)
 	asked    map[string]bool // the documents the user has opened since the start
 	inFront  bool            // the window has the keyboard
+	diffTab  string          // the tab that the next difference takes over
 	// onProject are told of a change of project.
 	onProject []func(path string)
 	// framed are the panes that got the last frame's pointer input.

@@ -1,11 +1,11 @@
-package workbench
+package git
 
 import (
 	"os/exec"
 	"syscall"
 )
 
-// hideWindow keeps a console program from flashing a window.
-func hideWindow(c *exec.Cmd) {
+// hide keeps git from flashing a console window.
+func hide(c *exec.Cmd) {
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000 /* CREATE_NO_WINDOW */}
 }

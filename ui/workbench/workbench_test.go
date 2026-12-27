@@ -19,6 +19,7 @@ import (
 	uishell "github.com/sushvibez/gfx/ui/shell"
 
 	"github.com/sushvibez/gfx/ui/dock"
+	"github.com/sushvibez/gfx/ui/git"
 )
 
 // window drives a shell through the toolkit with no renderer.
@@ -586,7 +587,7 @@ func TestGitWords(t *testing.T) {
 		err  error
 		none bool
 	}{
-		"no repository": {errors.New("fatal: not a git repository (or any of the parent directories): .git"), true},
+		"no repository": {git.ErrNone, true},
 		"other failure": {errors.New("fatal: detected dubious ownership"), false},
 	} {
 		runGit = func(string) ([]byte, error) { return nil, c.err }

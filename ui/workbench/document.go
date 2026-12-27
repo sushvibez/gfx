@@ -13,6 +13,7 @@ import (
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
 	"github.com/sushvibez/gfx/ui/codeview"
+	"github.com/sushvibez/gfx/ui/git"
 	"github.com/sushvibez/gfx/ui/syntax"
 )
 
@@ -473,8 +474,15 @@ func (f *filePane) View() ui.Element {
 func (s *Workbench) refreshDocuments() {
 	for _, id := range s.shownNow() {
 		if h := s.panes[id]; h != nil {
-			if f, ok := h.pane.(*filePane); ok && f.read {
-				f.load()
+			switch f := h.pane.(type) {
+			case *filePane:
+				if f.read {
+					f.load()
+				}
+			case *diffPane:
+				if f.spec.Which != git.OfCommit && f.text != nil {
+					f.load()
+				}
 			}
 		}
 	}

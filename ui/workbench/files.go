@@ -168,14 +168,16 @@ func (f *files) list() []Row {
 			}
 			if n.path != f.root.path {
 				r.Menu = func() []MenuItem {
-					return []MenuItem{{Label: "Open as project", Icon: "projects", Run: func() { f.Shell.OpenProject(n.path) }}}
+					return []MenuItem{{Label: "Open as project", Icon: "projects", Run: func() { f.Shell.OpenProject(n.path) }},
+						{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}}
 				}
 			}
 		} else {
 			r.Open = func() { f.Shell.OpenFile(n.path) }
 			r.Menu = func() []MenuItem {
 				return []MenuItem{{Label: "Open", Run: r.Open},
-					{Label: "Open as text", Icon: "code", Disabled: f.Shell.tools[FileID] == nil, Run: func() { f.Shell.OpenAsText(n.path) }}}
+					{Label: "Open as text", Icon: "code", Disabled: f.Shell.tools[FileID] == nil, Run: func() { f.Shell.OpenAsText(n.path) }},
+					{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}}
 			}
 		}
 		if depth == 0 {
