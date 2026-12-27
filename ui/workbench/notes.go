@@ -260,6 +260,9 @@ func (n *pad) send(to *NoteTarget) {
 		if err != nil {
 			n.notice, n.refused = "Not sent. "+err.Error(), text
 			s.Say(n.notice)
+			if s.focus != ToolNotes {
+				s.Open(ToolNotes) // the target came to the front; the reason and the text are here
+			}
 			return
 		}
 		x := sentNote{Time: time.Now(), To: to.Name, Text: strings.Trim(text, "\n")}
@@ -269,6 +272,7 @@ func (n *pad) send(to *NoteTarget) {
 		}
 		n.keep(x)
 		n.take(text, from, end)
+		s.Say("Pasted into " + to.Name)
 	})
 }
 
