@@ -143,6 +143,52 @@ func TestModalOutsideClickConsumed(t *testing.T) {
 	}
 }
 
+// What is behind a modal gets neither the start of a drag nor the wheel; what
+// is in the modal does.
+func TestModalStopsDragsAndWheel(t *testing.T) {
+	t.Run("flow", func(t *testing.T) { modalStops(t, func(e Element) Element { return e }) })
+	t.Run("anchored", func(t *testing.T) {
+		modalStops(t, func(e Element) Element { return Anchored(e, "", Anchors{HasX: true, HasY: true}) })
+	})
+}
+
+func modalStops(t *testing.T, place func(Element) Element) {
+	open := true
+	behind, inside := 0, 0
+	area := func(n *int) *DivEl {
+		return Div().OnDrag(func(_, _ float32, p DragPhase) {
+			if p == DragStart {
+				*n++
+			}
+		}).OnWheel(func(_, _ float32) bool { *n += 10; return true })
+	}
+	u := New(nil, nil, func() Element {
+		page := Div().Size(400, 300).Children(place(area(&behind).Size(400, 300)))
+		if open {
+			page.Children(Modal(Div().Children(area(&inside).Size(60, 20), Div().Size(60, 20).OnClick(func() { open = false })), RGBA{A: 0.4}, nil))
+		}
+		return page
+	})
+	send := func(x, y float32) {
+		u.Layout(400, 300)
+		u.Mouse([]app.MouseEvent{{Kind: app.MouseMove, X: x, Y: y}, {Kind: app.MouseScroll, X: x, Y: y, ScrollY: 10},
+			{Kind: app.MouseDown, X: x, Y: y, Button: 1}, {Kind: app.MouseUp, X: x, Y: y, Button: 1}})
+	}
+	send(20, 20)
+	send(200, 140)
+	if behind != 0 || inside != 11 {
+		t.Errorf("behind it got %d, in it %d, want 0 and 11", behind, inside)
+	}
+	send(200, 160) // the button
+	if open || behind != 0 {
+		t.Errorf("open %v; behind it got %d", open, behind)
+	}
+	send(20, 20)
+	if behind != 11 {
+		t.Errorf("with the modal gone it gets %d, want 11", behind)
+	}
+}
+
 // A menu item's selection fires once, and the transparent scrim behind
 // it does not also fire as a dismissal.
 func TestMenuSelectionFiresOnce(t *testing.T) {

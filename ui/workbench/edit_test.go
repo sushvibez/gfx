@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -297,6 +298,49 @@ func (p *testPage) View() ui.Element            { return ui.Div().Grow() }
 func (p *testPage) HandleKey(app.KeyEvent) bool { return false }
 func (p *testPage) Update(b []byte) error       { p.text = string(b); return nil }
 func (p *testPage) Close() error                { return nil }
+
+// TestLongFile edits 100,000 lines with a mixture of line ends and bytes that
+// are no letters: what was not touched stays as it was.
+func TestLongFile(t *testing.T) {
+	var b strings.Builder
+	for i := range 100_000 {
+		fmt.Fprintf(&b, "line %d, \tünd \xff mehr  ", i+1)
+		switch i % 5 {
+		case 0:
+			b.WriteString("\r\n")
+		case 1:
+			b.WriteString("\r\n\n")
+		default:
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString("no line end")
+	was := b.String()
+	w, f, path := editing(t, "long.txt", was)
+	if f.locked != "" {
+		t.Fatal(f.locked)
+	}
+	w.s.OpenLine(path, 60_000)
+	w.frame()
+	w.typed("new ")
+	line, _ := f.text.Caret()
+	at := 0
+	for range line - 1 {
+		at += strings.IndexByte(was[at:], '\n') + 1
+	}
+	w.key('s', 0, "c")
+	now := was[:at] + "new " + was[at:]
+	onDisk(t, path, now)
+	w.key(0, app.KeyEnd, "c")
+	w.typed("!")
+	w.key('s', 0, "c")
+	onDisk(t, path, now+"!")
+	for range 5 {
+		w.key('z', 0, "c")
+	}
+	w.key('s', 0, "c")
+	onDisk(t, path, was)
+}
 
 // TestOpenAt goes to a letter in a line.
 func TestOpenAt(t *testing.T) {

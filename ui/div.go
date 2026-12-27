@@ -1571,7 +1571,19 @@ func (d *DivEl) anchorLayout(ctx *Context, inner Rect) {
 		natW, natH float32
 	}
 	var items []item
+	// Overlays and modals come last, as in the flow: what is laid out later
+	// is on top for the pointer.
+	defer func() {
+		for _, c := range d.children {
+			if isOutOfFlow(c) {
+				c.layout(ctx, inner)
+			}
+		}
+	}()
 	for _, c := range d.children {
+		if isOutOfFlow(c) {
+			continue
+		}
 		ae, ok := c.(*AnchorEl)
 		if !ok {
 			cw, ch := c.measure(ctx)

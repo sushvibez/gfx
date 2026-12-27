@@ -234,6 +234,11 @@ func (m *ModalEl) layout(ctx *Context, _ Rect) {
 	if m.dim.A > 0 || m.onDismiss != nil {
 		scrim := &scrimEl{rect: Rect{0, 0, ctx.winW, ctx.winH}, dim: m.dim, dismiss: m.onDismiss}
 		ctx.overlays = append(ctx.overlays, scrim)
+		// What is under the scrim gets no drags, flicks, pinches or wheel
+		// either: a press on a dialog's button moved the caret of the
+		// editor behind it.
+		ctx.scrolls, ctx.drags = ctx.scrolls[:0], ctx.drags[:0]
+		ctx.swipes, ctx.pinches = ctx.swipes[:0], ctx.pinches[:0]
 	}
 	cw, ch := m.child.measure(ctx)
 	var x, y float32
