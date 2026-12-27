@@ -133,6 +133,9 @@ func (d *Doc) StartSave() (write func() (done func() error)) {
 			d.gen++
 			d.wrote = turn
 			d.file = &f
+		} else if errors.Is(err, textbuf.ErrChanged) { // Check has to look at the contents
+			f.Format = d.file.Format
+			d.file = &f
 		}
 		return func() error {
 			if err == nil {
