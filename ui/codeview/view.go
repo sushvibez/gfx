@@ -201,7 +201,10 @@ func (v *View) Replace(s Source) {
 		v.caret = v.inside(v.caret)
 		v.anchor = v.caret
 	}
-	v.anchor, v.caret = v.inside(v.anchor), v.inside(v.caret)
+	for _, p := range []*Pos{&v.anchor, &v.caret, &v.from, &v.to, &v.scope[0], &v.scope[1]} {
+		*p = v.inside(*p)
+	}
+	v.found = nil // they are places in the old one
 	v.search(false)
 	v.o.Redraw()
 }
@@ -848,6 +851,9 @@ func (v *View) CopySelection() bool {
 func (v *View) SelectAll() {
 	n := max(v.src.Rows()-1, 0)
 	v.anchor, v.caret = Pos{}, v.inside(Pos{n, 1 << 30})
+	if v.doc != nil {
+		v.moved()
+	}
 	v.o.Redraw()
 }
 

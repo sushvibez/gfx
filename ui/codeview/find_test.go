@@ -182,6 +182,15 @@ func TestFindInBackground(t *testing.T) {
 	if len(v.found) != 50_000 {
 		t.Fatalf("%d found", len(v.found))
 	}
+	// Another text, and Next before it was searched.
+	d := v.doc
+	v.SetSource(NewText("b", []byte("two")))
+	v.Next(1)
+	v.Next(-1)
+	v.SetSource(d)
+	for len(v.found) == 0 {
+		(<-posts)()
+	}
 	v.Select(0, 0)
 	v.in = inText
 	v.keys(t, "x", "Enter")
