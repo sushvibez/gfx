@@ -89,6 +89,19 @@ func (s *InputState) ReplaceSelection(text string) bool {
 	return ok
 }
 
+// AppendText adds text at the end as one committed edit, which Undo takes
+// back, and leaves the caret and the selection where they are.
+func (s *InputState) AppendText(text string) bool {
+	caret, anchor := s.caret, s.anchor
+	before := s.snap()
+	n := len([]rune(before.text))
+	s.caret, s.anchor = n, n
+	ok := s.replaceSelection(text)
+	s.caret, s.anchor = caret, anchor
+	s.record(before, "append")
+	return ok
+}
+
 func (s *InputState) replaceSelection(text string) bool {
 	runes := []rune(s.Text.Get())
 	lo, hi := s.selRange()

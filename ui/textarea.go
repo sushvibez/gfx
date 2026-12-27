@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"math"
+	"slices"
 	"strings"
 
 	"github.com/sushvibez/gfx/app"
@@ -32,26 +34,46 @@ type TextLine struct {
 // at every line break in the text. A text ending in a line break has an
 // empty last line, for the caret to stand on.
 func WrapLines(rs []rune, w float32, m func(string) float32) []TextLine {
-	bounds := clusterBounds(rs)
-	line := func(a, b int) TextLine {
-		ln := TextLine{Start: a, End: b, Xs: make([]float32, b-a+1)}
-		for k := a; k <= b; k++ {
-			ln.Xs[k-a] = m(string(rs[a:k]))
-		}
-		return ln
-	}
-	var out []TextLine
-	start := 0
-	for {
-		end, lastSpace := start, -1
-		for end < len(rs) && rs[end] != '\n' {
-			if end > start && m(string(rs[start:end+1])) > w {
+	return wrapLines(rs, w, func(dst []float32, part []rune, limit float32) []float32 {
+		dst = append(dst, 0)
+		for k := 1; k <= len(part); k++ {
+			x := m(string(part[:k]))
+			if dst = append(dst, x); k > 1 && x > limit {
 				break
 			}
-			if rs[end] == ' ' {
-				lastSpace = end
+		}
+		return dst
+	})
+}
+
+// wrapLines is WrapLines with the widths of a line's starts at once, as
+// Renderer2D.PrefixWidths gives them, so that long text costs its length.
+func wrapLines(rs []rune, w float32, widths func(dst []float32, part []rune, limit float32) []float32) []TextLine {
+	var bounds []int // made for the first word wider than a line
+	var xs []float32
+	line := func(a, b int) TextLine {
+		if n := b - a + 1; n > len(xs) { // one character of many runes
+			xs = widths(xs[:0], rs[a:b], float32(math.Inf(1)))
+		}
+		return TextLine{Start: a, End: b, Xs: append([]float32(nil), xs[:b-a+1]...)}
+	}
+	var out []TextLine
+	start, brk := 0, -1
+	for {
+		if brk < start { // the next line break
+			for brk = start; brk < len(rs) && rs[brk] != '\n'; brk++ {
 			}
-			end++
+		}
+		xs = widths(xs[:0], rs[start:brk], w)
+		end, lastSpace := start+len(xs)-1, -1
+		if n := len(xs) - 1; n > 1 && xs[n] > w {
+			end--
+		}
+		for k := end - 1; k >= start; k-- {
+			if rs[k] == ' ' {
+				lastSpace = k
+				break
+			}
 		}
 		next := end
 		if end < len(rs) {
@@ -63,7 +85,11 @@ func WrapLines(rs []rune, w float32, m func(string) float32) []TextLine {
 			default:
 				// Mid-word: at a character boundary, never inside a
 				// grapheme cluster (at least one character a line).
-				b := snapDown(rs, end)
+				if bounds == nil {
+					bounds = clusterBounds(rs)
+				}
+				at, _ := slices.BinarySearch(bounds, end+1)
+				b := bounds[max(at-1, 0)]
 				if b <= start {
 					b = nextBoundaryIn(bounds, start)
 				}
@@ -75,6 +101,7 @@ func WrapLines(rs []rune, w float32, m func(string) float32) []TextLine {
 			return out
 		}
 		if next >= len(rs) {
+			xs = append(xs[:0], 0)
 			return append(out, line(len(rs), len(rs)))
 		}
 		start = next
@@ -83,12 +110,8 @@ func WrapLines(rs []rune, w float32, m func(string) float32) []TextLine {
 
 // nextBoundaryIn is the first boundary after i in bounds.
 func nextBoundaryIn(bounds []int, i int) int {
-	for _, b := range bounds {
-		if b > i {
-			return b
-		}
-	}
-	return bounds[len(bounds)-1]
+	at, _ := slices.BinarySearch(bounds, i+1)
+	return bounds[min(at, len(bounds)-1)]
 }
 
 // LineAt is the line a caret position is on. At a wrap point the caret
@@ -187,9 +210,19 @@ func (s *InputState) multiKey(ev app.KeyEvent) bool {
 		}
 		s.moveCaret(to, ev.Shift)
 		return true
-	case ev.Ctrl && ev.Rune == 'v':
+	case (ev.Key == app.KeyPageUp || ev.Key == app.KeyPageDown) && len(s.lines) > 0:
+		n := max(s.area.shown-1, 1)
+		if ev.Key == app.KeyPageUp {
+			n = -n
+		}
+		// By lines, to the column the caret is in.
+		from := LineAt(s.lines, s.caret)
+		to := min(max(from+n, 0), len(s.lines)-1)
+		s.moveCaret(snapDown(runes, MoveLine(s.lines, s.caret, to-from)), ev.Shift)
+		return true
+	case ev.Ctrl && !ev.Alt && ev.Rune == 'v':
 		runes, _ = s.deleteSelection(runes)
-		ins := []rune(clipboardGet())
+		ins := []rune(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(clipboardGet()))
 		pasted := append(runes[:s.caret:s.caret], append(ins, runes[s.caret:]...)...)
 		s.commit(string(pasted), s.caret+len(ins))
 		return true
@@ -213,12 +246,21 @@ func (e *InputEl) areaWrapW() float32 { return max(e.rect.W-2*inputPadX, 10) }
 // areaLayout wraps the shown text to the box, and remembers it on the
 // state so Up/Down/Home/End move by these lines.
 func (e *InputEl) areaLayout(ctx *Context, font *render.Font) []TextLine {
-	lines := WrapLines([]rune(e.shown()), e.areaWrapW(), func(s string) float32 {
-		w, _ := ctx.R.MeasureText(font, s)
-		return w
-	})
-	e.state.lines = lines
-	return lines
+	key := areaKey{e.shown(), e.areaWrapW(), font}
+	if e.state.lines == nil || e.state.linesOf != key {
+		e.state.lines = wrapLines([]rune(key.text), key.w, func(dst []float32, part []rune, limit float32) []float32 {
+			return ctx.R.PrefixWidths(dst, font, part, limit)
+		})
+		e.state.linesOf = key
+	}
+	return e.state.lines
+}
+
+// areaKey is what a layout was made of: the same again is not laid out again.
+type areaKey struct {
+	text string
+	w    float32
+	font *render.Font
 }
 
 // areaFirst is the first line drawn. When the area has focus and the caret

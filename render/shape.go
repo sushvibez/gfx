@@ -109,6 +109,40 @@ func (r *Renderer2D) shape(logical, metrics, raster *Font, s string, textMul, em
 	return run
 }
 
+// PrefixWidths appends to dst where each rune of rs begins, and at last
+// where they all end: what MeasureText says of every start of rs, in one
+// pass and without remembering any of them. It stops after the first
+// position beyond limit that has two runes or more before it, which is how
+// far breaking a line has to look.
+func (r *Renderer2D) PrefixWidths(dst []float32, f *Font, rs []rune, limit float32) []float32 {
+	pen, prev := float32(0), rune(-1)
+	dst = append(dst, 0)
+	for i, ch := range rs {
+		switch {
+		case zeroWidth(ch):
+		case f.emojiPick(ch):
+			if g, ok := f.ensureEmoji(ch); ok {
+				pen += g.advance
+			}
+			prev = -1
+		default:
+			mf := f.pick(ch)
+			if prev >= 0 {
+				pen += mf.kern(prev, ch)
+			}
+			if adv, ok := mf.advanceOf(ch); ok {
+				pen += adv
+			}
+			prev = ch
+		}
+		dst = append(dst, pen)
+		if i > 0 && pen > limit {
+			break
+		}
+	}
+	return dst
+}
+
 // sweepShapes drops runs no frame has asked for in a while. Called from
 // Begin, and only every shapeSweep frames: the walk is over every run
 // the page has ever drawn, which is the wrong thing to do sixty times a

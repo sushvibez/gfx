@@ -57,6 +57,9 @@ func SetClipboard(get func() string, set func(string)) {
 	clipboardGet, clipboardSet = get, set
 }
 
+// CopyText puts text on the clipboard that Ctrl+C in a field uses.
+func CopyText(s string) { clipboardSet(s) }
+
 // InputState is the retained state of a text field (the GPUI-entity side
 // of the hybrid): own it in your view struct, render it each frame with
 // ui.Input. Text is a reactive property, so bindings and Changed signals
@@ -86,6 +89,7 @@ type InputState struct {
 	// layout the area last drew, for Up/Down/Home/End.
 	multiline bool
 	lines     []TextLine
+	linesOf   areaKey
 	// scrollX is how far a single-line field's text is scrolled left, so
 	// the caret stays in view when the text is wider than the field (Qt
 	// scrolls a TextInput the same way). Kept by paint.
