@@ -30,6 +30,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/sushvibez/gfx/core/files"
 )
 
 // Format describes one kind of save.
@@ -175,14 +177,14 @@ func (f *Format) Write(path string, v any) error {
 		return err
 	}
 	if _, err := os.Stat(path); err == nil {
-		if err := os.Rename(path, path+".prev"); err != nil {
+		if err := files.Replace(path, path+".prev"); err != nil {
 			return err
 		}
 	}
 	if err := f.step("kept"); err != nil {
 		return err
 	}
-	if err := os.Rename(tname, path); err != nil {
+	if err := files.Replace(tname, path); err != nil {
 		return err
 	}
 	if d, err := os.Open(dir); err == nil { // the renames themselves, durably

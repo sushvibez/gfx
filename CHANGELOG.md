@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `core/files`: `Replace` renames a file over another and, on Windows, tries again for a quarter of a second while a program such as a virus scanner reads the old one. Settings, window layouts, notes and saved games are written with it.
+- `app.Trash` moves a file or folder to the recycle bin, or the desktop's trash on Linux, and never deletes for good: `ErrNoTrash` says there is no bin. `HasTrash`, `InUse` and `IsLink` tell beforehand what to expect.
 - `ui/workbench`: "Open as text" and "Show the text" are offered only for files whose content is text, in the Files menu and in the tab. What is no text and can't be shown offers the system's program and file manager; a picture that can't be read says so, and shows its text if it is that.
 - `render`: a clip inside a rounded one (`PushClipRound`) keeps the round corners that it reaches into; it lost them, so content that clips itself drew over the corners of the card it is in. In `ui/workbench` every pane is cut by its panel's corners. Clips that differ only in their box share one shape on the GPU.
 - `ui/workbench`: `Tool.Fixed` is a tab that stays: no x and no Close, first in its group and in view while the others scroll, and back in a layout that was saved without it. It can still be moved, and hidden at a side. New command "Close all tabs" (`tab.closeAll`); it and "Close other tabs" leave fixed ones, and ask for one tab after the other where one has work in it.

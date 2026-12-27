@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/sushvibez/gfx/core/files"
 )
 
 // Store keeps one layout file per project folder, in Dir. The files are in
@@ -93,7 +95,7 @@ func WriteFile(path string, b []byte) error {
 		err = e
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), path)
+		err = files.Replace(f.Name(), path)
 	}
 	if err != nil {
 		os.Remove(f.Name())

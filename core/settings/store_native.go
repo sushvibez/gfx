@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/sushvibez/gfx/core/files"
 )
 
 // platformStore keeps each settings file as JSON. The file with no name
@@ -75,5 +77,5 @@ func (platformStore) Save(file string, values map[string]any) error {
 	if err := os.WriteFile(tmp, b, 0o644); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return files.Replace(tmp, path)
 }
