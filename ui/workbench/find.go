@@ -33,9 +33,9 @@ func (s *Workbench) searchCommands() []Command {
 		return func() { s.findInFiles(replacing) }
 	}
 	in := func() bool { return s.project != "" }
-	return []Command{
-		{ID: "search.find", Title: "Find in files...", Icon: "search", Keys: "Ctrl+Shift+F", Reserved: true, Enabled: in, Run: begin(false)},
-		{ID: "search.replace", Title: "Replace in files...", Icon: "search", Keys: "Ctrl+Shift+H", Reserved: true, Enabled: in, Run: begin(true)},
+	return []Command{ // not reserved: a terminal finds in itself with these keys
+		{ID: "search.find", Title: "Find in files...", Icon: "search", Keys: "Ctrl+Shift+F", Enabled: in, Run: begin(false)},
+		{ID: "search.replace", Title: "Replace in files...", Icon: "search", Keys: "Ctrl+Shift+H", Enabled: in, Run: begin(true)},
 	}
 }
 
