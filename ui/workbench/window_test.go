@@ -389,6 +389,36 @@ func TestTitleButton(t *testing.T) {
 }
 
 // TestChooseAmongThree: every answer runs its own.
+// TestLoad: a project of the last time can be made ready without showing it.
+func TestLoad(t *testing.T) {
+	dirs := folders(t, "alpha", "beta", "gamma")
+	x := newSite(t, dirs[0])
+	x.s.OpenProject(dirs[1])
+	x.frame()
+	x.win.Close()
+	x.config.Project = ""
+	x.panes = map[string]map[string]*demoPane{}
+	x.start(t)
+	cur := x.win.Current()
+	if n := len(x.win.Workbenches()); n != 1 {
+		t.Fatalf("%d are loaded at the start", n)
+	}
+	for _, d := range append(dirs, dirs[0]) { // the third is not open
+		if err := x.win.Load(d); err != nil {
+			t.Error(err)
+		}
+	}
+	all := x.win.Workbenches()
+	if len(all) != 2 || x.win.Current() != cur || !cur.Shown() || len(x.win.Projects()) != 2 {
+		t.Errorf("%d workbenches, %q open", len(all), x.win.Projects())
+	}
+	x.win.OpenProject(dirs[0])
+	x.frame()
+	if !slices.Contains(all, x.win.Current()) || x.win.Current().Project() != dirs[0] || !x.win.Current().Shown() {
+		t.Error("the loaded one is not what shows")
+	}
+}
+
 func TestChooseAmongThree(t *testing.T) {
 	w := open(t, Options{})
 	got := ""

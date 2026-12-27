@@ -203,12 +203,9 @@ func (w *Window) show(p *openProject) error {
 		return nil
 	}
 	if p.wb == nil {
-		wb, err := w.o.New(p.path)
-		if err != nil {
-			return fmt.Errorf("could not open %s: %w", nameOf(p.path), err)
+		if err := w.load(p); err != nil {
+			return err
 		}
-		w.adopt(wb)
-		p.wb = wb
 	}
 	if !slices.Contains(w.list, p) {
 		w.list = append(w.list, p)
@@ -230,6 +227,27 @@ func (w *Window) show(p *openProject) error {
 		}
 	}
 	w.changed()
+	return nil
+}
+
+// Load makes the workbench of an open project that has not been shown yet,
+// for something in it that is to work already. What shows does not change.
+// A project that is not open stays so.
+func (w *Window) Load(path string) error {
+	p := w.find(path)
+	if p == nil || p.wb != nil {
+		return nil
+	}
+	return w.load(p)
+}
+
+func (w *Window) load(p *openProject) error {
+	wb, err := w.o.New(p.path)
+	if err != nil {
+		return fmt.Errorf("could not open %s: %w", nameOf(p.path), err)
+	}
+	w.adopt(wb)
+	p.wb = wb
 	return nil
 }
 
