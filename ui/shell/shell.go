@@ -158,6 +158,10 @@ type App struct {
 	splash *splash    // the start-up splash (nil without one)
 }
 
+// windowDepth says whether something needs a depth texture of the window's
+// size.
+func (h Hooks) windowDepth() bool { return h.Encode3D != nil && !h.Offscreen3D }
+
 // Hooks are the app-specific extension points; all optional except Init.
 type Hooks struct {
 	// Init runs once after the renderers exist and returns the view
@@ -172,7 +176,7 @@ type Hooks struct {
 	Encode3D func(a *App, enc *gpu.CommandEncoder, target, depth *gpu.TextureView) error
 	// Offscreen3D declares that Encode3D only renders offscreen targets
 	// (View3Ds the 2D pass then draws as images) and never touches target
-	// or depth: the window keeps the pure-2D path, 4x MSAA, so SVG icons
+	// or depth, which is nil then: the window keeps the pure-2D path, 4x MSAA, so SVG icons
 	// and paths are anti-aliased as in a 2D-only window.
 	Offscreen3D bool
 	// Active, when set, says whether the hooks drive frames right now: a
@@ -319,6 +323,7 @@ func Run(o Options, hooks Hooks) error {
 	var r *render.Renderer2D
 	var msaaTex *gpu.Texture
 	var msaaView *gpu.TextureView
+	var spare *room
 	if msaa > 0 {
 		r, err = render.New2DMSAA(device, queue, format, msaa)
 		if err != nil {
@@ -326,6 +331,8 @@ func Run(o Options, hooks Hooks) error {
 		}
 		msaaTex = device.CreateMSAATexture(w, h, format, msaa)
 		msaaView = msaaTex.CreateView()
+		spare = newRoom(device, format, msaa)
+		spare.fill(w, h)
 	} else {
 		r, err = render.New2D(device, queue, format)
 		if err != nil {
@@ -334,6 +341,7 @@ func Run(o Options, hooks Hooks) error {
 	}
 	// The targets are remade on a resize: released as they stand at the end.
 	owned.add(func() {
+		spare.release()
 		if msaaView != nil {
 			msaaView.Release()
 			msaaTex.Release()
@@ -390,7 +398,7 @@ func Run(o Options, hooks Hooks) error {
 
 	var depth *gpu.Texture
 	var depthView *gpu.TextureView
-	if hooks.Encode3D != nil {
+	if hooks.windowDepth() {
 		depth = device.CreateDepthTexture(w, h)
 		depthView = depth.CreateView()
 	}
@@ -591,18 +599,29 @@ func Run(o Options, hooks Hooks) error {
 				w, h = nw, nh
 			}
 			resized = true
-			surface.Configure(device, w, h, format)
+			// The old targets go before the new ones are made, and are
+			// really gone (a released texture lives until the GPU has
+			// finished its last frame), so that the new ones get their
+			// place (room.go).
+			spare.release()
 			if depthView != nil {
 				depthView.Release()
 				depth.Release()
-				depth = device.CreateDepthTexture(w, h)
-				depthView = depth.CreateView()
 			}
 			if msaaView != nil {
 				msaaView.Release()
 				msaaTex.Release()
+			}
+			device.WaitIdle()
+			surface.Configure(device, w, h, format)
+			if depthView != nil {
+				depth = device.CreateDepthTexture(w, h)
+				depthView = depth.CreateView()
+			}
+			if msaaView != nil {
 				msaaTex = device.CreateMSAATexture(w, h, format, msaa)
 				msaaView = msaaTex.CreateView()
+				spare.fill(w, h)
 			}
 		}
 
@@ -917,7 +936,7 @@ func newFont(r *render.Renderer2D, o Options) (*render.Font, error) {
 	data := []byte(nil)
 	path := ""
 	for _, p := range o.FontPaths {
-		if b, err := os.ReadFile(p); err == nil {
+		if b, err := app.MapFile(p); err == nil {
 			data, path = b, p
 			break
 		}

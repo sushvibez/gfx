@@ -134,7 +134,7 @@ func screenshotRun(o Options, hooks Hooks, path string, step func(i int, u *ui.U
 	a.UI = u
 
 	var depthView *gpu.TextureView
-	if hooks.Encode3D != nil {
+	if hooks.windowDepth() {
 		depthTex := device.CreateDepthTexture(o.Width, o.Height)
 		depthView = depthTex.CreateView()
 		owned.add(func() { depthView.Release(); depthTex.Release() })

@@ -139,17 +139,20 @@ func (c *ChildWindow) frame(h *childHost, a *App, force bool) bool {
 	if nw, nh := c.Win.Size(); nw > 0 && nh > 0 && (nw != c.w || nh != c.h) {
 		c.w, c.h = nw, nh
 		resized = true
-		c.surface.Configure(h.device, c.w, c.h, h.format)
 		if c.msaaView != nil {
 			c.msaaView.Release()
 			c.msaaTex.Release()
-			c.msaaTex = h.device.CreateMSAATexture(c.w, c.h, h.format, h.msaa)
-			c.msaaView = c.msaaTex.CreateView()
 		}
 		if c.depthView != nil {
 			c.depthView.Release()
 			c.depth.Release()
 			c.depth, c.depthView = nil, nil
+		}
+		h.device.WaitIdle() // as in Run: the old targets go first
+		c.surface.Configure(h.device, c.w, c.h, h.format)
+		if c.msaaView != nil {
+			c.msaaTex = h.device.CreateMSAATexture(c.w, c.h, h.format, h.msaa)
+			c.msaaView = c.msaaTex.CreateView()
 		}
 	}
 	// A 3D child renders every frame (its scene animates; the 2D UI's
