@@ -1049,23 +1049,22 @@ type Texture struct {
 	// stride. It was width*4 everywhere until glyph sheets went to one
 	// byte a texel.
 	bpt int
-	// acct and bytes are what the texture counts in its device's
-	// AllocatedBytes, given back once on Release.
-	acct  *memAccount
-	bytes int64
+	// acct is what the texture counts in its device's AllocatedBytes,
+	// given back once on Release.
+	acct *memEntry
 }
 
 func (t *Texture) Release() {
-	t.acct.sub(t.bytes)
+	t.acct.release()
 	t.acct = nil
 	wgpuTextureRelease(t.h)
 }
 
 // newTexture creates a texture from desc and counts its memory.
 func (d *Device) newTexture(desc *textureDescriptor, format TextureFormat) *Texture {
-	n := textureBytes(int(desc.size.width), int(desc.size.height), int(desc.size.depthOrArrayLayers),
-		int(desc.mipLevelCount), int(desc.sampleCount), format)
-	return &Texture{h: wgpuDeviceCreateTexture(d.h, desc), bpt: BytesPerTexel(format), acct: d.mem.add(n), bytes: n}
+	return &Texture{h: wgpuDeviceCreateTexture(d.h, desc), bpt: BytesPerTexel(format),
+		acct: d.mem.texture(int(desc.size.width), int(desc.size.height), int(desc.size.depthOrArrayLayers),
+			int(desc.mipLevelCount), int(desc.sampleCount), format)}
 }
 
 func (t *Texture) CreateView() *TextureView {

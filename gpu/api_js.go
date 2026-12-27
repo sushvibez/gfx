@@ -593,13 +593,13 @@ func (e *CommandEncoder) BeginRenderPassOver(view, depth *TextureView) *RenderPa
 type Buffer struct {
 	v    js.Value
 	size int
-	acct *memAccount // counted in its device's AllocatedBytes
-	amap bufferMap   // MapReadAsync's state (timestamps_js.go)
+	acct *memEntry // counted in its device's AllocatedBytes
+	amap bufferMap // MapReadAsync's state (timestamps_js.go)
 }
 
 func (b *Buffer) Release() {
 	b.forgetMap()
-	b.acct.sub(int64(b.size))
+	b.acct.release()
 	b.acct = nil
 	b.v.Call("destroy")
 }
@@ -610,7 +610,7 @@ func (b *Buffer) Size() int { return b.size }
 // CreateBuffer allocates a GPU buffer of size bytes.
 func (d *Device) CreateBuffer(usage BufferUsage, size int) *Buffer {
 	v := d.v.Call("createBuffer", map[string]any{"size": size, "usage": int(usage)})
-	return &Buffer{v: v, size: size, acct: d.mem.add(int64(size))}
+	return &Buffer{v: v, size: size, acct: d.mem.buffer(size)}
 }
 
 // CreateRenderTexture allocates a 2D texture usable as a render target and
@@ -699,10 +699,9 @@ type Texture struct {
 	v js.Value
 	// bpt is the texture's bytes per texel — see the native side.
 	bpt int
-	// acct and bytes are what the texture counts in its device's
-	// AllocatedBytes, given back once on Release.
-	acct  *memAccount
-	bytes int64
+	// acct is what the texture counts in its device's AllocatedBytes,
+	// given back once on Release.
+	acct *memEntry
 	// owned is set for a texture this package created (newTexture) and
 	// cleared by Release; the canvas's current texture is never owned.
 	owned bool
@@ -721,7 +720,7 @@ type Texture struct {
 // recorded after its texture was released: release the two together, as
 // the framework does everywhere.
 func (t *Texture) Release() {
-	t.acct.sub(t.bytes)
+	t.acct.release()
 	t.acct = nil
 	if !t.owned {
 		return
@@ -785,8 +784,7 @@ func destroyDoomed() {
 
 // newTexture wraps a created texture and counts its memory.
 func (d *Device) newTexture(v js.Value, width, height, layers, mips, samples int, format TextureFormat) *Texture {
-	n := textureBytes(width, height, layers, mips, samples, format)
-	return &Texture{v: v, bpt: BytesPerTexel(format), acct: d.mem.add(n), bytes: n, owned: true}
+	return &Texture{v: v, bpt: BytesPerTexel(format), acct: d.mem.texture(width, height, layers, mips, samples, format), owned: true}
 }
 
 func (t *Texture) CreateView() *TextureView {

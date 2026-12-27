@@ -2,7 +2,10 @@
 
 package gpu
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestAllocatedBytes: the device's count follows its buffers and textures
 // as they are created and released, and comes back to where it started.
@@ -59,6 +62,21 @@ func TestAllocatedBytes(t *testing.T) {
 		t.Fatalf("%d GPU errors writing and viewing a volume", n-errs)
 	}
 
+	// The list says what each is and who made it, the largest first.
+	l := d.Allocations()
+	if l[0].What != "buffer" || l[0].Bytes < 1<<20 || !strings.Contains(l[0].By, "gpu.TestAllocatedBytes:") {
+		t.Fatalf("the largest allocation is %+v, want the 1 MB buffer", l[0])
+	}
+	var sum int64
+	found := false
+	for _, a := range l {
+		sum += a.Bytes
+		found = found || a.What == "texture 32x32 rgba8unorm 4 samples" && a.Count == 1 && a.Bytes == 32*32*4*4
+	}
+	if sum != want || !found {
+		t.Fatalf("Allocations add up to %d, want %d:\n%+v", sum, want, l)
+	}
+
 	b.Release()
 	tex.Release()
 	mips.Release()
@@ -68,4 +86,9 @@ func TestAllocatedBytes(t *testing.T) {
 	vol.Release()
 	want = base
 	check("releasing them all")
+	for _, a := range d.Allocations() {
+		if strings.Contains(a.By, "TestAllocatedBytes") {
+			t.Fatalf("released and still listed: %+v", a)
+		}
+	}
 }

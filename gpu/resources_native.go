@@ -219,14 +219,14 @@ type BlendDesc struct {
 type Buffer struct {
 	h    uintptr
 	size int
-	sim  bool        // counted against GFX_SIM_VRAM_MB
-	acct *memAccount // counted in its device's AllocatedBytes
-	amap bufferMap   // MapReadAsync's state (timestamps_native.go)
+	sim  bool      // counted against GFX_SIM_VRAM_MB
+	acct *memEntry // counted in its device's AllocatedBytes
+	amap bufferMap // MapReadAsync's state (timestamps_native.go)
 }
 
 func (b *Buffer) Release() {
 	b.forgetMap()
-	b.acct.sub(int64(b.size))
+	b.acct.release()
 	b.acct = nil
 	if b.sim {
 		simUsed.Add(-int64(b.size))
@@ -254,7 +254,7 @@ func (d *Device) CreateBuffer(usage BufferUsage, size int) *Buffer {
 	if simVRAM > 0 && usage&BufferMapRead == 0 { // a readback's staging is not the scene's
 		return d.simBuffer(desc, size)
 	}
-	return &Buffer{h: wgpuDeviceCreateBuffer(d.h, &desc), size: size, acct: d.mem.add(int64(size))}
+	return &Buffer{h: wgpuDeviceCreateBuffer(d.h, &desc), size: size, acct: d.mem.buffer(size)}
 }
 
 // WriteBuffer schedules a copy of data into b at offset. The bytes are
