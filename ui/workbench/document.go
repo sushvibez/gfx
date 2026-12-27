@@ -243,6 +243,14 @@ func (f *filePane) ID() string      { return f.c.ID }
 func (f *filePane) Title() string   { return filepath.Base(f.path) }
 func (f *filePane) SetFocused(bool) {}
 
+// Place is the file's path, from the project's folder if it is in there.
+func (f *filePane) Place() string {
+	if rel, err := filepath.Rel(f.c.Project, f.path); err == nil && f.c.Project != "" && filepath.IsLocal(rel) {
+		return filepath.ToSlash(rel)
+	}
+	return f.path
+}
+
 // Selection: the file, in the project, and the lines.
 func (f *filePane) Selection() (where, text string) {
 	where = f.path
@@ -281,10 +289,7 @@ func (f *filePane) Close() error {
 }
 
 func (f *filePane) Status() string {
-	out := f.path
-	if rel, err := filepath.Rel(f.c.Project, f.path); err == nil && f.c.Project != "" && filepath.IsLocal(rel) {
-		out = filepath.ToSlash(rel)
-	}
+	out := f.Place()
 	if f.read && f.err == "" {
 		out += "   " + sizeText(f.info.size)
 		if f.text != nil && f.mode == asText {
@@ -319,7 +324,10 @@ type loaded struct {
 }
 
 // readFile reads a file for a pane. old is what the pane has.
-func readFile(path string, old *fileInfo, anyway bool) (l loaded) {
+//
+// Without a viewer (plain) the rest of a file whose start is not text stays
+// unread: a film is not taken into memory to say that it can't be shown.
+func readFile(path string, old *fileInfo, anyway, plain bool) (l loaded) {
 	st, err := os.Stat(path)
 	switch {
 	case err != nil:
@@ -339,6 +347,20 @@ func readFile(path string, old *fileInfo, anyway bool) (l loaded) {
 		return loaded{err: err}
 	}
 	defer h.Close()
+	if plain && !anyway {
+		head := make([]byte, 8192)
+		n, err := io.ReadFull(h, head)
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return loaded{err: err}
+		}
+		if codeview.Binary(head[:n]) {
+			l.binary = true
+			return l
+		}
+		if _, err := h.Seek(0, io.SeekStart); err != nil {
+			return loaded{err: err}
+		}
+	}
 	if l.data, err = io.ReadAll(io.LimitReader(h, maxText)); err != nil {
 		return loaded{err: err}
 	}
@@ -362,9 +384,9 @@ func (f *filePane) reload(anyway bool) {
 		old = &f.info
 	}
 	anyway = anyway || f.read && !f.binary // text that was asked for stays text
-	path := f.path
+	path, plain := f.path, f.viewer == nil
 	f.s.background(func() func() {
-		l := readFile(path, old, anyway)
+		l := readFile(path, old, anyway, plain)
 		return func() { f.got(l) }
 	})
 }
@@ -491,12 +513,14 @@ func (f *filePane) View() ui.Element {
 			}
 		}
 		if f.pageE != "" {
-			return s.Empty("The "+f.viewer.Name+" cannot be shown.", f.pageE, "Show the text", func() { f.setMode(asText) })
+			return s.choices("The "+f.viewer.Name+" cannot be shown.", f.pageE,
+				append(s.outsideItems(f.path)[:1], MenuItem{Label: "Show the text", Run: func() { f.setMode(asText) }})...)
 		}
 		return col.Children(f.page.View())
 	}
 	if f.binary {
-		return s.Empty(name+" is not text.", sizeText(f.info.size), "Open as text", func() { f.setMode(asText) })
+		return s.choices(name+" can't be shown here.", kindName(f.path)+", "+sizeText(f.info.size),
+			append(s.outsideItems(f.path)[:1], MenuItem{Label: "Open as text", Run: func() { f.setMode(asText) }})...)
 	}
 	if f.text == nil {
 		return s.Empty("Reading "+name+"...", "", "", nil)

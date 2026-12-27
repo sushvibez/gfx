@@ -23,8 +23,7 @@ const (
 	fontPx   = 13
 	headerH  = dock.TabStrip
 	tabH     = 27
-	tabMin   = 74
-	tabMax   = 240
+	tabMax   = 320
 )
 
 // Font families registered by setFonts.
@@ -87,18 +86,32 @@ type tipState struct {
 	build uint64
 }
 
-func (s *Workbench) tip(b *ui.DivEl, text string) *ui.DivEl {
+func (s *Workbench) tip(b *ui.DivEl, text string) *ui.DivEl { return s.tipMore(b, text, "") }
+
+// tipMore is a tip with a second, dim line, such as where a file is.
+func (s *Workbench) tipMore(b *ui.DivEl, text, more string) *ui.DivEl {
 	if text == "" || s.drag.on || s.popup() {
 		return b
 	}
-	k := tipKey{s.part, text}
+	k := tipKey{s.part, text + "\n" + more}
 	st := s.tips[k]
 	if st == nil {
 		st = &tipState{}
 		s.tips[k] = st
 	}
 	st.build = s.build
-	return st.Attach(b, text, tipOpts)
+	if more == "" {
+		return st.Attach(b, text, tipOpts)
+	}
+	st.Track(b)
+	if show, _ := st.Due(st.Hovered(), tipOpts); show {
+		tm := ui.CurrentTheme()
+		dim := tm.ToolTipText
+		dim.A *= 0.75
+		ui.AttachTip(b, ui.Div().Col().Gap(2).Padding(6, 12, 6, 12).Rounded(6).Bg(tm.ToolTip).Role(ui.RoleToolTip, text+", "+more).Children(
+			ui.Text(s.elide(text, s.w-60), tm.ToolTipText).SizePx(12), ui.Text(s.elide(more, s.w-60), dim).SizePx(12)))
+	}
+	return b
 }
 
 // dropTips forgets the tips whose elements this build does not have. One
@@ -127,11 +140,11 @@ func (s *Workbench) View() ui.Element {
 	c := s.colors
 	s.arr = s.arrange()
 	clear(s.tabRects)
+	s.dropStrips()
 	s.build++
 	s.part, s.partW = "", 0
 	defer s.dropTips()
 	root := ui.Div().Key(s).AnchorMode().Size(s.w, s.h).Bg(c.Back).Clip()
-	s.projectLine(root)
 	root.Children(at(s.titleBar(), 0, 0))
 	s.rails = s.rails[:0]
 	s.leftRail(root)
@@ -159,16 +172,6 @@ func (s *Workbench) View() ui.Element {
 		root.Children(s.paletteView())
 	}
 	return root
-}
-
-// projectLine draws a thin line along the window's top edge in the project's
-// colour, fading out to the right.
-func (s *Workbench) projectLine(root *ui.DivEl) {
-	if s.project == "" {
-		return
-	}
-	hex := avatarColor(filepath.Base(s.project))
-	root.Children(at(ui.Div().W(s.w).H(2).Gradient(alpha(hex, 1), alpha(hex, 0), 0), 0, 0))
 }
 
 // ---- title bar ----------------------------------------------------------
@@ -461,104 +464,6 @@ func (s *Workbench) outlineButton(ic, label string, run func()) *ui.DivEl {
 		b.Children(Icon(ic, 16, c.Icon))
 	}
 	return b.Children(s.text(label, c.Text))
-}
-
-// group is a tab group: the strip and the active pane.
-func (s *Workbench) group(g dock.GroupBox) ui.Element {
-	box := s.surface(g.Rect)
-	if len(g.Tabs) == 0 {
-		return box.Children(s.welcome(g.Rect))
-	}
-	c := s.colors
-	strip := ui.Div().Row().H(headerH-1).Padding(0, 8, 0, 6).Gap(4).ItemsCenter()
-	shown, widths, over := s.fitTabs(g)
-	x := g.Rect.X + 6
-	boxes := make([]dock.Rect, 0, len(shown))
-	for i, id := range shown {
-		strip.Children(s.tab(g, id, widths[i]))
-		boxes = append(boxes, dock.Rect{X: x, Y: g.Rect.Y + 7, W: widths[i], H: tabH})
-		x += widths[i] + 4
-	}
-	s.tabRects[g.Node.ID] = boxes
-	strip.Children(ui.Div().Grow())
-	if over {
-		var b *ui.DivEl
-		b = s.button("down", "All tabs", 26, c.Icon, func() {
-			r := b.Rect()
-			s.OpenMenuRight(r.X+r.W, r.Y+r.H+4, s.tabsMenu(g))
-		})
-		strip.Children(b)
-	}
-	for _, a := range s.actions(g.Active) {
-		strip.Children(s.button(a.Icon, a.Tip, 26, c.Icon, a.Run))
-	}
-	var more *ui.DivEl
-	more = s.button("more", "Options", 26, c.Icon, func() {
-		r := more.Rect()
-		s.OpenMenuRight(r.X+r.W, r.Y+r.H+4, s.paneMenu(g.Active))
-	})
-	strip.Children(more)
-	return box.Children(strip, ui.Div().H(1).Bg(c.Line), s.body(g.Active, g.Rect.H-headerH))
-}
-
-// fitTabs chooses the tabs a strip has room for and how wide each is. The
-// active tab is always among them; over reports that some are not.
-func (s *Workbench) fitTabs(g dock.GroupBox) (ids []string, widths []float32, over bool) {
-	room := g.Rect.W - 14 - 30 - float32(len(s.actions(g.Active)))*30
-	var sum float32
-	for _, id := range g.Tabs {
-		w := min(8+18+6+s.textWidth(s.title(id))+12+18+5+1, tabMax)
-		widths = append(widths, w)
-		sum += w + 4
-	}
-	if sum <= room {
-		return g.Tabs, widths, false
-	}
-	n := len(g.Tabs)
-	if each := room/float32(n) - 4; each >= tabMin { // narrower tabs fit
-		for i := range widths {
-			widths[i] = min(widths[i], each)
-		}
-		return g.Tabs, widths, false
-	}
-	n = max(int((room-30)/(tabMin+4)), 1)
-	active := 0
-	for i, id := range g.Tabs {
-		if id == g.Active {
-			active = i
-		}
-	}
-	from := min(max(active-n+1, 0), len(g.Tabs)-n)
-	each := max(min((room-30)/float32(n)-4, tabMax), 30)
-	ids, widths = g.Tabs[from:from+n], widths[:0]
-	for range ids {
-		widths = append(widths, each)
-	}
-	return ids, widths, true
-}
-
-func (s *Workbench) tab(g dock.GroupBox, id string, w float32) ui.Element {
-	c := s.colors
-	fg := c.Muted
-	b := ui.Div().Key("tab "+id).Row().Size(w, tabH).Rounded(6).Padding(0, 5, 0, 8).Gap(6).ItemsCenter().Clip()
-	switch {
-	case id == g.Active && s.focus == id:
-		b.Bg(c.Tab).Border(1, c.TabLine)
-		fg = c.Text
-	case id == g.Active:
-		b.Bg(c.TabIdle).Border(1, c.TabIdleLn)
-		fg = c.Text
-	default:
-		b.HoverBg(c.Hover)
-	}
-	b.OnClick(func() { s.Open(id) }).
-		OnSecondaryClick(func() { r := b.Rect(); s.OpenMenu(r.X, r.Y+r.H+4, s.paneMenu(id)) }).
-		Access(ui.Access{Role: ui.RoleTab, Name: s.title(id), Selected: id == g.Active, Checked: -1, Expanded: -1})
-	s.dragSource(b, id)
-	b.Children(Icon(s.iconOf(id), 18, fg), s.text(s.elide(s.title(id), w-8-18-6-12-18-5), fg), ui.Div().Grow(),
-		ui.Div().Size(18, 18).Rounded(4).JustifyCenter().ItemsCenter().HoverBg(c.Hover).OnClick(func() { s.ClosePane(id) }).
-			Role(ui.RoleButton, "Close "+s.title(id)).Children(Icon("close", 14, c.Faint)))
-	return b
 }
 
 // welcome is the main area with no tab: the ways to start.

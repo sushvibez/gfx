@@ -132,6 +132,7 @@ type Workbench struct {
 	arr      dock.Arrangement
 	rails    []dock.Rail
 	tabRects map[int][]dock.Rect
+	strips   map[int]*tabStrip
 	titleL   *ui.DivEl
 	titleR   *ui.DivEl
 
@@ -165,7 +166,7 @@ type Workbench struct {
 func New(o Options) *Workbench {
 	s := &Workbench{shared: &shared{}, opts: o, cfg: config{dir: o.ConfigDir}, tools: map[string]*Tool{}, panes: map[string]*held{},
 		commands: map[string]*Command{}, layout: dock.New(), freshLayout: true, w: 1280, h: 800,
-		tips: map[tipKey]*tipState{}, openers: map[string]func(string){}, tabRects: map[int][]dock.Rect{}}
+		tips: map[tipKey]*tipState{}, openers: map[string]func(string){}, tabRects: map[int][]dock.Rect{}, strips: map[int]*tabStrip{}}
 	s.router.Map = &s.keymap
 	s.problems.s = s
 
@@ -448,6 +449,9 @@ func (s *Workbench) Open(id string) {
 		return
 	}
 	s.layout.Show(id)
+	if g := s.layout.GroupOf(id); g != nil && s.strips[g.ID] != nil {
+		s.strips[g.ID].active = "" // bring its tab into view
+	}
 	if t := s.tools[id]; t != nil && t.Share > 0 {
 		if place := s.layout.PlaceOf(id); place == dock.Bottom || place == dock.BottomRight {
 			s.layout.GrowBottom(t.Share * s.h)

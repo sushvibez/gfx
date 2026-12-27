@@ -175,9 +175,9 @@ func (f *files) list() []Row {
 		} else {
 			r.Open = func() { f.Shell.OpenFile(n.path) }
 			r.Menu = func() []MenuItem {
-				return []MenuItem{{Label: "Open", Run: r.Open},
+				return append([]MenuItem{{Label: "Open", Run: r.Open},
 					{Label: "Open as text", Icon: "code", Disabled: f.Shell.tools[FileID] == nil, Run: func() { f.Shell.OpenAsText(n.path) }},
-					{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}}
+					{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, {}}, f.Shell.outsideItems(n.path)...)
 			}
 		}
 		if depth == 0 {

@@ -5,6 +5,7 @@ package workbench
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,34 @@ func TestScreens(t *testing.T) {
 			n.keep(sentNote{Time: time.Date(2026, 1, 2, 15, 4, 0, 0, time.Local), To: "Rounded corners", Text: "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight"})
 			n.keep(sentNote{Time: time.Date(2026, 1, 3, 9, 30, 0, 0, time.Local), To: "Rounded corners", Text: "The corners are too round."})
 		}},
+		{"tabs", []size{std, big, narrow}, func(s *Workbench) {
+			if err := s.Register(FileTool()); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			ids := manyTabs(t, s, dir, 14)
+			write(t, dir, map[string]string{"film.mp4": "\x00\x00"})
+			s.OpenFile(filepath.Join(dir, "film.mp4"))
+			s.w, s.h = 1437, 851
+			s.View()
+			g := s.arrange().Groups[0]
+			s.strip(g.Node.ID).hover.Set(true)
+			s.tabsMenu(g.Node.ID, 1040, 84)
+			s.menu.hl = slices.Index(ids, ids[2])
+		}},
+		{"tabsbar", []size{std}, func(s *Workbench) {
+			if err := s.Register(FileTool()); err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			manyTabs(t, s, dir, 14)
+			write(t, dir, map[string]string{"film.mp4": "\x00\x00"})
+			s.OpenFile(filepath.Join(dir, "film.mp4"))
+			s.w, s.h = 1437, 851
+			s.View()
+			s.strips[s.arr.Groups[0].Node.ID].drag = true
+			s.strips[s.arr.Groups[0].Node.ID].scroll.X -= 90
+		}},
 		{"palette", []size{std, narrow}, func(s *Workbench) { s.openPalette() }},
 		{"menu", []size{std}, func(s *Workbench) { s.OpenMenuRight(1390, 90, s.paneMenu(chatID)) }},
 		{"mainmenu", []size{std}, func(s *Workbench) { s.OpenMenu(40, 40, s.mainMenu()) }},
@@ -142,7 +171,7 @@ func TestScreens(t *testing.T) {
 		{"noproject", []size{std}, func(s *Workbench) { s.openProject("") }},
 	} {
 		for _, theme := range []string{"dark", "light"} {
-			if theme == "light" && sc.name != "first" && sc.name != "full" && sc.name != "notes" {
+			if theme == "light" && sc.name != "first" && sc.name != "full" && sc.name != "notes" && sc.name != "tabs" && sc.name != "tabsbar" {
 				continue // the same shapes in the same colours as those
 			}
 			for _, z := range sc.sizes {

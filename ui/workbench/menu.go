@@ -18,6 +18,7 @@ type MenuItem struct {
 	Note              string // at the end, with a yellow dot: it wants attention
 	Checked, Disabled bool
 	Run               func()
+	Close             func() // an x at the end does this; the menu stays
 }
 
 type menu struct {
@@ -25,6 +26,9 @@ type menu struct {
 	x, y  float32
 	right bool // x is the menu's right edge
 	hl    int  // the item the arrow keys are on, -1 none
+
+	scroll ui.ScrollState // of a menu taller than the window
+	follow bool           // bring the item hl into view
 }
 
 // OpenMenu opens a menu with its top left corner at a window position.
@@ -63,7 +67,7 @@ func (s *Workbench) menuKey(ev app.KeyEvent) bool {
 				i = 0
 			}
 			if m.items[i].can() {
-				m.hl = i
+				m.hl, m.follow = i, true
 				break
 			}
 		}
@@ -101,19 +105,30 @@ func (s *Workbench) menuView() ui.Element {
 		if it.Avatar != "" && it.Checked {
 			need += 24
 		}
+		if it.Close != nil {
+			need += 34
+		}
 		w = max(w, need+12)
 	}
 	w = min(w, 420, s.w-8)
 	box := ui.Div().Col().W(w).P(6).Rounded(8).Bg(c.Popup).Border(1, c.PopupLine).Shadow(20, 0, 8, ui.RGBA{A: 0.4}).Role(ui.RoleMenu, "")
+	rows := ui.Div().Col().W(w - 12)
+	var h, at float32 // of the rows so far, and where the item hl is
 	for i, it := range m.items {
+		if i == m.hl {
+			at = h
+		}
 		if it.Label == "" {
-			box.Children(ui.Div().H(9).PadXY(6, 4).Children(ui.Div().H(1).Bg(c.PopupLine)))
+			h += 9
+			rows.Children(ui.Div().H(9).PadXY(6, 4).Children(ui.Div().H(1).Bg(c.PopupLine)))
 			continue
 		}
 		if it.Run == nil {
-			box.Children(ui.Div().Row().H(24).PadXY(8, 0).ItemsCenter().Children(ui.Text(it.Label, c.Faint).SizePx(12)))
+			h += 24
+			rows.Children(ui.Div().Row().H(24).PadXY(8, 0).ItemsCenter().Children(ui.Text(it.Label, c.Faint).SizePx(12)))
 			continue
 		}
+		h += 28
 		fg, ic := c.Text, c.Icon
 		row := ui.Div().Row().H(28).PadXY(8, 0).Gap(8).Rounded(5).ItemsCenter()
 		if it.Disabled {
@@ -146,6 +161,9 @@ func (s *Workbench) menuView() ui.Element {
 		if tick {
 			room -= 24
 		}
+		if it.Close != nil {
+			room -= 34
+		}
 		label := s.elide(it.Label, room)
 		row.Children(s.text(label, fg))
 		if left := room - s.textWidth(label) - 8; it.Detail != "" && left > 30 {
@@ -161,8 +179,21 @@ func (s *Workbench) menuView() ui.Element {
 		if it.Keys != "" {
 			row.Children(s.text(it.Keys, c.Faint))
 		}
-		box.Children(row)
+		if it.Close != nil {
+			row.Children(ui.Div().Size(18, 18).Rounded(4).JustifyCenter().ItemsCenter().HoverBg(c.Press).OnClick(it.Close).
+				Role(ui.RoleButton, "Close "+it.Label).Children(Icon("close", 14, c.Muted)))
+		}
+		rows.Children(row)
 	}
+	if room := s.h - 8 - 12; h > room {
+		if m.follow {
+			m.scroll.Y = max(min(m.scroll.Y, at), at+28-room)
+		}
+		box.Children(ui.Scroll(&m.scroll).W(w - 12).H(room).BarColor(barColor).Children(rows))
+	} else {
+		box.Children(rows)
+	}
+	m.follow = false
 	x := m.x
 	if m.right {
 		x -= w
@@ -274,14 +305,6 @@ func (s *Workbench) toolsMenu() []MenuItem {
 	}
 	if len(tabs) > 0 {
 		items = append(append(items, MenuItem{}, MenuItem{Label: "Tabs"}), tabs...)
-	}
-	return items
-}
-
-func (s *Workbench) tabsMenu(g dock.GroupBox) []MenuItem {
-	var items []MenuItem
-	for _, id := range g.Tabs {
-		items = append(items, MenuItem{Label: s.title(id), Icon: s.iconOf(id), Checked: id == g.Active, Run: func() { s.Open(id) }})
 	}
 	return items
 }
