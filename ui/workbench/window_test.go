@@ -388,6 +388,66 @@ func TestTitleButton(t *testing.T) {
 	}
 }
 
+// TestHide: a program may hide its window where the user closes it. All goes
+// on in it but the drawing, and a question brings it back.
+func TestHide(t *testing.T) {
+	dirs := folders(t, "alpha", "beta")
+	x := newSite(t, dirs[0])
+	hide, frames := true, 0
+	x.win.o.Closing = func() bool {
+		if hide {
+			x.win.Hide()
+		}
+		return hide
+	}
+	x.win.o.Frame = func() { frames++ }
+	x.press("Close")
+	if !x.win.Hidden() || x.win.closing || x.win.InFront() || x.s.Shown() {
+		t.Fatal("it is not hidden")
+	}
+	posted := false
+	x.win.Current().Post(func() { posted = true })
+	before := frames
+	x.win.frame(0.1, nil, nil)
+	if !posted || frames != before+1 {
+		t.Error("the work stands still")
+	}
+	if len(x.closed) != 0 {
+		t.Error("something was closed")
+	}
+	if x.win.Hooks().Paused(nil) != true {
+		t.Error("it is drawn")
+	}
+	x.win.Show()
+	if x.win.Hidden() || !x.win.Current().Shown() || x.win.Hooks().Paused(nil) {
+		t.Fatal("it does not come back")
+	}
+
+	// Another project can be asked for while it is hidden.
+	x.win.Hide()
+	x.win.OpenProject(dirs[1])
+	if x.win.Hidden() || x.win.Current().Project() != dirs[1] || x.win.find(dirs[0]).wb.Shown() {
+		t.Error("the project does not show")
+	}
+
+	// To exit is another thing, and what it asks has to be seen.
+	x.s = x.win.Current()
+	x.s.Open(canvasID)
+	x.frame()
+	x.panes[dirs[1]][canvasID].busy = "An export is running."
+	x.win.Hide()
+	x.win.Quit()
+	if x.win.Hidden() || x.win.Current().dialog == nil || x.win.closing {
+		t.Error("the question is not there")
+	}
+	x.win.Current().closeDialog()
+	x.panes[dirs[1]][canvasID].busy = ""
+	hide = false
+	if !x.win.mayClose() {
+		t.Error("the program does not hide it, and it does not close")
+	}
+}
+
 // TestChooseAmongThree: every answer runs its own.
 // TestLoad: a project of the last time can be made ready without showing it.
 func TestLoad(t *testing.T) {

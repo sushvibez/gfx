@@ -185,6 +185,10 @@ type Hooks struct {
 	// while it reports false. Nil: always, when FrameStart (without
 	// EventDriven) or Encode3D is set.
 	Active func(a *App) bool
+	// Paused, when set, says that nothing is to be drawn now: the window is
+	// hidden. FrameStart still runs whenever the window is woken, and
+	// drawing goes on with the frame after it reports false.
+	Paused func(a *App) bool
 	// Close runs once when the app ends (the window closed, or a headless
 	// capture finished), after the last frame and while the device is still
 	// alive: release here what Init and the frames made. What the hooks
@@ -623,6 +627,14 @@ func Run(o Options, hooks Hooks) error {
 				msaaView = msaaTex.CreateView()
 				spare.fill(w, h)
 			}
+		}
+
+		if rendered > 0 && o.MaxFrames == 0 && hooks.Paused != nil && hooks.Paused(a) {
+			// The damage stays noted for when it goes on.
+			if runtime.GOOS != "js" {
+				win.WaitEvent(250 * time.Millisecond)
+			}
+			return true
 		}
 
 		// Present on damage only (GPUI-style): a frame whose inputs cannot

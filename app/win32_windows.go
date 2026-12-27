@@ -94,6 +94,8 @@ var (
 	createWindowExW           func(exStyle uint32, className, windowName *uint16, style uint32, x, y, w, h int32, parent, menu, instance uintptr, param uintptr) uintptr
 	setWindowTextW            func(hwnd uintptr, text *uint16) int32
 	showWindow                func(hwnd uintptr, cmd int32) int32
+	isIconic                  func(hwnd uintptr) int32
+	setForegroundWindow       func(hwnd uintptr) int32
 	isZoomed                  func(hwnd uintptr) int32
 	setCapture                func(hwnd uintptr) uintptr
 	getCapture                func() uintptr
@@ -301,6 +303,8 @@ var loadWin32 = sync.OnceValue(func() error {
 	user32.Bind(&createWindowExW, "CreateWindowExW")
 	user32.Bind(&setWindowTextW, "SetWindowTextW")
 	user32.Bind(&showWindow, "ShowWindow")
+	user32.Bind(&isIconic, "IsIconic")
+	user32.Bind(&setForegroundWindow, "SetForegroundWindow")
 	user32.Bind(&isZoomed, "IsZoomed")
 	user32.Bind(&setCapture, "SetCapture")
 	user32.Bind(&getCapture, "GetCapture")
@@ -1313,6 +1317,18 @@ func (w *Window) Hide() { showWindow(w.hwnd, 0 /*SW_HIDE*/) }
 // Show makes the window visible without stealing foreground focus order
 // games rely on (SW_SHOW keeps the normal activation path).
 func (w *Window) Show() { showWindow(w.hwnd, 5 /*SW_SHOW*/) }
+
+// Raise shows the window, also when it is hidden or minimised, and brings
+// it to the front. The system may refuse the last part to a program that the
+// user is not working with; the taskbar then marks the window.
+func (w *Window) Raise() {
+	if isIconic(w.hwnd) != 0 {
+		showWindow(w.hwnd, 9) // SW_RESTORE: maximised again if it was
+	} else {
+		w.Show()
+	}
+	setForegroundWindow(w.hwnd)
+}
 
 var _ Host = (*Window)(nil)
 

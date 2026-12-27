@@ -440,6 +440,9 @@ func (w *Window) Show() {
 	w.canvas.Get("style").Set("visibility", "")
 }
 
+// Raise is Show: a page cannot come to the front by itself.
+func (w *Window) Raise() { w.Show() }
+
 var _ Host = (*Window)(nil)
 
 // Close, Minimize and ToggleMaximize exist for API parity with the desktop

@@ -842,7 +842,7 @@ func (s *Workbench) addBuiltinCommands() {
 		}},
 		{ID: "layout.reset", Title: "Reset layout", Icon: "refresh", Run: s.ResetLayout},
 		{ID: "themes", Title: "Themes...", Icon: "settings", Run: s.openThemes},
-		{ID: "app.quit", Title: "Quit", Icon: "close", Keys: "Ctrl+Q", Run: s.quit},
+		{ID: "app.quit", Title: "Exit", Icon: "close", Keys: "Ctrl+Q", Run: s.quit},
 	} {
 		if err := s.AddCommand(c); err != nil {
 			panic(err) // two built-in shortcuts clash
@@ -862,7 +862,7 @@ func (s *Workbench) quit() {
 		s.win.Quit()
 		return
 	}
-	s.whenIdle("", "Quit", func() {
+	s.whenIdle("", "Exit", func() {
 		s.closing = true
 		if s.app != nil && s.app.Win != nil {
 			s.app.Win.Close()

@@ -129,7 +129,7 @@ func TestMenuCommands(t *testing.T) {
 	for _, x := range w.s.mainMenu() {
 		labels = append(labels, x.Label)
 	}
-	if n := len(labels); labels[n-2] != "About" || !strings.HasPrefix(labels[n-1], "Quit") {
+	if n := len(labels); labels[n-2] != "About" || !strings.HasPrefix(labels[n-1], "Exit") {
 		t.Errorf("%q", labels)
 	}
 }

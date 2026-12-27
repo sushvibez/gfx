@@ -255,7 +255,13 @@ func (s *Workbench) titleBar() ui.Element {
 	right.Children(
 		win("hide", "Minimize", c.Hover, onWin((*app.Window).Minimize)),
 		win(max, "Maximize", c.Hover, onWin((*app.Window).ToggleMaximize)),
-		win("close", "Close", alpha(0xe04050, 0.9), s.quit))
+		win("close", "Close", alpha(0xe04050, 0.9), func() {
+			if s.win != nil {
+				s.win.userCloses()
+			} else {
+				s.quit()
+			}
+		}))
 	s.titleL, s.titleR = left, right
 	return ui.Div().Row().Size(s.w, titleH).Children(left, ui.Div().Grow(), right)
 }

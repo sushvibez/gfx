@@ -1178,6 +1178,25 @@ func (w *Window) ToggleMaximize() {
 	xFlush(w.display)
 }
 
+// Raise shows the window, also when it is hidden or minimised, and asks the
+// window manager to bring it to the front (EWMH _NET_ACTIVE_WINDOW), which
+// may only mark it instead.
+func (w *Window) Raise() {
+	if w.display == 0 || w.win == 0 {
+		return
+	}
+	w.Show()
+	var ev xEvent
+	*(*int32)(unsafe.Pointer(&ev.data[0])) = xClientMessage
+	ev.data[4] = uint64(w.win)
+	ev.data[5] = uint64(xInternAtom(w.display, "_NET_ACTIVE_WINDOW", 0))
+	*(*int32)(unsafe.Pointer(&ev.data[6])) = 32
+	ev.data[7] = 2 // source: the user, through a pager or a tray
+	root := xDefaultRootWindow(w.display)
+	xSendEvent(w.display, root, 0, 0x180000, &ev)
+	xFlush(w.display)
+}
+
 // startMoveResize hands the current drag to the window manager (EWMH
 // _NET_WM_MOVERESIZE): the WM moves/resizes the window from here on.
 func (w *Window) startMoveResize(action int32) {

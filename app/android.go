@@ -338,6 +338,9 @@ func (w *Window) Hide() {}
 // Show is a no-op on Android.
 func (w *Window) Show() {}
 
+// Raise is a no-op on Android.
+func (w *Window) Raise() {}
+
 var _ Host = (*Window)(nil)
 
 // SetPointerCapture is not available on Android (touch input has no cursor).

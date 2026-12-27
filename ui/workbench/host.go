@@ -93,7 +93,11 @@ func (s *Workbench) Hooks() uishell.Hooks { return hooks(s, func() *Workbench { 
 // Hooks connect the window to the runner, as Workbench.Hooks does. Whether a
 // tool draws 3D is taken from the project that shows now: all are to have the
 // same tools.
-func (w *Window) Hooks() uishell.Hooks { return hooks(w, w.Current) }
+func (w *Window) Hooks() uishell.Hooks {
+	h := hooks(w, w.Current)
+	h.Paused = func(*uishell.App) bool { return w.away }
+	return h
+}
 
 // surface is what a window or a capture drives: a Workbench or a Window.
 type surface interface {

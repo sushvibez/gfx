@@ -35,6 +35,15 @@ type WindowConfig struct {
 	// (Workbench.Choose on Window.Current). Work that a pane reports as
 	// Busy is asked about after it. Nil: nothing else is asked.
 	Leave func(projects []string, quit bool, then func())
+	// Closing is asked when the user closes the window: its own button,
+	// Alt+F4, the taskbar, but not the command to exit. True means that the
+	// program sees to it, now or a little later: it hides the window
+	// (Window.Hide), or ends it. Nil, or false, is Window.Quit.
+	Closing func() bool
+	// Frame is called after each frame's work, also while the window is
+	// hidden, at least four times a second: to compare what little a
+	// program wants to know, not to work. Nil: nobody wants to know.
+	Frame func()
 	// Front is called when the window has opened and whenever it comes to
 	// the front again: the time to look at what other programs may have
 	// changed, on another goroutine. Nil: nobody wants to know.
@@ -65,7 +74,42 @@ type Window struct {
 	closing bool     // the window may close without asking
 	done    bool
 	inFront bool // the window has the keyboard
+	away    bool // see Hide
 	button  *TitleButton
+}
+
+// InFront reports whether the user works with the window: it is there and
+// has the keyboard.
+func (w *Window) InFront() bool { return w.inFront && !w.away }
+
+// Hidden reports whether Hide has taken the window from the screen.
+func (w *Window) Hidden() bool { return w.away }
+
+// Hide takes the window from the screen and from the taskbar. Everything in
+// it goes on as in a project that does not show, and nothing is drawn. The
+// program has to have another way back to Show, such as an icon in the
+// system tray.
+func (w *Window) Hide() {
+	if w.away {
+		return
+	}
+	w.away = true
+	w.cur.wb.leave()
+	if w.app != nil && w.app.Win != nil {
+		w.app.Win.Hide()
+	}
+}
+
+// Show brings the window to the front, hidden, minimised or only behind
+// others.
+func (w *Window) Show() {
+	if w.away {
+		w.away = false
+		w.cur.wb.enter()
+	}
+	if w.app != nil && w.app.Win != nil {
+		w.app.Win.Raise()
+	}
 }
 
 // SetTitleButton shows a button in the title bar, whichever project shows,
@@ -199,6 +243,9 @@ func (w *Window) showEmpty() error {
 
 // show brings a project to the front. When that fails nothing changes.
 func (w *Window) show(p *openProject) error {
+	if w.away {
+		w.Show()
+	}
 	if p == w.cur {
 		return nil
 	}
@@ -360,6 +407,9 @@ func (w *Window) settle(list []*openProject, what string, then func()) {
 		keep = append(keep, k...)
 		add(&unsaved, text)
 	}
+	if w.away && len(busy)+len(unsaved) > 0 {
+		w.Show() // for the question
+	}
 	s := w.cur.wb
 	s.askBusy(strings.Join(busy, "\n"), what, func() { s.askKeepers(keep, strings.Join(unsaved, "\n"), what, then) })
 }
@@ -367,7 +417,7 @@ func (w *Window) settle(list []*openProject, what string, then func()) {
 // Quit closes the window, asking first if that would stop or lose work.
 func (w *Window) Quit() {
 	if w.o.Leave == nil {
-		w.QuitThen("Quit", nil)
+		w.QuitThen("Exit", nil)
 		return
 	}
 	var paths []string
@@ -376,7 +426,7 @@ func (w *Window) Quit() {
 			paths = append(paths, p.path)
 		}
 	}
-	w.o.Leave(paths, true, func() { w.QuitThen("Quit", nil) })
+	w.o.Leave(paths, true, func() { w.QuitThen("Exit", nil) })
 }
 
 // QuitThen is Quit by a program that has its own reason, such as a restart,
@@ -399,9 +449,15 @@ func (w *Window) QuitThen(what string, then func()) {
 // the workbench: Alt+F4, the taskbar.
 func (w *Window) mayClose() bool {
 	if !w.closing {
-		w.Quit() // closes the window by itself when there is nothing to ask
+		w.userCloses() // closes the window by itself when there is nothing to ask
 	}
 	return w.closing
+}
+
+func (w *Window) userCloses() {
+	if w.o.Closing == nil || !w.o.Closing() {
+		w.Quit()
+	}
 }
 
 // step shows the next open project (1) or the one before (-1).
@@ -462,7 +518,7 @@ func (w *Window) View() ui.Element { return w.cur.wb.View() }
 
 func (w *Window) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) {
 	for _, p := range slices.Clone(w.list) {
-		if p != w.cur && p.wb != nil {
+		if (p != w.cur || w.away) && p.wb != nil {
 			p.wb.runPosted()
 		}
 	}
@@ -473,8 +529,13 @@ func (w *Window) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) {
 			}
 		}
 	}
-	w.cur.wb.frame(dt, mouse, ks)
+	if !w.away {
+		w.cur.wb.frame(dt, mouse, ks)
+	}
 	w.look()
+	if w.o.Frame != nil {
+		w.o.Frame()
+	}
 }
 
 func (w *Window) attach(a *uishell.App) {
