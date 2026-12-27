@@ -13,8 +13,9 @@ type Placer interface{ Place() string }
 
 const (
 	tabGap    = 4
-	tabsLeft  = 6  // before the first tab
-	tabPeek   = 28 // how much of its neighbours shows beside a tab that was scrolled to
+	tabX      = 18 + 5 // the x and what is beside it
+	tabsLeft  = 6      // before the first tab
+	tabPeek   = 28     // how much of its neighbours shows beside a tab that was scrolled to
 	tabsBarH  = 3
 	tabsGrabH = 7 // the bar takes the pointer above the tabs
 )
@@ -62,20 +63,32 @@ type tabFit struct {
 	total  float32 // of all, with the gaps between them
 	room   float32 // what the strip has for them
 	over   bool    // they don't fit
+	// The first tabs are fixed: they stand before the strip and do not
+	// scroll. total and room are without them.
+	fixed  int
+	fixedW float32
 }
 
 func (s *Workbench) fitTabs(g dock.GroupBox) tabFit {
 	f := tabFit{room: g.Rect.W - tabsLeft - 8 - 30 - float32(len(s.actions(g.Active)))*30}
-	for _, id := range g.Tabs {
-		w := min(8+18+6+s.textWidth(s.title(id))+12+18+5+1, tabMax)
+	for i, id := range g.Tabs {
+		w := 8 + 18 + 6 + s.textWidth(s.title(id)) + 12 + tabX + 1
+		if s.fixed(id) && f.fixed == i {
+			w = min(w-tabX, tabMax)
+			f.fixed++
+			f.fixedW += w + tabGap
+		} else {
+			w = min(w, tabMax)
+			f.total += w + tabGap
+		}
 		f.widths = append(f.widths, w)
-		f.total += w + tabGap
 	}
 	f.total -= tabGap
+	f.room -= f.fixedW
 	if f.over = f.total > f.room; f.over {
 		f.room = max(f.room-30, 40) // the arrow
 		f.total = -tabGap
-		for i := range f.widths {
+		for i := f.fixed; i < len(f.widths); i++ {
 			f.widths[i] = min(f.widths[i], f.room)
 			f.total += f.widths[i] + tabGap
 		}
@@ -83,9 +96,9 @@ func (s *Workbench) fitTabs(g dock.GroupBox) tabFit {
 	return f
 }
 
-// span is where tab i lies among all of them.
+// span is where tab i lies among those that scroll.
 func (f tabFit) span(i int) (from, to float32) {
-	for _, w := range f.widths[:i] {
+	for _, w := range f.widths[f.fixed:i] {
 		from += w + tabGap
 	}
 	return from, from + f.widths[i]
@@ -98,7 +111,7 @@ func (t *tabStrip) settle(g dock.GroupBox, f tabFit) {
 	if t.active != g.Active || t.room != f.room {
 		t.active, t.room = g.Active, f.room
 		for i, id := range g.Tabs {
-			if id == g.Active {
+			if id == g.Active && i >= f.fixed {
 				from, to := f.span(i)
 				peek := min(tabPeek, (f.room-(to-from))/2)
 				x = max(min(x, from-peek), to+peek-f.room)
@@ -117,6 +130,9 @@ func (s *Workbench) hiddenTabs(g dock.GroupBox) []string {
 	t.settle(g, f)
 	var out []string
 	for i, id := range g.Tabs {
+		if i < f.fixed {
+			continue
+		}
 		if from, to := f.span(i); from < t.scroll.X-1 || to > t.scroll.X+f.room+1 {
 			out = append(out, id)
 		}
@@ -136,9 +152,18 @@ func (s *Workbench) group(g dock.GroupBox) ui.Element {
 	t.settle(g, f)
 	tabs := ui.Div().Row().H(headerH - 1).Gap(tabGap).ItemsCenter()
 	left := g.Rect.X + tabsLeft
-	x := left - t.scroll.X
 	boxes := make([]dock.Rect, 0, len(g.Tabs))
+	for i, id := range g.Tabs[:f.fixed] {
+		w := f.widths[i]
+		row.Children(s.tab(g, id, w))
+		boxes = append(boxes, dock.Rect{X: left, Y: g.Rect.Y + 7, W: w, H: tabH})
+		left += w + tabGap
+	}
+	x := left - t.scroll.X
 	for i, id := range g.Tabs {
+		if i < f.fixed {
+			continue
+		}
 		w := f.widths[i]
 		tabs.Children(s.tab(g, id, w))
 		// Where a tab can be dropped: one that is out of view has no width.
@@ -213,7 +238,7 @@ func (s *Workbench) tabsBar(t *tabStrip, f tabFit) ui.Element {
 			}
 			s.Redraw()
 		})
-	return at(grab.Children(at(ui.Div().Size(w, tabsBarH).Rounded(tabsBarH/2).Bg(col), 0, 2)), tabsLeft+x, 0)
+	return at(grab.Children(at(ui.Div().Size(w, tabsBarH).Rounded(tabsBarH/2).Bg(col), 0, 2)), tabsLeft+f.fixedW+x, 0)
 }
 
 func (s *Workbench) tab(g dock.GroupBox, id string, w float32) ui.Element {
@@ -234,7 +259,11 @@ func (s *Workbench) tab(g dock.GroupBox, id string, w float32) ui.Element {
 		OnSecondaryClick(func() { r := b.Rect(); s.OpenMenu(r.X, r.Y+r.H+4, s.paneMenu(id)) }).
 		Access(ui.Access{Role: ui.RoleTab, Name: s.title(id), Selected: id == g.Active, Checked: -1, Expanded: -1})
 	s.dragSource(b, id)
-	b.Children(Icon(s.iconOf(id), 18, fg), s.text(s.elide(s.title(id), w-8-18-6-12-18-5), fg), ui.Div().Grow(),
+	if s.fixed(id) {
+		b.Children(Icon(s.iconOf(id), 18, fg), s.text(s.elide(s.title(id), w-8-18-6-12), fg))
+		return s.tipMore(b, s.title(id), s.placeOf(id))
+	}
+	b.Children(Icon(s.iconOf(id), 18, fg), s.text(s.elide(s.title(id), w-8-18-6-12-tabX), fg), ui.Div().Grow(),
 		ui.Div().Size(18, 18).Rounded(4).JustifyCenter().ItemsCenter().HoverBg(c.Hover).OnClick(func() { s.ClosePane(id) }).
 			Role(ui.RoleButton, "Close "+s.title(id)).Children(Icon("close", 14, c.Faint)))
 	return s.tipMore(b, s.title(id), s.placeOf(id))

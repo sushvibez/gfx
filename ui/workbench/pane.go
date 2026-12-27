@@ -29,6 +29,7 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sushvibez/gfx/app"
@@ -147,6 +148,11 @@ type Tool struct {
 	// Tab, with a side as Slot, puts the icon on that side's rail and
 	// opens the tool as a tab. Where the user moves it, it opens from then.
 	Tab bool
+	// Fixed keeps it: its tab has no x, stands first in its group and stays
+	// in view while others scroll, and no command closes it. The user can move
+	// it to another place, and hide it at a side, where its icon stays. A
+	// layout without it gets it back.
+	Fixed bool
 
 	notes *NotesOptions
 }
@@ -204,6 +210,33 @@ func (s *Workbench) placeTool(t *Tool) {
 		s.layout.AddTool(t.ID, t.Slot, t.Open && s.freshLayout)
 	} else if t.Open && s.freshLayout && s.layout.GroupOf(t.ID) == nil {
 		s.layout.MoveToMain(t.ID, 0, -1)
+	}
+	if t.Fixed {
+		if s.layout.GroupOf(t.ID) == nil && s.layout.HomeOf(t.ID) == "" {
+			s.layout.AddTab(t.ID)
+		}
+		s.fixedFirst()
+	}
+}
+
+// fixed: the pane is one that stays.
+func (s *Workbench) fixed(id string) bool {
+	t := s.tools[id]
+	return t != nil && t.Fixed
+}
+
+// fixedFirst puts the fixed tabs at the head of their groups.
+func (s *Workbench) fixedFirst() {
+	for _, g := range s.layout.Groups() {
+		slices.SortStableFunc(g.Tabs, func(a, b string) int {
+			switch x, y := s.fixed(a), s.fixed(b); {
+			case x && !y:
+				return -1
+			case y && !x:
+				return 1
+			}
+			return 0
+		})
 	}
 }
 

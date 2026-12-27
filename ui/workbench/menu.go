@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"path/filepath"
+	"slices"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
@@ -320,16 +321,13 @@ func (s *Workbench) paneMenu(id string) []MenuItem {
 				}
 			}}
 		}
-		others := func() {
-			for _, t := range append([]string(nil), g.Tabs...) {
-				if t != id {
-					s.ClosePane(t)
-				}
-			}
+		others := slices.DeleteFunc(slices.Clone(g.Tabs), func(t string) bool { return t == id || s.fixed(t) })
+		items = append(items, MenuItem{}, split("Split right", "splitR", dock.EdgeRight), split("Split down", "splitD", dock.EdgeBottom), MenuItem{})
+		if !s.fixed(id) {
+			items = append(items, MenuItem{Label: "Close", Icon: "close", Keys: s.keymap.Text("tab.close"), Run: func() { s.ClosePane(id) }})
 		}
-		return append(items, MenuItem{}, split("Split right", "splitR", dock.EdgeRight), split("Split down", "splitD", dock.EdgeBottom), MenuItem{},
-			MenuItem{Label: "Close", Icon: "close", Keys: s.keymap.Text("tab.close"), Run: func() { s.ClosePane(id) }},
-			MenuItem{Label: "Close other tabs", Disabled: len(g.Tabs) < 2, Run: others})
+		return append(items, MenuItem{Label: "Close other tabs", Disabled: len(others) == 0, Run: func() { s.closeTabs(others) }},
+			s.commandItem("tab.closeAll"))
 	}
 	if place != "" {
 		items = append(items, MenuItem{}, MenuItem{Label: "Hide", Icon: "hide", Keys: s.keymap.Text("tool." + id), Run: func() { s.hide(id) }})

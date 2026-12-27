@@ -389,6 +389,7 @@ func (s *Workbench) saveRecent() {
 // ends here.
 func (s *Workbench) layoutChanged() {
 	s.freshLayout = false
+	s.fixedFirst()
 	if s.cfg.dir != "" {
 		if err := s.cfg.layouts().Save(s.project, s.layout); err != nil {
 			s.Say("Could not save the layout: " + err.Error())
@@ -480,8 +481,26 @@ func (s *Workbench) hide(id string) {
 }
 
 // ClosePane closes a tab, asking first if that would stop work. A tool
-// window goes back to its rail.
-func (s *Workbench) ClosePane(id string) {
+// window goes back to its rail, and a fixed tab stays.
+func (s *Workbench) ClosePane(id string) { s.closeThen(id, func() {}) }
+
+// closeTabs closes tabs one after the other, but for the fixed ones. Cancel
+// at one that asks leaves it and those after it.
+func (s *Workbench) closeTabs(ids []string) {
+	if len(ids) > 0 {
+		s.closeThen(ids[0], func() { s.closeTabs(ids[1:]) })
+	}
+}
+
+// closeThen closes a pane and then goes on.
+func (s *Workbench) closeThen(id string, then func()) {
+	if s.fixed(id) {
+		if s.layout.PlaceOf(id) != dock.Main {
+			s.hide(id)
+		}
+		then()
+		return
+	}
 	s.whenIdle(id, "Close "+s.title(id), func() {
 		s.layout.CloseTab(id)
 		s.layout.Hide(id)
@@ -490,6 +509,7 @@ func (s *Workbench) ClosePane(id string) {
 		}
 		s.layoutChanged()
 		s.focusShown()
+		then()
 	})
 }
 
@@ -775,6 +795,7 @@ func (s *Workbench) addBuiltinCommands() {
 			}
 		}
 	}
+	closable := func(id string) bool { return !s.fixed(id) }
 	canSplit := func() bool { return tabFocused() && len(s.layout.Current().Tabs) > 1 }
 	for _, c := range []Command{
 		{ID: "palette", Title: "Search commands", Icon: "search", Keys: "Ctrl+Shift+P", Reserved: true, Run: s.openPalette},
@@ -784,7 +805,9 @@ func (s *Workbench) addBuiltinCommands() {
 		{ID: "project.previous", Title: "Previous open project", Icon: "right", Keys: "Ctrl+Alt+PgUp", Reserved: true, Enabled: several, Run: func() { s.win.step(-1) }},
 		{ID: "tab.next", Title: "Next tab", Icon: "right", Keys: "Ctrl+Tab", Reserved: true, Run: func() { s.stepTab(1) }},
 		{ID: "tab.previous", Title: "Previous tab", Icon: "right", Keys: "Ctrl+Shift+Tab", Reserved: true, Run: func() { s.stepTab(-1) }},
-		{ID: "tab.close", Title: "Close tab", Icon: "close", Keys: "Ctrl+W", Enabled: tabFocused, Run: func() { s.ClosePane(s.focus) }},
+		{ID: "tab.close", Title: "Close tab", Icon: "close", Keys: "Ctrl+W", Enabled: func() bool { return tabFocused() && !s.fixed(s.focus) }, Run: func() { s.ClosePane(s.focus) }},
+		{ID: "tab.closeAll", Title: "Close all tabs", Icon: "close", Enabled: func() bool { return slices.ContainsFunc(s.TabIDs(), closable) },
+			Run: func() { s.closeTabs(s.TabIDs()) }},
 		{ID: "tab.splitRight", Title: "Split right", Icon: "splitR", Enabled: canSplit, Run: split(dock.EdgeRight)},
 		{ID: "tab.splitDown", Title: "Split down", Icon: "splitD", Enabled: canSplit, Run: split(dock.EdgeBottom)},
 		{ID: "layout.hideTools", Title: "Hide or show all tool windows", Icon: "max", Keys: "Ctrl+Shift+F12", Reserved: true, Run: func() {
