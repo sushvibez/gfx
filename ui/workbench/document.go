@@ -1,0 +1,481 @@
+package workbench
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/ui"
+	"github.com/sushvibez/gfx/ui/codeview"
+	"github.com/sushvibez/gfx/ui/syntax"
+)
+
+// FileID is the tool that shows files, each in a tab: "file:docs/a.md".
+const FileID = "file"
+
+// maxText is how much of a file is read.
+const maxText = 64 << 20
+
+// Viewer shows a kind of file as something else than its text. FileTool
+// takes them; pictures have one already.
+type Viewer struct {
+	Name string   // what it shows, for "Show the page": "page"
+	Exts []string // ".md"
+	// New makes the view of a document. An error is shown in its place,
+	// and the text can still be had.
+	New func(Document) (DocumentView, error)
+}
+
+// Document is an open file.
+type Document struct {
+	Context
+	Path string // the whole path
+	Data []byte
+}
+
+// DocumentView is a Viewer's view of a file.
+type DocumentView interface {
+	View() ui.Element
+	HandleKey(app.KeyEvent) bool
+	// Update gives it the file's new contents.
+	Update(data []byte) error
+	Close() error
+}
+
+// Statuser is a Pane with something to say in the status bar while it has
+// the keyboard ("UTF-8, 210 lines").
+type Statuser interface{ Status() string }
+
+// FileTool shows files to read, not to change: text with colours, pictures,
+// and what the viewers show. It opens every file that no opener is set for.
+func FileTool(viewers ...Viewer) Tool {
+	viewers = append(viewers, imageViewer())
+	return Tool{ID: FileID, Title: "File", Icon: "file", Hidden: true, New: func(c Context) (Pane, error) { return newFile(c, viewers) }}
+}
+
+// fileID is the id of the pane for a file: by its place in the project, so
+// that it is found again when the project was moved.
+func (s *Workbench) fileID(path string) string {
+	if s.project != "" {
+		if rel, err := filepath.Rel(s.project, path); err == nil && filepath.IsLocal(rel) {
+			return FileID + ":" + filepath.ToSlash(rel)
+		}
+	}
+	return FileID + ":" + path
+}
+
+// OpenFile shows a file: with what SetOpener was given for its kind, else in
+// a tab of FileTool.
+func (s *Workbench) OpenFile(path string) {
+	open := s.openers[strings.ToLower(filepath.Ext(path))]
+	if open == nil {
+		open = s.openers[""]
+	}
+	switch {
+	case open != nil:
+		open(path)
+	case s.tools[FileID] != nil:
+		s.openDocument(path)
+	default:
+		s.Say("Nothing here opens " + filepath.Base(path) + " yet")
+	}
+}
+
+// OpenAsText shows a file's text, whatever kind it is.
+func (s *Workbench) OpenAsText(path string) {
+	if f := s.openDocument(path); f != nil {
+		f.setMode(asText)
+	}
+}
+
+// OpenLine shows a line of a file; lines count from 1.
+func (s *Workbench) OpenLine(path string, line int) {
+	if f := s.openDocument(path); f != nil {
+		f.line = line
+		f.setMode(asText)
+	}
+}
+
+func (s *Workbench) openDocument(path string) *filePane {
+	id := s.fileID(path)
+	if !s.known(id) {
+		s.Say("Nothing here opens " + filepath.Base(path) + " yet")
+		return nil
+	}
+	if s.asked == nil {
+		s.asked = map[string]bool{}
+	}
+	s.asked[id] = true
+	s.Open(id)
+	f, _ := s.pane(id).pane.(*filePane)
+	if f != nil && !f.read {
+		f.load()
+	}
+	return f
+}
+
+// PaneWidth is the width of the pane whose View is being called, 0 outside.
+func (s *Workbench) PaneWidth() float32 { return s.partW }
+
+// CodeStyle is the look of a codeview in the workbench's colours.
+func (s *Workbench) CodeStyle() codeview.Style {
+	c := s.colors
+	st := codeview.Style{Family: FamilyCode, Size: 13, Back: c.Panel, Text: c.Text, Number: c.Faint, Muted: c.Muted,
+		Field: c.Back, FieldLine: c.Line, Bar: alpha(0x808080, 0.45), HunkText: c.Muted}
+	hex := func(k syntax.Kind, dark, light uint32) {
+		if !c.Dark {
+			dark = light
+		}
+		st.Kinds[k] = ui.RGB(dark)
+	}
+	hex(syntax.Comment, 0x7f848c, 0x6f7480)
+	hex(syntax.Keyword, 0xd08e6b, 0x0a3bb0)
+	hex(syntax.String, 0x7fb07a, 0x1a7a2f)
+	hex(syntax.Number, 0x4fb3c0, 0x1758d8)
+	hex(syntax.Type, 0x74b9c4, 0x0f6d80)
+	hex(syntax.Function, 0x6aaef2, 0x21627c)
+	hex(syntax.Key, 0xc08cc4, 0x871094)
+	hex(syntax.Tag, 0xd5b778, 0x0a3bb0)
+	hex(syntax.Heading, 0xe3c07a, 0x0a3bb0)
+	hex(syntax.Added, 0x7fb07a, 0x1a7a2f)
+	hex(syntax.Removed, 0xe0808a, 0xb02a37)
+	if c.Dark {
+		st.Select, st.Found, st.FoundNow = ui.RGB(0x27457a), ui.RGB(0x4d4526), ui.RGB(0x7a6417)
+		st.AddBack, st.DelBack, st.AddEmph, st.DelEmph = ui.RGB(0x20332a), ui.RGB(0x3a2528), ui.RGB(0x2f5a41), ui.RGB(0x6b3138)
+		st.HunkBack = ui.RGB(0x23272f)
+	} else {
+		st.Select, st.Found, st.FoundNow = ui.RGB(0xb9d3ff), ui.RGB(0xfbeeb0), ui.RGB(0xf5cf52)
+		st.AddBack, st.DelBack, st.AddEmph, st.DelEmph = ui.RGB(0xe3f6e7), ui.RGB(0xfde8ea), ui.RGB(0xb4e5c0), ui.RGB(0xf7bcc2)
+		st.HunkBack = ui.RGB(0xeef1f7)
+	}
+	return st
+}
+
+// NewCodeView makes a codeview that looks and works as the workbench's own
+// panes do. Give it s.CodeStyle() again before each View, for the theme.
+func (s *Workbench) NewCodeView() *codeview.View {
+	var v *codeview.View
+	o := codeview.Options{Style: s.CodeStyle(), Redraw: s.Redraw, Post: s.Post, Menu: func(x, y float32) {
+		items := []MenuItem{{Label: "Copy", Keys: "Ctrl+C", Disabled: v.Selected() == "", Run: func() { v.CopySelection() }},
+			{Label: "Select all", Keys: "Ctrl+A", Run: v.SelectAll},
+			{Label: "Find...", Icon: "search", Keys: "Ctrl+F", Run: v.OpenFind}}
+		if _, ok := v.Source().(*codeview.Text); ok {
+			items = append(items, MenuItem{Label: "Go to line...", Keys: "Ctrl+G", Run: v.OpenGoTo})
+		}
+		s.OpenMenu(x, y, items)
+	}}
+	if s.opts.Sync {
+		o.Post = nil
+	}
+	v = codeview.New(o)
+	return v
+}
+
+// ---- the pane -----------------------------------------------------------
+
+type fileMode uint8
+
+const (
+	asPage fileMode = iota // with its viewer
+	asText
+)
+
+type filePane struct {
+	c    Context
+	s    *Workbench
+	path string
+
+	viewer *Viewer // nil: only text
+	mode   fileMode
+
+	read, reading, again bool // again: asked for while reading
+	err                  string
+	info                 fileInfo
+	data                 []byte
+	binary               bool // and the user has not asked for its text
+	gone                 bool // it was there before
+
+	text  *codeview.View
+	page  DocumentView
+	pageE string
+	line  int // to go to once there is text
+	build uint64
+}
+
+type fileInfo struct {
+	size int64
+	mod  time.Time
+}
+
+func newFile(c Context, viewers []Viewer) (Pane, error) {
+	f := &filePane{c: c, s: c.Shell, path: filepath.FromSlash(c.Arg)}
+	if !filepath.IsAbs(f.path) {
+		f.path = filepath.Join(c.Project, f.path)
+	}
+	ext := strings.ToLower(filepath.Ext(f.path))
+	if i := slices.IndexFunc(viewers, func(v Viewer) bool { return slices.Contains(v.Exts, ext) }); i >= 0 {
+		f.viewer = &viewers[i]
+	} else {
+		f.mode = asText
+	}
+	if f.s.asked[c.ID] || !cloudSynced(f.path, cloudRoots()) {
+		f.load()
+	}
+	return f, nil
+}
+
+func (f *filePane) ID() string      { return f.c.ID }
+func (f *filePane) Title() string   { return filepath.Base(f.path) }
+func (f *filePane) SetFocused(bool) {}
+
+func (f *filePane) Close() error {
+	if f.page == nil {
+		return nil
+	}
+	return f.page.Close()
+}
+
+func (f *filePane) Status() string {
+	out := f.path
+	if rel, err := filepath.Rel(f.c.Project, f.path); err == nil && f.c.Project != "" && filepath.IsLocal(rel) {
+		out = filepath.ToSlash(rel)
+	}
+	if f.read && f.err == "" {
+		out += "   " + sizeText(f.info.size)
+		if f.text != nil && f.mode == asText {
+			if t, ok := f.text.Source().(*codeview.Text); ok {
+				out += "   " + t.Encoding + "   " + count(t.Lines(), "line")
+			}
+		}
+	}
+	return out
+}
+
+func sizeText(n int64) string {
+	switch {
+	case n < 1<<10:
+		return fmt.Sprintf("%d bytes", n)
+	case n < 1<<20:
+		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
+	case n < 1<<30:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
+	}
+	return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
+}
+
+// loaded is a file as it was read.
+type loaded struct {
+	info   fileInfo
+	same   bool // as before: not read again
+	data   []byte
+	text   *codeview.Text // unless binary
+	binary bool
+	err    error
+}
+
+// readFile reads a file for a pane. old is what the pane has.
+func readFile(path string, old *fileInfo, anyway bool) (l loaded) {
+	st, err := os.Stat(path)
+	switch {
+	case err != nil:
+		return loaded{err: err}
+	case st.IsDir():
+		return loaded{err: errors.New("This is a folder.")}
+	case !st.Mode().IsRegular():
+		return loaded{err: errors.New("This is not a file that can be read: it is a device or a connection.")}
+	}
+	l.info = fileInfo{st.Size(), st.ModTime()}
+	if old != nil && *old == l.info {
+		l.same = true
+		return l
+	}
+	h, err := os.Open(path)
+	if err != nil {
+		return loaded{err: err}
+	}
+	defer h.Close()
+	if l.data, err = io.ReadAll(io.LimitReader(h, maxText)); err != nil {
+		return loaded{err: err}
+	}
+	if l.binary = codeview.Binary(l.data) && !anyway; !l.binary {
+		l.text = codeview.NewText(path, l.data)
+	}
+	return l
+}
+
+// load reads the file if it is not as it was.
+func (f *filePane) load() { f.reload(false) }
+
+func (f *filePane) reload(anyway bool) {
+	if f.reading {
+		f.again = true
+		return
+	}
+	f.reading = true
+	var old *fileInfo
+	if f.read && f.err == "" && !anyway {
+		old = &f.info
+	}
+	anyway = anyway || f.read && !f.binary // text that was asked for stays text
+	path := f.path
+	f.s.background(func() func() {
+		l := readFile(path, old, anyway)
+		return func() { f.got(l) }
+	})
+}
+
+func (f *filePane) got(l loaded) {
+	f.reading = false
+	switch {
+	case l.err != nil && f.read && f.err == "" && errors.Is(l.err, os.ErrNotExist):
+		f.gone = true // what was read stays
+	case l.err != nil:
+		f.read, f.err = true, reason(l.err)
+	case l.same:
+		f.gone = false
+	default:
+		first := !f.read || f.err != "" || f.text == nil
+		f.read, f.err, f.gone, f.info, f.data, f.binary = true, "", false, l.info, l.data, l.binary
+		if l.text != nil {
+			if f.text == nil {
+				f.text = f.s.NewCodeView()
+			}
+			if first {
+				f.text.SetSource(l.text)
+			} else {
+				f.text.Replace(l.text)
+			}
+		}
+		if f.page != nil {
+			f.pageE = ""
+			if err := f.page.Update(f.data); err != nil {
+				f.pageE = reason(err)
+			}
+		}
+		f.goLine()
+	}
+	if f.again {
+		f.again = false
+		f.load()
+	}
+	f.s.Redraw()
+}
+
+func (f *filePane) goLine() {
+	if f.line > 0 && f.text != nil && f.read {
+		f.text.GoTo(f.line)
+		f.line = 0
+	}
+}
+
+// reason is an error in words for a user.
+func reason(err error) string {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return "It is not there any more."
+	case errors.Is(err, os.ErrPermission):
+		return "You have no right to read it, or another program keeps it to itself."
+	}
+	var p *os.PathError
+	if errors.As(err, &p) {
+		err = p.Err
+	}
+	return err.Error()
+}
+
+func (f *filePane) setMode(m fileMode) {
+	f.mode = m
+	if m == asText && f.binary {
+		f.binary = false
+		f.reload(true)
+	}
+	f.goLine()
+	f.s.Redraw()
+}
+
+func (f *filePane) Actions() []Action {
+	if f.viewer == nil || !f.read || f.err != "" {
+		return nil
+	}
+	if f.mode == asText {
+		return []Action{{"image", "Show the " + f.viewer.Name, func() { f.setMode(asPage) }}}
+	}
+	return []Action{{"code", "Show the text", func() { f.setMode(asText) }}}
+}
+
+func (f *filePane) HandleKey(ev app.KeyEvent) bool {
+	switch {
+	case !f.read || f.err != "":
+	case f.mode == asPage && f.page != nil:
+		return f.page.HandleKey(ev)
+	case f.mode == asText && f.text != nil && !f.binary:
+		return f.text.HandleKey(ev)
+	}
+	return false
+}
+
+func (f *filePane) View() ui.Element {
+	s := f.s
+	if f.build != 0 && f.build+1 < s.build && f.read {
+		f.load() // it was out of sight
+	}
+	f.build = s.build
+	name := f.Title()
+	switch {
+	case !f.read && !f.reading:
+		return s.Empty("This file is synced to a cloud drive.", "Reading it can download it.", "Read the file", f.load)
+	case !f.read:
+		return s.Empty("Reading "+name+"...", "", "", nil)
+	case f.err != "":
+		return s.Empty("Could not read "+name+".", f.err, "Try again", f.load)
+	}
+	col := ui.Div().Col().Grow().CrossFill().Shrink()
+	note := func(text string) {
+		c := s.colors
+		col.Children(ui.Div().Row().CrossFill().H(28).PadXY(10, 0).Gap(6).ItemsCenter().BorderBottom(1, c.Line).
+			Children(Icon("info", 16, c.Muted), s.text(text, c.Muted).Grow().Truncate()))
+	}
+	if f.gone {
+		note("This file is not there any more. This is what was in it.")
+	}
+	if f.mode == asPage {
+		if f.page == nil && f.pageE == "" {
+			var err error
+			if f.page, err = f.viewer.New(Document{Context: f.c, Path: f.path, Data: f.data}); err != nil {
+				f.page, f.pageE = nil, reason(err)
+			}
+		}
+		if f.pageE != "" {
+			return s.Empty("The "+f.viewer.Name+" cannot be shown.", f.pageE, "Show the text", func() { f.setMode(asText) })
+		}
+		return col.Children(f.page.View())
+	}
+	if f.binary {
+		return s.Empty(name+" is not text.", sizeText(f.info.size), "Open as text", func() { f.setMode(asText) })
+	}
+	if f.text == nil {
+		return s.Empty("Reading "+name+"...", "", "", nil)
+	}
+	if f.info.size > maxText {
+		note(fmt.Sprintf("Only the first %s of %s are shown.", sizeText(maxText), sizeText(f.info.size)))
+	}
+	f.text.SetStyle(s.CodeStyle())
+	return col.Children(f.text.View())
+}
+
+// refreshDocuments reads the files that show again, if they have changed.
+func (s *Workbench) refreshDocuments() {
+	for _, id := range s.shownNow() {
+		if h := s.panes[id]; h != nil {
+			if f, ok := h.pane.(*filePane); ok && f.read {
+				f.load()
+			}
+		}
+	}
+}

@@ -110,6 +110,8 @@ type Workbench struct {
 	problems Problems
 	git      gitState
 	openers  map[string]func(path string)
+	asked    map[string]bool // the documents the user has opened since the start
+	inFront  bool            // the window has the keyboard
 	// onProject are told of a change of project.
 	onProject []func(path string)
 	// framed are the panes that got the last frame's pointer input.
@@ -558,12 +560,34 @@ func (s *Workbench) setFocus(id string) {
 // extension (".txt"). "" is for every other file.
 func (s *Workbench) SetOpener(ext string, open func(path string)) { s.openers[ext] = open }
 
+// Refresh looks again at what other programs may have changed: the expanded
+// folders, the files that show, the state of the repository. The workbench
+// does so when its window or a project comes to the front; a program calls
+// it when it knows of a change. Nothing is read twice at a time.
+func (s *Workbench) Refresh() {
+	if s.hidden || s.project == "" {
+		return // enter will
+	}
+	s.FilesChanged()
+	s.refreshDocuments()
+	if s.git.read {
+		s.refreshGit()
+	}
+}
+
 // ---- input --------------------------------------------------------------
 
 // frame takes a frame's input before the toolkit does. Keys the window or
 // a pane used are blanked in place: the runner hands the same slice on.
 func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) {
 	s.runPosted()
+	if s.app != nil && s.app.Win != nil {
+		if on := s.app.Win.Focused(); on != s.inFront {
+			if s.inFront = on; on {
+				s.Refresh() // other programs had their turn
+			}
+		}
+	}
 	if s.message != "" && time.Since(s.messageAt) > messageFor {
 		s.message = ""
 		s.Redraw()

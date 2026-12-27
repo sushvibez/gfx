@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ui/workbench`: files are opened. `FileTool` shows each in a tab, to read: text with line numbers and colours, pictures (PNG, JPEG, GIF, BMP, WebP, SVG) with zoom, and whatever a `Viewer` adds, such as Markdown pages (`md/mdpane`). What is not text says so and can be opened as text. `Workbench.OpenFile`, `OpenAsText` and `OpenLine` open one. `Refresh` looks again at files, folders and the repository; the window does so by itself when it comes to the front, and never on a timer. A `Statuser` pane has the status bar's left end.
+- `ui/codeview`: a view of long text that lays out only the rows in sight, with selection, copy, search and go to line. A line of any length and a file of millions of lines are drawn at the same cost. `ui/syntax` colours about forty languages line by line.
+- `md/mdrender`: `Images.Root` keeps a document's pictures to one folder and off the network. Pictures of more than 120 million pixels are not decoded.
 - `render`: `SVG.Picture(n)` draws an SVG into a square image on the CPU. `ui/workbench` uses it to give the window its `Logo` as icon.
 - `ui/shell`: the CJK, symbol and emoji fallback fonts are looked for in a `fonts` folder beside the program first, so an installed program finds them whatever folder it is run in.
 - `app`, `ui`: files dragged in from another program (Windows so far). `Window.AcceptFiles` and `FileDrops` report them, `ui/shell`'s `Options.AcceptFiles` turns them on, and a `ui.DropZone` that accepts `ui.Files` gets them. `app.ClipboardFiles` returns the files copied in a file manager. `app.ClipboardText` on Windows is now "" when the clipboard holds something that is not text; it gave the program's own last copy.

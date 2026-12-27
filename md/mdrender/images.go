@@ -3,6 +3,7 @@ package mdrender
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -42,6 +43,10 @@ const MaxImageDim = 2048
 type Images struct {
 	// Base is the directory relative paths are resolved against.
 	Base string
+	// Root, when set, keeps to one folder: only files below it are read,
+	// also through links, and nothing is fetched. For documents that are
+	// not one's own.
+	Root string
 	// OnLoad, when set, is called (on the fetching goroutine) whenever a
 	// remote picture arrives or fails, so the host can lay the page out
 	// again: hand it to the event loop with loop.Post.
@@ -113,7 +118,9 @@ func (im *Images) Size(dest string) (float32, float32, bool) {
 	if p == nil {
 		p = &picture{}
 		im.m[dest] = p
-		if isRemote(dest) {
+		if im.Root != "" && isRemote(dest) {
+			p.err = errOutside
+		} else if isRemote(dest) {
 			p.loading = true
 			im.pending.Add(1)
 			go im.fetch(dest, p)
@@ -172,6 +179,10 @@ func (p *picture) decodeSize() {
 		p.err = fmt.Errorf("mdrender: image: %w", err)
 		return
 	}
+	if cfg.Width > 1<<16 || cfg.Height > 1<<16 || cfg.Width*cfg.Height > 120_000_000 {
+		p.err = fmt.Errorf("mdrender: image: %d x %d is too large", cfg.Width, cfg.Height)
+		return
+	}
 	p.w, p.h = cfg.Width, cfg.Height
 }
 
@@ -200,7 +211,31 @@ func (im *Images) readLocal(dest string) ([]byte, error) {
 	if !filepath.IsAbs(path) && im.Base != "" {
 		path = filepath.Join(im.Base, path)
 	}
+	if im.Root != "" {
+		return readBelow(im.Root, path)
+	}
 	return os.ReadFile(path)
+}
+
+var errOutside = errors.New("mdrender: a picture from outside the folder is not loaded")
+
+// maxBelow is the largest file a document that is not one's own gets.
+const maxBelow = 32 << 20
+
+func readBelow(root, path string) ([]byte, error) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, errOutside
+	}
+	f, err := os.OpenInRoot(root, rel)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || st.Size() > maxBelow {
+		return nil, fmt.Errorf("mdrender: %s is no picture, or too large", rel)
+	}
+	return io.ReadAll(io.LimitReader(f, maxBelow))
 }
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}

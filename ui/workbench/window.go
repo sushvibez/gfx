@@ -520,5 +520,6 @@ func (s *Workbench) enter() {
 	if h := s.panes[s.focus]; h != nil && h.pane != nil {
 		h.pane.SetFocused(true)
 	}
+	s.Refresh()
 	s.Redraw()
 }

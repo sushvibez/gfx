@@ -648,6 +648,16 @@ func (s *Workbench) splitter(sp dock.Splitter) ui.Element {
 
 // ---- status bar ---------------------------------------------------------
 
+// status is what the pane with the keyboard says, or its title.
+func (s *Workbench) status() string {
+	if h := s.panes[s.focus]; h != nil {
+		if p, ok := h.pane.(Statuser); ok {
+			return p.Status()
+		}
+	}
+	return s.title(s.focus)
+}
+
 func (s *Workbench) statusBar() ui.Element {
 	c := s.colors
 	bar := ui.Div().Row().Size(s.w, statusH).PadXY(12, 0).Gap(14).ItemsCenter()
@@ -656,7 +666,7 @@ func (s *Workbench) statusBar() ui.Element {
 		bar.Children(s.text(s.elide(s.message, s.w-60), c.Text))
 		return bar
 	case s.focus != "":
-		bar.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(Icon(s.iconOf(s.focus), 16, c.Muted), s.text(s.elide(s.title(s.focus), s.w/2), c.Muted)))
+		bar.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(Icon(s.iconOf(s.focus), 16, c.Muted), s.text(s.elide(s.status(), s.w/2), c.Muted)))
 	}
 	bar.Children(ui.Div().Grow())
 	item := func(ic, label string, col ui.RGBA, run func()) {

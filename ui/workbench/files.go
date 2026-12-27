@@ -25,14 +25,14 @@ type fileNode struct {
 	read, reading bool
 	err           string
 	kids          []*fileNode
-	generation    int // of the read under way
+	again         bool // asked for while reading
 }
 
 // readDir is os.ReadDir; a test counts the calls.
 var readDir = os.ReadDir
 
-// FilesTool shows the open folder as a tree. SetOpener says what opens a
-// file, Options.FileIcon what one looks like.
+// FilesTool shows the open folder as a tree. SetOpener and FileTool say what
+// opens a file, Options.FileIcon what one looks like.
 func FilesTool() Tool {
 	return Tool{ID: FilesID, Title: "Files", Icon: "files", Slot: dock.Left, Open: true, New: newFiles}
 }
@@ -57,9 +57,11 @@ func (f *files) expand(n *fileNode) {
 }
 
 func (f *files) load(n *fileNode) {
+	if n.reading {
+		n.again = true
+		return
+	}
 	n.reading = true
-	n.generation++
-	gen := n.generation
 	f.Shell.background(func() func() {
 		des, err := readDir(n.path)
 		kids := make([]*fileNode, 0, len(des))
@@ -79,9 +81,6 @@ func (f *files) load(n *fileNode) {
 			return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 		})
 		return func() {
-			if gen != n.generation {
-				return
-			}
 			old := map[string]*fileNode{}
 			for _, k := range n.kids {
 				old[k.name] = k
@@ -95,6 +94,10 @@ func (f *files) load(n *fileNode) {
 			if err != nil {
 				n.err = "Could not read this folder: " + err.Error()
 			}
+			if n.again {
+				n.again = false
+				f.load(n)
+			}
 		}
 	})
 }
@@ -102,6 +105,10 @@ func (f *files) load(n *fileNode) {
 // refresh reads the expanded folders again; the others at their next
 // expansion.
 func (f *files) refresh() {
+	if f.root != nil && f.root.reading {
+		f.root.again = true
+		return
+	}
 	var visit func(n *fileNode)
 	visit = func(n *fileNode) {
 		if !n.open {
@@ -165,7 +172,11 @@ func (f *files) list() []Row {
 				}
 			}
 		} else {
-			r.Open = func() { f.openFile(n.path) }
+			r.Open = func() { f.Shell.OpenFile(n.path) }
+			r.Menu = func() []MenuItem {
+				return []MenuItem{{Label: "Open", Run: r.Open},
+					{Label: "Open as text", Icon: "code", Disabled: f.Shell.tools[FileID] == nil, Run: func() { f.Shell.OpenAsText(n.path) }}}
+			}
 		}
 		if depth == 0 {
 			r.Detail = filepath.Dir(n.path)
@@ -190,18 +201,6 @@ func (f *files) list() []Row {
 		visit(f.root, 0)
 	}
 	return out
-}
-
-func (f *files) openFile(path string) {
-	open := f.Shell.openers[strings.ToLower(filepath.Ext(path))]
-	if open == nil {
-		open = f.Shell.openers[""]
-	}
-	if open == nil {
-		f.Shell.Say("Nothing here opens " + filepath.Base(path) + " yet")
-		return
-	}
-	open(path)
 }
 
 func (f *files) icon(n *fileNode) string {
