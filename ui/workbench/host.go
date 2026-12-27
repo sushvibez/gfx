@@ -177,6 +177,15 @@ func (s *Workbench) logo() ui.Element {
 	return nil
 }
 
+// Device is what the window draws on, nil before it is open. Its
+// Allocations tell what is kept in graphics memory.
+func (s *Workbench) Device() *gpu.Device {
+	if s.app == nil {
+		return nil
+	}
+	return s.app.Device
+}
+
 func (s *Workbench) detach() { s.app = nil }
 
 func (s *Workbench) encode3D(enc *gpu.CommandEncoder) error {
