@@ -129,6 +129,7 @@ P1 exits with two runnable packages, replayable game state, and the first measur
 | G3-28 | G3-26 | Add ground-aligned foot IK to the locomotion fixture. | Contact foot stays within a documented tolerance over steps and transitions without discontinuity at a camera cut. |
 | G3-29 | G3-11 | Add a GPU particle emitter with bounded capacity and seed-controlled parameters. | Exercise overflow and reset, verify blending and depth, and record cost at the agreed capacity. |
 | G3-30 | G3-29, G-12 | Add inspector editing and cooking for one particle emitter resource. | A designer edits rate and bounds, previews the effect and the packaged replay uses the saved values. |
+| G3-31 | G3-20 | Play video on any surface: a frame source that fills a texture, used by a UI image, a sprite and a material alike. Decode with what the system has (Media Foundation, VA-API or GStreamer, the browser), so that no codec is shipped. Sound goes through `audio.Device.Stream` and sets the clock. | One H.264 file with sound plays in a UI pane and on a turning cube at the same time, stays within 40 ms of its sound for a minute, seeks, loops and pauses. Where no decoder is found the caller gets an error that says so. |
 
 ## References
 
