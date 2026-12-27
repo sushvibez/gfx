@@ -11,7 +11,6 @@ import (
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/core"
-	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/ui"
 	uishell "github.com/sushvibez/gfx/ui/shell"
 )
@@ -50,7 +49,6 @@ type Window struct {
 	list    []*openProject // as opened
 	cur     *openProject
 	app     *uishell.App
-	glow    *render.Image
 	waits   []string // what Attention last said, by project
 	closing bool     // the window may close without asking
 	done    bool
@@ -225,7 +223,7 @@ func (w *Window) adopt(wb *Workbench) {
 		wb.applyTheme(w.cur.wb.themeName())
 	}
 	if w.app != nil {
-		wb.join(w.app, w.glow)
+		wb.join(w.app)
 	}
 }
 
@@ -416,9 +414,8 @@ func (w *Window) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) {
 func (w *Window) attach(a *uishell.App) {
 	w.app = a
 	setFonts(a.R2)
-	w.glow = glowImage(a.R2)
 	for _, wb := range w.Workbenches() {
-		wb.join(a, w.glow)
+		wb.join(a)
 	}
 	if a.Win != nil {
 		a.Win.OnCloseRequest = w.mayClose
@@ -443,10 +440,6 @@ func (w *Window) Close() error {
 	var errs []error
 	for _, wb := range w.Workbenches() {
 		errs = append(errs, wb.Close())
-	}
-	if w.glow != nil {
-		w.glow.Release()
-		w.glow = nil
 	}
 	return errors.Join(errs...)
 }
@@ -476,8 +469,8 @@ func (s *Workbench) OnClose(f func()) { s.onClose = append(s.onClose, f) }
 func (s *Workbench) OnShow(f func(shown bool)) { s.onShow = append(s.onShow, f) }
 
 // join gives the workbench the window's renderer.
-func (s *Workbench) join(a *uishell.App, glow *render.Image) {
-	s.app, s.glow = a, glow
+func (s *Workbench) join(a *uishell.App) {
+	s.app = a
 	if a.Win != nil {
 		s.jobMu.Lock()
 		s.wake = a.Win.Wake

@@ -69,7 +69,7 @@ func (s *Workbench) WindowOptions() uishell.Options {
 	}
 	return uishell.Options{
 		Title: s.windowTitle(), Width: w, Height: h, FontSize: fontPx,
-		FontPaths: []string{findFont("Inter-Regular.ttf")}, ClearHex: 0x26282c,
+		FontPaths: []string{findFont("Inter-Regular.ttf")}, ClearHex: 0x211d2b,
 		Undecorated: true, EventDriven: true, EmbedsWindows: s.opts.EmbedsWindows,
 		AcceptFiles: true, // a pane takes them with a ui.DropZone
 	}
@@ -131,7 +131,7 @@ func (w *Window) encode3D(enc *gpu.CommandEncoder) error { return w.cur.wb.encod
 // attach gives the workbench its renderer and window.
 func (s *Workbench) attach(a *uishell.App) {
 	setFonts(a.R2)
-	s.join(a, glowImage(a.R2))
+	s.join(a)
 	if a.Win != nil {
 		a.Win.OnCloseRequest = s.mayClose
 		s.setIcon(a.Win)
@@ -213,10 +213,6 @@ func (s *Workbench) Close() error {
 	s.build++
 	s.dropTips()
 	core.SetExternalAnimation(s, false)
-	if s.glow != nil && s.win == nil {
-		s.glow.Release()
-	}
-	s.glow = nil
 	if s.mark != nil {
 		s.mark.Release()
 		s.mark = nil

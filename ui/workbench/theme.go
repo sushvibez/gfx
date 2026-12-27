@@ -47,38 +47,39 @@ type Colors struct {
 
 func alpha(hex uint32, a float32) ui.RGBA { c := ui.RGB(hex); c.A = a; return c }
 
-// darkColors follow the reference screenshot.
+// The palettes are designed for this package: greys that lean to plum, a violet
+// accent, amber and coral for marks.
 func darkColors() Colors {
 	return Colors{
 		Dark: true,
-		Back: ui.RGB(0x26282c), Panel: ui.RGB(0x191a1c), Line: ui.RGB(0x26282c),
-		RailLine: ui.RGB(0x454847), Outline: ui.RGB(0x40434a),
-		Text: ui.RGB(0xd1d3d9), Muted: ui.RGB(0x9fa2a8), Faint: ui.RGB(0x73767c), Icon: ui.RGB(0xc3c5cb),
-		Accent: ui.RGB(0x3871e1), OnAccent: ui.RGB(0xffffff),
-		Hover: alpha(0xffffff, 0.08), Press: alpha(0xffffff, 0.14), RailOpen: ui.RGB(0x4b4b4e),
-		Row: ui.RGB(0x33353b), RowFocus: ui.RGB(0x2a4371),
-		Tab: ui.RGB(0x233558), TabLine: ui.RGB(0x2e4d89), TabIdle: ui.RGB(0x2b2d31), TabIdleLn: ui.RGB(0x40434a),
-		Chip: ui.RGB(0x305294), ChipText: ui.RGB(0xd0dffe),
-		Popup: ui.RGB(0x2b2d31), PopupLine: ui.RGB(0x43454a), Shade: alpha(0x000000, 0.35),
-		DropFill: alpha(0x3871e1, 0.28),
-		Red:      ui.RGB(0xe55765), Yellow: ui.RGB(0xf2c55c), Green: ui.RGB(0x4e9d6c), Blue: ui.RGB(0x6b9bfa),
-		Term: ui.RGB(0x191a1c),
+		Back: ui.RGB(0x211d2b), Panel: ui.RGB(0x16131d), Line: ui.RGB(0x2b2637),
+		RailLine: ui.RGB(0x4a4359), Outline: ui.RGB(0x474056),
+		Text: ui.RGB(0xdcd8e6), Muted: ui.RGB(0xa8a1b8), Faint: ui.RGB(0x7f778f), Icon: ui.RGB(0xc9c3d6),
+		Accent: ui.RGB(0x7b5be6), OnAccent: ui.RGB(0xffffff),
+		Hover: alpha(0xffffff, 0.08), Press: alpha(0xffffff, 0.14), RailOpen: ui.RGB(0x4a3f6b),
+		Row: ui.RGB(0x2e283b), RowFocus: ui.RGB(0x44357a),
+		Tab: ui.RGB(0x352a5c), TabLine: ui.RGB(0x6a50c0), TabIdle: ui.RGB(0x2a2536), TabIdleLn: ui.RGB(0x474056),
+		Chip: ui.RGB(0x4d3c91), ChipText: ui.RGB(0xe4dcff),
+		Popup: ui.RGB(0x272232), PopupLine: ui.RGB(0x4a4359), Shade: alpha(0x000000, 0.35),
+		DropFill: alpha(0x7b5be6, 0.28),
+		Red:      ui.RGB(0xf0646c), Yellow: ui.RGB(0xf0b45a), Green: ui.RGB(0x58b586), Blue: ui.RGB(0x9d8cf5),
+		Term: ui.RGB(0x16131d),
 	}
 }
 
 func lightColors() Colors {
 	return Colors{
-		Back: ui.RGB(0xe9eaee), Panel: ui.RGB(0xffffff), Line: ui.RGB(0xebecf0),
-		RailLine: ui.RGB(0xc9ccd6), Outline: ui.RGB(0xc9ccd6),
-		Text: ui.RGB(0x1f2024), Muted: ui.RGB(0x5e616b), Faint: ui.RGB(0x7a7e8a), Icon: ui.RGB(0x5a5d6b),
-		Accent: ui.RGB(0x3574f0), OnAccent: ui.RGB(0xffffff),
-		Hover: alpha(0x000000, 0.06), Press: alpha(0x000000, 0.11), RailOpen: ui.RGB(0xd3d5db),
-		Row: ui.RGB(0xe6e8ed), RowFocus: ui.RGB(0xd4e2ff),
-		Tab: ui.RGB(0xe0eaff), TabLine: ui.RGB(0xa9c4fa), TabIdle: ui.RGB(0xf0f1f4), TabIdleLn: ui.RGB(0xd3d5db),
-		Chip: ui.RGB(0xd4e2ff), ChipText: ui.RGB(0x2656b8),
-		Popup: ui.RGB(0xffffff), PopupLine: ui.RGB(0xc9ccd6), Shade: alpha(0x000000, 0.18),
-		DropFill: alpha(0x3574f0, 0.18),
-		Red:      ui.RGB(0xd13b4b), Yellow: ui.RGB(0xc98a00), Green: ui.RGB(0x208a4c), Blue: ui.RGB(0x2f62d0),
+		Back: ui.RGB(0xebe7f1), Panel: ui.RGB(0xffffff), Line: ui.RGB(0xede9f3),
+		RailLine: ui.RGB(0xcdc5da), Outline: ui.RGB(0xcac2d8),
+		Text: ui.RGB(0x221d2c), Muted: ui.RGB(0x625a72), Faint: ui.RGB(0x776f87), Icon: ui.RGB(0x5f5670),
+		Accent: ui.RGB(0x6b48d6), OnAccent: ui.RGB(0xffffff),
+		Hover: alpha(0x000000, 0.06), Press: alpha(0x000000, 0.11), RailOpen: ui.RGB(0xd9d0ea),
+		Row: ui.RGB(0xeae5f2), RowFocus: ui.RGB(0xdfd5fb),
+		Tab: ui.RGB(0xe9e1fd), TabLine: ui.RGB(0xb9a5f2), TabIdle: ui.RGB(0xf3f0f8), TabIdleLn: ui.RGB(0xd6cee3),
+		Chip: ui.RGB(0xdfd5fb), ChipText: ui.RGB(0x5232b0),
+		Popup: ui.RGB(0xffffff), PopupLine: ui.RGB(0xcdc5da), Shade: alpha(0x000000, 0.18),
+		DropFill: alpha(0x6b48d6, 0.18),
+		Red:      ui.RGB(0xc93a4a), Yellow: ui.RGB(0xb07400), Green: ui.RGB(0x23854f), Blue: ui.RGB(0x5b3fc4),
 		Term: ui.RGB(0xffffff),
 	}
 }
@@ -96,7 +97,7 @@ func (c Colors) uiTheme() ui.Theme {
 	t.Field, t.Surface, t.Panel = c.Panel, c.Popup, c.Popup
 	t.RowHover, t.RowSelected = c.Row, c.RowFocus
 	t.Menu, t.MenuBorder, t.MenuHover, t.MenuText, t.MenuDim = c.Popup, c.PopupLine, c.RowFocus, c.Text, c.Faint
-	t.ToolTip, t.ToolTipText = ui.RGB(0x43454a), ui.RGB(0xf0f1f4)
+	t.ToolTip, t.ToolTipText = ui.RGB(0x453d56), ui.RGB(0xf3f0f8)
 	t.ScrollBarWidth = 6
 	return t
 }

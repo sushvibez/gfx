@@ -135,7 +135,6 @@ type Workbench struct {
 	titleL   *ui.DivEl
 	titleR   *ui.DivEl
 
-	glow *render.Image
 	mark *render.Image // Options.Mark in the title bar
 
 	menu    *menu

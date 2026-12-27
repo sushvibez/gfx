@@ -151,13 +151,13 @@ func (s *Workbench) CodeStyle() codeview.Style {
 	hex(syntax.Added, 0x7fb07a, 0x1a7a2f)
 	hex(syntax.Removed, 0xe0808a, 0xb02a37)
 	if c.Dark {
-		st.Select, st.Found, st.FoundNow = ui.RGB(0x27457a), ui.RGB(0x4d4526), ui.RGB(0x7a6417)
+		st.Select, st.Found, st.FoundNow = ui.RGB(0x43357a), ui.RGB(0x4d4526), ui.RGB(0x7a6417)
 		st.AddBack, st.DelBack, st.AddEmph, st.DelEmph = ui.RGB(0x20332a), ui.RGB(0x3a2528), ui.RGB(0x2f5a41), ui.RGB(0x6b3138)
-		st.HunkBack = ui.RGB(0x23272f)
+		st.HunkBack = ui.RGB(0x241f30)
 	} else {
-		st.Select, st.Found, st.FoundNow = ui.RGB(0xb9d3ff), ui.RGB(0xfbeeb0), ui.RGB(0xf5cf52)
+		st.Select, st.Found, st.FoundNow = ui.RGB(0xd6c9fb), ui.RGB(0xfbeeb0), ui.RGB(0xf5cf52)
 		st.AddBack, st.DelBack, st.AddEmph, st.DelEmph = ui.RGB(0xe3f6e7), ui.RGB(0xfde8ea), ui.RGB(0xb4e5c0), ui.RGB(0xf7bcc2)
-		st.HunkBack = ui.RGB(0xeef1f7)
+		st.HunkBack = ui.RGB(0xf1edf8)
 	}
 	return st
 }

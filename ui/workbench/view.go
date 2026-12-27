@@ -1,14 +1,12 @@
 package workbench
 
 import (
-	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sushvibez/gfx/app"
-	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/ui"
 
 	"github.com/sushvibez/gfx/ui/dock"
@@ -133,7 +131,7 @@ func (s *Workbench) View() ui.Element {
 	s.part, s.partW = "", 0
 	defer s.dropTips()
 	root := ui.Div().Key(s).AnchorMode().Size(s.w, s.h).Bg(c.Back).Clip()
-	s.projectGlow(root)
+	s.projectLine(root)
 	root.Children(at(s.titleBar(), 0, 0))
 	s.rails = s.rails[:0]
 	s.leftRail(root)
@@ -163,34 +161,14 @@ func (s *Workbench) View() ui.Element {
 	return root
 }
 
-// projectGlow tints the title bar's left end in the project's colour.
-func (s *Workbench) projectGlow(root *ui.DivEl) {
-	if s.project == "" || s.glow == nil {
+// projectLine draws a thin line along the window's top edge in the project's
+// colour, fading out to the right.
+func (s *Workbench) projectLine(root *ui.DivEl) {
+	if s.project == "" {
 		return
 	}
-	a := float32(0.36)
-	if !s.colors.Dark {
-		a = 0.30
-	}
-	root.Children(at(ui.Img(s.glow, 900, 460).Tint(alpha(avatarColor(filepath.Base(s.project)), a)), -310, -210))
-}
-
-// glowImage is a round falloff, white with the alpha fading out to the
-// edges, for projectGlow to tint. (The toolkit's radial gradient fades to a
-// box's corners, which leaves its edges showing.)
-func glowImage(r *render.Renderer2D) *render.Image {
-	const n = 96
-	pix := make([]byte, n*n*4)
-	for y := range n {
-		for x := range n {
-			dx, dy := (float64(x)+0.5)/(n/2)-1, (float64(y)+0.5)/(n/2)-1
-			f := max(1-math.Hypot(dx, dy), 0)
-			i := (y*n + x) * 4
-			pix[i], pix[i+1], pix[i+2] = 255, 255, 255
-			pix[i+3] = byte(255*f*f*(3-2*f) + 0.5)
-		}
-	}
-	return r.NewImage(n, n, pix)
+	hex := avatarColor(filepath.Base(s.project))
+	root.Children(at(ui.Div().W(s.w).H(2).Gradient(alpha(hex, 1), alpha(hex, 0), 0), 0, 0))
 }
 
 // ---- title bar ----------------------------------------------------------
