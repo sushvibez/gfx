@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ui/workbench`: a pane with a `Header` method has something of its own, such as its tabs, beside the title of its docked tool window.
+- `ui/theme`: `Colors.PopupRow` is the row of a menu under the pointer, and always differs from the menu; in Dracula and Solarized dark it could not be seen. `ui/workbench` uses it for menus, the palette and lists in dialogs.
 - `core/watch` tells which files and folders have changed, by the system's notices (Windows, Linux) and never by looking again and again: gathered for a moment, with one "look at everything" where the system has lost some. `ErrNone` says that there are none here. `core/files`: `Open` reads a file without keeping others from renaming or deleting it.
 - `ui/workbench`: the project that shows is watched. Whatever a program makes, changes, renames or deletes shows at once in the file tree, the open tabs, the Git window and the notes; only the folders concerned are read, and Git is asked less often the longer it takes. In a folder that is synced to a cloud drive a notice reads folders only, no files. Where there are no notices, all is looked at when the window comes to the front, as before. `ui/codeview`: `View.Replace` keeps the selection while its text is the same.
 - `ui/workbench`: `Window.SetTitleButton` puts a button of the program's own into the title bar, for something that is there only at times. `Window.QuitThen` closes the window for a reason of the program's, asking only about work in the panes, and `WindowConfig.Front` is called whenever the window comes to the front. `Choose` takes any number of answers. `ChooseFolder` asks for a folder with the workbench's picker, for more than opening it.

@@ -40,7 +40,7 @@ func pairs(t Theme) []pair {
 	var out []pair
 	add := func(name string, fg, bg ui.RGBA, min, own float64) { out = append(out, pair{name, fg, bg, min, own}) }
 	c := t.Colors
-	surfaces := map[string]ui.RGBA{"back": c.Back, "panel": c.Panel, "popup": c.Popup, "row": c.Row, "focused row": c.RowFocus,
+	surfaces := map[string]ui.RGBA{"back": c.Back, "panel": c.Panel, "popup": c.Popup, "row": c.Row, "focused row": c.RowFocus, "popup row": c.PopupRow,
 		"idle tab": c.TabIdle, "hovered popup": over(c.Hover, c.Popup), "hovered panel": over(c.Hover, c.Panel), "hovered back": over(c.Hover, c.Back)}
 	for where, bg := range surfaces {
 		add("text on "+where, c.Text, bg, 4.5, 7)
@@ -214,6 +214,15 @@ var except = map[string]map[string]float64{
 		"text on idle tab":          4.25,
 		"text on row":               3.99,
 	},
+}
+
+// TestPopupRow: the row under the pointer shows in every theme.
+func TestPopupRow(t *testing.T) {
+	for _, p := range All() {
+		if c := p.Theme().Colors; apart(c.PopupRow, c.Popup) < seen {
+			t.Errorf("%s: a menu's row under the pointer looks like the menu, %.3f apart", p.ID, apart(c.PopupRow, c.Popup))
+		}
+	}
 }
 
 // TestContrast holds every theme against what is needed to read it.

@@ -32,7 +32,7 @@ func uiTheme(c Colors) ui.Theme {
 	t.Input, t.InputBorder, t.InputText = c.Panel, c.Outline, c.Text
 	t.Field, t.Surface, t.Panel = c.Panel, c.Popup, c.Popup
 	t.RowHover, t.RowSelected = c.Row, c.RowFocus
-	t.Menu, t.MenuBorder, t.MenuHover, t.MenuText, t.MenuDim = c.Popup, c.PopupLine, c.RowFocus, c.Text, c.Faint
+	t.Menu, t.MenuBorder, t.MenuHover, t.MenuText, t.MenuDim = c.Popup, c.PopupLine, c.PopupRow, c.Text, c.Faint
 	t.ToolTip, t.ToolTipText, t.SwitchOff = c.Tip, c.TipText, c.Outline
 	t.ScrollBarWidth = 6
 	return t

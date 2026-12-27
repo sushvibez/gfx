@@ -418,7 +418,16 @@ func (s *Workbench) panel(p dock.PanelBox) ui.Element {
 	head := ui.Div().Row().H(headerH).Padding(0, 9, 0, 12).Gap(4).ItemsCenter()
 	acts := s.actions(id)
 	room := p.Rect.W - 12 - 9 - float32(len(acts)+2)*30
-	head.Children(s.heading(s.elide(s.title(id), max(room, 40))), ui.Div().Grow())
+	title := s.elide(s.title(id), max(room, 40))
+	head.Children(s.heading(title))
+	if h, ok := s.pane(id).pane.(Header); ok {
+		if room -= s.textWidth(title) + 16; room > 0 {
+			if x := h.Header(room); x != nil {
+				head.Children(ui.Div().Row().H(headerH).Padding(0, 0, 0, 8).Shrink().ItemsCenter().Children(x))
+			}
+		}
+	}
+	head.Children(ui.Div().Grow())
 	for _, a := range acts {
 		head.Children(s.button(a.Icon, a.Tip, 26, c.Icon, a.Run))
 	}

@@ -277,7 +277,7 @@ func (s *Workbench) folderView(box *ui.DivEl, f *folderPick, w float32) {
 			row := ui.Div().Row().H(26).PadXY(8, 0).Gap(8).Rounded(5).ItemsCenter().
 				OnClick(func() { f.input.SetText(path); s.Redraw() }).OnDoubleClick(func() { s.goFolder(f, path) })
 			if f.input.Text.Get() == path {
-				row.Bg(c.RowFocus)
+				row.Bg(c.PopupRow)
 			} else {
 				row.HoverBg(c.Hover)
 			}

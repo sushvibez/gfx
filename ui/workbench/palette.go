@@ -176,7 +176,7 @@ func (s *Workbench) paletteView() ui.Element {
 			row := ui.Div().Row().H(paletteRow).PadXY(8, 0).Gap(8).Rounded(5).ItemsCenter().OnClick(func() { s.pickPalette(i) }).
 				Access(ui.Access{Role: ui.RoleMenuItem, Name: it.title, Selected: i == p.sel, Checked: -1, Expanded: -1})
 			if i == p.sel {
-				row.Bg(c.RowFocus)
+				row.Bg(c.PopupRow)
 			} else {
 				row.HoverBg(c.Hover)
 			}

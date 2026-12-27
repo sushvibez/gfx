@@ -81,6 +81,7 @@ type Colors struct {
 	Chip      ui.RGBA // a status chip
 	ChipText  ui.RGBA
 	Popup     ui.RGBA
+	PopupRow  ui.RGBA // the chosen row of a menu or list on a popup, and the one under the pointer
 	PopupLine ui.RGBA
 	Shade     ui.RGBA // behind a dialog
 	DropFill  ui.RGBA
@@ -115,6 +116,16 @@ func Mix(a, b ui.RGBA, k float32) ui.RGBA {
 	return ui.RGBA{R: a.R + (b.R-a.R)*k, G: a.G + (b.G-a.G)*k, B: a.B + (b.B-a.B)*k, A: 1}
 }
 
+// seen is how far apart two surfaces are that are told from each other at a
+// glance.
+const seen = 0.05
+
+// apart is the mean difference of two colours, from 0 to 1.
+func apart(a, b ui.RGBA) float32 {
+	d := func(x, y float32) float32 { return max(x-y, y-x) }
+	return (d(a.R, b.R) + d(a.G, b.G) + d(a.B, b.B)) / 3
+}
+
 // Theme works the palette out.
 func (p Palette) Theme() Theme {
 	ink := uint32(0x000000)
@@ -134,6 +145,12 @@ func (p Palette) Theme() Theme {
 		Shade: rgba(0, shade), DropFill: rgba(p.Accent, 0.25), Tip: c(p.Text), TipText: c(p.Panel),
 		Checker: [2]ui.RGBA{Mix(c(p.Panel), c(p.Text), 0.06), Mix(c(p.Panel), c(p.Text), 0.13)},
 		Red:     c(p.Red), Yellow: c(p.Yellow), Green: c(p.Green), Blue: c(p.Blue), Term: c(p.Term.Back),
+	}
+	// Some themes have one colour for a menu and for a selected row, or nearly.
+	// Away from the text's colour, the text stays as easy to read.
+	t.Colors.PopupRow = t.Colors.RowFocus
+	if apart(t.Colors.PopupRow, t.Colors.Popup) < seen {
+		t.Colors.PopupRow = Mix(t.Colors.Popup, c(0xffffff-ink), 0.5)
 	}
 	t.Diff = Diff{
 		Added: Mix(c(p.Panel), c(p.Green), 0.1), Removed: Mix(c(p.Panel), c(p.Red), 0.1),

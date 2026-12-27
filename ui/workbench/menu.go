@@ -135,10 +135,10 @@ func (s *Workbench) menuView() ui.Element {
 		if it.Disabled {
 			fg, ic = c.Faint, c.Faint
 		} else {
-			row.HoverBg(c.RowFocus).OnClick(func() { s.pickMenu(i) })
+			row.HoverBg(c.PopupRow).OnClick(func() { s.pickMenu(i) })
 		}
 		if m.hl == i {
-			row.Bg(c.RowFocus)
+			row.Bg(c.PopupRow)
 		}
 		row.Access(ui.Access{Role: ui.RoleMenuItem, Name: it.Label, Disabled: it.Disabled, Checked: -1, Expanded: -1})
 		switch {
