@@ -11,6 +11,13 @@
 //	go test -list '.*' ./render | testshard -shard 2/4 -names   # its tests, a line each
 //	go test -list '.*' ./render | testshard -check 4            # the 4 shards hold every test once
 //	go test -list '.*' ./render | testshard -shard 2/4 -ran f   # the tests named in f are shard 2's, all of them
+//	go test -list '.*' ./render | testshard -check 4 -matrix w  # and the workflow w runs rest/4 and 1/4 to 4/4, each once
+//
+// The list is read strictly: a line is a name, go test's own "ok" line for
+// the package, or empty, and anything else stops the command. A test binary
+// that prints with no newline before it lists its names puts the first
+// name at the end of that print's line, where it is no name and would be
+// in no shard with nothing to show for it.
 //
 // A test's shard is a function of its name and of the number of shards,
 // and of nothing else (shardOf): adding or removing a test moves no other
@@ -31,10 +38,18 @@
 // other. A test that skipped itself has a verdict and counts as run; one
 // that the pattern failed to choose has none.
 //
-// Exit status: 0; 1 when a check fails (-check, -ran); 2 when it cannot
-// say (a malformed -shard or -check, no test in the list, a shard with no
-// test, a file that cannot be read), with the reason on standard error.
-// It never prints a pattern that chooses nothing.
+// -matrix goes with -check, and is what makes the jobs of one run one
+// split: each job checks its own n and cannot see the others, so a
+// workflow with a shard's line missing, or with lines of two different n,
+// would be green in every job with tests that no job ran. The file is the
+// workflow, and its lines that give a matrix entry a shard ("shard: 3/6")
+// have to be rest/n and 1/n to n/n, each once, for the n of -check.
+//
+// Exit status: 0; 1 when a check fails (-check, -matrix, -ran); 2 when it
+// cannot say (a malformed -shard or -check, a list with a line that is not
+// a name, no test in the list, a shard with no test, a name listed twice,
+// a file that cannot be read or is not what it has to be), with the reason
+// on standard error. It never prints a pattern that chooses nothing.
 package main
 
 import (
@@ -47,6 +62,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 func main() {
@@ -54,8 +71,9 @@ func main() {
 	names := flag.Bool("names", false, "with -shard: print the shard's tests, a line each, in place of the pattern")
 	ran := flag.String("ran", "", "with -shard: a file of the verdicts a run printed (testreport -tests); check that they are the shard's tests")
 	check := flag.String("check", "", "n: check that the n shards hold every listed test exactly once")
+	matrix := flag.String("matrix", "", "with -check: a workflow file; check that the shards its matrix names are rest/n and 1/n to n/n, each once")
 	flag.Parse()
-	os.Exit(run(os.Stdin, os.Stdout, os.Stderr, *shard, *names, *ran, *check, flag.Args()))
+	os.Exit(run(os.Stdin, os.Stdout, os.Stderr, *shard, *names, *ran, *check, *matrix, flag.Args()))
 }
 
 // maxShards bounds n. A package split over more jobs than this is a
@@ -63,7 +81,7 @@ func main() {
 const maxShards = 64
 
 // run is the command.
-func run(stdin io.Reader, stdout, stderr io.Writer, shard string, names bool, ran, check string, rest []string) int {
+func run(stdin io.Reader, stdout, stderr io.Writer, shard string, names bool, ran, check, matrix string, rest []string) int {
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(stderr, "testshard: "+format+"\n", a...)
 		return 2
@@ -77,6 +95,8 @@ func run(stdin io.Reader, stdout, stderr io.Writer, shard string, names bool, ra
 		return fail("-names and -ran go with -shard")
 	case names && ran != "":
 		return fail("one of -names and -ran")
+	case matrix != "" && check == "":
+		return fail("-matrix goes with -check")
 	}
 	i, n := 0, 0
 	var err error
@@ -95,7 +115,15 @@ func run(stdin io.Reader, stdout, stderr io.Writer, shard string, names bool, ra
 		return fail("the list has no test (%d lines read): it has to be the output of go test -list '.*' for one package", list.lines)
 	}
 	if check != "" {
-		return checkAll(stdout, list, n, pattern)
+		status := 0
+		if matrix != "" {
+			b, err := os.ReadFile(matrix)
+			if err != nil {
+				return fail("%v", err)
+			}
+			status = checkMatrix(stdout, matrix, string(b), n)
+		}
+		return max(status, checkAll(stdout, list, n, pattern))
 	}
 	mine := shardNames(list.tests, i, n)
 	if len(mine) == 0 {
@@ -207,14 +235,46 @@ type listed struct {
 }
 
 // A listed name is an identifier that starts as go test wants a test's, an
-// example's, a fuzz target's or a benchmark's to start. Every other line
-// is not a name: go test's own "ok" line for the package, and whatever the
-// test binary printed while it started.
-var listName = regexp.MustCompile(`^(Test|Example|Fuzz|Benchmark)[\pL\pN_]*$`)
+// example's, a fuzz target's or a benchmark's to start: the word, and
+// after it nothing or what is not a lower-case letter (isName).
+var listName = regexp.MustCompile(`^(Test|Example|Fuzz|Benchmark)([\pL\pN_]*)$`)
 
-// readList reads the names. A name listed twice is an error: one package
-// has each name once, so the input is two packages' lists, whose tests
-// one -run pattern cannot tell apart.
+// listOK is go test's own line for the package, after the names.
+var listOK = regexp.MustCompile(`^ok  \t\S+\t`)
+
+// isName reports whether line is a name as go test -list prints one. The
+// rule for what follows the word is go test's own (Testing is no test),
+// and it is kept here because it is what stands between a name and most
+// prints that run into one: "TestsTestA" and "BenchmarkingTestA" are not
+// names.
+func isName(line string) bool {
+	m := listName.FindStringSubmatch(line)
+	if m == nil {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(m[2])
+	return m[2] == "" || !unicode.IsLower(r)
+}
+
+// readList reads the names, and nothing else is let by: a line is a name,
+// go test's "ok" line, or empty. Any other line is an error that names it.
+// It is what the test binary printed while it started, and when such a
+// print has no newline at its end the first name stands at the end of its
+// line ("wgpu: software adapterTestA"): skipped, as it once was, that test
+// was in no shard, every shard ran what it was given, and every job was
+// green. A print that ends in a newline cannot hide a name, and stops the
+// run all the same, since the two cannot be told apart from here: the
+// answer to either is that nothing prints to standard output before the
+// names. (What is not caught: a print with no newline that is itself the
+// start of a name, "Test_" before "TestA". The name read then is no
+// test's, its shard runs nothing for it, and the shard's ran check fails.)
+//
+// A name listed twice is an error too: the verdicts are counted by name
+// and a -run pattern chooses by name, so two tests of one name cannot be
+// told apart. One package's list has a name twice when a test of that name
+// is in the package and in its external test package (package p and
+// package p_test in one directory: legal, and both run); two packages'
+// lists run together can have one as well.
 func readList(r io.Reader) (listed, error) {
 	var l listed
 	seen := map[string]bool{}
@@ -223,11 +283,15 @@ func readList(r io.Reader) (listed, error) {
 	for sc.Scan() {
 		l.lines++
 		name := strings.TrimRight(sc.Text(), "\r")
-		if !listName.MatchString(name) {
+		switch {
+		case isName(name):
+		case name == "", listOK.MatchString(name):
 			continue
+		default:
+			return l, fmt.Errorf("line %d of the list is neither a name nor go test's ok line: %q. Something printed to standard output before the names were listed; if it printed with no newline, a name stands at the end of that line and would be in no shard. Nothing is run on a list that cannot be read for certain", l.lines, clip(name))
 		}
 		if seen[name] {
-			return l, fmt.Errorf("%s is listed twice: the list has to be one package's", name)
+			return l, fmt.Errorf("%s is listed twice: a test of that name is in the package and in its external test package (or the list is of two packages). Tests are chosen and counted by name, so the two cannot be told apart: rename one", name)
 		}
 		seen[name] = true
 		if strings.HasPrefix(name, "Benchmark") {
@@ -237,6 +301,91 @@ func readList(r io.Reader) (listed, error) {
 		}
 	}
 	return l, sc.Err()
+}
+
+// clip is s short enough for a message.
+func clip(s string) string {
+	if r := []rune(s); len(r) > 200 {
+		return string(r[:200]) + "…"
+	}
+	return s
+}
+
+// matrixShard is a matrix entry's shard in a workflow: "shard: 3/6" on a
+// line that is not a comment, in an entry written on one line or on
+// several. A value with a "$" in it is not an entry's: it is where the
+// workflow uses the matrix's value.
+var matrixShard = regexp.MustCompile(`(?:^|[\s{,])shard:\s*([^\s,}#]+)`)
+
+// matrixShards is the shards a workflow's matrix names, in its order.
+func matrixShards(yml string) []string {
+	var shards []string
+	for _, line := range strings.Split(yml, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		if m := matrixShard.FindStringSubmatch(line); m != nil && !strings.Contains(m[1], "$") {
+			shards = append(shards, strings.Trim(m[1], `"'`))
+		}
+	}
+	return shards
+}
+
+// matrixFaults is what keeps shards from being one whole split in n:
+// rest/n once and 1/n to n/n once each, and nothing else.
+func matrixFaults(shards []string, n int) []string {
+	if len(shards) == 0 {
+		return []string{"it names no shard (no line \"shard: i/n\" that is not a comment)"}
+	}
+	seen := map[string]int{}
+	var order []string
+	for _, s := range shards {
+		if seen[s]++; seen[s] == 1 {
+			order = append(order, s)
+		}
+	}
+	var faults []string
+	want := map[string]bool{}
+	for _, s := range append([]string{fmt.Sprintf("rest/%d", n)}, shardsOf(n)...) {
+		want[s] = true
+		switch seen[s] {
+		case 1:
+		case 0:
+			faults = append(faults, s+" is not there, so no job runs it")
+		default:
+			faults = append(faults, fmt.Sprintf("%s is there %d times, want once", s, seen[s]))
+		}
+	}
+	for _, s := range order {
+		if !want[s] {
+			faults = append(faults, fmt.Sprintf("%s is not a part of a split in %d", s, n))
+		}
+	}
+	return faults
+}
+
+// shardsOf is "1/n" to "n/n".
+func shardsOf(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("%d/%d", i+1, n)
+	}
+	return out
+}
+
+// checkMatrix is -matrix: the workflow in yml runs one split in n.
+func checkMatrix(out io.Writer, path, yml string, n int) int {
+	shards := matrixShards(yml)
+	faults := matrixFaults(shards, n)
+	if len(faults) == 0 {
+		fmt.Fprintf(out, "testshard: the matrix of %s is one split in %d: rest/%d and 1/%d to %d/%d, each once\n", path, n, n, n, n, n)
+		return 0
+	}
+	fmt.Fprintf(out, "testshard: the matrix of %s (%s) is not one split in %d, so a green run would not mean that every test ran:\n", path, strings.Join(shards, " "), n)
+	for _, f := range faults {
+		fmt.Fprintf(out, "  %s\n", f)
+	}
+	return 1
 }
 
 // checkAll is -check: every test of the list is among the names of
@@ -308,10 +457,17 @@ func checkRan(out io.Writer, r io.Reader, mine []string, i, n int) int {
 	skipped := 0
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<24)
-	for sc.Scan() {
+	for line := 1; sc.Scan(); line++ {
 		f := strings.Fields(sc.Text())
-		if len(f) != 4 {
+		if len(f) == 0 {
 			continue
+		}
+		// A line that is not a verdict's is not passed over: the file is the
+		// report's, every line of it is four words, and one that is not says
+		// the file is something else, or was cut.
+		if len(f) != 4 || f[0] != "PASS" && f[0] != "FAIL" && f[0] != "SKIP" {
+			fmt.Fprintf(out, "testshard: line %d of the verdicts is not \"VERDICT seconds package name\": %q\n", line, clip(sc.Text()))
+			return 2
 		}
 		got[f[3]]++
 		if f[0] == "SKIP" {
@@ -358,6 +514,12 @@ func checkRan(out io.Writer, r io.Reader, mine []string, i, n int) int {
 		fmt.Fprintln(out)
 	}
 	say("given to it and without a verdict (not run, or the run stopped before them)", missing)
+	if len(missing) > 0 {
+		// The report reads a verdict that go test glued to a print with no
+		// newline, at the start of a line or after white space. What it cannot
+		// read is a verdict after a print that also hid the test's own "===" line.
+		fmt.Fprintln(out, "  (a verdict is read from the line go test -v prints it on; if one of these tests did run, look in the log for what else is on that line)")
+	}
 	say("run and not given to it", extra)
 	say("with more than one verdict", twice)
 	return 1

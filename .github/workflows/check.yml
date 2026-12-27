@@ -185,6 +185,9 @@ jobs:
           GFX_TEST_LOG: ${{ runner.temp }}/gfx-artifacts/check-linux-${{ matrix.part }}.log
           # Which part of the full bucket this job is (scripts/check.sh).
           GFX_TEST_SHARD: ${{ matrix.shard }}
+          # The matrix above, which every part checks is one split: rest/n
+          # and 1/n to n/n, each once, for its own n.
+          GFX_TEST_SHARD_MATRIX: .github/workflows/check.yml
           # go test's timeout for one package, by module: the arithmetic is
           # at the matrix above. check.sh's own defaults (900s, 300s) are
           # for a real GPU, where render takes ten minutes.

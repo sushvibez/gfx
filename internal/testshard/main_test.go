@@ -19,7 +19,7 @@ import (
 // on is the command on a list: what it printed, what it said on standard
 // error, and its exit status.
 func on(list string, args ...string) (out, errs string, status int) {
-	var shard, ran, check string
+	var shard, ran, check, matrix string
 	names := false
 	var rest []string
 	for k := 0; k < len(args); k++ {
@@ -33,6 +33,9 @@ func on(list string, args ...string) (out, errs string, status int) {
 		case "-ran":
 			k++
 			ran = args[k]
+		case "-matrix":
+			k++
+			matrix = args[k]
 		case "-names":
 			names = true
 		default:
@@ -40,7 +43,7 @@ func on(list string, args ...string) (out, errs string, status int) {
 		}
 	}
 	var o, e strings.Builder
-	status = run(strings.NewReader(list), &o, &e, shard, names, ran, check, rest)
+	status = run(strings.NewReader(list), &o, &e, shard, names, ran, check, matrix, rest)
 	return o.String(), e.String(), status
 }
 
@@ -246,20 +249,118 @@ func TestAddingATestMovesNoOther(t *testing.T) {
 	}
 }
 
-// What go test -list prints is names, then its own line for the package;
-// a test binary can print before them. Only names are read: tests,
-// examples and fuzz targets to share out, benchmarks to count.
+// What go test -list prints is names, then its own line for the package.
+// Those are read, tests, examples and fuzz targets to share out and
+// benchmarks to count, and nothing else is passed over: a line that is
+// neither stops the command and is named, because a print with no newline
+// before the names puts the first name at the end of its own line, where
+// it once was skipped and the test was in no shard.
 func TestReadList(t *testing.T) {
-	l, err := readList(strings.NewReader("wgpu: using the software adapter\r\nTestA\r\nTestÜber_1\nBenchmarkFrame\nExample\nExampleRenderer_Draw\nFuzzParse\n" +
-		"Testing the device\nTests:\nTest-it\n testIndented\nTest\nPASS\nok  \tgithub.com/sushvibez/gfx/render\t0.412s\n\n"))
+	l, err := readList(strings.NewReader("TestA\r\nTestÜber_1\nBenchmarkFrame\nExample\nExampleRenderer_Draw\nExample_hello\nFuzzParse\nTest_under\nTest9\nTest\n" +
+		"ok  \tgithub.com/sushvibez/gfx/render\t0.412s\n\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(l.tests, " "); got != "TestA TestÜber_1 Example ExampleRenderer_Draw FuzzParse Test" || l.benchmarks != 1 {
+	if got := strings.Join(l.tests, " "); got != "TestA TestÜber_1 Example ExampleRenderer_Draw Example_hello FuzzParse Test_under Test9 Test" || l.benchmarks != 1 {
 		t.Errorf("tests %q, %d benchmarks", got, l.benchmarks)
 	}
-	if _, err := readList(strings.NewReader("TestA\nTestB\nTestA\n")); err == nil || !strings.Contains(err.Error(), "TestA is listed twice") {
+	// Each of these, as a line of its own among names, is not let by. The
+	// first group is prints that ran into a name; the second, lines that are
+	// nobody's name: go test's rule for what follows the word is kept (a
+	// lower-case letter there makes it no test), which is what catches a
+	// print that is itself letters.
+	for _, line := range []string{
+		"wgpu: software adapterTestA", "loading...TestA", "TestsTestA", "BenchmarkingTestA", "ExamplesTestA", "FuzzyTestA", "doneok  \tpkg\t0.1s", "TestA TestB",
+		"wgpu: using the software adapter", "Testing", "Testing the device", "Tests:", "Test-it", " TestIndented", "TestA ", "PASS", "FAIL", "FAIL\tpkg [build failed]", "ok", "?   \tpkg\t[no test files]",
+	} {
+		list := "TestB\n" + line + "\nTestC\nok  \tpkg\t0.1s\n"
+		_, err := readList(strings.NewReader(list))
+		if err == nil || !strings.Contains(err.Error(), "line 2 of the list is neither a name nor go test's ok line") || !strings.Contains(err.Error(), fmt.Sprintf("%q", line)) {
+			t.Errorf("%q in the list: %v; want an error that names line 2 and quotes it", line, err)
+		}
+		// And the command: status 2, nothing printed, whatever was asked.
+		for _, args := range [][]string{{"-check", "2"}, {"-shard", "1/2"}, {"-shard", "1/2", "-names"}} {
+			if out, errs, status := on(list, args...); status != 2 || out != "" || !strings.Contains(errs, "neither a name") {
+				t.Errorf("%q in the list, %v: status %d, printed %q, said %q", line, args, status, out, errs)
+			}
+		}
+	}
+	// A name twice is one package's list too (a test in the package and one
+	// of the same name in its external test package), and the reason says so.
+	_, err = readList(strings.NewReader("TestA\nTestB\nTestA\n"))
+	if err == nil || !strings.Contains(err.Error(), "TestA is listed twice") || !strings.Contains(err.Error(), "external test package") || strings.Contains(err.Error(), "one package's") {
 		t.Errorf("a name listed twice: %v", err)
+	}
+}
+
+// The jobs of a run are one split only if the workflow's matrix says so,
+// and each job sees its own line alone. -check n -matrix file reads the
+// workflow: its shards have to be rest/n and 1/n to n/n, each once. The
+// real workflow passes, with the n it has; each way of breaking it that
+// leaves every job's own check green is refused, and says what is wrong.
+func TestMatrixIsOneSplit(t *testing.T) {
+	const workflow = "../../.github/workflows/check.yml"
+	b, err := os.ReadFile(workflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yml := string(b)
+	shards := matrixShards(yml)
+	if len(shards) < 3 || !strings.HasPrefix(shards[0], "rest/") {
+		t.Fatalf("the workflow's shards: %q", shards)
+	}
+	n := strings.TrimPrefix(shards[0], "rest/")
+	list := strings.Join(renderList(t), "\n") + "\n"
+	out, errs, status := on(list, "-check", n, "-matrix", workflow)
+	if status != 0 || !strings.Contains(out, "is one split in "+n+": rest/"+n+" and 1/"+n+" to "+n+"/"+n+", each once\n") || !strings.Contains(out, "each test in one") {
+		t.Errorf("the real workflow: status %d, %q %q", status, out, errs)
+	}
+	last := n + "/" + n
+	file := func(text string) string {
+		p := filepath.Join(t.TempDir(), "check.yml")
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	lineOf := regexp.MustCompile(`(?m)^.*shard: ` + last + `.*\n`)
+	cases := []struct {
+		name, yml, n, want string
+	}{
+		{"the last share's line removed", lineOf.ReplaceAllString(yml, ""), n, last + " is not there, so no job runs it"},
+		{"one line of another count", strings.Replace(yml, "shard: "+last, "shard: 5/5", 1), n, "5/5 is not a part of a split in " + n},
+		{"one share twice", strings.Replace(yml, "shard: "+last, "shard: 1/"+n, 1), n, "1/" + n + " is there 2 times, want once"},
+		{"no line for the rest", regexp.MustCompile(`(?m)^.*shard: rest/.*\n`).ReplaceAllString(yml, ""), n, "rest/" + n + " is not there"},
+		{"a share's line commented out", lineOf.ReplaceAllStringFunc(yml, func(l string) string { return "# " + l }), n, last + " is not there"},
+		{"a job of another count than the matrix", yml, "4", "rest/4 is not there"},
+		{"an entry over several lines, one missing", "matrix:\n  include:\n    - part: rest\n      shard: rest/2\n    - part: a\n      shard: \"1/2\"\nenv:\n  GFX_TEST_SHARD: ${{ matrix.shard }}\n", "2", "2/2 is not there"},
+		{"no matrix", "jobs:\n  linux:\n    env:\n      GFX_TEST_SHARD: ${{ matrix.shard }}\n", "2", "it names no shard"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if c.yml == yml && c.n == n {
+				t.Fatal("the edit changed nothing")
+			}
+			out, errs, status := on(list, "-check", c.n, "-matrix", file(c.yml))
+			if status != 1 || !strings.Contains(out, "is not one split in "+c.n) || !strings.Contains(out, c.want) {
+				t.Errorf("status %d, %q %q; want status 1 and %q", status, out, errs, c.want)
+			}
+			// The partition of the list is checked and reported as before.
+			if !strings.Contains(out, "each test in one") {
+				t.Errorf("the list's own check is not in %q", out)
+			}
+		})
+	}
+	// An entry over several lines that is whole is read like one on a line.
+	if out, _, status := on(list, "-check", "2", "-matrix", file("- part: rest\n  shard: rest/2\n- part: a\n  shard: '1/2'\n- {part: b, shard: 2/2}\n")); status != 0 {
+		t.Errorf("a whole matrix written over several lines: status %d, %q", status, out)
+	}
+	// It goes with -check, and its file has to be there.
+	if _, errs, status := on(list, "-shard", "1/2", "-matrix", workflow); status != 2 || !strings.Contains(errs, "-matrix goes with -check") {
+		t.Errorf("-matrix with -shard: status %d, %q", status, errs)
+	}
+	if out, errs, status := on(list, "-check", "2", "-matrix", filepath.Join(t.TempDir(), "none.yml")); status != 2 || out != "" || !strings.Contains(errs, "none.yml") {
+		t.Errorf("a workflow that is not there: status %d, %q %q", status, out, errs)
 	}
 }
 
@@ -338,7 +439,8 @@ func TestMalformedIsLoudAndPrintsNoPattern(t *testing.T) {
 		{"-check with a word", list, []string{"-check", "four"}, "not a number"},
 		{"-check i/n", list, []string{"-check", "1/4"}, "not a number"},
 		{"an empty list", "", []string{"-shard", "1/2"}, "the list has no test (0 lines read)"},
-		{"a list with no name in it", "FAIL\tgithub.com/sushvibez/gfx/render [build failed]\nFAIL\n", []string{"-shard", "1/2"}, "the list has no test (2 lines read)"},
+		{"a list that is go test's failure", "FAIL\tgithub.com/sushvibez/gfx/render [build failed]\nFAIL\n", []string{"-shard", "1/2"}, "line 1 of the list is neither a name nor go test's ok line"},
+		{"a list with no name in it", "\nok  \tgithub.com/sushvibez/gfx/render\t0.012s\n", []string{"-shard", "1/2"}, "the list has no test (2 lines read)"},
 		{"benchmarks alone", "BenchmarkA\nBenchmarkB\n", []string{"-check", "2"}, "the list has no test"},
 		{"two packages' lists", "TestA\nTestB\nTestA\n", []string{"-shard", "1/2"}, "listed twice"},
 		{"a -ran file that is not there", list, []string{"-shard", "1/1", "-ran", filepath.Join(t.TempDir(), "none")}, "none"},
@@ -424,5 +526,25 @@ func TestRan(t *testing.T) {
 				t.Errorf("status %d, %q; want status 1 and %q", status, out, c.want)
 			}
 		})
+	}
+	// The file is the report's, four words a line. A line that is not is
+	// not passed over, whether a word more would have made the count come
+	// out right (the first: every test of the shard, one of them with a word
+	// too many) or wrong: the command cannot say, and says which line.
+	for name, lines := range map[string][]string{
+		"a word too many":     append([]string{all[0] + " again"}, all[1:]...),
+		"a word too few":      append([]string{"PASS 0.25 " + names[0]}, all[1:]...),
+		"a stranger's, long":  append([]string{"PASS 0.10 github.com/sushvibez/gfx/render " + stranger + " (cached)"}, all...),
+		"not a verdict":       append([]string{"ok 0.25 github.com/sushvibez/gfx/render " + names[0]}, all[1:]...),
+		"go test's own lines": append([]string{"--- PASS: " + names[0] + " (0.25s)"}, all[1:]...),
+	} {
+		out, _, status := on(list, "-shard", "1/2", "-ran", file(lines...))
+		if status != 2 || !strings.Contains(out, "line 1 of the verdicts is not \"VERDICT seconds package name\"") || strings.Contains(out, "ran the") {
+			t.Errorf("%s: status %d, %q; want status 2 and the line named", name, status, out)
+		}
+	}
+	// What a shard that lacks a verdict is told: where to look if the test did run.
+	if out, _, _ := on(list, "-shard", "1/2", "-ran", file(all[1:]...)); !strings.Contains(out, "look in the log for what else is on that line") {
+		t.Errorf("a test without a verdict: %q", out)
 	}
 }

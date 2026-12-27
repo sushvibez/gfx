@@ -56,7 +56,21 @@ esac
 # are in no shard: go test does not run them without -bench. Subtests stay
 # with their test. Anything else in the variable is an error, before
 # anything runs, as is the variable with smoke, which runs no test.
+#
+# One run sees its own part alone, so the runs being one split is not
+# something any of them can check from its variable: with the 6/6 run
+# missing, or one run counting in fives, every run is green and tests ran
+# nowhere. GFX_TEST_SHARD_MATRIX names the file that says which runs there
+# are, the workflow, and each run then checks that its matrix is one split
+# in this run's n: rest/n and 1/n to n/n, each once (internal/testshard
+# -matrix). The workflow sets it; by hand, where the runs are the ones
+# someone types, it is left unset.
 SHARD="${GFX_TEST_SHARD:-}"
+MATRIX="${GFX_TEST_SHARD_MATRIX:-}"
+if [ -n "$MATRIX" ] && [ -z "$SHARD" ]; then
+  echo "check: GFX_TEST_SHARD_MATRIX is set and GFX_TEST_SHARD is not: the matrix is checked by a run that is a part of it" >&2
+  exit 2
+fi
 SHARD_I=""
 SHARD_N=""
 if [ -n "$SHARD" ]; then
@@ -235,18 +249,21 @@ stage_gml() {
 
 # stage_shards is the first stage of every run under GFX_TEST_SHARD: it
 # lists render's tests and checks that the n shards hold each of them
-# exactly once, by name and by what their -run patterns choose. For a
-# shard it then writes the shard's pattern; for rest/n the packages to
-# test, which are all of the framework's but render. A list with no test
-# in it, a shard with none and a render that go list does not name each
-# fail the stage: nothing is run on a guess.
+# exactly once, by name and by what their -run patterns choose, and, when
+# GFX_TEST_SHARD_MATRIX names the workflow, that the workflow's matrix is
+# that split whole. For a shard it then writes the shard's pattern; for
+# rest/n the packages to test, which are all of the framework's but
+# render. A list with a line that is not a name (something printed before
+# the names), a list with no test in it, a shard with none and a render
+# that go list does not name each fail the stage: nothing is run on a
+# guess.
 stage_shards() {
   local mod
   mkdir -p build
   go build $TF -o "$shardtool" ./internal/testshard
   # Standard output alone is the list; what the build prints is not.
   go test $TF -list '.*' ./render > "$shardlist"
-  "$shardtool" -check "$SHARD_N" < "$shardlist"
+  "$shardtool" -check "$SHARD_N" ${MATRIX:+-matrix "$MATRIX"} < "$shardlist"
   if [ "$SHARD_I" = rest ]; then
     mod=$(go list -m)
     go list ./... > "$sharddir/all"
