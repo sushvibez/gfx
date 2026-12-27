@@ -114,6 +114,23 @@ func (r *Renderer2D) releaseSVGRasters() {
 	}
 }
 
+// Picture draws s, as large as fits and in the middle, into a square of n
+// pixels, without a GPU: for a window's icon or an icon file.
+func (s *SVG) Picture(n int) *image.NRGBA {
+	out := image.NewNRGBA(image.Rect(0, 0, n, n))
+	if n <= 0 || s.W <= 0 || s.H <= 0 {
+		return out
+	}
+	scale := float32(n) / max(s.W, s.H)
+	src := svgRasterize(s, scale, scale)
+	if src == nil {
+		return out
+	}
+	b := src.Bounds()
+	draw.Draw(out, out.Bounds(), src, image.Pt((b.Dx()-n)/2, (b.Dy()-n)/2), draw.Src)
+	return out
+}
+
 // svgRasterPad is the transparent margin around the box, for the
 // anti-aliased edge of a stroke that reaches it.
 const svgRasterPad = 1

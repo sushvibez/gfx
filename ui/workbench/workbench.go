@@ -24,7 +24,8 @@ import (
 type Options struct {
 	// Name is the program's, for the window's title.
 	Name string
-	// Logo is drawn at the left end of the title bar, 20x20. Nil: none.
+	// Logo is drawn at the left end of the title bar, 20x20, and is the
+	// window's icon. Nil: none.
 	Logo *render.SVG
 	// Width and Height are the window's first size, 1280x800 if zero.
 	Width, Height int

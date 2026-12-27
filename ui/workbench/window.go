@@ -422,6 +422,7 @@ func (w *Window) attach(a *uishell.App) {
 	}
 	if a.Win != nil {
 		a.Win.OnCloseRequest = w.mayClose
+		w.cur.wb.setIcon(a.Win)
 	}
 }
 

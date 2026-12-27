@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `render`: `SVG.Picture(n)` draws an SVG into a square image on the CPU. `ui/workbench` uses it to give the window its `Logo` as icon.
 - `ui/shell`: the CJK, symbol and emoji fallback fonts are looked for in a `fonts` folder beside the program first, so an installed program finds them whatever folder it is run in.
 - `app`, `ui`: files dragged in from another program (Windows so far). `Window.AcceptFiles` and `FileDrops` report them, `ui/shell`'s `Options.AcceptFiles` turns them on, and a `ui.DropZone` that accepts `ui.Files` gets them. `app.ClipboardFiles` returns the files copied in a file manager. `app.ClipboardText` on Windows is now "" when the clipboard holds something that is not text; it gave the program's own last copy.
 - `ui/workbench`: `NewWindow` holds several projects in one window, each a `Workbench` with its own layout, panes and state. The title bar's dropdown (and Ctrl+Alt+PgDown/PgUp) switches between them without closing anything; a project out of sight draws nothing, its posted work still runs, and a dot says when one waits for the user (`WindowConfig.Attention`). The open projects are there again at the next start, loaded when first shown. New beside it: `Workbench.Window`, `Shown`, `OnShow`, `OnClose`, `Choose` (a question with two answers), `Prompt` (one answered with a line of text), `NewWindowCapture`, and `MenuItem.Detail` and `Note`. A workbench by itself works as before.

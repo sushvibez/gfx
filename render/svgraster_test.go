@@ -63,6 +63,26 @@ func TestSVGRasterExactWidth(t *testing.T) {
 	}
 }
 
+// Picture fits a drawing that is not square into the middle of the square.
+func TestSVGPicture(t *testing.T) {
+	s, err := ParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="#ff0000"/></svg>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := s.Picture(64)
+	if b := img.Bounds(); b.Dx() != 64 || b.Dy() != 64 {
+		t.Fatalf("a picture of %v", b)
+	}
+	for _, p := range []struct {
+		x, y  int
+		alpha uint8
+	}{{0, 17, 255}, {63, 46, 255}, {32, 32, 255}, {32, 14, 0}, {32, 49, 0}} {
+		if c := img.NRGBAAt(p.x, p.y); c.A != p.alpha || p.alpha > 0 && c.R != 255 {
+			t.Errorf("%d,%d is %v", p.x, p.y, c)
+		}
+	}
+}
+
 // A stroke's coverage is the union of its pieces: where a round joint's
 // disc overlaps its segments, or two segments overlap, an edge pixel is
 // not counted twice. The total coverage of an L with round joins and caps

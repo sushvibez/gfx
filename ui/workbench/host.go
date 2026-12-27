@@ -131,6 +131,15 @@ func (s *Workbench) attach(a *uishell.App) {
 	s.join(a, glowImage(a.R2))
 	if a.Win != nil {
 		a.Win.OnCloseRequest = s.mayClose
+		s.setIcon(a.Win)
+	}
+}
+
+// setIcon gives the window the logo, for the taskbar and Alt+Tab. A window
+// without one still works.
+func (s *Workbench) setIcon(w *app.Window) {
+	if s.opts.Logo != nil {
+		_ = w.SetIcon(s.opts.Logo.Picture(64))
 	}
 }
 
