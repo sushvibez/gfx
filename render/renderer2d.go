@@ -1578,6 +1578,17 @@ func (r *Renderer2D) Release() {
 	if r.spritePipeline != nil {
 		r.spritePipeline.Release()
 	}
+	for _, f := range r.namedFonts {
+		f.Release()
+	}
+	r.namedFonts = nil
+	rel(r.glyphPipeline)
+	rel(r.glyphLayout)
+	rel(r.subpixelPipeline)
+	rel(r.subpixelLayout)
+	rel(r.textParamsBuf)
+	rel(r.msdfPipeline)
+	rel(r.msdfLayout)
 	if r.glyphInstBuf != nil {
 		r.glyphInstBuf.Release()
 	}

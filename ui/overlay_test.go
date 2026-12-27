@@ -16,6 +16,9 @@ func TestEscapeDismissesTopmostOverlay(t *testing.T) {
 	)
 	u := New(nil, nil, func() Element { return root })
 	u.Layout(200, 200)
+	if !u.PopupOpen() {
+		t.Error("PopupOpen does not see the modal")
+	}
 	if !u.Key(app.KeyEvent{Down: true, Key: app.KeyEscape}) {
 		t.Fatal("Escape not consumed with a dismissable overlay open")
 	}
@@ -38,6 +41,9 @@ func TestEscapeDismissesTopmostOverlay(t *testing.T) {
 	plain := Div().Children(Text("x", RGBA{}))
 	u = New(nil, nil, func() Element { return plain })
 	u.Layout(200, 200)
+	if u.PopupOpen() {
+		t.Error("PopupOpen with nothing open")
+	}
 	if u.Key(app.KeyEvent{Down: true, Key: app.KeyEscape}) {
 		t.Error("Escape consumed with nothing open")
 	}

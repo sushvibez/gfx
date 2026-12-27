@@ -38,6 +38,9 @@ type Options struct {
 	// on the web this only means the canvas starts at screen size — actual
 	// fullscreen needs a user gesture (see SetFullscreen).
 	Fullscreen bool
+	// EmbedsWindows lets child windows of other programs show; only the
+	// Win32 backend needs it (accepted here for API parity).
+	EmbedsWindows bool
 }
 
 // Window is a canvas plus the requestAnimationFrame pump.
@@ -448,6 +451,11 @@ func (w *Window) TakeDamage() bool { return false }
 // WaitEvent is a no-op on web: requestAnimationFrame paces the loop and the
 // browser delivers events between frames.
 func (w *Window) WaitEvent(time.Duration) {}
+
+// Wake does nothing: the browser calls the frame loop at every
+// refresh, so it never waits.
+// Any goroutine may call it.
+func (w *Window) Wake() {}
 
 func (w *Window) Close()          {}
 func (w *Window) Minimize()       {}

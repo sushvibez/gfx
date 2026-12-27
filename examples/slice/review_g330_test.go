@@ -297,6 +297,22 @@ func TestReviewG330EmitterTickIsTheRoutes(t *testing.T) {
 // frame of a slice that warmed its pipelines waits for them all the same.
 // The bound is loose on purpose (a shared GPU): the frame that first draws
 // the emitter may take ten times the first frame without it, and 50 ms.
+//
+// Changed after the merge (2026-12-25, not by the reviewer): a third
+// condition was added to the two the reviewer wrote, `shown >
+// 50*time.Millisecond && shown > 10*hidden`, which stand as they were. On
+// CI's software GPU they failed main and board/magaj at 2a97ee7 with
+// nothing built in the frame (runs 51723741576 and 51723734098, after the
+// same commit had passed on its own branch): there every frame of the
+// slice takes 50 to 150 ms and the first one alone returns in 0.6 ms, so
+// the first frame that draws the emitter, at 66 and 74 ms, was an
+// ordinary frame (the twenty before it: p50 49 and 61 ms, worst 140 and
+// 154) and still over both bounds. A frame that waits for pipelines
+// stands out from the frames round it as well: on the laptop, before the
+// fix, about 400 ms among frames of 2 to 5. So it must also take three
+// times the slowest of the forty frames round it. That no frame builds
+// an emitter's pipeline is held without a clock by the events in
+// render's TestReviewG330R2 tests and TestEmitter3DWarm.
 func TestReviewG330FirstEmitterFrame(t *testing.T) {
 	needGPU(t)
 	c, err := cookTo(t, "content")
@@ -338,7 +354,7 @@ func TestReviewG330FirstEmitterFrame(t *testing.T) {
 	r := func(d time.Duration) time.Duration { return d.Round(10 * time.Microsecond) }
 	t.Logf("first frame, emitter hidden: %v (the next 20: p50 %v, worst %v); the first frame that draws the emitter: %v (the next 20: p50 %v, worst %v); PipelineCounts: %d warmed, %d on the render path",
 		r(hidden), r(quiet[10]), r(quiet[19]), r(shown), r(after[10]), r(after[19]), warm, onPath)
-	if shown > 50*time.Millisecond && shown > 10*hidden {
+	if around := max(quiet[19], after[19]); shown > 50*time.Millisecond && shown > 10*hidden && shown > 3*around {
 		t.Errorf("the first frame that draws the slice's emitter takes %v of CPU time; the slice's first frame without it takes %v, and PipelineCounts says %d pipelines were built on the render path", r(shown), r(hidden), onPath)
 	}
 }

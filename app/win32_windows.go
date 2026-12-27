@@ -49,6 +49,7 @@ const (
 
 	wmSysKeyDown     = 0x0104
 	wmSysKeyUp       = 0x0105
+	wmSysChar        = 0x0106
 	wmImeComposition = 0x010F
 	gcsResultStr     = 0x0800 // GCS_RESULTSTR: composition committed
 	wmTimer          = 0x0113
@@ -60,6 +61,7 @@ const (
 	wsOverlappedWindow = 0x00CF0000
 	wsPopup            = 0x80000000
 	wsVisible          = 0x10000000
+	wsClipChildren     = 0x02000000
 	wsExNoRedirBitmap  = 0x00200000 // WS_EX_NOREDIRECTIONBITMAP
 	pmRemove           = 0x0001
 	idcArrow           = 32512
@@ -92,6 +94,8 @@ var (
 	setWindowTextW            func(hwnd uintptr, text *uint16) int32
 	showWindow                func(hwnd uintptr, cmd int32) int32
 	isZoomed                  func(hwnd uintptr) int32
+	setCapture                func(hwnd uintptr) uintptr
+	getCapture                func() uintptr
 	releaseCapture            func() int32
 	sendMessageW              func(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr
 	getCursorPos              func(pt *winPoint) int32
@@ -102,9 +106,12 @@ var (
 	peekMessageW              func(msg *msgW, hwnd uintptr, filterMin, filterMax, remove uint32) int32
 	translateMessage          func(msg *msgW) int32
 	dispatchMessageW          func(msg *msgW) uintptr
+	postMessageW              func(hwnd uintptr, msg uint32, wparam, lparam uintptr) int32
 	loadCursorW               func(instance uintptr, name uintptr) uintptr
 	setCursorW                func(cursor uintptr) uintptr
 	getKeyState               func(vk int32) int16
+	mapVirtualKeyW            func(code, mapType uint32) uint32
+	toUnicode                 func(vk, scan uint32, state *byte, buf *uint16, size int32, flags uint32) int32
 	setCursorPos              func(x, y int32) int32
 	showCursorW               func(show int32) int32
 	clientToScreen            func(hwnd uintptr, pt *point32) int32
@@ -294,6 +301,8 @@ var loadWin32 = sync.OnceValue(func() error {
 	user32.Bind(&setWindowTextW, "SetWindowTextW")
 	user32.Bind(&showWindow, "ShowWindow")
 	user32.Bind(&isZoomed, "IsZoomed")
+	user32.Bind(&setCapture, "SetCapture")
+	user32.Bind(&getCapture, "GetCapture")
 	user32.Bind(&releaseCapture, "ReleaseCapture")
 	user32.Bind(&sendMessageW, "SendMessageW")
 	user32.Bind(&getCursorPos, "GetCursorPos")
@@ -304,9 +313,12 @@ var loadWin32 = sync.OnceValue(func() error {
 	user32.Bind(&peekMessageW, "PeekMessageW")
 	user32.Bind(&translateMessage, "TranslateMessage")
 	user32.Bind(&dispatchMessageW, "DispatchMessageW")
+	user32.Bind(&postMessageW, "PostMessageW")
 	user32.Bind(&loadCursorW, "LoadCursorW")
 	user32.Bind(&setCursorW, "SetCursor")
 	user32.Bind(&getKeyState, "GetKeyState")
+	user32.Bind(&mapVirtualKeyW, "MapVirtualKeyW")
+	user32.Bind(&toUnicode, "ToUnicode")
 	user32.Bind(&setCursorPos, "SetCursorPos")
 	user32.Bind(&showCursorW, "ShowCursor")
 	user32.Bind(&clientToScreen, "ClientToScreen")
@@ -417,6 +429,13 @@ type Options struct {
 	// monitor that contains (X, Y) — or the primary monitor when Positioned
 	// is false. The display mode is not changed.
 	Fullscreen bool
+	// EmbedsWindows is for a program that shows windows of another program
+	// inside its own, as child windows of HWND: a game's viewport, an
+	// editor that runs as a process of its own. Without it such children
+	// are there and take input but cannot be seen, because the window is
+	// made without the surface they draw to. It costs a surface of the
+	// window's size in memory.
+	EmbedsWindows bool
 }
 
 // Window is a native Win32 window plus its message pump.
@@ -447,6 +466,7 @@ type Window struct {
 	damaged        bool                // WM_PAINT arrived: contents need repainting (TakeDamage)
 	focused        bool                // WM_SETFOCUS/WM_KILLFOCUS; animations may pause unfocused
 	scaleF         float32             // DPI scale (physical px per logical px); 1 pre-Win10
+	waker          *waker              // Wake's way in from other goroutines
 	highSurrogate  rune                // pending WM_CHAR UTF-16 high half (emoji etc.)
 	pressed        pressRunes[uintptr] // the rune each held virtual key typed (WM_CHAR)
 	held           heldButtons         // mouse buttons down in this window
@@ -683,9 +703,9 @@ var wndProc = sync.OnceValue(func() uintptr {
 				// Releases from here on go to another window: end every
 				// held key now, in the event stream (see pressRunes.cancel).
 				w.keys = append(w.keys, w.pressed.cancel()...)
-				// And the mouse buttons: without a capture, a release over
-				// another window never comes here.
+				// And the mouse buttons, whose capture ends here too.
 				w.mouse = append(w.mouse, w.held.cancel()...)
+				w.endDrag()
 			}
 			return 0
 		case wmPaint:
@@ -718,11 +738,10 @@ var wndProc = sync.OnceValue(func() uintptr {
 					r := rune(wparam + 32)
 					repeat := w.pressed.press(wparam, r)
 					w.keys = append(w.keys, KeyEvent{Down: true, Rune: r, Ctrl: ctrl, Shift: shift, Alt: alt, Repeat: repeat})
-				} else if down && wparam >= '0' && wparam <= '9' && ctrl && !alt {
-					// Ctrl+digit (Ctrl+1 …): no WM_CHAR comes for these either.
-					// Not with Alt: Ctrl+Alt is AltGr, which types characters
-					// (AltGr+2 is '@' on a German layout) through WM_CHAR.
-					r := rune(wparam)
+				} else if r := chordRune(wparam, shift, ctrl, alt); down && r != 0 {
+					// Ctrl or Alt with a digit or a symbol (Ctrl+1, Alt+1,
+					// Ctrl+[): no WM_CHAR with the character comes for
+					// these either.
 					repeat := w.pressed.press(wparam, r)
 					w.keys = append(w.keys, KeyEvent{Down: true, Rune: r, Ctrl: ctrl, Shift: shift, Alt: alt, Repeat: repeat})
 				} else if !down {
@@ -747,6 +766,13 @@ var wndProc = sync.OnceValue(func() uintptr {
 			// Syskeys fall through to DefWindowProc: Alt+F4, Alt+Space and
 			// friends must keep their system meaning.
 			if msg == wmKeyDown || msg == wmKeyUp {
+				return 0
+			}
+		case wmSysChar:
+			// Alt+character, which was delivered with its WM_SYSKEYDOWN.
+			// DefWindowProc would look for a menu with that letter, find
+			// none and beep. Alt+Space is the system menu's.
+			if w != nil && wparam != ' ' {
 				return 0
 			}
 		case wmChar:
@@ -838,6 +864,14 @@ var wndProc = sync.OnceValue(func() uintptr {
 					Button: button, Shift: wparam&0x4 != 0, Ctrl: wparam&0x8 != 0}
 				w.held.note(ev)
 				w.mouse = append(w.mouse, ev)
+				// A drag goes on outside the window, or over a child of
+				// another program, until the last button is up.
+				const buttons = 0x1 | 0x2 | 0x10 // MK_LBUTTON, MK_RBUTTON, MK_MBUTTON
+				if kind == MouseDown && setCapture != nil {
+					setCapture(hwnd)
+				} else if kind == MouseUp && wparam&buttons == 0 {
+					w.endDrag()
+				}
 			}
 			return 0
 		case wmSetCursor:
@@ -978,7 +1012,11 @@ func newWindow(o Options, owner uintptr) (*Window, error) {
 		}
 	}
 	exStyle := uint32(0)
-	if noRedirectionBitmap() {
+	if o.EmbedsWindows {
+		// Children of other programs draw into the redirection bitmap, and
+		// ours must not be drawn over them.
+		style |= wsClipChildren
+	} else if noRedirectionBitmap() {
 		exStyle |= wsExNoRedirBitmap
 	}
 	// Owned (child) windows open centered within their owner instead of at
@@ -1004,7 +1042,7 @@ func newWindow(o Options, owner uintptr) (*Window, error) {
 	if hwnd == 0 {
 		return nil, fmt.Errorf("app: CreateWindowExW failed")
 	}
-	w := &Window{hwnd: hwnd, hinstance: hinstance, focused: true,
+	w := &Window{hwnd: hwnd, hinstance: hinstance, focused: true, waker: &waker{hwnd: hwnd},
 		scaleF: float32(dpi) / 96, unmovable: o.Unmovable, unminimizable: o.Unminimizable,
 		fullscreen: o.Fullscreen}
 	// The window may have landed on a monitor whose DPI differs from the
@@ -1047,6 +1085,9 @@ func (w *Window) Poll() bool {
 	for peekMessageW(&msg, 0, 0, 0, pmRemove) != 0 {
 		translateMessage(&msg)
 		dispatchMessageW(&msg)
+	}
+	for _, x := range windows {
+		x.waker.taken()
 	}
 	return !w.closed
 }
@@ -1096,6 +1137,35 @@ func modifierVK(vk uintptr) bool {
 	return false
 }
 
+// chordRune is the character of a digit or symbol key pressed with Ctrl or
+// with Alt, for shortcuts, and 0 for every other key. A digit key is its
+// digit whatever Shift is. A symbol key is what the layout types with it
+// ('_' for Ctrl+Shift+- on a US layout). Not with both: Ctrl+Alt is AltGr,
+// which types characters (AltGr+2 is '@' on a German layout) through
+// WM_CHAR. The number pad is left out: Alt with it types character codes.
+func chordRune(vk uintptr, shift, ctrl, alt bool) rune {
+	switch {
+	case ctrl == alt:
+		return 0
+	case vk >= '0' && vk <= '9':
+		return rune(vk)
+	case vk >= 0xBA && vk <= 0xC0, vk >= 0xDB && vk <= 0xDF, vk == 0xE2: // VK_OEM_*
+		var state [256]byte
+		if shift {
+			state[0x10] = 0x80
+		}
+		var buf [8]uint16
+		// Flag 4 (Windows 10 1607 and later) keeps a dead key from being
+		// remembered for the next character; it gives n < 0, and its own
+		// character in buf.
+		n := toUnicode(uint32(vk), mapVirtualKeyW(uint32(vk), 0), &state[0], &buf[0], int32(len(buf)), 4)
+		if n != 0 && buf[0] > 0x20 && buf[0] != 0x7F && (buf[0] < 0xD800 || buf[0] >= 0xE000) {
+			return rune(buf[0])
+		}
+	}
+	return 0
+}
+
 // KeyEvents returns and clears the key events received since the last
 // call. Drain it once per frame after Poll.
 func (w *Window) KeyEvents() []KeyEvent {
@@ -1106,7 +1176,23 @@ func (w *Window) KeyEvents() []KeyEvent {
 
 // SetCursor sets the window's mouse-pointer shape; applied on the next
 // WM_SETCURSOR.
-func (w *Window) SetCursor(c Cursor) { w.cursor = c }
+func (w *Window) SetCursor(c Cursor) {
+	if c == w.cursor {
+		return
+	}
+	w.cursor = c
+	// While a drag holds the mouse, Windows does not ask for the shape.
+	if getCapture != nil && w.hwnd != 0 && getCapture() == w.hwnd {
+		setCursorW(loadCursorW(0, idc[c]))
+	}
+}
+
+// endDrag gives the mouse back after a drag.
+func (w *Window) endDrag() {
+	if getCapture != nil && w.hwnd != 0 && getCapture() == w.hwnd {
+		releaseCapture()
+	}
+}
 
 // EachFrame runs fn once per frame until fn returns false or the window is
 // closed; pacing comes from the FIFO present inside fn. fn is also exposed
@@ -1132,7 +1218,7 @@ func (w *Window) TakeDamage() bool {
 
 // WaitEvent blocks until a message is queued for this thread or maxWait
 // elapses — the idle frame loop's true-0%-CPU sleep (QS_ALLINPUT wakes on
-// any input, paint, or posted message).
+// any input, paint, or posted message, and Wake posts one).
 func (w *Window) WaitEvent(maxWait time.Duration) {
 	if w.closed {
 		return
@@ -1158,6 +1244,7 @@ func (w *Window) SetTitle(title string) {
 }
 
 func (w *Window) Destroy() {
+	w.waker.stop()
 	if w.hwnd != 0 {
 		destroyWindow(w.hwnd)
 		delete(windows, w.hwnd)
@@ -1194,6 +1281,7 @@ func (w *Window) CloseChild(c *Window) {
 	if c == nil || c.hwnd == 0 {
 		return
 	}
+	c.waker.stop()
 	delete(windows, c.hwnd)
 	destroyWindow(c.hwnd)
 	c.hwnd = 0

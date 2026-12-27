@@ -67,3 +67,26 @@ func TestSnapEase(t *testing.T) {
 		t.Errorf("top pitch %.3f", p)
 	}
 }
+
+// With +Z up the same angles look at the same faces, Front being the one
+// that faces −Y, and the picture stands on XY.
+func TestZUp(t *testing.T) {
+	for i, want := range []core.Vec3{core.V3(0, 0, 1), core.V3(0, 0, -1), core.V3(0, -1, 0), core.V3(0, 1, 0), core.V3(1, 0, 0), core.V3(-1, 0, 0)} {
+		n := ZUp.turn(faceDefs[i].dir)
+		if n != want {
+			t.Errorf("%s faces %v, want %v", faceDefs[i].name, n, want)
+		}
+		y, p := ZUp.SnapAngles(n)
+		wy, wp := SnapAngles(faceDefs[i].dir)
+		if math32.Abs(math32.Sin((y-wy)/2)) > 1e-5 || math32.Abs(p-wp) > 1e-5 {
+			t.Errorf("%s: angles %v %v, with Y up %v %v", faceDefs[i].name, y, p, wy, wp)
+		}
+	}
+	for _, p := range []core.Vec3{core.V3(1, 0, 0), core.V3(0, 1, 0), core.V3(0.2, -0.7, 1)} {
+		a := ViewProj(0.7, 0.5, 90, 90).MulPoint(p)
+		b := ZUp.ViewProj(0.7, 0.5, 90, 90).MulPoint(ZUp.turn(p))
+		if a.Sub(b).Length() > 1e-4 {
+			t.Errorf("%v shows at %v, with Y up at %v", p, b, a)
+		}
+	}
+}
