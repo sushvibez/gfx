@@ -63,13 +63,13 @@ the baseline before setting content and memory limits.
 `.github/workflows/check.yml` (2026-11-06; branches, the failure record
 and the baseline 2026-12-22; the timeouts, the record of a run that is
 cut off, the buckets and the daily run 2026-12-23; the tests' times and
-`render` split over four jobs 2026-12-25): on pushes to `main`,
+`render` split over four jobs 2026-12-25, over six 2026-12-27): on pushes to `main`,
 `board/**` and `task/**`, on pull requests, by hand and once a day on
 `main` (21:17 UTC), ubuntu runs `scripts/check.sh` whole (gofmt,
 build+vet for linux/windows/js, layering, every test, the screenshot
-smoke) on Mesa lavapipe with the pinned wgpu-native, as five jobs side by
-side: `render`'s tests in four shares (`GFX_TEST_SHARD=1/4` … `4/4`,
-`internal/testshard`) and everything else in a fifth (`rest/4`); windows
+smoke) on Mesa lavapipe with the pinned wgpu-native, as seven jobs side
+by side: `render`'s tests in six shares (`GFX_TEST_SHARD=1/6` … `6/6`,
+`internal/testshard`) and everything else in a seventh (`rest/6`); windows
 runs both modules' tests. A failing run's summary names the failing packages and
 tests with their messages (`internal/testreport`) and its artifact holds
 the whole output. It is green on GitHub: run 51109333460 on `f94471e` and
@@ -83,18 +83,30 @@ tests 104 s and the smoke 13 s; the Windows job 2 minutes. On a GPU
 `render` takes about ten minutes (591 s on an idle laptop with an
 integrated GPU, 2026-12-23, 504 tests), which is why `check.sh`'s default
 timeout for a framework package is 900 s and no longer 300. Since then
-`render` has grown and the runners have been slower: 2,392, 2,587, 2,642
-and 2,620 s in four full runs on 2026-12-24 and 25 (1,591 to 2,049 s on a
-fast runner), and in run 51720599723 on `441287f` (2026-12-25, the last in
-one job, 52 min 41 s of `check.sh`) `render` 2,626 s, the examples 318 s
-(`examples/fps` and `examples/slice` 300 s each), `check.sh` before its
-tests 164 s and the smoke 24 s. The full run is to take an hour at most,
-which one job no longer could with room: hence the split. The bounds in
-the workflow are provisional until a split run has been measured: `go
-test` ends a share of `render` after 50 minutes, another framework package
-after 10 and an examples package after 15, each program of the smoke is
-ended after 5, a share's job after 60 and the rest's after 45 (the
-arithmetic is in the workflow).
+`render` has grown (522 test functions on 2026-12-23, 683 on 12-25) and
+most runners have been slower: in the runs in one job from 2026-12-23 to
+27 it took 1,433 to 2,758 s (1,433 and 2,527 s for one commit, `c8136bf`,
+on two runners; twelve runs between 2,527 and 2,758 s), against `go
+test`'s 3,000, and `check.sh` 28 to 54 minutes. In run 51720599723 on
+`441287f` (2026-12-25, 52 min 41 s of `check.sh`): `render` 2,626 s, the
+examples 318 s, `check.sh` before its tests 164 s and the smoke 24 s.
+The full run is to take an hour at most, which one job no longer could
+with room: hence the split (#342). Measured split in four (run
+51730278244 on `caa71ac`, 2026-12-25): the run 21.5 minutes; `linux rest`
+6 (5 min 10 s of `check.sh`: 1,276 framework tests in 42.5 s by their own
+times, the slowest package `audio` at 10 s; 87 examples tests in 5 min
+15 s, `examples/fps` 124 s, `examples/slice` 151 s); the shares 8.5, 8.3,
+21.5 and 9.8 minutes, `go test` 466, 458, 1,250 and 529 s. By the tests'
+times (302 of 1 s or more, 2,678 s) the hash gives 460, 454, 1,241, 524 s
+in four shares, 521, 417, 256, 1,202, 282 in five and 461, 357, 852, 385,
+388, 235 in six (832, 965 and 608 s the slowest in seven, eight and
+nine), so the workflow has six. Not measured in six yet: expected 15
+minutes for the slowest share and so for the run. The bounds (the
+arithmetic is in the workflow): `go test` ends a share after 40 minutes
+(the slowest share's 852 s is under half, with 348 s to grow by), another
+framework package after 5 and an examples package after 15; each program
+of the smoke is ended after 5, a share's job after 50 and the rest's
+after 35.
 The checks are in four buckets (2026-12-23; docs/headless-and-ci.md, "Test
 buckets"): point, a ticket's own tests by name, every round; smoke and
 regression, `scripts/check.sh smoke` and `scripts/check.sh regression`, on
@@ -184,35 +196,51 @@ Open (2026-12-23):
   38 runs for the reviewer, 2 of 20 starts of a regression run here) and
   every time is longer (`render -short` 371 s against 122). Nothing in
   `check.sh` looks at the GPU's use.
-- `render` on lavapipe took 44 of the job's 53 minutes (2026-12-25) and
-  was six minutes from its timeout, so its tests are split over four jobs
-  (2026-12-25, #342). **Open: the number of shares and the timeouts are
-  provisional.** No split run has been measured; the first one's logs have
-  every test's time (`== test times`), and from them the worst share is
-  to be shown to end in under half its timeout on a slow runner (half as
-  slow again), or the number changed (the plain hash of the names first; a
-  salt only if no number to six does it). On 4 cores in WSL (2026-12-22,
-  a run stopped after an hour) fourteen tests took over a minute each and
-  about half the hour between them (by the hash they fall 370, 512, 763
-  and 70 s over four shares):
-  `TestPostTogglesEffects` 195 s, `TestMaterialARMGateNeutral` 166,
-  `TestReviewG315UncoverAndCover` 164, `TestInstanceLightCull` 158,
-  `TestTAAFramesTranslucent` 152,
-  `TestReviewG315R2StillThingsWithoutVectors` 142, `TestPostTAAMovers`
-  138, `TestTAAFramesMovers` 114, `TestPostSkipsIdlePasses` 106,
-  `TestPostTargetBytes` 96, `TestTAAFramesPan` 81, `TestMaterialIdentity`
-  71, `TestReviewG315R2SlowPanWithoutVectors` 70,
-  `TestEmitter3DUnderReconstruction` 62. Those drawing less on a
-  software adapter would shorten every share.
-- `examples/fps` and `examples/slice` took 300 s each on lavapipe in two
-  runs on 2026-12-25 (300.8 and 300.4 s in run 51716983054 on `2a97ee7`,
-  300.2 and 300.4 s in run 51720599723), against 127 and 152 s in the run
-  before on `4078b0d` (51709553306), 99 s two days earlier, and a timeout
-  of 10 minutes; the workflow now gives the examples 15. Four times within
-  a second of 300 look like something waiting five minutes, and nothing in
-  either package's tests says 300 s: which tests hold the time is not
-  known, and the first split run's `linux rest` log lists them (`== test
-  times (tests (examples))`).
+- `render` on lavapipe is split over six jobs (#342), and the slowest
+  share is held up by one test: `TestReviewG315R2BandBehindOtherMovers`
+  took 481 s in run 51730278244 (2026-12-25), 18% of the package and more
+  than half of its share's 852 s (42 s on the laptop's GPU). **It is the
+  first to shorten** (it, or what it draws on a software adapter): without
+  it the six shares are 235 to 461 s and four would be 454 to 760. After
+  it, in that run: `TestPostTogglesEffects` 108 s, `TestPostTAAVelocity`
+  92, `TestInstanceLightCull` 86, `TestReviewG316OffVariants` 63,
+  `TestTAAFramesTranslucent` 60; then `TestShadowCacheIdentity` 56,
+  `TestReviewG315R2StillThingsWithoutVectors` 55, `TestPostTAAMovers` 54,
+  `TestReviewG315R2PlainDrawBandWithVectorsBound` 54,
+  `TestReviewG315UncoverAndCover` 52, `TestPostSkipsIdlePasses` 43,
+  `TestPostTargetBytes` 41, `TestReviewG315R2SlowPanWithoutVectors` 41,
+  `TestMaterialARMGateNeutral` 34, `TestReviewG316PathTracerMean` 29,
+  `TestReviewB339FirstFramesSeeTheFaults` 27, `TestTAAFramesPan` 26,
+  `TestTAAFramesMovers` 26, `TestPostTAAVelocityStaticScene` 25,
+  `TestMaterialIdentity` 22, `TestEmitter3DUnderReconstruction` 19,
+  `TestMaterialUVTransformNeutral` 19, `TestFootIKCameraCut` 18,
+  `TestTAAFramesFirstFrames` 17: the 25 slowest took 1,549 s of the
+  2,678. When `render` grows, read the shares again from a run's logs
+  (`== test times`; docs/headless-and-ci.md): the rule is that the slowest
+  share ends in under half its timeout on a slow runner, by the plain hash
+  of the names first, and a salt only if no number of shares does it.
+- **Not explained:** `examples/fps` and `examples/slice` took 300 s each,
+  to the second, in four runs in one job that started between 03:27 and
+  04:21 UTC on 2026-12-25 (51716983054: 300.8 and 300.4 s; 51720599723:
+  300.2 and 300.4; 51723741576: 300.7 and 302.9; 51723734098: 300.6 and
+  301.2; `examples/sceneeditor` 73 to 75 s in all four), and
+  `TestReviewG330FirstEmitterFrame` of `examples/slice` failed in the last
+  two (since changed, `dfae8bc`). In the other runs they take 120 to 135 s
+  and 131 to 161 s, and `sceneeditor` 31 to 35: in the run before those
+  four (51709553306), in the split run's `linux rest` (124 and 151 s,
+  51730278244), and in five later runs in one job, two of them of the
+  same commit, `2a97ee7` (51875776369, 52033983032). So it is neither
+  the code nor the split, nor the 44 minutes of `render` before the
+  examples in the same job, which the later runs had too: it was something
+  about those runners in that hour, in which `render` itself took no
+  longer than usual (2,587 to 2,635 s). What is not explained is the
+  number: the two packages usually differ by a fifth and both stopped at
+  300 s, as if held to five minutes, and nothing in either package's tests
+  or in the framework waits 300 s. (One earlier run, 51700964178 at 01:21
+  UTC, had 288 and 268 s.) The examples' timeout on CI is 15 minutes for
+  this, where 10 would do for 160 s; a `linux rest` log now lists the
+  examples' tests by time (`== test times (tests (examples))`), which is
+  where to look the next time it happens.
 - Not yet seen on GitHub, because no run of the workflow as it now is has
   failed or been cut off: the summary page of a failing run and the
   `check-linux` and `check-windows` artifacts; a job that is cancelled or
