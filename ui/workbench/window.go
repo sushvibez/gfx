@@ -32,9 +32,11 @@ type WindowConfig struct {
 	Attention func(project string) (text string, ok bool)
 	// Leave is asked before projects are closed, or the window (quit): it
 	// calls then to go on, now or after a question of its own
-	// (Workbench.Choose on Window.Current). Work that a pane reports as
-	// Busy is asked about after it. Nil: nothing else is asked.
-	Leave func(projects []string, quit bool, then func())
+	// (Workbench.Choose on Window.Current). Work in the panes is asked
+	// about after it, and the user may still cancel there: what cannot be
+	// undone belongs into last (or nil), which runs just before the
+	// projects close. Nil: nothing else is asked.
+	Leave func(projects []string, quit bool, then func(last func()))
 	// Closing is asked when the user closes the window: its own button,
 	// Alt+F4, the taskbar, but not the command to exit. True means that the
 	// program sees to it, now or a little later: it hides the window
@@ -374,13 +376,25 @@ func (w *Window) CloseProject(path string) {
 // asked runs then once everything that closing a project would stop or lose
 // has been asked about.
 func (w *Window) asked(p *openProject, what string, then func()) {
-	rest := func() { w.settle([]*openProject{p}, what, then) }
+	rest := func(last func()) {
+		w.settle([]*openProject{p}, what, func() {
+			if last != nil {
+				last()
+			}
+			then()
+		})
+	}
 	if w.o.Leave != nil {
 		w.o.Leave([]string{p.path}, false, rest)
 		return
 	}
-	rest()
+	rest(nil)
 }
+
+// Asking reports whether a question waits for the user's answer. After
+// QuitThen, none and a window that is still open mean that the user has
+// cancelled it, or that something could not be saved.
+func (w *Window) Asking() bool { return w.cur.wb.dialog != nil }
 
 // settle runs then once the work in the panes of these projects has been
 // asked about.
@@ -437,7 +451,7 @@ func (w *Window) Quit() {
 			paths = append(paths, p.path)
 		}
 	}
-	w.o.Leave(paths, true, func() { w.QuitThen("Exit", nil) })
+	w.o.Leave(paths, true, func(last func()) { w.QuitThen("Exit", last) })
 }
 
 // QuitThen is Quit by a program that has its own reason, such as a restart,

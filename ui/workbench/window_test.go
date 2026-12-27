@@ -325,22 +325,36 @@ func TestLeaveIsAsked(t *testing.T) {
 	x := newSite(t, dirs[0])
 	var asked []string
 	var quit bool
-	var goOn func()
-	x.win.o.Leave = func(p []string, q bool, then func()) { asked, quit, goOn = p, q, then }
+	var goOn func(func())
+	x.win.o.Leave = func(p []string, q bool, then func(func())) { asked, quit, goOn = p, q, then }
 	x.s.OpenProject(dirs[1])
 	x.frame()
+	x.win.Current().Open(canvasID)
+	x.frame()
+	x.panes[dirs[1]][canvasID].busy = "An export is running."
+	x.s = x.win.Current()
 	x.s.RunCommand("project.close")
 	if !slices.Equal(asked, dirs[1:]) || quit || len(x.closed) != 0 {
 		t.Fatalf("asked %v %v, closed %v", asked, quit, x.closed)
 	}
-	goOn()
-	if len(x.closed) != 1 {
+	last := 0
+	goOn(func() { last++ })
+	if !x.win.Asking() || last != 0 {
+		t.Fatal("what cannot be undone is done before the last question")
+	}
+	x.s.cancelDialog()
+	if x.win.Asking() || last != 0 || len(x.closed) != 0 {
+		t.Error("cancelled, and it goes on")
+	}
+	x.panes[dirs[1]][canvasID].busy = ""
+	goOn(func() { last++ })
+	if len(x.closed) != 1 || last != 1 {
 		t.Error("it did not close")
 	}
 	if x.win.mayClose() || !quit {
 		t.Error("the window closed without its question")
 	}
-	goOn()
+	goOn(nil)
 	if !x.win.mayClose() {
 		t.Error("the answer does not count")
 	}
@@ -363,7 +377,7 @@ func TestTitleButton(t *testing.T) {
 		t.Errorf("pressed %d times", pressed)
 	}
 
-	x.win.o.Leave = func([]string, bool, func()) { t.Error("Leave was asked") }
+	x.win.o.Leave = func([]string, bool, func(func())) { t.Error("Leave was asked") }
 	s := x.win.Current()
 	s.Open(canvasID)
 	x.frame()
