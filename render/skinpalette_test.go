@@ -483,3 +483,42 @@ func TestSkinPaletteBufferGrows(t *testing.T) {
 	}
 	t.Logf("palette buffer sizes: %v", sizes)
 }
+
+// TestInstanceReleasesItsMaterial: an instance made before its base was ever
+// drawn makes the mapped path's material itself, and releases it with its bind
+// groups, which hold the model's textures. One made afterwards draws with the
+// base's, which stays until the base goes.
+func TestInstanceReleasesItsMaterial(t *testing.T) {
+	needGPUSkin(t)
+	s := newSkinPictureScene(t, true, 1)
+	bound := func(m *Material) bool {
+		for _, b := range m.bind {
+			if b != nil {
+				return true
+			}
+		}
+		return false
+	}
+	early, base := s.c.models[0], s.c.base
+	s.shot(t, func() { early.Draw(s.r, s.place(0)) })
+	own := early.items[0].mat
+	if own == nil || !bound(own) || base.items[0].mat != nil {
+		t.Fatal("the instance was to draw with a material of its own")
+	}
+	early.Release()
+	if bound(own) {
+		t.Error("the instance's bind groups outlive it")
+	}
+
+	s.shot(t, func() { base.Draw(s.r, s.place(0)) })
+	late := base.Instance(s.r)
+	s.shot(t, func() { late.Draw(s.r, s.place(1)) })
+	shared := base.items[0].mat
+	if late.items[0].mat != shared {
+		t.Fatal("the later instance was to draw with its base's material")
+	}
+	late.Release()
+	if !bound(shared) {
+		t.Error("an instance released its base's material")
+	}
+}

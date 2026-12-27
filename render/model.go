@@ -74,6 +74,7 @@ type modelItem struct {
 	// pipeline too.
 	uvXform   [6]float32
 	mat       *Material // cached material for the mapped path
+	ownMat    bool      // mat was made by this item and is released with it
 	color     RGBA
 	metallic  float32
 	roughness float32
@@ -729,6 +730,7 @@ func (it *modelItem) mapped() bool {
 // is rewritten per draw (a tint), the maps and bind groups persist.
 func (it *modelItem) mappedMaterial(c RGBA) *Material {
 	if it.mat == nil {
+		it.ownMat = true
 		it.mat = &Material{
 			Albedo: it.img, Normal: it.normal, ARM: it.arm, Emissive: it.emissive,
 			Metallic: it.metallic, Roughness: it.roughness,
@@ -1003,12 +1005,13 @@ func (m *Model) Release() {
 			it.fadeMat = nil
 		}
 		// The mapped-path material's bind groups hold the model's texture
-		// views. An instance's items point at the base's material, which
-		// the base releases.
-		if it.mat != nil && !m.shared {
+		// views. An instance made after the base was drawn points at the
+		// base's material, which the base releases; one made before has
+		// its own.
+		if it.ownMat {
 			it.mat.Release()
 		}
-		it.mat = nil
+		it.mat, it.ownMat = nil, false
 	}
 	for _, p := range m.palettes {
 		if p != nil {
@@ -1059,7 +1062,7 @@ func (m *Model) Instance(r *Renderer3D) *Model {
 	c.items = make([]modelItem, len(m.items))
 	for i := range m.items {
 		it := m.items[i] // copy; attrs stay shared with the base
-		it.pal, it.fadeMat, it.scratch = nil, nil, nil
+		it.pal, it.fadeMat, it.scratch, it.ownMat = nil, nil, nil, false
 		if it.skin >= 0 && (!GPUSkinning || r == nil) {
 			// CPU skinning rewrites the vertex buffer per pose: give the
 			// instance its own copy of every skinned primitive's mesh,
