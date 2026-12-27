@@ -74,6 +74,16 @@ type (
 	// running"), or "". The workbench asks before it closes such a pane, or the
 	// window.
 	Busier interface{ Busy() string }
+	// Filer shows a file. When that is deleted, by whomever, and does not
+	// come back, the workbench closes the pane, unless its tool's Keeper has
+	// unsaved work. FileTool's panes have this already.
+	Filer interface {
+		// File is the whole path of the file that shows now, "" for none.
+		File() string
+		// FileGone is called before the pane closes: a pane whose content
+		// outlives it drops what came from the file.
+		FileGone()
+	}
 )
 
 // Keeper knows what a tool has changed and not written to disk. The

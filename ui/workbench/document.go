@@ -228,10 +228,7 @@ type fileInfo struct {
 }
 
 func newFile(c Context, viewers []Viewer) (Pane, error) {
-	f := &filePane{c: c, s: c.Shell, path: filepath.FromSlash(c.Arg)}
-	if !filepath.IsAbs(f.path) {
-		f.path = filepath.Join(c.Project, f.path)
-	}
+	f := &filePane{c: c, s: c.Shell, path: filePath(c.Project, c.Arg)}
 	ext := strings.ToLower(filepath.Ext(f.path))
 	if i := slices.IndexFunc(viewers, func(v Viewer) bool { return slices.Contains(v.Exts, ext) }); i >= 0 {
 		f.viewer = &viewers[i]
@@ -247,6 +244,8 @@ func newFile(c Context, viewers []Viewer) (Pane, error) {
 func (f *filePane) ID() string      { return f.c.ID }
 func (f *filePane) Title() string   { return filepath.Base(f.path) }
 func (f *filePane) SetFocused(bool) {}
+func (f *filePane) File() string    { return f.path }
+func (f *filePane) FileGone()       {}
 
 // Place is the file's path, from the project's folder if it is in there.
 func (f *filePane) Place() string {
@@ -397,7 +396,8 @@ func (f *filePane) got(l loaded) {
 	f.reading = false
 	switch {
 	case l.err != nil && f.read && f.err == "" && errors.Is(l.err, os.ErrNotExist):
-		f.gone = true // what was read stays
+		f.gone = true // what was read stays for as long as the tab does
+		f.s.checkGone()
 	case l.err != nil:
 		f.read, f.err = true, reason(l.err)
 	case l.same:

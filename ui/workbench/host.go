@@ -226,6 +226,7 @@ func (s *Workbench) Close() error {
 		s.mark.Release()
 		s.mark = nil
 	}
+	s.gone.stop()
 	err := s.closePanesOf("")
 	s.saveNotes()
 	list := s.onClose

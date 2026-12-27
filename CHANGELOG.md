@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ui/workbench`: "Delete..." in the Files menu and the Del key delete a file or a folder, after a question that says what is in it, what of it is open and what Git does not have; Enter is Cancel there. It goes to the system's bin, and only where there is none, and after saying so, for good. Links are deleted and not followed. The project's folder and `.git` can't be deleted.
+- `ui/workbench`: a tab closes when its file is gone and stays away for two seconds, whoever deleted it, with one line in the status bar; it stays with unsaved work in it, and when a whole drive is away. Remembered tabs whose files are gone don't come back. `Filer` does the same for a pane of a program's own.
 - `core/files`: `Replace` renames a file over another and, on Windows, tries again for a quarter of a second while a program such as a virus scanner reads the old one. Settings, window layouts, notes and saved games are written with it.
 - `app.Trash` moves a file or folder to the recycle bin, or the desktop's trash on Linux, and never deletes for good: `ErrNoTrash` says there is no bin. `HasTrash`, `InUse` and `IsLink` tell beforehand what to expect.
 - `ui/workbench`: "Open as text" and "Show the text" are offered only for files whose content is text, in the Files menu and in the tab. What is no text and can't be shown offers the system's program and file manager; a picture that can't be read says so, and shows its text if it is that.

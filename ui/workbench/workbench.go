@@ -129,6 +129,7 @@ type Workbench struct {
 
 	problems Problems
 	git      gitState
+	gone     goneFiles
 	openers  map[string]func(path string)
 	asked    map[string]bool // the documents the user has opened since the start
 	inFront  bool            // the window has the keyboard
@@ -329,6 +330,7 @@ func (s *Workbench) openProject(path string) {
 	if err := s.closePanesOf(""); err != nil {
 		s.Say(err.Error())
 	}
+	s.gone.stop()
 	s.project, s.focus, s.git = path, "", gitState{}
 	s.firstLayout()
 	if s.cfg.dir != "" {
@@ -344,6 +346,7 @@ func (s *Workbench) openProject(path string) {
 				}
 				l.Revision = s.opts.LayoutRevision // saved with the user's next change
 			}
+			s.dropGone()
 		}
 	}
 	for _, id := range s.toolOrder {
@@ -628,6 +631,7 @@ func (s *Workbench) Refresh() {
 	}
 	s.FilesChanged()
 	s.refreshDocuments()
+	s.checkGone()
 	if s.git.read {
 		s.refreshGit()
 	}

@@ -17,8 +17,12 @@ type dialog struct {
 	run              func()
 	// no is a second answer that also goes ahead ("Don't save"), "" for
 	// none; Cancel is always there.
-	no     string
-	runNo  func()
+	no    string
+	runNo func()
+	// careful: Enter cancels, unless the user has gone to the other button,
+	// which is chosen then.
+	careful, chosen bool
+
 	folder *folderPick
 	line   *ui.InputState // of Prompt
 	themes *themePick
@@ -38,6 +42,13 @@ func (s *Workbench) Ask(title, text, yes string, run func()) {
 	s.menu, s.palette = nil, nil
 	s.dialog = &dialog{title: title, text: text, yes: yes, run: run}
 	s.Redraw()
+}
+
+// askCareful is Ask for what can't simply be undone: Cancel is what Enter
+// does, and Tab or an arrow goes to the other button.
+func (s *Workbench) askCareful(title, text, yes string, run func()) {
+	s.Ask(title, text, yes, run)
+	s.dialog.careful = true
 }
 
 // Choice is an answer to a question: its button and what it does.
@@ -77,11 +88,25 @@ func (s *Workbench) acceptDialog() {
 }
 
 func (s *Workbench) dialogKey(ev app.KeyEvent) bool {
+	d := s.dialog
 	switch ev.Key {
 	case app.KeyEscape:
 		s.closeDialog()
 	case app.KeyEnter:
+		if d.careful && !d.chosen {
+			s.closeDialog()
+			break
+		}
 		s.acceptDialog()
+	case app.KeyTab, app.KeyLeft, app.KeyRight:
+		if d.careful {
+			if ev.Down {
+				d.chosen = !d.chosen
+				s.Redraw()
+			}
+			break
+		}
+		fallthrough
 	default:
 		return s.dialog.folder == nil && s.dialog.line == nil // the field takes the rest
 	}
@@ -112,10 +137,17 @@ func (s *Workbench) dialogView() ui.Element {
 	if d.line != nil {
 		box.Children(ui.Input(d.line, w-36).SizePx(fontPx).Border(1, c.Outline).Bg(c.Panel).Focus())
 	}
-	yes := ui.Div().Row().H(28).PadXY(14, 0).Rounded(5).ItemsCenter().Bg(c.Accent).OnClick(s.acceptDialog).
-		Role(ui.RoleButton, d.yes).Children(s.text(d.yes, c.OnAccent))
+	filled := func(label string, run func()) *ui.DivEl {
+		return ui.Div().Row().H(28).PadXY(14, 0).Rounded(5).ItemsCenter().Bg(c.Accent).OnClick(run).
+			Role(ui.RoleButton, label).Children(s.text(label, c.OnAccent))
+	}
+	yes := filled(d.yes, s.acceptDialog)
 	row := ui.Div().Row().Gap(8).Padding(4, 0, 0, 0).Children(ui.Div().Grow())
-	if d.themes == nil {
+	switch {
+	case d.careful && !d.chosen:
+		row.Children(filled("Cancel", s.closeDialog))
+		yes = s.outlineButton("", d.yes, s.acceptDialog)
+	case d.themes == nil:
 		row.Children(s.outlineButton("", "Cancel", s.closeDialog))
 	}
 	if d.no != "" {

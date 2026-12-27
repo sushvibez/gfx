@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
 	"github.com/sushvibez/gfx/ui/dock"
 )
@@ -16,7 +17,8 @@ import (
 // tree cannot pull content out of one.
 type files struct {
 	ListPane
-	root *fileNode
+	root   *fileNode
+	asking bool // a file is being looked at before the question to delete it
 }
 
 type fileNode struct {
@@ -170,7 +172,7 @@ func (f *files) list() []Row {
 			if n.path != f.root.path {
 				r.Menu = func() []MenuItem {
 					return []MenuItem{{Label: "Open as project", Icon: "projects", Run: func() { f.Shell.OpenProject(n.path) }},
-						{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}}
+						{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, {}, f.deleteItem(n)}
 				}
 			}
 		} else {
@@ -181,7 +183,7 @@ func (f *files) list() []Row {
 					items = append(items, MenuItem{Label: "Open as text", Icon: "code", Run: func() { f.Shell.OpenAsText(n.path) }})
 				}
 				items = append(items, MenuItem{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, MenuItem{})
-				return append(items, f.Shell.outsideItems(n.path)...)
+				return append(append(items, f.Shell.outsideItems(n.path)...), MenuItem{}, f.deleteItem(n))
 			}
 		}
 		if depth == 0 {
@@ -227,6 +229,17 @@ func (f *files) icon(n *fileNode) string {
 		return "image"
 	}
 	return "file"
+}
+
+func (f *files) HandleKey(ev app.KeyEvent) bool {
+	if ev.Down && ev.Key == app.KeyDelete && !ev.Ctrl && !ev.Alt && !ev.Shift {
+		n, _ := f.find(f.Rows.Selected)
+		if n != nil {
+			f.askDelete(n)
+		}
+		return n != nil
+	}
+	return f.ListPane.HandleKey(ev)
 }
 
 func (f *files) Actions() []Action {
