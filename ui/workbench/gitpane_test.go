@@ -288,14 +288,15 @@ func TestGitScreens(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			s.Open(GitID)
-			s.MovePane(GitID, dock.Bottom)
 			c, err := NewCapture(s, 1600, 1300, 1)
 			if err != nil {
 				t.Skip("no GPU to draw with: ", err)
 			}
 			defer c.Close()
-			s.Open(GitID) // now that the window has its size
+			c.Frame() // the window has its size
+			s.MovePane(GitID, dock.Bottom)
+			s.Open(GitID)
+			c.Frame()
 			show(s, s.panes[GitID].pane.(*gitPane))
 			s.Redraw()
 			if err := c.Frame(); err != nil {
