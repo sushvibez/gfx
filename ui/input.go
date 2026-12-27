@@ -60,6 +60,9 @@ func SetClipboard(get func() string, set func(string)) {
 // CopyText puts text on the clipboard that Ctrl+C in a field uses.
 func CopyText(s string) { clipboardSet(s) }
 
+// PasteText is the text on that clipboard, which Ctrl+V in a field puts in.
+func PasteText() string { return clipboardGet() }
+
 // InputState is the retained state of a text field (the GPUI-entity side
 // of the hybrid): own it in your view struct, render it each frame with
 // ui.Input. Text is a reactive property, so bindings and Changed signals

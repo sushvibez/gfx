@@ -109,6 +109,22 @@ func (l *Lang) Line(s string, st State, out []Span) ([]Span, State) {
 	return l.code(s, st, out)
 }
 
+// Comment is what makes a line a comment: what goes before it and, in a
+// language without comments that end with the line, what goes after it. Both
+// are "" where there are no comments.
+func (l *Lang) Comment() (before, after string) {
+	switch {
+	case l == nil:
+	case len(l.line) > 0:
+		return l.line[0], ""
+	case len(l.block) > 0:
+		return l.block[0].open, l.block[0].end
+	case l.Name == "HTML" || l.Name == "XML" || l.Name == "Markdown":
+		return "<!--", "-->"
+	}
+	return "", ""
+}
+
 func add(out []Span, from, to int, k Kind) []Span {
 	if k == Plain || from >= to {
 		return out
