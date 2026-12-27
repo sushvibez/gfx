@@ -84,10 +84,14 @@ tests 104 s and the smoke 13 s; the Windows job 2 minutes. On a GPU
 integrated GPU, 2026-12-23, 504 tests), which is why `check.sh`'s default
 timeout for a framework package is 900 s and no longer 300. Since then
 `render` has grown (522 test functions on 2026-12-23, 683 on 12-25) and
-most runners have been slower: in the runs in one job from 2026-12-23 to
-27 it took 1,433 to 2,758 s (1,433 and 2,527 s for one commit, `c8136bf`,
-on two runners; twelve runs between 2,527 and 2,758 s), against `go
-test`'s 3,000, and `check.sh` 28 to 54 minutes. In run 51720599723 on
+most runners have been slower: of the 39 runs in one job from 2026-12-23
+to 27, 38 finished it, in 1,395 to 2,758 s (1,395 and 2,527 s for one
+commit, `c8136bf`, in two runs; fourteen runs between 2,527 and 2,758 s,
+thirteen of them among the seventeen since 2026-12-24 11:10 UTC), with
+`check.sh` at 27 to 54 minutes, and in the last, 52063691727 on `main` at
+`dfae8bc` (2026-12-27 05:36 UTC), `go test` ended it at its 3,000 s
+(`panic: test timed out after 50m0s`) and the run failed, on a commit
+whose tests all pass (run 52068521663, below). In run 51720599723 on
 `441287f` (2026-12-25, 52 min 41 s of `check.sh`): `render` 2,626 s, the
 examples 318 s, `check.sh` before its tests 164 s and the smoke 24 s.
 The full run is to take an hour at most, which one job no longer could
@@ -100,10 +104,18 @@ times, the slowest package `audio` at 10 s; 87 examples tests in 5 min
 times (302 of 1 s or more, 2,678 s) the hash gives 460, 454, 1,241, 524 s
 in four shares, 521, 417, 256, 1,202, 282 in five and 461, 357, 852, 385,
 388, 235 in six (832, 965 and 608 s the slowest in seven, eight and
-nine), so the workflow has six. Not measured in six yet: expected 15
-minutes for the slowest share and so for the run. The bounds (the
-arithmetic is in the workflow): `go test` ends a share after 40 minutes
-(the slowest share's 852 s is under half, with 348 s to grow by), another
+nine), so the workflow has six. Measured in six (run 52068521663 on
+`f433d3a`, which has `dfae8bc` in it, 2026-12-27 06:24 UTC): the run
+13 min 41 s; the shares' jobs 8 min 55 s, 5 min 36 s, 13 min 38 s,
+7 min 38 s, 7 min 46 s and 5 min 44 s, `go test` 485, 291, 767, 410, 404
+and 296 s (2,653 s and 683 tests together; the one slow test 407 s of the
+767); `linux rest` 7 min 31 s (6 min 53 s of `check.sh`: 1,359 framework
+tests in 1 min 4 s by their own times, the slowest package
+`script/cmd/package` at 12.7 s; 87 examples tests in 6 min 55 s,
+`examples/slice` 194 s, `examples/fps` 168 s); `windows` 3 min 7 s. The
+bounds (the arithmetic is in the workflow): `go test` ends a share after
+40 minutes (the slowest share's 767 s, and the 852 s foretold for it, are
+under half, with 348 s to grow by), another
 framework package after 5 and an examples package after 15; each program
 of the smoke is ended after 5, a share's job after 50 and the rest's
 after 35.
@@ -199,7 +211,8 @@ Open (2026-12-23):
 - `render` on lavapipe is split over six jobs (#342), and the slowest
   share is held up by one test: `TestReviewG315R2BandBehindOtherMovers`
   took 481 s in run 51730278244 (2026-12-25), 18% of the package and more
-  than half of its share's 852 s (42 s on the laptop's GPU). **It is the
+  than half of its share's 852 s (42 s on the laptop's GPU), and 407 s of
+  its share's 767 in the first run in six (52068521663, 2026-12-27). **It is the
   first to shorten** (it, or what it draws on a software adapter): without
   it the six shares are 235 to 461 s and four would be 454 to 760. After
   it, in that run: `TestPostTogglesEffects` 108 s, `TestPostTAAVelocity`
@@ -237,13 +250,16 @@ Open (2026-12-23):
   number: the two packages usually differ by a fifth and both stopped at
   300 s, as if held to five minutes, and nothing in either package's tests
   or in the framework waits 300 s. (One earlier run, 51700964178 at 01:21
-  UTC, had 288 and 268 s.) The examples' timeout on CI is 15 minutes for
-  this, where 10 would do for 160 s; a `linux rest` log now lists the
+  UTC, had 288 and 268 s; and in the first run in six, 52068521663 on
+  2026-12-27, `linux rest` had 168 and 194 s, and `sceneeditor` 43.) The
+  examples' timeout on CI is 15 minutes for
+  this, where 10 would do for 194 s; a `linux rest` log now lists the
   examples' tests by time (`== test times (tests (examples))`), which is
   where to look the next time it happens.
 - Not yet seen on GitHub, because no run of the workflow as it now is has
   failed or been cut off: the summary page of a failing run and the
-  `check-linux` and `check-windows` artifacts; a job that is cancelled or
+  `check-linux-rest`, `check-linux-render-1` to `-6` and `check-windows`
+  artifacts; a job that is cancelled or
   runs out of time (that its upload and its "cut off" summary then run,
   under `cancelled()`); and any pull request at all (one from a
   `board/**` or `task/**` branch runs twice, by its push and as a pull

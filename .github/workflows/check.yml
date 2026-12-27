@@ -74,59 +74,78 @@ jobs:
     # scripts/check.sh whole but for render's tests, and render-1 to
     # render-6 are render's tests, a share each (GFX_TEST_SHARD, which
     # check.sh explains). To change the number of shares, change the
-    # matrix: every line's n, and a line a share.
+    # matrix: every line's n, and a line a share. Every part checks that
+    # the matrix is whole (GFX_TEST_SHARD_MATRIX, below: rest/n and 1/n to
+    # n/n, each once), since a part sees its own line alone and a matrix
+    # with a line missing would be green with tests that ran nowhere.
     #
-    # Why: render's tests took up to 46 minutes here in one run (1,433 to
-    # 2,758 s in the runs from 2026-12-23 to 27, most of them over 2,500;
-    # the runners differ that much: one commit took 1,433 s on one and
-    # 2,527 s on another), go test ended the package at
-    # 50, and check.sh took 28 to 54 minutes: a slow runner was four
-    # minutes from failing every run. The full run is to take an hour at
-    # most, and a share is to end in under half its timeout on a slow
-    # runner.
+    # Why: render's tests in one job reached go test's limit of 50
+    # minutes for the package. Of the 39 runs in one job from 2026-12-23
+    # to 27, 38 finished them, in 1,395 to 2,758 s by the runner (one
+    # commit, c8136bf, in 1,395 s in one run and 2,527 s in another), 14
+    # of the 38 in 2,527 s or more; and in the last, run 52063691727 on
+    # main (dfae8bc, 2026-12-27 05:36 UTC), go test ended the package at
+    # 3,000 s and the run failed, on a commit whose tests all pass (in
+    # the run below, an hour later).
+    # check.sh took 27 to 54 minutes in those that finished. The full run
+    # is to take an hour at most, and a share is to end in under half its
+    # timeout on a slow runner.
     #
-    # Measured: run 51730278244 (2026-12-25, on caa71ac), the first that
-    # was split, into four. Its jobs: rest 6 min, the shares 8.5, 8.3, 21.5
-    # and 9.8 min, so the run took 21.5 min where the one before took 53.
-    # go test's time for the four shares was 466, 458, 1,250 and 529 s,
-    # 2,703 s together, which is at the slow end of what render took whole
-    # (and has four starts of the package in it, not one): these are slow
-    # runners' times, and nothing is added to them below.
-    # A share's job is its tests and under a minute more (half a minute
-    # before check.sh, a quarter to list the tests and build with a warm
-    # build cache).
+    # Measured, split in six: run 52068521663 (2026-12-27 06:24 UTC, on
+    # f433d3a, which has the commit that timed out in one job merged into
+    # it) took 13 min 41 s.
+    #   part       the job      check.sh     go test for render
+    #   rest       7 min 31 s   6 min 53 s
+    #   render-1   8 min 55 s   8 min 21 s   485 s
+    #   render-2   5 min 36 s   5 min  5 s   291 s
+    #   render-3  13 min 38 s  12 min 58 s   767 s
+    #   render-4   7 min 38 s   7 min  1 s   410 s
+    #   render-5   7 min 46 s   6 min 55 s   404 s
+    #   render-6   5 min 44 s   5 min 11 s   296 s
+    # The six shares are 2,653 s and 683 tests together. 2,653 s is at the
+    # slow end of what render took whole, so these are read as slow
+    # runners' times and nothing is added to them below. A share's job is
+    # its tests and under a minute more (half a minute before check.sh, a
+    # quarter to list the tests and build with a warm build cache).
     #
-    # How many shares. A test's share is a hash of its name (the plain
-    # 32-bit FNV-1a, no salt), so the shares are not equal, and one test,
-    # TestReviewG315R2BandBehindOtherMovers, took 481 s of the 2,678 s that
-    # the 302 tests of a second or more took: no share is shorter than it.
-    # By those tests' times the shares come to
+    # How many shares. They were sized from the first split run, in four
+    # (51730278244, 2026-12-25, on caa71ac: shares of 466, 458, 1,250 and
+    # 529 s, the run 21.5 min). A test's share is a hash of its name (the
+    # plain 32-bit FNV-1a, no salt), so the shares are not equal, and one
+    # test, TestReviewG315R2BandBehindOtherMovers, took 481 s of the
+    # 2,678 s that the 302 tests of a second or more took: no share is
+    # shorter than it. By those tests' times the shares came to
     #   4:  460  454 1,241  524                the slowest 1,241 s
     #   5:  521  417   256 1,202  282                      1,202
     #   6:  461  357   852   385  388  235                   852
     #   7, 8, 9: the slowest 832, 965, 608
-    # Six is the first number that does more than four: its slowest share
-    # is that one test and 371 s, and the other five are 235 to 461 s. Nine
-    # would take 244 s more off the slowest for three more jobs, each with
-    # its own set-up; shortening the one test does more (TODO.md).
+    # Six is the first number that does more than four, and the run in six
+    # bore it out: 485, 291, 767, 410, 404 and 296 s where 461, 357, 852,
+    # 385, 388 and 235 were foretold (the one test took 407 s of the 767).
+    # Nine would take some 240 s more off the slowest for three more jobs,
+    # each with its own set-up; shortening the one test does more
+    # (TODO.md).
     #
     # The limits, innermost first, so that whatever hangs is ended by the
     # one that can say what it was:
     #   test_timeout  GFX_TEST_TIMEOUT: go test ends a package of the
     #           framework that runs this long, with every goroutine's stack
     #           and, in a share's log, every test that ran before.
-    #           A share: 40 min. The slowest share's 852 s is under half
-    #           of it (1,200 s) with 348 s to grow by. 30 min would hold
-    #           the rule with 48 s over, a twentieth: the slow runs of
-    #           render whole differ among themselves by more (2,392 to
-    #           2,758 s), and render had 522 tests on 2026-12-23 and 683
-    #           two days later, so one ticket's tests falling into that
-    #           share would break it.
-    #           rest: 5 min. The slowest package there took 10 s (audio).
+    #           A share: 40 min. The slowest share took 767 s, and 852 s
+    #           by the run before: both are under half of 40 min
+    #           (1,200 s), with 348 s to grow by from the larger. 30 min
+    #           would hold the rule with 48 s over, a twentieth: the slow
+    #           runs of render whole differ among themselves by more
+    #           (2,527 to 2,758 s), and render had 522 tests on 2026-12-23
+    #           and 683 two days later, so one ticket's tests falling into
+    #           that share would break it.
+    #           rest: 5 min. The slowest package there took 12.7 s
+    #           (script/cmd/package).
     #   15 min  GFX_TEST_TIMEOUT_EXAMPLES, the same for the examples. Their
-    #           slowest package takes 120 to 160 s (examples/slice, 151 s
-    #           in the measured run), for which 10 min was plenty. But in
-    #           four runs that started within an hour of each other on
+    #           slowest package took 194 s in the measured run
+    #           (examples/slice; examples/fps 168 s), and 131 to 161 s in
+    #           the runs before, for which 10 min was enough. But in four
+    #           runs that started within an hour of each other on
     #           2026-12-25 (03:27 to 04:21 UTC) examples/fps and
     #           examples/slice took 300 s each, to the second, and nobody
     #           knows why (TODO.md): half as slow again as that is 450 s,
@@ -142,11 +161,9 @@ jobs:
     #           rest: 1 before check.sh, 4 for its stages before the tests
     #           (164 s in run 51720599723), 3 to build and list render's
     #           tests, 6 for a package of the framework that hangs, 16
-    #           for one of the examples, 1 to upload: 31 min, so 35. With tests that pass and a smoke program that hangs it
-    #           is 1 + 4 + 3 + 1 + 5 + 5 = 19 min.
-    #           Expected of a run split in six (not measured yet): rest
-    #           6 min, the slowest share 15 min (852 s and the minute),
-    #           the others 5 to 9.
+    #           for one of the examples, 1 to upload: 31 min, so 35. With
+    #           tests that pass and a smoke program that hangs it is
+    #           1 + 4 + 3 + 1 + 5 + 5 = 19 min.
     # Past its minutes a job is cancelled; GitHub gives the steps that then
     # still run (the upload, the summary) five minutes at most.
     name: linux ${{ matrix.part }}
