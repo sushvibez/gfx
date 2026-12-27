@@ -177,13 +177,18 @@ func (s *Workbench) commandItem(id string) MenuItem {
 }
 
 func (s *Workbench) mainMenu() []MenuItem {
-	return []MenuItem{
+	items := []MenuItem{
 		s.commandItem("project.open"), s.commandItem("project.close"), {},
 		s.commandItem("palette"), {},
 		s.commandItem("tab.close"), s.commandItem("tab.splitRight"), s.commandItem("tab.splitDown"), {},
 		s.commandItem("layout.hideTools"), s.commandItem("layout.reset"), {},
-		s.commandItem("app.quit"),
 	}
+	for _, id := range s.opts.Menu {
+		if s.commands[id] != nil {
+			items = append(items, s.commandItem(id))
+		}
+	}
+	return append(items, s.commandItem("app.quit"))
 }
 
 func (s *Workbench) settingsMenu() []MenuItem {

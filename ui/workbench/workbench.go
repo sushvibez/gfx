@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"image"
 	"maps"
 	"os"
 	"path/filepath"
@@ -27,6 +28,9 @@ type Options struct {
 	// Logo is drawn at the left end of the title bar, 20x20, and is the
 	// window's icon. Nil: none.
 	Logo *render.SVG
+	// Mark is a logo that is a picture, in place of Logo: it draws it px
+	// pixels wide and high, and is asked for the sizes that are shown.
+	Mark func(px int) image.Image
 	// Width and Height are the window's first size, 1280x800 if zero.
 	Width, Height int
 
@@ -40,6 +44,8 @@ type Options struct {
 	// is open. They follow the workbench's own: open a folder, open each
 	// tool that is a tab, search commands, show files.
 	Welcome []string
+	// Menu are ids of commands to add to the main menu.
+	Menu []string
 	// FileIcon names the icon of a file in the Files window by its name,
 	// "" for the usual one.
 	FileIcon func(name string) string
@@ -47,6 +53,10 @@ type Options struct {
 	// ConfigDir keeps settings, recent projects, the user's shortcuts and
 	// layouts. "" keeps nothing (see ConfigDir).
 	ConfigDir string
+	// LayoutRevision counts the changes of where Tools first are. A layout
+	// that was saved under a lower one is given to UpgradeLayout, once.
+	LayoutRevision int
+	UpgradeLayout  func(*dock.Layout)
 	// Project is the folder to open; "" opens none.
 	Project string
 	// Theme is "dark" or "light"; "" is the saved one, dark at first.
@@ -126,6 +136,7 @@ type Workbench struct {
 	titleR   *ui.DivEl
 
 	glow *render.Image
+	mark *render.Image // Options.Mark in the title bar
 
 	menu    *menu
 	palette *palette
@@ -334,7 +345,7 @@ func (s *Workbench) openProject(path string) {
 		s.Say(err.Error())
 	}
 	s.project, s.focus, s.git = path, "", gitState{}
-	s.layout, s.freshLayout = dock.New(), true
+	s.firstLayout()
 	if s.cfg.dir != "" {
 		l, err := s.cfg.layouts().Load(path)
 		if err != nil {
@@ -342,6 +353,12 @@ func (s *Workbench) openProject(path string) {
 		}
 		if l != nil {
 			s.layout, s.freshLayout = l, false
+			if l.Revision < s.opts.LayoutRevision {
+				if s.opts.UpgradeLayout != nil {
+					s.opts.UpgradeLayout(l)
+				}
+				l.Revision = s.opts.LayoutRevision // saved with the user's next change
+			}
 		}
 	}
 	for _, id := range s.toolOrder {
@@ -395,13 +412,19 @@ func (s *Workbench) layoutChanged() {
 	s.Redraw()
 }
 
+// firstLayout begins a layout in which no tool has a place yet.
+func (s *Workbench) firstLayout() {
+	s.layout, s.freshLayout = dock.New(), true
+	s.layout.Revision = s.opts.LayoutRevision
+}
+
 // ResetLayout puts every tool window back where it started.
 func (s *Workbench) ResetLayout() {
 	var tabs []string
 	for _, g := range s.layout.Groups() {
 		tabs = append(tabs, g.Tabs...)
 	}
-	s.layout, s.freshLayout = dock.New(), true
+	s.firstLayout()
 	for _, id := range s.toolOrder {
 		s.placeTool(s.tools[id])
 	}
@@ -424,8 +447,31 @@ func (s *Workbench) Open(id string) {
 		return
 	}
 	s.layout.Show(id)
+	if t := s.tools[id]; t != nil && t.Share > 0 {
+		if place := s.layout.PlaceOf(id); place == dock.Bottom || place == dock.BottomRight {
+			s.layout.GrowBottom(t.Share * s.h)
+		}
+	}
 	s.layoutChanged()
 	s.setFocus(id)
+}
+
+// TabIDs are the ids of the panes in the main area, group by group.
+func (s *Workbench) TabIDs() []string {
+	var out []string
+	for _, g := range s.layout.Groups() {
+		out = append(out, g.Tabs...)
+	}
+	return out
+}
+
+// Offer adds a pane's tab without bringing it to the front or giving it the
+// keyboard: for something that the user has not asked for just now. One that
+// has a place already is left as it is.
+func (s *Workbench) Offer(id string) {
+	if s.known(id) && s.layout.AddTab(id) {
+		s.layoutChanged()
+	}
 }
 
 // ToggleTool opens a tool window and focuses it, or hides it when it has

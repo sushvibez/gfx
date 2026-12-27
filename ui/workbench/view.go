@@ -205,8 +205,8 @@ func (s *Workbench) titleBar() ui.Element {
 	}
 
 	left := ui.Div().Row().H(titleH).Padding(0, 0, 0, 10).Gap(10).ItemsCenter()
-	if s.opts.Logo != nil {
-		left.Children(ui.SVG(s.opts.Logo, 20, 20))
+	if logo := s.logo(); logo != nil {
+		left.Children(logo)
 	}
 	var mainBtn *ui.DivEl
 	mainBtn = s.button("menu", "Main menu", railBtn, c.Icon, func() {

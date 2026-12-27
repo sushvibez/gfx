@@ -121,6 +121,9 @@ type Tool struct {
 	Slot dock.Slot
 	// Open shows it in a project's first layout.
 	Open bool
+	// Share is how much of the window's height it opens with at the bottom,
+	// while the user has not sized that panel. 0: the usual height.
+	Share float32
 	// Scene3D says its panes implement Renderer3D.
 	Scene3D bool
 	// Keys opens it or closes it. Reserved keys also work while a terminal

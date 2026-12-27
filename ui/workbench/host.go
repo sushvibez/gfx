@@ -3,6 +3,9 @@
 package workbench
 
 import (
+	"image"
+	"image/draw"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -138,9 +141,40 @@ func (s *Workbench) attach(a *uishell.App) {
 // setIcon gives the window the logo, for the taskbar and Alt+Tab. A window
 // without one still works.
 func (s *Workbench) setIcon(w *app.Window) {
-	if s.opts.Logo != nil {
+	switch {
+	case s.opts.Mark != nil:
+		var all []image.Image
+		for _, px := range []int{16, 20, 24, 32, 40, 48, 64, 128} {
+			all = append(all, s.opts.Mark(px))
+		}
+		_ = w.SetIcon(all...)
+	case s.opts.Logo != nil:
 		_ = w.SetIcon(s.opts.Logo.Picture(64))
 	}
+}
+
+const logoSize = 20
+
+// logo is the mark at the left end of the title bar, nil without one. A
+// picture is made for the display's scale, so that it is not resized again.
+func (s *Workbench) logo() ui.Element {
+	switch {
+	case s.opts.Mark != nil && s.app != nil && s.app.R2 != nil:
+		px := int(math.Round(float64(logoSize * s.app.R2.Scale())))
+		if s.mark == nil || s.mark.W != px {
+			if s.mark != nil {
+				s.mark.Release()
+			}
+			img := image.NewNRGBA(image.Rect(0, 0, px, px))
+			src := s.opts.Mark(px)
+			draw.Draw(img, img.Bounds(), src, src.Bounds().Min, draw.Src)
+			s.mark = s.app.R2.NewImage(px, px, img.Pix)
+		}
+		return ui.Img(s.mark, logoSize, logoSize)
+	case s.opts.Mark == nil && s.opts.Logo != nil:
+		return ui.SVG(s.opts.Logo, logoSize, logoSize)
+	}
+	return nil
 }
 
 func (s *Workbench) detach() { s.app = nil }
@@ -183,6 +217,10 @@ func (s *Workbench) Close() error {
 		s.glow.Release()
 	}
 	s.glow = nil
+	if s.mark != nil {
+		s.mark.Release()
+		s.mark = nil
+	}
 	err := s.closePanesOf("")
 	list := s.onClose
 	s.onClose = nil

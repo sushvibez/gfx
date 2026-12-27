@@ -295,11 +295,7 @@ func TestGitScreens(t *testing.T) {
 				t.Skip("no GPU to draw with: ", err)
 			}
 			defer c.Close()
-			for _, sp := range s.arr.Splitters { // the Git window's upper edge
-				if sp.Rect.W > 1000 {
-					s.layout.Resize(sp, dock.Rect{X: railW, Y: titleH, W: s.w - 2*railW, H: s.h - titleH - statusH}, 0, -260)
-				}
-			}
+			s.Open(GitID) // now that the window has its size
 			show(s, s.panes[GitID].pane.(*gitPane))
 			s.Redraw()
 			if err := c.Frame(); err != nil {

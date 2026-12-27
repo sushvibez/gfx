@@ -75,6 +75,9 @@ type Layout struct {
 	Group       int             `json:"group"` // the tab group new tabs go to
 	// Stashed is what HideTools hid, for the next call to bring back.
 	Stashed map[Slot]string `json:"stashed,omitempty"`
+	// Revision is the program's: which of its first layouts this one began
+	// as. The package only keeps it.
+	Revision int `json:"revision,omitempty"`
 }
 
 // New is an empty layout: no tools, one empty tab group.
@@ -101,6 +104,26 @@ func (l *Layout) AddTool(id string, slot Slot, open bool) bool {
 		l.Open[slot] = id
 	}
 	return true
+}
+
+// RemoveTool takes a tool window off its rail, and hides it there. As a tab
+// it stays, and is one without a side to return to.
+func (l *Layout) RemoveTool(id string) {
+	l.Hide(id)
+	for s, x := range l.Stashed {
+		if x == id {
+			delete(l.Stashed, s)
+		}
+	}
+	l.Tools = slices.DeleteFunc(l.Tools, func(t Tool) bool { return t.ID == id })
+}
+
+// GrowBottom makes the bottom panel h high, unless it has been given
+// another height than its first.
+func (l *Layout) GrowBottom(h float32) {
+	if l.BottomH == defaultBottom {
+		l.BottomH = max(h, defaultBottom)
+	}
 }
 
 // ToolsAt lists the tools of a side in rail order.
@@ -283,6 +306,20 @@ func (l *Layout) MoveToMain(id string, group, index int) {
 	}
 	g.Tabs = slices.Insert(g.Tabs, index, id)
 	g.Active, l.Group = id, g.ID
+}
+
+// AddTab adds a tab to the current group behind the one that shows; with no
+// other there it shows. A pane that has a place already stays there. It
+// reports whether it added one.
+func (l *Layout) AddTab(id string) bool {
+	if id == "" || l.GroupOf(id) != nil || l.HomeOf(id) != "" {
+		return false
+	}
+	g := l.Current()
+	if g.Tabs = append(g.Tabs, id); len(g.Tabs) == 1 {
+		g.Active = id
+	}
+	return true
 }
 
 // CloseTab removes a tab. A tool window among the tabs goes back to its

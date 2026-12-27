@@ -130,7 +130,7 @@ func (s *Workbench) refreshGit() {
 // reads. The branch also shows in the title bar and the status bar. DiffTool
 // shows the differences that it opens.
 func GitTool() Tool {
-	t := Tool{ID: GitID, Title: "Git", Icon: "git", Slot: dock.Bottom, New: newGit}
+	t := Tool{ID: GitID, Title: "Git", Icon: "git", Slot: dock.Bottom, Share: 0.45, New: newGit}
 	if web {
 		t.New, t.Notice = nil, "Git needs the desktop program."
 	}
