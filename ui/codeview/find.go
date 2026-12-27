@@ -1,7 +1,6 @@
 package codeview
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/core/search"
 	"github.com/sushvibez/gfx/core/textbuf"
 	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/ui"
@@ -209,107 +209,14 @@ func (v *View) goFound(i int) {
 
 // ---- searching ----------------------------------------------------------------
 
-// matcher finds a text in a line.
-type matcher struct {
-	re    *regexp.Regexp // or
-	query []rune
-	how   FindOptions
-}
-
-func newMatcher(query string, how FindOptions) (*matcher, error) {
-	m := &matcher{query: []rune(query), how: how}
-	if !how.Regexp {
-		return m, nil
-	}
-	if !how.Case {
-		query = "(?i)" + query
-	}
-	var err error
-	if m.re, err = regexp.Compile(query); err != nil {
-		return nil, errors.New(strings.TrimPrefix(err.Error(), "error parsing regexp: "))
-	}
-	return m, nil
-}
-
-// each calls f for each place in a line, in order, with the places of an
-// expression's groups after the first two, until it returns false.
-func (m *matcher) each(s string, f func(at []int) bool) bool {
-	if m.re != nil {
-		if !m.re.MatchString(s) {
-			return true
-		}
-		for _, at := range m.re.FindAllStringSubmatchIndex(s, -1) {
-			if (!m.how.Words || whole(s, at[0], at[1])) && !f(at) {
-				return false
-			}
-		}
-		return true
-	}
-	q := string(m.query[0])
-	lo, up := q, q
-	if !m.how.Case {
-		lo, up = string(unicode.ToLower(m.query[0])), string(unicode.ToUpper(m.query[0]))
-	}
-	nextLo, nextUp := -2, -2 // where each is next, -1 for nowhere
-	for at := 0; at < len(s); {
-		look := func(next *int, what string) {
-			if *next != -1 && *next < at {
-				if *next = strings.Index(s[at:], what); *next >= 0 {
-					*next += at
-				}
-			}
-		}
-		look(&nextLo, lo)
-		n := nextLo
-		if up != lo {
-			if look(&nextUp, up); n < 0 || nextUp >= 0 && nextUp < n {
-				n = nextUp
-			}
-		}
-		if n < 0 {
-			break
-		}
-		at = n
-		if k := m.matchAt(s[at:]); k > 0 && (!m.how.Words || whole(s, at, at+k)) {
-			if !f([]int{at, at + k}) {
-				return false
-			}
-			at += k
-		} else {
-			_, k := utf8.DecodeRuneInString(s[at:])
-			at += k
-		}
-	}
-	return true
-}
-
-// matchAt is how long a match at the start of s is, 0 for none.
-func (m *matcher) matchAt(s string) int {
-	at := 0
-	for _, q := range m.query {
-		r, n := utf8.DecodeRuneInString(s[at:])
-		if n == 0 || r != q && (m.how.Case || unicode.ToLower(r) != unicode.ToLower(q)) {
-			return 0
-		}
-		at += n
-	}
-	return at
-}
-
-// whole reports whether no word goes on at either end of a part of s.
-func whole(s string, from, to int) bool {
-	joined := func(at int) bool {
-		a, n := utf8.DecodeLastRuneInString(s[:at])
-		b, k := utf8.DecodeRuneInString(s[at:])
-		return n > 0 && k > 0 && class(a) == 1 && class(b) == 1
-	}
-	return !joined(from) && !joined(to)
+func (v *View) pattern() (*search.Pattern, error) {
+	return search.Compile(v.query(), search.Options{Case: v.how.Case, Words: v.how.Words, Regexp: v.how.Regexp})
 }
 
 // scan calls f for every place in the lines of src, or its rows where it has
 // none, that lies between two places (0 and 0: anywhere). s is the line, at
 // where in it, and start where the line begins.
-func scan(src Source, m *matcher, from, to int, stop <-chan struct{}, f func(s string, at []int, start int) bool) {
+func scan(src Source, m *search.Pattern, from, to int, stop <-chan struct{}, f func(s string, at []int, start int) bool) {
 	stopped := func(i int) bool {
 		if i%1024 != 0 {
 			return false
@@ -322,7 +229,7 @@ func scan(src Source, m *matcher, from, to int, stop <-chan struct{}, f func(s s
 		}
 	}
 	one := func(s string, start int) bool {
-		return m.each(s, func(at []int) bool {
+		return m.Each(s, func(at []int) bool {
 			if to > 0 && (start+at[0] < from || start+at[1] > to) {
 				return true
 			}
@@ -399,7 +306,7 @@ func (v *View) search(move bool) {
 		v.found = nil
 		return
 	}
-	m, err := newMatcher(v.query(), v.how)
+	m, err := v.pattern()
 	if err != nil {
 		v.found, v.bad = nil, err
 		return
@@ -474,24 +381,9 @@ func (v *View) refind(place func(Pos) Pos, edits []textbuf.Edit) {
 
 // ---- replacing ------------------------------------------------------------------
 
-// with is what to put in place of a match. In an expression $1 or ${name} is
-// a group, \n a new line and \t a tab.
-func (m *matcher) with(repl, br, s string, at []int) string {
-	if m.re == nil {
-		return repl
-	}
-	return string(m.re.ExpandString(nil, unescape(repl, br), s, at))
-}
-
-func unescape(s, br string) string {
-	if !strings.Contains(s, `\`) {
-		return s
-	}
-	return strings.NewReplacer(`\\`, `\`, `\n`, br, `\t`, "\t").Replace(s)
-}
-
 // ReplaceOne puts repl in place of the match that is selected and goes to the
-// next one, or only does that if none is. It reports whether it replaced.
+// next one, or only does that if none is. It reports whether it replaced. In
+// an expression $1 or ${name} is a group, \n a new line and \t a tab.
 func (v *View) ReplaceOne(repl string) bool {
 	if v.doc == nil || v.ReadOnly || v.at < 0 || v.at >= len(v.found) {
 		v.Next(1)
@@ -503,7 +395,7 @@ func (v *View) ReplaceOne(repl string) bool {
 		v.Next(1)
 		return false
 	}
-	m, err := newMatcher(v.query(), v.how)
+	m, err := v.pattern()
 	if err != nil {
 		return false
 	}
@@ -511,11 +403,11 @@ func (v *View) ReplaceOne(repl string) bool {
 	line := t.LineOf(h.from)
 	s, start := t.Line(line), t.LineStart(line)
 	done := false
-	m.each(s, func(at []int) bool {
+	m.Each(s, func(at []int) bool {
 		if start+at[0] != h.from {
 			return true
 		}
-		text := m.with(repl, t.Break(h.from), s, at)
+		text := m.With(repl, t.Break(h.from), s, at)
 		end := h.from + len(text)
 		if h.from == h.to { // or the same nothing is found again
 			end = v.beside(h.to, 1) + len(text)
@@ -542,7 +434,7 @@ func (v *View) ReplaceAll(repl string, done func(n int)) {
 		done(0)
 		return
 	}
-	m, err := newMatcher(v.query(), v.how)
+	m, err := v.pattern()
 	if err != nil {
 		done(0)
 		return
@@ -556,7 +448,7 @@ func (v *View) ReplaceAll(repl string, done func(n int)) {
 			br = "\r\n"
 		}
 		scan(src, m, lo, hi, nil, func(s string, at []int, start int) bool {
-			edits = append(edits, textbuf.Edit{From: start + at[0], To: start + at[1], Text: m.with(repl, br, s, at)})
+			edits = append(edits, textbuf.Edit{From: start + at[0], To: start + at[1], Text: m.With(repl, br, s, at)})
 			return true
 		})
 		return edits
