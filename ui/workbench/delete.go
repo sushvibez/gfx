@@ -221,7 +221,7 @@ func (f *files) askDelete(n *fileNode) {
 				return // the user is at something else
 			}
 			open, unsaved := f.openBelow(n.path)
-			s.askCareful("Delete "+n.name+"?", d.question(open, unsaved), "Delete", func() { f.delete(n, d, d.bin) })
+			s.AskCareful("Delete "+n.name+"?", d.question(open, unsaved), "Delete", func() { f.delete(n, d, d.bin) })
 		}
 	})
 }
@@ -262,7 +262,7 @@ func (f *files) delete(n *fileNode, d doomed, bin bool) {
 				return
 			case errors.Is(err, app.ErrNoTrash):
 				if !s.hidden && s.dialog == nil {
-					s.askCareful("Delete "+n.name+" for good?", "The "+binName()+" does not take it. Nothing has been deleted yet.", "Delete for good",
+					s.AskCareful("Delete "+n.name+" for good?", "The "+binName()+" does not take it. Nothing has been deleted yet.", "Delete for good",
 						func() { f.delete(n, d, false) })
 				}
 				return

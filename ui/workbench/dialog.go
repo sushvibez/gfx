@@ -45,9 +45,9 @@ func (s *Workbench) Ask(title, text, yes string, run func()) {
 	s.Redraw()
 }
 
-// askCareful is Ask for what can't simply be undone: Cancel is what Enter
+// AskCareful is Ask for what can't simply be undone: Cancel is what Enter
 // does, and Tab or an arrow goes to the other button.
-func (s *Workbench) askCareful(title, text, yes string, run func()) {
+func (s *Workbench) AskCareful(title, text, yes string, run func()) {
 	s.Ask(title, text, yes, run)
 	s.dialog.careful = true
 }
