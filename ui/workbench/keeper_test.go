@@ -79,7 +79,7 @@ func TestUnsavedWorkIsAskedAbout(t *testing.T) {
 	made[canvasID].busy = "An export is running."
 	w.press("Close Canvas")
 	w.press("Close Canvas") // the question's button
-	if w.s.dialog == nil || w.s.dialog.no == "" {
+	if w.s.dialog == nil || len(w.s.dialog.others) != 1 {
 		t.Fatal("the unsaved work was not asked about")
 	}
 	w.press("Don't save")

@@ -35,6 +35,18 @@ type WindowConfig struct {
 	// (Workbench.Choose on Window.Current). Work that a pane reports as
 	// Busy is asked about after it. Nil: nothing else is asked.
 	Leave func(projects []string, quit bool, then func())
+	// Front is called when the window has opened and whenever it comes to
+	// the front again: the time to look at what other programs may have
+	// changed, on another goroutine. Nil: nobody wants to know.
+	Front func()
+}
+
+// TitleButton is a button of the program's own in the title bar, for
+// something that is there only at times.
+type TitleButton struct {
+	Label, Icon string
+	Tip         string // what the pointer over it says; "" for the label
+	Run         func()
 }
 
 // Window is one window with several projects open. Each has a Workbench of
@@ -52,6 +64,15 @@ type Window struct {
 	waits   []string // what Attention last said, by project
 	closing bool     // the window may close without asking
 	done    bool
+	inFront bool // the window has the keyboard
+	button  *TitleButton
+}
+
+// SetTitleButton shows a button in the title bar, whichever project shows,
+// until it is called with nil.
+func (w *Window) SetTitleButton(b *TitleButton) {
+	w.button = b
+	w.cur.wb.Redraw()
 }
 
 // openProject is a project of the window's list. One that has not been
@@ -258,7 +279,7 @@ func (w *Window) CloseProject(path string) {
 		return
 	}
 	what := "Close " + nameOf(p.path)
-	w.asked([]*openProject{p}, false, what, func() {
+	w.asked(p, what, func() {
 		i := slices.Index(w.list, p)
 		if i < 0 {
 			return
@@ -285,51 +306,70 @@ func (w *Window) CloseProject(path string) {
 	})
 }
 
-// asked runs then once everything that closing these projects would stop
-// or lose has been asked about.
-func (w *Window) asked(list []*openProject, quit bool, what string, then func()) {
-	var paths []string
-	for _, p := range list {
-		if p.path != "" {
-			paths = append(paths, p.path)
-		}
-	}
-	rest := func() {
-		var busy, unsaved []string
-		var keep []Keeper
-		for _, p := range list {
-			if p.wb == nil {
-				continue
-			}
-			prefix := ""
-			if len(list) > 1 {
-				prefix = nameOf(p.path) + ": "
-			}
-			add := func(to *[]string, text string) {
-				for _, line := range strings.Split(text, "\n") {
-					if line != "" {
-						*to = append(*to, prefix+line)
-					}
-				}
-			}
-			add(&busy, p.wb.busy(""))
-			k, text := p.wb.keepers("")
-			keep = append(keep, k...)
-			add(&unsaved, text)
-		}
-		s := w.cur.wb
-		s.askBusy(strings.Join(busy, "\n"), what, func() { s.askKeepers(keep, strings.Join(unsaved, "\n"), what, then) })
-	}
+// asked runs then once everything that closing a project would stop or lose
+// has been asked about.
+func (w *Window) asked(p *openProject, what string, then func()) {
+	rest := func() { w.settle([]*openProject{p}, what, then) }
 	if w.o.Leave != nil {
-		w.o.Leave(paths, quit, rest)
+		w.o.Leave([]string{p.path}, false, rest)
 		return
 	}
 	rest()
 }
 
+// settle runs then once the work in the panes of these projects has been
+// asked about.
+func (w *Window) settle(list []*openProject, what string, then func()) {
+	var busy, unsaved []string
+	var keep []Keeper
+	for _, p := range list {
+		if p.wb == nil {
+			continue
+		}
+		prefix := ""
+		if len(list) > 1 {
+			prefix = nameOf(p.path) + ": "
+		}
+		add := func(to *[]string, text string) {
+			for _, line := range strings.Split(text, "\n") {
+				if line != "" {
+					*to = append(*to, prefix+line)
+				}
+			}
+		}
+		add(&busy, p.wb.busy(""))
+		k, text := p.wb.keepers("")
+		keep = append(keep, k...)
+		add(&unsaved, text)
+	}
+	s := w.cur.wb
+	s.askBusy(strings.Join(busy, "\n"), what, func() { s.askKeepers(keep, strings.Join(unsaved, "\n"), what, then) })
+}
+
 // Quit closes the window, asking first if that would stop or lose work.
 func (w *Window) Quit() {
-	w.asked(w.list, true, "Quit", func() {
+	if w.o.Leave == nil {
+		w.QuitThen("Quit", nil)
+		return
+	}
+	var paths []string
+	for _, p := range w.list {
+		if p.path != "" {
+			paths = append(paths, p.path)
+		}
+	}
+	w.o.Leave(paths, true, func() { w.QuitThen("Quit", nil) })
+}
+
+// QuitThen is Quit by a program that has its own reason, such as a restart,
+// and has settled already what WindowConfig.Leave would ask. what names it
+// on the button of a question about work that would stop or be lost. then
+// runs when nothing speaks against closing any more, just before.
+func (w *Window) QuitThen(what string, then func()) {
+	w.settle(w.list, what, func() {
+		if then != nil {
+			then()
+		}
 		w.closing = true
 		if w.app != nil && w.app.Win != nil {
 			w.app.Win.Close()
@@ -406,6 +446,13 @@ func (w *Window) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) {
 	for _, p := range slices.Clone(w.list) {
 		if p != w.cur && p.wb != nil {
 			p.wb.runPosted()
+		}
+	}
+	if w.app != nil && w.app.Win != nil {
+		if on := w.app.Win.Focused(); on != w.inFront {
+			if w.inFront = on; on && w.o.Front != nil {
+				w.o.Front()
+			}
 		}
 	}
 	w.cur.wb.frame(dt, mouse, ks)

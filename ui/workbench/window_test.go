@@ -346,6 +346,77 @@ func TestLeaveIsAsked(t *testing.T) {
 	}
 }
 
+// TestTitleButton: a program's button is there in every project until it is
+// taken away, and quits without the program's own question but not without
+// the one about work in a pane.
+func TestTitleButton(t *testing.T) {
+	dirs := folders(t, "alpha", "beta")
+	x := newSite(t, dirs[0])
+	pressed := 0
+	x.win.SetTitleButton(&TitleButton{Label: "Update to 2.0", Icon: "refresh", Tip: "Version 2.0 is here", Run: func() { pressed++ }})
+	x.frame()
+	x.press("Version 2.0 is here")
+	x.s.OpenProject(dirs[1])
+	x.frame()
+	x.press("Version 2.0 is here")
+	if pressed != 2 {
+		t.Errorf("pressed %d times", pressed)
+	}
+
+	x.win.o.Leave = func([]string, bool, func()) { t.Error("Leave was asked") }
+	s := x.win.Current()
+	s.Open(canvasID)
+	x.frame()
+	x.panes[dirs[1]][canvasID].busy = "An export is running."
+	then := 0
+	x.win.QuitThen("Update", func() { then++ })
+	x.frame()
+	if s.dialog == nil || then != 0 || x.win.closing {
+		t.Fatal("it does not ask about the export")
+	}
+	s.closeDialog()
+	x.panes[dirs[1]][canvasID].busy = ""
+	x.win.QuitThen("Update", func() { then++ })
+	if then != 1 || !x.win.closing {
+		t.Error("it does not close")
+	}
+
+	x.win.SetTitleButton(nil)
+	x.frame()
+	if x.named("Version 2.0 is here") {
+		t.Error("the button is still there")
+	}
+}
+
+// TestChooseAmongThree: every answer runs its own.
+func TestChooseAmongThree(t *testing.T) {
+	w := open(t, Options{})
+	got := ""
+	ask := func() {
+		w.s.Choose("Update?", "Two are at work.", Choice{"One", func() { got += "1" }}, Choice{"Two", func() { got += "2" }}, Choice{"Three", func() { got += "3" }})
+		w.frame()
+	}
+	for _, name := range []string{"Three", "Two", "One", "Cancel"} {
+		ask()
+		w.press(name)
+	}
+	if got != "321" || w.s.dialog != nil {
+		t.Errorf("ran %q", got)
+	}
+}
+
+func TestChooseFolder(t *testing.T) {
+	dir, got := t.TempDir(), ""
+	w := open(t, Options{})
+	was := w.s.Project()
+	w.s.ChooseFolder("Look here", "Use it", dir, func(p string) { got = p })
+	w.frame()
+	w.press("Use it")
+	if got != dir || w.s.Project() != was {
+		t.Errorf("got %q, the project is %q", got, w.s.Project())
+	}
+}
+
 func TestPrompt(t *testing.T) {
 	w := open(t, Options{})
 	got := ""

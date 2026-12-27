@@ -217,6 +217,9 @@ func (s *Workbench) titleBar() ui.Element {
 	}
 
 	right := ui.Div().Row().H(titleH).ItemsCenter()
+	if s.win != nil && s.win.button != nil {
+		right.Children(s.programButton(*s.win.button), ui.Div().Size(10, 1))
+	}
 	if r := s.commands[s.runner]; r != nil && s.w >= 600 {
 		run := ui.Div().Row().Gap(4).ItemsCenter()
 		if s.w >= 760 {
@@ -255,6 +258,25 @@ func (s *Workbench) titleBar() ui.Element {
 		win("close", "Close", alpha(0xe04050, 0.9), s.quit))
 	s.titleL, s.titleR = left, right
 	return ui.Div().Row().Size(s.w, titleH).Children(left, ui.Div().Grow(), right)
+}
+
+// programButton is the program's own button (Window.SetTitleButton). A narrow
+// window has room for its icon only.
+func (s *Workbench) programButton(b TitleButton) ui.Element {
+	c := s.colors
+	tip := b.Tip
+	if tip == "" {
+		tip = b.Label
+	}
+	el := ui.Div().Row().H(24).PadXY(8, 0).Gap(5).Rounded(6).Border(1, c.Accent).ItemsCenter().
+		HoverBg(c.Hover).PressBg(c.Press).OnClick(b.Run).Role(ui.RoleButton, tip)
+	if b.Icon != "" {
+		el.Children(Icon(b.Icon, 14, c.Accent))
+	}
+	if s.w >= 760 || b.Icon == "" {
+		el.Children(s.text(b.Label, c.Text))
+	}
+	return s.tip(el, tip)
 }
 
 // dragRegion is the empty part of the title bar, which moves the window.

@@ -15,10 +15,9 @@ import (
 type dialog struct {
 	title, text, yes string
 	run              func()
-	// no is a second answer that also goes ahead ("Don't save"), "" for
-	// none; Cancel is always there.
-	no    string
-	runNo func()
+	// others are more answers that also go ahead ("Don't save"); Cancel is
+	// always there.
+	others []Choice
 	// careful: Enter cancels, unless the user has gone to the other button,
 	// which is chosen then.
 	careful, chosen bool
@@ -57,11 +56,11 @@ type Choice struct {
 	Run   func()
 }
 
-// Choose puts a question with two answers that both go ahead, beside
+// Choose puts a question with several answers that all go ahead, beside
 // Cancel, which does nothing. Enter gives the first.
-func (s *Workbench) Choose(title, text string, first, second Choice) {
+func (s *Workbench) Choose(title, text string, first Choice, others ...Choice) {
 	s.Ask(title, text, first.Label, first.Run)
-	s.dialog.no, s.dialog.runNo = second.Label, second.Run
+	s.dialog.others = others
 }
 
 func (s *Workbench) closeDialog() {
@@ -80,7 +79,7 @@ func (s *Workbench) acceptDialog() {
 			return
 		}
 		s.closeDialog()
-		s.OpenProject(path)
+		d.folder.run(path)
 		return
 	}
 	s.closeDialog()
@@ -119,7 +118,7 @@ func (s *Workbench) dialogView() ui.Element {
 	if d.themes != nil {
 		w = min(780, s.w-24)
 	}
-	if d.folder != nil {
+	if d.folder != nil || len(d.others) > 1 {
 		w = min(560, s.w-24)
 	}
 	box := ui.Div().Col().W(w).P(18).Gap(12).Rounded(10).Bg(c.Popup).Border(1, c.PopupLine).Shadow(28, 0, 10, ui.RGBA{A: 0.45})
@@ -150,8 +149,9 @@ func (s *Workbench) dialogView() ui.Element {
 	case d.themes == nil:
 		row.Children(s.outlineButton("", "Cancel", s.closeDialog))
 	}
-	if d.no != "" {
-		row.Children(s.outlineButton("", d.no, func() { s.closeDialog(); d.runNo() }))
+	for i := len(d.others) - 1; i >= 0; i-- { // the first is next to yes
+		x := d.others[i]
+		row.Children(s.outlineButton("", x.Label, func() { s.closeDialog(); x.Run() }))
 	}
 	box.Children(row.Children(yes))
 	return ui.Modal(box, c.Shade, s.closeDialog)
@@ -167,6 +167,7 @@ type folderPick struct {
 	dir   string
 	names []string
 	err   string
+	run   func(path string)
 	list  ui.ListState
 }
 
@@ -184,12 +185,6 @@ func (s *Workbench) offerFolder(title, hint string) ui.Element {
 }
 
 func (s *Workbench) pickFolder() {
-	if s.opts.PickFolder != nil {
-		if p, ok := s.opts.PickFolder(); ok {
-			s.OpenProject(p)
-		}
-		return
-	}
 	start := ""
 	if s.project != "" {
 		start = filepath.Dir(s.project)
@@ -198,9 +193,21 @@ func (s *Workbench) pickFolder() {
 	} else if wd, err := os.Getwd(); err == nil {
 		start = wd
 	}
-	f := &folderPick{input: ui.NewInput(start)}
+	s.ChooseFolder("Open folder", "Open", start, s.OpenProject)
+}
+
+// ChooseFolder asks for a folder, beginning in start; run gets it when the
+// button that says yes is pressed. It need not exist: the user may type.
+func (s *Workbench) ChooseFolder(title, yes, start string, run func(path string)) {
+	if s.opts.PickFolder != nil {
+		if p, ok := s.opts.PickFolder(); ok {
+			run(p)
+		}
+		return
+	}
+	f := &folderPick{input: ui.NewInput(start), run: run}
 	s.menu, s.palette = nil, nil
-	s.dialog = &dialog{title: "Open folder", yes: "Open", folder: f}
+	s.dialog = &dialog{title: title, yes: yes, folder: f}
 	s.goFolder(f, start)
 }
 
