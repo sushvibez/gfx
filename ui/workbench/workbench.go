@@ -81,6 +81,7 @@ type Workbench struct {
 	*shared
 	hidden  bool     // another project of the window shows
 	onClose []func() // see OnClose
+	onShow  []func(bool)
 
 	opts   Options
 	cfg    config

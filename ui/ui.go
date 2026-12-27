@@ -812,15 +812,7 @@ func (u *UI) Mouse(events []app.MouseEvent) {
 			u.dragBar = nil
 			// Complete a drag: drop on the topmost accepting zone.
 			if u.dragging {
-				for i := len(u.ctx.dropZones) - 1; i >= 0; i-- {
-					z := u.ctx.dropZones[i]
-					if z.rect.contains(m.X, m.Y) && (z.accept == nil || z.accept(u.dragPayload)) {
-						if z.onDrop != nil {
-							z.onDrop(u.dragPayload)
-						}
-						break
-					}
-				}
+				u.drop(m.X, m.Y, u.dragPayload)
 				u.dragging, u.pendDrag, u.dragGhost, u.dragPayload = false, nil, nil, nil
 				u.releaseCapture()
 				continue

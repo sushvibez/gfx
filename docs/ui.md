@@ -513,7 +513,9 @@ Escape closes the topmost dismissable modal.
 `ui.Draggable(child, payload)` is a drag source; once the pointer moves past
 a threshold a translucent ghost of the child follows the cursor.
 `ui.DropZone(child, onDrop)` receives the payload on release, optionally
-filtered by `Accept(func(payload any) bool)`.
+filtered by `Accept(func(payload any) bool)`. Files dragged in from another
+program (Windows, with `shell.Options.AcceptFiles`) go to a zone whose
+`Accept` passes a `ui.Files`, their paths.
 
 ```go
 chips := ui.Div().Row().Gap(10).Children(chip(0xe03131), chip(0xf08c00))

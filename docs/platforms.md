@@ -40,6 +40,7 @@ no-op or returns an error.
 | `Unmovable`, `Unresizable`, `Unminimizable` | Motif and `WM_NORMAL_HINTS` hints, which a window manager may ignore | Implemented | Accepted (the browser owns the canvas) | Accepted |
 | `Scale()` (DPI) | `Xft.dpi` at creation | Per-monitor DPI | `devicePixelRatio` at creation | The display's density / 160, at least 1 |
 | `ClipboardText` / `SetClipboardText` | X11 selections with INCR | Win32 clipboard | `navigator.clipboard` plus the `paste` event (compile-checked, not verified in a browser) | `ClipboardManager` over JNI (verified on a phone) |
+| Files from other programs (`Window.AcceptFiles`, `ClipboardFiles`) | None yet | `WM_DROPFILES`, `CF_HDROP` | None yet | None |
 | Gamepad | joydev (`/dev/input/jsN`) | XInput, with a WinMM fallback for DirectInput-only sticks | `navigator.getGamepads()` | None yet |
 | Touch (`TouchEvents`, `app.Gestures`) | None | Multi-touch (`WM_TOUCH`; the primary contact is also mirrored onto the mouse stream) | Multi-touch | Multi-touch |
 | `app.Accelerometer` / `app.Orientation` | Stub (`ok=false`) | Stub | Stub | Real |

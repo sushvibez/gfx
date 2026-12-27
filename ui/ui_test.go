@@ -497,6 +497,17 @@ func TestDragAndDrop(t *testing.T) {
 	if u.dragging {
 		t.Fatal("a click without movement should not start a drag")
 	}
+
+	// Files from another program go to a zone that says it takes them.
+	u.DropFiles(app.FileDrop{Paths: []string{"a.txt"}, X: 170, Y: 40})
+	if dropped != nil {
+		t.Fatalf("a zone for the program's own payloads got %v", dropped)
+	}
+	u.ctx.dropZones[0].Accept(func(p any) bool { _, ok := p.(Files); return ok })
+	u.DropFiles(app.FileDrop{Paths: []string{"a.txt"}, X: 170, Y: 40})
+	if f, ok := dropped.(Files); !ok || len(f) != 1 || f[0] != "a.txt" {
+		t.Fatalf("dropped = %v, want the file", dropped)
+	}
 }
 
 // TestFocusTabAndActivate: Tab cycles focus through focusables in order,

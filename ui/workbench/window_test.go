@@ -154,6 +154,13 @@ func TestHiddenProjectWorksAndDrawsNothing(t *testing.T) {
 	x := newSite(t, dirs[0])
 	alpha := x.s
 	alpha.Open(canvasID)
+	var shown []bool
+	alpha.OnShow(func(on bool) { shown = append(shown, on) })
+	defer func() {
+		if !slices.Equal(shown, []bool{false, true}) {
+			t.Errorf("OnShow said %v", shown)
+		}
+	}()
 	x.frame()
 	x.s.OpenProject(dirs[1])
 	x.frame()

@@ -68,6 +68,7 @@ func (s *Workbench) WindowOptions() uishell.Options {
 		Title: s.windowTitle(), Width: w, Height: h, FontSize: fontPx,
 		FontPaths: []string{findFont("Inter-Regular.ttf")}, ClearHex: 0x26282c,
 		Undecorated: true, EventDriven: true, EmbedsWindows: s.opts.EmbedsWindows,
+		AcceptFiles: true, // a pane takes them with a ui.DropZone
 	}
 }
 

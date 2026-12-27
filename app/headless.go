@@ -34,6 +34,7 @@ type Headless struct {
 	height int
 	mouse  []MouseEvent
 	keys   []KeyEvent
+	drops  []FileDrop
 	closed bool
 
 	// Placement, carried verbatim from Options so tests can assert what a

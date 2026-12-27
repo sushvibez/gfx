@@ -98,6 +98,9 @@ type Options struct {
 	// EmbedsWindows lets windows of another program show inside this one,
 	// as children of App.Win.HWND() (Windows; see app.Options).
 	EmbedsWindows bool
+	// AcceptFiles lets the user drop files from other programs on the
+	// window: a ui.DropZone that accepts ui.Files gets them (Windows).
+	AcceptFiles bool
 
 	// Splash puts something on the window while Hooks.Init runs (making
 	// the 3D renderer, its pipelines and the app's first assets can take
@@ -259,6 +262,13 @@ func Run(o Options, hooks Hooks) error {
 		return err
 	}
 	defer win.Destroy()
+	dropped, _ := any(win).(interface {
+		AcceptFiles(bool)
+		FileDrops() []app.FileDrop
+	})
+	if dropped != nil && o.AcceptFiles {
+		dropped.AcceptFiles(true)
+	}
 
 	// What the shell makes it releases, in reverse, however Run ends (a
 	// failed step of start-up included). Not in the browser, where Run
@@ -521,6 +531,11 @@ func Run(o Options, hooks Hooks) error {
 		}
 		u.Mouse(mouse)
 		u.Touch(a.Touches) // pinches (OnPinch)
+		if dropped != nil {
+			for _, d := range dropped.FileDrops() {
+				u.DropFiles(d)
+			}
+		}
 		for _, k := range keys {
 			u.Key(k)
 		}

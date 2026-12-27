@@ -470,6 +470,10 @@ func (s *Workbench) Shown() bool { return !s.hidden }
 // free what belongs to its project. The last one added is called first.
 func (s *Workbench) OnClose(f func()) { s.onClose = append(s.onClose, f) }
 
+// OnShow calls f when the window goes to another project and when it comes
+// back to this one: for a pane that holds much only while it is looked at.
+func (s *Workbench) OnShow(f func(shown bool)) { s.onShow = append(s.onShow, f) }
+
 // join gives the workbench the window's renderer.
 func (s *Workbench) join(a *uishell.App, glow *render.Image) {
 	s.app, s.glow = a, glow
@@ -499,10 +503,16 @@ func (s *Workbench) leave() {
 		s.app.UI.Focus(nil)
 	}
 	s.hidden = true
+	for _, f := range s.onShow {
+		f(false)
+	}
 }
 
 func (s *Workbench) enter() {
 	s.hidden = false
+	for _, f := range s.onShow {
+		f(true)
+	}
 	if s.message != "" { // said while nobody could read it
 		s.messageAt = time.Now()
 	}

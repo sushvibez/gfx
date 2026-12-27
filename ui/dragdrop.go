@@ -5,6 +5,36 @@ package ui
 // over a DropZone whose accept predicate passes calls its OnDrop with the
 // payload.
 
+import (
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/core"
+)
+
+// Files is the payload of files that were dragged in from another program:
+// their paths. Only a zone whose Accept passes them gets any, since zones
+// without one expect the program's own payloads.
+type Files []string
+
+// DropFiles gives the topmost zone at the drop's place its files.
+func (u *UI) DropFiles(d app.FileDrop) {
+	u.drop(d.X, d.Y, Files(d.Paths))
+	core.BumpRevision()
+}
+
+// drop gives the topmost accepting zone at a point the payload.
+func (u *UI) drop(x, y float32, payload any) {
+	_, files := payload.(Files)
+	for i := len(u.ctx.dropZones) - 1; i >= 0; i-- {
+		z := u.ctx.dropZones[i]
+		if z.rect.contains(x, y) && (z.accept == nil && !files || z.accept != nil && z.accept(payload)) {
+			if z.onDrop != nil {
+				z.onDrop(payload)
+			}
+			return
+		}
+	}
+}
+
 // DraggableEl is a drag source.
 type DraggableEl struct {
 	child   Element

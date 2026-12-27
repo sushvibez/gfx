@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -163,8 +164,8 @@ const (
 	gmemMoveable  = 0x0002
 )
 
-// ClipboardText returns the OS clipboard's text, or the in-process
-// fallback buffer when the clipboard is busy or holds no text.
+// ClipboardText returns the OS clipboard's text, "" when it holds something
+// else, or the in-process fallback buffer when the clipboard is busy.
 func ClipboardText() string {
 	if loadWin32() != nil || openClipboard(0) == 0 {
 		return clipboardFallback
@@ -172,7 +173,7 @@ func ClipboardText() string {
 	defer closeClipboard()
 	h := getClipboardData(cfUnicodeText)
 	if h == 0 {
-		return clipboardFallback
+		return ""
 	}
 	p := globalLock(h)
 	if p == 0 {
@@ -192,8 +193,8 @@ func ClipboardText() string {
 // in-process fallback so copy/paste keeps working if the OS side fails).
 func SetClipboardText(s string) {
 	clipboardFallback = s
-	u, err := syscall.UTF16FromString(s)
-	if err != nil { // interior NUL: keep the fallback only
+	u, err := syscall.UTF16FromString(strings.ReplaceAll(s, "\x00", ""))
+	if err != nil {
 		return
 	}
 	if loadWin32() != nil || openClipboard(0) == 0 {
@@ -455,6 +456,7 @@ type Window struct {
 	mouse          []MouseEvent
 	keys           []KeyEvent
 	touch          []TouchEvent
+	drops          []FileDrop
 	lastX          float32
 	lastY          float32
 	cursor         Cursor
@@ -574,6 +576,11 @@ var wndProc = sync.OnceValue(func() uintptr {
 		case 0x0024: // WM_GETMINMAXINFO
 			w.answerMinMax(lparam)
 			return 0
+		case wmDropFiles:
+			if w != nil {
+				w.dropped(wparam)
+				return 0
+			}
 		case wmSize:
 			if w != nil {
 				w.width = int(lparam & 0xFFFF)
