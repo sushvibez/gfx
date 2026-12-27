@@ -242,7 +242,8 @@ func TestAddToNotes(t *testing.T) {
 	if w.key('N', 0, "cs"); w.text() != "" {
 		t.Error("nothing was selected")
 	}
-	f.text.GoTo(3)
+	line := strings.Index(f.doc.String(), "var x")
+	f.text.Select(line, line+len("var x int\n"))
 	w.key('N', 0, "cs")
 	f.text.SelectAll()
 	w.key('N', 0, "cs")

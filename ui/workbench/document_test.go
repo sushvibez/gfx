@@ -64,13 +64,13 @@ func TestDocuments(t *testing.T) {
 	w.s.OpenFile(at("src/main.go"))
 	w.frame()
 	f := w.document("file:src/main.go")
-	if f.Status() != "src/main.go   13 bytes   UTF-8   2 lines" || f.Actions() != nil {
+	if f.Status() != "src/main.go   Line 1, column 1   UTF-8   LF" || f.Actions() != nil {
 		t.Errorf("status %q", f.Status())
 	}
 	// It changes on disk: seen when the window comes to the front, not before.
 	write(t, dir, map[string]string{"src/main.go": "package main\n\nvar x int\n"})
 	w.frame()
-	text := func(f *filePane) string { return f.text.Source().(*codeview.Text).String() }
+	text := func(f *filePane) string { return f.text.Source().(*codeview.Doc).String() }
 	if text(f) != "package main\n" {
 		t.Error("it was read again without a reason")
 	}
@@ -78,9 +78,9 @@ func TestDocuments(t *testing.T) {
 	if !strings.Contains(text(f), "var x") {
 		t.Error("the change is not seen")
 	}
-	before := f.text.Source()
+	before := f.doc.Buffer().State()
 	w.s.Refresh()
-	if f.text.Source() != before {
+	if f.doc.Buffer().State() != before {
 		t.Error("an unchanged file is read again")
 	}
 	// Out of sight it is left alone, and looked at when it shows again.

@@ -199,12 +199,22 @@ func (d *Doc) StartCheck() (look func() (done func() (Disk, error))) {
 func (d *Doc) Changed() bool { return d.theirs != nil }
 
 // Reload takes the text over that Check found on disk. Undo brings back what
-// was here.
+// was here. A selection stays only where its text is still the same: typing
+// would replace something that nobody has selected.
 func (d *Doc) Reload() {
 	if t := d.theirs; t != nil {
+		selected := make([]string, len(d.views))
+		for i, v := range d.views {
+			selected[i] = v.Selected()
+		}
 		d.setFile(t.file)
 		d.format, d.saved, d.theirs = t.file.Format, t.file.Format, nil
 		d.buf.Reset(t.text, nil)
+		for i, v := range d.views {
+			if v.Selected() != selected[i] {
+				v.anchor = v.caret
+			}
+		}
 	}
 }
 

@@ -95,7 +95,9 @@ type (
 
 // Keeper knows what a tool has changed and not written to disk. The
 // workbench asks whether to save it before it closes the tool's pane, the
-// project or the window, whether or not the tool has been shown.
+// project or the window, whether or not the tool has been shown. A tool has
+// one (Tool.Keeper), or each of its panes is one, for what it shows itself;
+// its tab then has a mark while there is something to save.
 type Keeper interface {
 	// Unsaved says what would be lost ("plan.txt has changes that are not
 	// saved."), "" for nothing.
@@ -342,16 +344,18 @@ func (s *Workbench) closePanesOf(tool string) error {
 	return first
 }
 
-// keepers are the tools with unsaved work that closing the pane id would
-// lose ("": all of them), and what they say.
+// keepers are the tools and panes with unsaved work that closing the pane id
+// would lose ("": all of them), and what they say.
 func (s *Workbench) keepers(id string) (list []Keeper, text string) {
 	kind, _ := kindOf(id)
 	var lines []string
+	var all []Keeper
 	for _, tid := range s.toolOrder {
-		k := s.tools[tid].Keeper
-		if k == nil || id != "" && tid != kind {
-			continue
+		if k := s.tools[tid].Keeper; k != nil && (id == "" || tid == kind) {
+			all = append(all, k)
 		}
+	}
+	for _, k := range append(all, s.ownKeepers(id)...) {
 		if what := k.Unsaved(); what != "" {
 			list, lines = append(list, k), append(lines, what)
 		}

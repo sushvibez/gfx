@@ -55,8 +55,8 @@ type DocumentView interface {
 // the keyboard ("UTF-8, 210 lines").
 type Statuser interface{ Status() string }
 
-// FileTool shows files to read, not to change: text with colours, pictures,
-// and what the viewers show. It opens every file that no opener is set for.
+// FileTool shows files: text with colours, which can be edited, pictures, and
+// what the viewers show. It opens every file that no opener is set for.
 func FileTool(viewers ...Viewer) Tool {
 	viewers = append(viewers, imageViewer())
 	return Tool{ID: FileID, Title: "File", Icon: "file", Hidden: true, New: func(c Context) (Pane, error) { return newFile(c, viewers) }}
@@ -114,23 +114,12 @@ func hasText(path string) bool {
 	if err != nil || !st.Mode().IsRegular() {
 		return false
 	}
-	h, err := corefiles.Open(path)
-	if err != nil {
-		return false
-	}
-	defer h.Close()
-	head := make([]byte, 8192)
-	n, err := io.ReadFull(h, head)
-	return (err == nil || err == io.EOF || err == io.ErrUnexpectedEOF) && !notText(head[:n])
+	head, err := headOf(path)
+	return err == nil && !notText(head)
 }
 
 // OpenLine shows a line of a file; lines count from 1.
-func (s *Workbench) OpenLine(path string, line int) {
-	if f := s.openDocument(path); f != nil {
-		f.line = line
-		f.setMode(asText)
-	}
-}
+func (s *Workbench) OpenLine(path string, line int) { s.OpenAt(path, line, 0) }
 
 func (s *Workbench) openDocument(path string) *filePane {
 	id := s.fileID(path)
@@ -162,7 +151,7 @@ func (s *Workbench) CodeStyle() codeview.Style {
 	c := s.colors
 	st := codeview.Style{Family: FamilyCode, Size: 13, Back: c.Panel, Text: s.theme.Kinds[syntax.Plain], Number: c.Faint, Muted: c.Muted,
 		Field: c.Back, FieldLine: c.Line, Bar: barColor, HunkText: c.Muted, Kinds: s.theme.Kinds,
-		Select: c.Select, Found: c.Found, FoundNow: c.FoundNow}
+		Select: c.Select, Found: c.Found, FoundNow: c.FoundNow, Caret: c.Text, Line: c.Hover, Match: c.Found}
 	d := s.theme.Diff
 	st.AddBack, st.DelBack, st.AddEmph, st.DelEmph, st.HunkBack = d.Added, d.Removed, d.AddedPart, d.RemovedPart, d.Hunk
 	return st
@@ -173,15 +162,30 @@ func (s *Workbench) CodeStyle() codeview.Style {
 func (s *Workbench) NewCodeView() *codeview.View {
 	var v *codeview.View
 	o := codeview.Options{Style: s.CodeStyle(), Redraw: s.Redraw, Post: s.Post, Menu: func(x, y float32) {
-		items := []MenuItem{{Label: "Copy", Keys: "Ctrl+C", Disabled: v.Selected() == "", Run: func() { v.CopySelection() }},
-			{Label: "Select all", Keys: "Ctrl+A", Run: v.SelectAll},
-			{Label: "Find...", Icon: "search", Keys: "Ctrl+F", Run: v.OpenFind}}
-		if _, ok := v.Source().(*codeview.Text); ok {
+		none := v.Selected() == ""
+		doc, _ := v.Source().(*codeview.Doc)
+		edits := doc != nil && !v.ReadOnly
+		var items []MenuItem
+		if edits {
+			items = []MenuItem{{Label: "Undo", Keys: "Ctrl+Z", Disabled: !doc.Buffer().CanUndo(), Run: func() { v.Undo() }},
+				{Label: "Redo", Keys: "Ctrl+Y", Disabled: !doc.Buffer().CanRedo(), Run: func() { v.Redo() }}, {},
+				{Label: "Cut", Keys: "Ctrl+X", Disabled: none, Run: v.Cut}}
+		}
+		items = append(items, MenuItem{Label: "Copy", Keys: "Ctrl+C", Disabled: none, Run: func() { v.CopySelection() }})
+		if edits {
+			items = append(items, MenuItem{Label: "Paste", Keys: "Ctrl+V", Run: v.Paste})
+		}
+		items = append(items, MenuItem{Label: "Select all", Keys: "Ctrl+A", Run: v.SelectAll}, MenuItem{},
+			MenuItem{Label: "Find...", Icon: "search", Keys: "Ctrl+F", Run: v.OpenFind})
+		if edits {
+			items = append(items, MenuItem{Label: "Replace...", Keys: "Ctrl+H", Run: v.OpenReplace})
+		}
+		if _, ok := v.Source().(*codeview.Text); ok || doc != nil {
 			items = append(items, MenuItem{Label: "Go to line...", Keys: "Ctrl+G", Run: v.OpenGoTo})
 		}
 		if s.tools[ToolNotes] != nil {
 			items = append(items, MenuItem{}, MenuItem{Label: "Add to notes", Icon: "notes", Keys: s.keymap.Text("notes.add"),
-				Disabled: v.Selected() == "", Run: func() { s.RunCommand("notes.add") }})
+				Disabled: none, Run: func() { s.RunCommand("notes.add") }})
 		}
 		s.OpenMenu(x, y, items)
 	}}
@@ -216,19 +220,29 @@ type filePane struct {
 	binary               bool // it is not text
 	gone                 bool // it was there before
 
-	text  *codeview.View
-	page  DocumentView
-	pageE string
-	line  int // to go to once there is text
-	build uint64
-	pace  pace
-	twice bool // see settling
+	doc     *codeview.Doc // what can be edited; nil without one
+	locked  string        // why it can't, in words
+	ends    string        // its line ends
+	trouble string        // why the file can't be looked at just now
+
+	text   *codeview.View
+	page   DocumentView
+	pageE  string
+	pageOf uint64 // the document's state that the page shows
+	line   int    // to go to once there is text, and
+	column int    // the letter in it
+	build  uint64
+	pace   pace
+	twice  bool // see settling
 }
 
 type fileInfo struct {
 	size int64
 	mod  time.Time
+	mode os.FileMode
 }
+
+func infoOf(st os.FileInfo) fileInfo { return fileInfo{st.Size(), st.ModTime(), st.Mode()} }
 
 func newFile(c Context, viewers []Viewer) (Pane, error) {
 	f := &filePane{c: c, s: c.Shell, path: filePath(c.Project, c.Arg)}
@@ -295,19 +309,6 @@ func (f *filePane) Close() error {
 	return f.page.Close()
 }
 
-func (f *filePane) Status() string {
-	out := f.Place()
-	if f.read && f.err == "" {
-		out += "   " + sizeText(f.info.size)
-		if f.text != nil && f.mode == asText {
-			if t, ok := f.text.Source().(*codeview.Text); ok {
-				out += "   " + t.Encoding + "   " + count(t.Lines(), "line")
-			}
-		}
-	}
-	return out
-}
-
 func sizeText(n int64) string {
 	switch {
 	case n < 1<<10:
@@ -323,9 +324,12 @@ func sizeText(n int64) string {
 // loaded is a file as it was read.
 type loaded struct {
 	info   fileInfo
-	same   bool // as before: not read again
-	data   []byte
-	text   *codeview.Text // unless binary
+	same   bool           // as before: not read again
+	data   []byte         // of what is not in doc, where a viewer may want it
+	doc    *codeview.Doc  // unless it is binary or too large;
+	text   *codeview.Text // then the beginning
+	locked string
+	ends   string
 	binary bool
 	err    error
 }
@@ -344,9 +348,24 @@ func readFile(path string, old *fileInfo, plain bool) (l loaded) {
 	case !st.Mode().IsRegular():
 		return loaded{err: errors.New("This is not a file that can be read: it is a device or a connection.")}
 	}
-	l.info = fileInfo{st.Size(), st.ModTime()}
+	l.info = infoOf(st)
 	if old != nil && *old == l.info {
 		l.same = true
+		return l
+	}
+	head, err := headOf(path)
+	if err != nil {
+		return loaded{err: err}
+	}
+	l.binary = notText(head)
+	if !l.binary && st.Size() <= maxText {
+		if l.doc, err = codeview.OpenDoc(path, maxText); err != nil {
+			return loaded{err: err}
+		}
+		l.locked, l.ends = lockedFor(path, st), endsOf(l.doc)
+		return l
+	}
+	if l.binary && plain {
 		return l
 	}
 	h, err := corefiles.Open(path) // others may be replacing it
@@ -354,31 +373,26 @@ func readFile(path string, old *fileInfo, plain bool) (l loaded) {
 		return loaded{err: err}
 	}
 	defer h.Close()
-	if plain {
-		head := make([]byte, 8192)
-		n, err := io.ReadFull(h, head)
-		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
-			return loaded{err: err}
-		}
-		if notText(head[:n]) {
-			l.binary = true
-			return l
-		}
-		if _, err := h.Seek(0, io.SeekStart); err != nil {
-			return loaded{err: err}
-		}
-	}
-	if l.data, err = io.ReadAll(io.LimitReader(h, maxText)); err != nil {
+	data, err := io.ReadAll(io.LimitReader(h, maxText))
+	if err != nil {
 		return loaded{err: err}
 	}
-	if l.binary = notText(l.data); !l.binary {
-		l.text = codeview.NewText(path, l.data)
+	if !l.binary {
+		l.text = codeview.NewText(path, data)
+		l.locked = fmt.Sprintf("Read only: it has %s, and only the first %s are shown.", sizeText(st.Size()), sizeText(maxText))
+	}
+	if !plain {
+		l.data = data
 	}
 	return l
 }
 
 // load reads the file if it is not as it was.
 func (f *filePane) load() {
+	if f.doc != nil {
+		f.check()
+		return
+	}
 	if f.reading {
 		f.again = true
 		return
@@ -428,8 +442,11 @@ func (f *filePane) got(l loaded) {
 		f.gone = false
 	default:
 		first := !f.read || f.err != "" || f.text == nil
-		f.read, f.err, f.gone, f.info, f.data, f.binary = true, "", false, l.info, l.data, l.binary
-		if l.text != nil {
+		f.read, f.err, f.gone, f.info, f.data, f.binary, f.locked = true, "", false, l.info, l.data, l.binary, l.locked
+		switch {
+		case l.doc != nil:
+			f.use(l)
+		case l.text != nil:
 			if f.text == nil {
 				f.text = f.s.NewCodeView()
 			}
@@ -439,7 +456,7 @@ func (f *filePane) got(l loaded) {
 				f.text.Replace(l.text)
 			}
 		}
-		if f.page != nil {
+		if f.page != nil && f.doc == nil {
 			f.pageE = ""
 			if err := f.page.Update(f.data); err != nil {
 				f.pageE = reason(err)
@@ -452,13 +469,6 @@ func (f *filePane) got(l loaded) {
 		f.load()
 	}
 	f.s.Redraw()
-}
-
-func (f *filePane) goLine() {
-	if f.line > 0 && f.text != nil && f.read {
-		f.text.GoTo(f.line)
-		f.line = 0
-	}
 }
 
 // reason is an error in words for a user.
@@ -524,18 +534,20 @@ func (f *filePane) View() ui.Element {
 		return s.Empty("Could not read "+name+".", f.err, "Try again", f.load)
 	}
 	col := ui.Div().Col().Grow().CrossFill().Shrink()
-	note := func(text string) {
-		c := s.colors
-		col.Children(ui.Div().Row().CrossFill().H(28).PadXY(10, 0).Gap(6).ItemsCenter().BorderBottom(1, c.Line).
-			Children(Icon("info", 16, c.Muted), s.text(text, c.Muted).Grow().Truncate()))
-	}
-	if f.gone {
-		note("This file is not there any more. This is what was in it.")
-	}
+	f.notes(col)
 	if f.mode == asPage {
+		if f.doc != nil && f.pageOf != f.doc.Buffer().State() { // edited, here or elsewhere
+			f.pageE = ""
+			if f.page != nil {
+				if err := f.page.Update(f.contents()); err != nil {
+					f.pageE = reason(err)
+				}
+			}
+			f.pageOf = f.doc.Buffer().State()
+		}
 		if f.page == nil && f.pageE == "" {
 			var err error
-			if f.page, err = f.viewer.New(Document{Context: f.c, Path: f.path, Data: f.data}); err != nil {
+			if f.page, err = f.viewer.New(Document{Context: f.c, Path: f.path, Data: f.contents()}); err != nil {
 				f.page, f.pageE = nil, reason(err)
 			}
 		}
@@ -555,9 +567,8 @@ func (f *filePane) View() ui.Element {
 	if f.text == nil {
 		return s.Empty("Reading "+name+"...", "", "", nil)
 	}
-	if f.info.size > maxText {
-		note(fmt.Sprintf("Only the first %s of %s are shown.", sizeText(maxText), sizeText(f.info.size)))
-	}
+	f.text.ReadOnly = f.locked != ""
+	f.text.SetFocused(s.focus == f.c.ID)
 	f.text.SetStyle(s.CodeStyle())
 	return col.Children(f.text.View())
 }

@@ -840,6 +840,8 @@ func (s *Workbench) addBuiltinCommands() {
 			s.layoutChanged()
 			s.focusShown()
 		}},
+		{ID: "file.save", Title: "Save", Icon: "save", Keys: "Ctrl+S", Enabled: s.canSave, Run: s.saveFocused},
+		{ID: "file.saveAll", Title: "Save all", Icon: "save", Keys: "Ctrl+Shift+S", Enabled: func() bool { return len(s.allKeepers()) > 0 }, Run: s.saveAll},
 		{ID: "layout.reset", Title: "Reset layout", Icon: "refresh", Run: s.ResetLayout},
 		{ID: "themes", Title: "Themes...", Icon: "settings", Run: s.openThemes},
 		{ID: "app.quit", Title: "Exit", Icon: "close", Keys: "Ctrl+Q", Run: s.quit},

@@ -270,10 +270,18 @@ func (s *Workbench) tab(g dock.GroupBox, id string, w float32) ui.Element {
 		b.Children(Icon(s.iconOf(id), 18, fg), s.text(s.elide(s.title(id), w-8-18-6-12), fg))
 		return s.tipMore(b, s.title(id), s.placeOf(id))
 	}
+	mark, place := Icon("close", 14, c.Faint), s.placeOf(id)
+	if s.unsaved(id) { // the x is a dot, and closes all the same: it asks
+		mark = ui.Div().Size(8, 8).Rounded(4).Bg(c.Text)
+		if place == "" {
+			place = s.title(id)
+		}
+		place += ", not saved"
+	}
 	b.Children(Icon(s.iconOf(id), 18, fg), s.text(s.elide(s.title(id), w-8-18-6-12-tabX), fg), ui.Div().Grow(),
 		ui.Div().Size(18, 18).Rounded(4).JustifyCenter().ItemsCenter().HoverBg(c.Hover).OnClick(func() { s.ClosePane(id) }).
-			Role(ui.RoleButton, "Close "+s.title(id)).Children(Icon("close", 14, c.Faint)))
-	return s.tipMore(b, s.title(id), s.placeOf(id))
+			Role(ui.RoleButton, "Close "+s.title(id)).Children(mark))
+	return s.tipMore(b, s.title(id), place)
 }
 
 // placeOf is where a pane's content is, "" when that says no more than its

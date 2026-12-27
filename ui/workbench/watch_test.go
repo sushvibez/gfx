@@ -161,11 +161,11 @@ func TestWatchedFiles(t *testing.T) {
 	w.frame()
 	d := w.document("file:long.txt")
 	other(t, "write", at("long.txt"), long.String()+"one more\n")
-	w.within(soonIsh, "the longer text", func() bool { return strings.Contains(string(d.data), "one more") })
+	w.within(soonIsh, "the longer text", func() bool { return strings.Contains(d.doc.String(), "one more") })
 
 	// Saved by a rename its tab stays, and shows the new text.
 	other(t, "save", at("long.txt"), "short\n")
-	w.within(soonIsh, "the saved text", func() bool { return string(d.data) == "short\n" })
+	w.within(soonIsh, "the saved text", func() bool { return d.doc.String() == "short\n" })
 	w.quiet(goneRest + 500*time.Millisecond)
 	if !slices.Contains(w.s.TabIDs(), "file:long.txt") {
 		t.Fatal("saving it closed its tab")
@@ -206,6 +206,9 @@ func TestWatchedPlace(t *testing.T) {
 	frame()
 	frame()
 	d := w.document("file:long.txt")
+	line := strings.Index(long.String(), "line 300\n")
+	d.text.Select(line, line+len("line 300\n"))
+	frame()
 	top, selected := d.text.Top(), d.text.Selected()
 	if top == 0 || strings.TrimSpace(selected) != "line 300" {
 		t.Fatalf("at line %d, selected %q", top, selected)
@@ -215,7 +218,7 @@ func TestWatchedPlace(t *testing.T) {
 		{strings.Replace(long.String(), "line 300\n", "other\n", 1), ""},
 	} {
 		other(t, "write", path, x.text)
-		for end := time.Now().Add(soonIsh); string(d.data) != x.text; time.Sleep(10 * time.Millisecond) {
+		for end := time.Now().Add(soonIsh); d.doc.String() != x.text; time.Sleep(10 * time.Millisecond) {
 			if frame(); time.Now().After(end) {
 				t.Fatal("it was not read again")
 			}
@@ -386,8 +389,8 @@ func TestWatchNotSynced(t *testing.T) {
 	other(t, "write", filepath.Join(dir, "b.txt"), "b")
 	w.within(soonIsh, "the new file", func() bool { return w.inTree(filepath.Join(dir, "b.txt")) })
 	w.quiet(500 * time.Millisecond)
-	if string(d.data) != "a" || looks.Load() != 0 {
-		t.Errorf("the file was read (%q), Git was asked %d times", d.data, looks.Load())
+	if d.doc.String() != "a" || looks.Load() != 0 {
+		t.Errorf("the file was read (%q), Git was asked %d times", d.doc.String(), looks.Load())
 	}
 }
 
