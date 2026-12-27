@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -88,11 +89,38 @@ func (s *Workbench) OpenFile(path string) {
 	}
 }
 
-// OpenAsText shows a file's text, whatever kind it is.
+// OpenAsText shows a file's text where it would show as something else. A
+// file that is not text shows as it does otherwise.
 func (s *Workbench) OpenAsText(path string) {
 	if f := s.openDocument(path); f != nil {
 		f.setMode(asText)
 	}
+}
+
+// notText: a file that begins like this is not made of text.
+func notText(head []byte) bool {
+	return codeview.Binary(head) || bytes.HasPrefix(head, []byte("%PDF-"))
+}
+
+// hasText says whether a file is text, from its beginning. One that is
+// synced to a cloud drive is not read, since that could download it: its
+// name decides.
+func hasText(path string) bool {
+	if cloudSynced(path, cloudRoots()) {
+		return !namedBinary(path)
+	}
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	h, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer h.Close()
+	head := make([]byte, 8192)
+	n, err := io.ReadFull(h, head)
+	return (err == nil || err == io.EOF || err == io.ErrUnexpectedEOF) && !notText(head[:n])
 }
 
 // OpenLine shows a line of a file; lines count from 1.
@@ -184,7 +212,7 @@ type filePane struct {
 	err                  string
 	info                 fileInfo
 	data                 []byte
-	binary               bool // and the user has not asked for its text
+	binary               bool // it is not text
 	gone                 bool // it was there before
 
 	text  *codeview.View
@@ -304,7 +332,7 @@ type loaded struct {
 //
 // Without a viewer (plain) the rest of a file whose start is not text stays
 // unread: a film is not taken into memory to say that it can't be shown.
-func readFile(path string, old *fileInfo, anyway, plain bool) (l loaded) {
+func readFile(path string, old *fileInfo, plain bool) (l loaded) {
 	st, err := os.Stat(path)
 	switch {
 	case err != nil:
@@ -324,13 +352,13 @@ func readFile(path string, old *fileInfo, anyway, plain bool) (l loaded) {
 		return loaded{err: err}
 	}
 	defer h.Close()
-	if plain && !anyway {
+	if plain {
 		head := make([]byte, 8192)
 		n, err := io.ReadFull(h, head)
 		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 			return loaded{err: err}
 		}
-		if codeview.Binary(head[:n]) {
+		if notText(head[:n]) {
 			l.binary = true
 			return l
 		}
@@ -341,29 +369,26 @@ func readFile(path string, old *fileInfo, anyway, plain bool) (l loaded) {
 	if l.data, err = io.ReadAll(io.LimitReader(h, maxText)); err != nil {
 		return loaded{err: err}
 	}
-	if l.binary = codeview.Binary(l.data) && !anyway; !l.binary {
+	if l.binary = notText(l.data); !l.binary {
 		l.text = codeview.NewText(path, l.data)
 	}
 	return l
 }
 
 // load reads the file if it is not as it was.
-func (f *filePane) load() { f.reload(false) }
-
-func (f *filePane) reload(anyway bool) {
+func (f *filePane) load() {
 	if f.reading {
 		f.again = true
 		return
 	}
 	f.reading = true
 	var old *fileInfo
-	if f.read && f.err == "" && !anyway {
+	if f.read && f.err == "" {
 		old = &f.info
 	}
-	anyway = anyway || f.read && !f.binary // text that was asked for stays text
 	path, plain := f.path, f.viewer == nil
 	f.s.background(func() func() {
-		l := readFile(path, old, anyway, plain)
+		l := readFile(path, old, plain)
 		return func() { f.got(l) }
 	})
 }
@@ -396,7 +421,7 @@ func (f *filePane) got(l loaded) {
 				f.pageE = reason(err)
 			}
 		}
-		f.goLine()
+		f.setMode(f.mode)
 	}
 	if f.again {
 		f.again = false
@@ -427,18 +452,19 @@ func reason(err error) string {
 	return err.Error()
 }
 
+// setMode shows the file as its page or its text; what is not text shows as
+// its page.
 func (f *filePane) setMode(m fileMode) {
-	f.mode = m
-	if m == asText && f.binary {
-		f.binary = false
-		f.reload(true)
+	if f.binary && f.viewer != nil {
+		m = asPage
 	}
+	f.mode = m
 	f.goLine()
 	f.s.Redraw()
 }
 
 func (f *filePane) Actions() []Action {
-	if f.viewer == nil || !f.read || f.err != "" {
+	if f.viewer == nil || !f.read || f.err != "" || f.binary {
 		return nil
 	}
 	if f.mode == asText {
@@ -490,14 +516,17 @@ func (f *filePane) View() ui.Element {
 			}
 		}
 		if f.pageE != "" {
-			return s.choices("The "+f.viewer.Name+" cannot be shown.", f.pageE,
-				append(s.outsideItems(f.path)[:1], MenuItem{Label: "Show the text", Run: func() { f.setMode(asText) }})...)
+			why, items := f.pageE, s.outsideItems(f.path)
+			if !f.binary {
+				why += " Its content is text."
+				items = append([]MenuItem{{Label: "Show the text", Run: func() { f.setMode(asText) }}}, items...)
+			}
+			return s.choices("The "+f.viewer.Name+" cannot be shown.", why, items...)
 		}
 		return col.Children(f.page.View())
 	}
 	if f.binary {
-		return s.choices(name+" can't be shown here.", kindName(f.path)+", "+sizeText(f.info.size),
-			append(s.outsideItems(f.path)[:1], MenuItem{Label: "Open as text", Run: func() { f.setMode(asText) }})...)
+		return s.choices(name+" can't be shown here.", kindName(f.path)+", "+sizeText(f.info.size), s.outsideItems(f.path)...)
 	}
 	if f.text == nil {
 		return s.Empty("Reading "+name+"...", "", "", nil)

@@ -243,10 +243,6 @@ func TestOutside(t *testing.T) {
 	if !slices.Equal(opened, []string{"film.mp4"}) {
 		t.Errorf("opened %v", opened)
 	}
-	w.press("Open as text")
-	if f := w.document("file:film.mp4"); f.binary || f.text == nil {
-		t.Error("the film's bytes cannot be read")
-	}
 
 	w.s.OpenFile(filepath.Join(dir, "tool.exe"))
 	w.frame()

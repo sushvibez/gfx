@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -112,9 +113,10 @@ func TestDocuments(t *testing.T) {
 	if p := w.document("file:a.png"); p.mode != asPage || p.pageE != "" || p.page.(*picture).w != 300 {
 		t.Errorf("the picture: %q", p.pageE)
 	}
-	w.press("Show the text")
-	if p := w.document("file:a.png"); p.mode != asText || p.binary || p.text == nil {
-		t.Error("the picture's bytes are not shown")
+	w.s.OpenAsText(at("a.png")) // which it has not
+	w.frame()
+	if p := w.document("file:a.png"); p.mode != asPage || p.Actions() != nil || w.named("Show the text") {
+		t.Error("a picture's bytes are offered as text")
 	}
 	w.s.OpenFile(at("b.png"))
 	w.frame()
@@ -122,15 +124,11 @@ func TestDocuments(t *testing.T) {
 	if p := w.document("file:b.png"); text(p) != "no picture" {
 		t.Error("what is no picture cannot be read")
 	}
-	// Not text, until the user wants it.
+	// Not text.
 	w.s.OpenFile(at("c.bin"))
 	w.frame()
-	if p := w.document("file:c.bin"); !p.binary {
-		t.Error("a program is shown as text")
-	}
-	w.press("Open as text")
-	if p := w.document("file:c.bin"); p.binary || !strings.HasPrefix(text(p), "MZ") {
-		t.Error("it cannot be opened as text")
+	if p := w.document("file:c.bin"); !p.binary || p.text != nil || w.named("Open as text") || !w.named(showLabel()) {
+		t.Error("a program is shown or offered as text")
 	}
 	// What cannot be read says why.
 	w.s.OpenFile(at("src"))
@@ -145,6 +143,72 @@ func TestDocuments(t *testing.T) {
 	w.key('f', 0, "c")
 	w.find("Find")
 	w.key(0, app.KeyEscape, "")
+}
+
+// TestAsText: text is offered where there is text, by the content, in the
+// tree's menu and in the tab.
+func TestAsText(t *testing.T) {
+	const byDefault = "Open in the default program"
+	dir := t.TempDir()
+	pic := testPicture()
+	img, _, err := image.Decode(strings.NewReader(pic))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var photo bytes.Buffer
+	if err := jpeg.Encode(&photo, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		name, data string
+		menu       bool   // "Open as text" in the tree's menu
+		button     string // to the text, in the tab
+		fails      bool   // the tab offers other programs instead of showing it
+	}{
+		{"a.png", pic, false, "", false},
+		{"b.jpg", photo.String(), false, "", false},
+		{"c.svg", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><rect width="9" height="9"/></svg>`, true, "Show the text", false},
+		{"d.md", "# Page\n", true, "Show the text", false},
+		{"e.dat", "\x00\x01\x02", false, "", true},
+		{"f.dat", "words\n", true, "", false},
+		{"g.png", pic[:len(pic)/2], false, "", true},
+		{"h.png", "\x89PNG\r\n\x1a\n\x00\x00", false, "", true},
+		{"i.png", "words\n", true, "Show the text", true},
+	} {
+		write(t, dir, map[string]string{x.name: x.data})
+		w := open(t, Options{Project: dir})
+		page := Viewer{Name: "page", Exts: []string{".md"}, New: func(d Document) (DocumentView, error) { return &picture{d: d, s: d.Shell}, nil }}
+		if err := w.s.Register(FileTool(page)); err != nil {
+			t.Fatal(err)
+		}
+		menu := map[string]bool{}
+		for _, r := range w.s.panes[FilesID].pane.(*files).list() {
+			if r.Label == x.name {
+				for _, it := range r.Menu() {
+					menu[it.Label] = true
+				}
+			}
+		}
+		if menu["Open as text"] != x.menu || !menu[byDefault] || !menu[showLabel()] {
+			t.Errorf("%s: the tree's menu has %v", x.name, menu)
+		}
+		w.s.OpenFile(filepath.Join(dir, x.name))
+		w.frame()
+		w.frame()
+		for _, label := range []string{"Show the text", "Open as text"} {
+			if w.named(label) != (label == x.button) {
+				t.Errorf("%s: %q is offered: %v", x.name, label, w.named(label))
+			}
+		}
+		if x.fails != (w.named(byDefault) && w.named(showLabel())) {
+			t.Errorf("%s: the ways out are offered: %v", x.name, !x.fails)
+		}
+		for _, it := range w.s.paneMenu(FileID + ":" + x.name) {
+			if strings.Contains(strings.ToLower(it.Label), "text") {
+				t.Errorf("%s: the tab's menu has %q", x.name, it.Label)
+			}
+		}
+	}
 }
 
 // TestDocumentPictures draws a source file, a picture and a search; with

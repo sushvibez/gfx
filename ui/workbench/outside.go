@@ -87,6 +87,18 @@ var kinds = []struct{ name, exts string }{
 	{"Shortcut", ".lnk"},
 }
 
+// namedBinary: the name is that of a kind of file that is no text.
+func namedBinary(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	switch ext {
+	case "", ".obj", ".step", ".stp", ".iges", ".igs", ".rtf": // of the kinds above, but text
+		return false
+	case ".png", ".jpg", ".jpeg", ".gif", ".pdf":
+		return true
+	}
+	return slices.ContainsFunc(kinds, func(k struct{ name, exts string }) bool { return slices.Contains(strings.Fields(k.exts), ext) })
+}
+
 // kindName is a file's kind in words, by its name.
 func kindName(path string) string {
 	ext := strings.ToLower(filepath.Ext(path))

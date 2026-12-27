@@ -11,8 +11,9 @@ import (
 )
 
 // files is the Files window: the open folder as a tree. A folder is read
-// when it is expanded and not before, one level at a time, and files are
-// never opened, so the tree cannot pull content out of a synced folder.
+// when it is expanded and not before, one level at a time. Of a file only
+// the beginning is read, for its menu, and not in a synced folder, so the
+// tree cannot pull content out of one.
 type files struct {
 	ListPane
 	root *fileNode
@@ -175,9 +176,12 @@ func (f *files) list() []Row {
 		} else {
 			r.Open = func() { f.Shell.OpenFile(n.path) }
 			r.Menu = func() []MenuItem {
-				return append([]MenuItem{{Label: "Open", Run: r.Open},
-					{Label: "Open as text", Icon: "code", Disabled: f.Shell.tools[FileID] == nil, Run: func() { f.Shell.OpenAsText(n.path) }},
-					{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, {}}, f.Shell.outsideItems(n.path)...)
+				items := []MenuItem{{Label: "Open", Run: r.Open}}
+				if f.Shell.tools[FileID] != nil && hasText(n.path) {
+					items = append(items, MenuItem{Label: "Open as text", Icon: "code", Run: func() { f.Shell.OpenAsText(n.path) }})
+				}
+				items = append(items, MenuItem{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, MenuItem{})
+				return append(items, f.Shell.outsideItems(n.path)...)
 			}
 		}
 		if depth == 0 {
