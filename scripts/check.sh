@@ -439,6 +439,8 @@ stage_smoke() {
     shot go run $TF ./controls -theme dark -open menu -screenshot "$tmp/controls.png"
     # workbench is a window of docked panes (ui/workbench), with a folder open.
     shot go run $TF ./workbench -screenshot "$tmp/workbench.png" ../ui/dock
+    # editor is a text editor on ui/codeview, with its own sample in it.
+    shot go run $TF ./editor -screenshot "$tmp/editor.png"
     # The parity reference fixtures (roadmap UI-05): the GML settings form
     # and the Go settings/outliner fixture, each played through its
     # interaction script natively, one PNG per step. Their semantic checks run CPU-only
@@ -457,7 +459,7 @@ stage_smoke() {
     # command fails the script.
     for f in "$parity/settings_form.png" "$parity/settings_form-07-click-190-226.png" \
       "$parity/go_settings.png" "$parity/go_settings-18-checkpoint-outliner-row.png" \
-      "$tmp/settings.png" "$tmp/kitchensink.png" "$tmp/frost.png" "$tmp/controls.png" "$tmp/workbench.png"; do
+      "$tmp/settings.png" "$tmp/kitchensink.png" "$tmp/frost.png" "$tmp/controls.png" "$tmp/workbench.png" "$tmp/editor.png"; do
       if [ ! -s "$f" ]; then echo "smoke: $f is missing or empty"; exit 1; fi
     done
     rm -rf "$tmp"
