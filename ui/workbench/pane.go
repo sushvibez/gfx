@@ -173,7 +173,8 @@ type Tool struct {
 	// layout without it gets it back.
 	Fixed bool
 
-	notes *NotesOptions
+	notes    *NotesOptions
+	commands func(*Workbench) []Command // that come with it
 }
 
 // kindOf splits a pane id into its tool and argument.
@@ -214,6 +215,11 @@ func (s *Workbench) Register(t Tool) error {
 	}
 	if t.notes != nil {
 		err = errors.Join(err, s.AddCommand(s.notesCommand()))
+	}
+	if t.commands != nil {
+		for _, c := range t.commands(s) {
+			err = errors.Join(err, s.AddCommand(c))
+		}
 	}
 	s.Redraw()
 	return err

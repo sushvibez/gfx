@@ -76,6 +76,7 @@ func (s *Workbench) fileID(path string) string {
 // OpenFile shows a file: with what SetOpener was given for its kind, else in
 // a tab of FileTool.
 func (s *Workbench) OpenFile(path string) {
+	s.opened(path)
 	open := s.openers[strings.ToLower(filepath.Ext(path))]
 	if open == nil {
 		open = s.openers[""]
@@ -245,7 +246,7 @@ type fileInfo struct {
 func infoOf(st os.FileInfo) fileInfo { return fileInfo{st.Size(), st.ModTime(), st.Mode()} }
 
 func newFile(c Context, viewers []Viewer) (Pane, error) {
-	f := &filePane{c: c, s: c.Shell, path: filePath(c.Project, c.Arg)}
+	f := &filePane{c: c, s: c.Shell, path: filePath(c.Project, c.Arg), build: c.Shell.build}
 	ext := strings.ToLower(filepath.Ext(f.path))
 	if i := slices.IndexFunc(viewers, func(v Viewer) bool { return slices.Contains(v.Exts, ext) }); i >= 0 {
 		f.viewer = &viewers[i]

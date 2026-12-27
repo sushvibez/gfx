@@ -281,12 +281,16 @@ func (f *files) icon(n *fileNode) string {
 	if n.dir {
 		return "files"
 	}
-	if own := f.Shell.opts.FileIcon; own != nil {
-		if name := own(n.name); name != "" {
+	return f.Shell.fileIcon(n.name)
+}
+
+func (s *Workbench) fileIcon(file string) string {
+	if own := s.opts.FileIcon; own != nil {
+		if name := own(file); name != "" {
 			return name
 		}
 	}
-	switch strings.ToLower(filepath.Ext(n.name)) {
+	switch strings.ToLower(filepath.Ext(file)) {
 	case ".go", ".rs", ".c", ".h", ".cpp", ".js", ".ts", ".py", ".sh", ".ps1", ".json", ".yml", ".yaml", ".toml", ".xml", ".html", ".css":
 		return "code"
 	case ".md", ".txt", ".mod", ".sum":

@@ -25,7 +25,7 @@ import (
 // lockedFor says why a file can't be edited, "" if it can.
 func lockedFor(path string, st fs.FileInfo) string {
 	if st.Mode()&0o200 == 0 {
-		return "Read only: the file is marked so."
+		return "Read only: the file is marked as that."
 	}
 	// Opening it changes nothing. Another program that has it open just now
 	// is no reason: saving will tell.
@@ -369,6 +369,7 @@ func (f *filePane) Status() string {
 // OpenAt shows a place in a file: a line, and a letter in it (0: only the
 // line), both from 1.
 func (s *Workbench) OpenAt(path string, line, column int) {
+	s.opened(path)
 	if f := s.openDocument(path); f != nil {
 		f.line, f.column = line, column
 		f.setMode(asText)

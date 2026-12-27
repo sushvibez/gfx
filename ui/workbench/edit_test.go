@@ -218,7 +218,7 @@ func TestReadOnlyFiles(t *testing.T) {
 	w.s.Refresh()
 	w.frame()
 	w.typed("x")
-	if f.doc.Dirty() || f.locked != "Read only: the file is marked so." || w.s.RunCommand("file.save") {
+	if f.doc.Dirty() || f.locked != "Read only: the file is marked as that." || w.s.RunCommand("file.save") {
 		t.Errorf("a read-only file was changed, or says %q", f.locked)
 	}
 	if err := os.Chmod(path, 0o644); err != nil {

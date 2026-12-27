@@ -122,6 +122,7 @@ func (s *Workbench) unwatch() {
 	}
 	x.git.stop()
 	x.w, x.want, x.setting, x.again, x.same, x.noise = nil, nil, false, false, 0, nil
+	s.dropNames() // nothing would keep them up to date
 }
 
 // watchFiles watches what shows now. It is called after every change of
@@ -347,6 +348,7 @@ func (s *Workbench) noticed(n news) {
 	x.mu.Lock()
 	pad := x.notesPad
 	x.mu.Unlock()
+	s.namesChanged(n.Change)
 	if n.All || n.begun {
 		s.setWatch(false) // a folder that was away may be there again
 	}

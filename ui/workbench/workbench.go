@@ -131,6 +131,7 @@ type Workbench struct {
 	git      gitState
 	gone     goneFiles
 	watch    fileWatch
+	names    fileNames
 	openers  map[string]func(path string)
 	asked    map[string]bool // the documents the user has opened since the start
 	inFront  bool            // the window has the keyboard
@@ -334,7 +335,7 @@ func (s *Workbench) openProject(path string) {
 	}
 	s.gone.stop()
 	s.unwatch()
-	s.project, s.focus, s.git = path, "", gitState{}
+	s.project, s.focus, s.git, s.names = path, "", gitState{}, fileNames{} // unwatch has ended the old list
 	s.firstLayout()
 	if s.cfg.dir != "" {
 		l, err := s.cfg.layouts().Load(path)
@@ -840,6 +841,7 @@ func (s *Workbench) addBuiltinCommands() {
 			s.layoutChanged()
 			s.focusShown()
 		}},
+		{ID: "file.goto", Title: "Go to file...", Icon: "file", Keys: "Ctrl+P", Enabled: inProject, Run: s.openGoToFile},
 		{ID: "file.save", Title: "Save", Icon: "save", Keys: "Ctrl+S", Enabled: s.canSave, Run: s.saveFocused},
 		{ID: "file.saveAll", Title: "Save all", Icon: "save", Keys: "Ctrl+Shift+S", Enabled: func() bool { return len(s.allKeepers()) > 0 }, Run: s.saveAll},
 		{ID: "layout.reset", Title: "Reset layout", Icon: "refresh", Run: s.ResetLayout},

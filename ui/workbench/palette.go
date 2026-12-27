@@ -15,10 +15,13 @@ type palette struct {
 	list  ui.ListState
 	hits  []paletteItem
 	sel   int
+	files bool   // it finds files (goto.go)
+	empty string // what it says without hits
 }
 
 type paletteItem struct {
 	title, detail, icon, keys string
+	marks                     [][2]int // the letters of a file's name that were typed
 	run                       func()
 }
 
@@ -65,6 +68,14 @@ func (s *Workbench) paletteItems() []paletteItem {
 
 func (s *Workbench) filterPalette() {
 	p := s.palette
+	if p.files {
+		p.hits = s.fileHits(p.input.Text.Get())
+		p.sel = 0
+		p.list.SetOffset(0)
+		s.Redraw()
+		return
+	}
+	p.empty = "No matches"
 	type hit struct {
 		it    paletteItem
 		score int
@@ -162,14 +173,18 @@ func (s *Workbench) paletteView() ui.Element {
 	c, p := s.colors, s.palette
 	w := min(620, s.w-24)
 	h := min(float32(max(len(p.hits), 1))*paletteRow, 12*paletteRow, s.h-140)
+	hint := "Search commands, tabs and projects"
+	if p.files {
+		hint = "Part of a file's name, or name:line"
+	}
 	box := ui.Div().Col().W(w).Rounded(10).Bg(c.Popup).Border(1, c.PopupLine).Shadow(28, 0, 10, ui.RGBA{A: 0.45})
 	box.Children(ui.Div().Row().H(44).PadXY(12, 0).Gap(4).ItemsCenter().Children(
 		Icon("search", 18, c.Muted),
 		ui.Div().Grow().Children(ui.Input(p.input, w-60).Bg(ui.RGBA{}).Border(0, ui.RGBA{}).Accent(ui.RGBA{}).
-			TextColor(c.Text).SizePx(14).Placeholder("Search commands, tabs and projects", c.Faint).Focus())),
+			TextColor(c.Text).SizePx(14).Placeholder(hint, c.Faint).Focus())),
 		ui.Div().H(1).Bg(c.PopupLine))
 	if len(p.hits) == 0 {
-		box.Children(ui.Div().H(paletteRow + 12).JustifyCenter().ItemsCenter().Children(s.text("No matches", c.Faint)))
+		box.Children(ui.Div().H(paletteRow + 12).JustifyCenter().ItemsCenter().Children(s.text(p.empty, c.Faint)))
 	} else {
 		box.Children(ui.Div().P(6).Children(ui.List(&p.list, paletteRow, len(p.hits), func(i int) ui.Element {
 			it := p.hits[i]
@@ -179,6 +194,18 @@ func (s *Workbench) paletteView() ui.Element {
 				row.Bg(c.PopupRow)
 			} else {
 				row.HoverBg(c.Hover)
+			}
+			if p.files {
+				name := s.marked(it.title, it.marks)
+				room := w - 80 - s.textWidth(it.title)
+				if room < 40 { // the name alone, or what fits of it
+					name, room = s.text(s.elide(it.title, w-80), c.Text), 0
+				}
+				row.Children(Icon(it.icon, 16, c.Icon), name)
+				if room > 0 {
+					row.Children(s.text(s.elide(it.detail, room), c.Faint))
+				}
+				return row
 			}
 			tail := it.keys
 			if it.detail != "" {
