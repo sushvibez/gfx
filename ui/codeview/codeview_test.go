@@ -102,7 +102,7 @@ func TestFind(t *testing.T) {
 	for _, r := range "größe" {
 		v.press(r, 0, false, false)
 	}
-	if len(v.found) != 2 || v.at != 0 || v.found[0] != (Pos{5000, 0}) {
+	if len(v.found) != 2 || v.at != 0 || v.posOf(v.found[0].from) != (Pos{5000, 0}) {
 		t.Fatalf("found %v at %d", v.found, v.at)
 	}
 	if v.Top() > 5000 || v.Top()+9 < 5000 {

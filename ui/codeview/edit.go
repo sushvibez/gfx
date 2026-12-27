@@ -129,9 +129,7 @@ func (v *View) follow(old rows, edits []textbuf.Edit) {
 	v.from, v.to = place(v.from), place(v.to)
 	v.goal = -1
 	v.clamp()
-	if v.query != "" {
-		v.search(false)
-	}
+	v.refind(place, edits)
 	v.o.Redraw()
 }
 
