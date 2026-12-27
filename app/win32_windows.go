@@ -442,7 +442,6 @@ type Options struct {
 // Window is a native Win32 window plus its message pump.
 type Window struct {
 	minW, minH int // smallest client size (SetMinSize), 0 = none
-	maximized  bool
 	hwnd       uintptr
 	hinstance  uintptr
 	width      int
@@ -576,6 +575,18 @@ var wndProc = sync.OnceValue(func() uintptr {
 		case 0x0024: // WM_GETMINMAXINFO
 			w.answerMinMax(lparam)
 			return 0
+		case wmWindowPosChanging:
+			if w != nil {
+				w.keepMaximized(lparam)
+			}
+		case wmSettingChange:
+			if w != nil && wparam == spiSetWorkArea {
+				w.refitMaximized()
+			}
+		case wmDisplayChange:
+			if w != nil {
+				w.refitMaximized()
+			}
 		case wmDropFiles:
 			if w != nil {
 				w.dropped(wparam)
@@ -1310,14 +1321,14 @@ func (w *Window) Close() { w.closed = true }
 // Minimize iconifies the window.
 func (w *Window) Minimize() { showWindow(w.hwnd, 6) } // SW_MINIMIZE
 
-// ToggleMaximize toggles between maximized and restored.
+// ToggleMaximize toggles between maximized and restored. A maximised window
+// fills its monitor's work area, also when it has no frame of the system's.
 func (w *Window) ToggleMaximize() {
-	if w.maximized {
+	if w.Maximized() {
 		showWindow(w.hwnd, 9) // SW_RESTORE
 	} else {
 		showWindow(w.hwnd, 3) // SW_MAXIMIZE
 	}
-	w.maximized = !w.maximized
 }
 
 // Maximized reports whether the window is maximised (asked of the system:

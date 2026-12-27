@@ -1077,7 +1077,9 @@ func (d *WindowDrag) Handle(win *app.Window, w, h float32, mouse []app.MouseEven
 			d.startPX, d.startPY = win.RootPointer()
 			d.startX, d.startY, d.startW, d.startH = win.Geometry()
 			if onEdge {
-				d.mode, d.edge = dragResize, edge
+				if !win.Maximized() {
+					d.mode, d.edge = dragResize, edge
+				}
 				continue
 			}
 			// A double-click on the titlebar maximises / restores, as a
@@ -1112,6 +1114,14 @@ func (d *WindowDrag) Handle(win *app.Window, w, h float32, mouse []app.MouseEven
 	case dragMove:
 		if !d.moved && dx*dx+dy*dy < moveSlop*moveSlop {
 			return
+		}
+		if !d.moved && win.Maximized() {
+			// It comes off with the size it had before, and the pointer
+			// where it was along the title bar.
+			part := float64(d.startPX-d.startX) / float64(max(d.startW, 1))
+			win.ToggleMaximize()
+			_, _, d.startW, d.startH = win.Geometry()
+			d.startX = d.startPX - int(part*float64(d.startW))
 		}
 		d.moved = true
 		win.SetGeometry(d.startX+dx, d.startY+dy, d.startW, d.startH)

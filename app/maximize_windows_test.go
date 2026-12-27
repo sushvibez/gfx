@@ -1,0 +1,126 @@
+package app
+
+import (
+	"runtime"
+	"syscall"
+	"testing"
+	"unsafe"
+)
+
+// elsewhere runs f on a desktop of its own, where windows can be shown and
+// maximised without anyone seeing them. Its thread ends with it.
+func elsewhere(t *testing.T, f func()) {
+	t.Helper()
+	user32 := syscall.NewLazyDLL("user32.dll")
+	name, _ := syscall.UTF16PtrFromString("gfx-app-test")
+	done := make(chan string)
+	go func() {
+		runtime.LockOSThread() // and never unlocked: the thread stays on that desktop
+		h, _, err := user32.NewProc("CreateDesktopW").Call(uintptr(unsafe.Pointer(name)), 0, 0, 0, 0x10000000 /*GENERIC_ALL*/, 0)
+		if h == 0 {
+			done <- "no second desktop: " + err.Error()
+			return
+		}
+		if ok, _, err := user32.NewProc("SetThreadDesktop").Call(h); ok == 0 {
+			done <- "no second desktop: " + err.Error()
+			return
+		}
+		defer func() { done <- "" }()
+		f()
+	}()
+	if why := <-done; why != "" {
+		t.Skip(why)
+	}
+}
+
+// TestMaximizeLeavesTheTaskbar: a window without a frame fills the work area
+// of the monitor it is on, comes back to where it was, and goes over the
+// taskbar only in full screen. The taskbar is made up: the test's own desktop
+// has none.
+func TestMaximizeLeavesTheTaskbar(t *testing.T) {
+	area, hides := monitorArea, autoHides
+	defer func() { monitorArea, autoHides = area, hides }()
+	var bar winRect // what a taskbar takes at each edge
+	var hiding uint32 = 99
+	autoHides = func(edge uint32, _ winRect) bool { return edge == hiding }
+	monitorArea = func(h uintptr) (all, work winRect, ok bool) {
+		all, _, ok = area(h)
+		return all, winRect{all.left + bar.left, all.top + bar.top, all.right - bar.right, all.bottom - bar.bottom}, ok
+	}
+	elsewhere(t, func() {
+		mons, err := Monitors()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w, err := NewWindow(Options{Title: "gfx test", Width: 400, Height: 300, Undecorated: true, Positioned: true, X: mons[0].X + 50, Y: mons[0].Y + 40})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer w.Destroy()
+		w.SetMinSize(200, 100)
+		is := func(what string, x, y, ww, hh int) {
+			t.Helper()
+			gx, gy, gw, gh := w.Geometry()
+			if gx != x || gy != y || gw != ww || gh != hh {
+				t.Errorf("%s: at %d,%d with %dx%d, want %d,%d with %dx%d", what, gx, gy, gw, gh, x, y, ww, hh)
+			}
+			if cw, ch := w.Size(); cw != ww || ch != hh {
+				t.Errorf("%s: the client is %dx%d", what, cw, ch)
+			}
+		}
+		t.Logf("%d monitors", len(mons))
+		for _, m := range mons {
+			w.SetGeometry(m.X+60, m.Y+70, 500, 320)
+			for _, c := range []struct {
+				name       string
+				bar        winRect
+				hiding     uint32
+				l, t, r, b int
+			}{
+				{"bottom", winRect{bottom: 48}, 99, 0, 0, 0, 48},
+				{"top", winRect{top: 40}, 99, 0, 40, 0, 0},
+				{"left", winRect{left: 62}, 99, 62, 0, 0, 0},
+				{"right", winRect{right: 62}, 99, 0, 0, 62, 0},
+				{"hiding below", winRect{}, 3, 0, 0, 0, autoHideGap},
+				{"hiding at the left", winRect{}, 0, autoHideGap, 0, 0, 0},
+				{"none", winRect{}, 99, 0, 0, 0, 0},
+			} {
+				bar, hiding = c.bar, c.hiding
+				max := func(what string) {
+					t.Helper()
+					is(m.Name+", "+c.name+", "+what, m.X+c.l, m.Y+c.t, m.Width-c.l-c.r, m.Height-c.t-c.b)
+				}
+				w.ToggleMaximize()
+				if !w.Maximized() {
+					t.Errorf("%s: not maximised", c.name)
+				}
+				max("maximised")
+				w.SetGeometry(m.X+5, m.Y+5, 300, 300) // it stays while it is maximised
+				max("moved")
+				w.SetFullscreen(true)
+				is(m.Name+", "+c.name+", full screen", m.X, m.Y, m.Width, m.Height)
+				w.SetFullscreen(false)
+				max("back from full screen")
+				w.Minimize()
+				showWindow(w.hwnd, 9)
+				max("back from the taskbar")
+				w.ToggleMaximize()
+				is(m.Name+", "+c.name+", restored", m.X+60, m.Y+70, 500, 320)
+			}
+		}
+		// The taskbar moves while the window is maximised.
+		m := mons[0]
+		w.SetGeometry(m.X+60, m.Y+70, 500, 320)
+		bar, hiding = winRect{bottom: 48}, 99
+		w.ToggleMaximize()
+		bar = winRect{top: 48}
+		sendMessageW(w.hwnd, wmSettingChange, spiSetWorkArea, 0)
+		is("the taskbar moved", m.X, m.Y+48, m.Width, m.Height-48)
+		// Restored by the system's own means, the next toggle maximises.
+		showWindow(w.hwnd, 9)
+		w.ToggleMaximize()
+		is("maximised again", m.X, m.Y+48, m.Width, m.Height-48)
+	})
+}
