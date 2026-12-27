@@ -20,6 +20,16 @@ type dialog struct {
 	no     string
 	runNo  func()
 	folder *folderPick
+	line   *ui.InputState // of Prompt
+}
+
+// Prompt asks for a line of text, which starts as value; run gets it when
+// the button that says yes is pressed, or Enter.
+func (s *Workbench) Prompt(title, text, value, yes string, run func(string)) {
+	in := ui.NewInput(value)
+	in.SelectAll()
+	s.Ask(title, text, yes, func() { run(strings.TrimSpace(in.Text.Get())) })
+	s.dialog.line = in
 }
 
 // Ask puts a question; run answers yes, whose button says yes.
@@ -72,7 +82,7 @@ func (s *Workbench) dialogKey(ev app.KeyEvent) bool {
 	case app.KeyEnter:
 		s.acceptDialog()
 	default:
-		return s.dialog.folder == nil // the picker's field takes the rest
+		return s.dialog.folder == nil && s.dialog.line == nil // the field takes the rest
 	}
 	return true
 }
@@ -91,6 +101,9 @@ func (s *Workbench) dialogView() ui.Element {
 		for _, line := range strings.Split(d.text, "\n") {
 			box.Children(ui.Wrapped(line, c.Muted, w-36).SizePx(fontPx))
 		}
+	}
+	if d.line != nil {
+		box.Children(ui.Input(d.line, w-36).SizePx(fontPx).Border(1, c.Outline).Bg(c.Panel).Focus())
 	}
 	yes := ui.Div().Row().H(28).PadXY(14, 0).Rounded(5).ItemsCenter().Bg(c.Accent).OnClick(s.acceptDialog).
 		Role(ui.RoleButton, d.yes).Children(s.text(d.yes, c.OnAccent))

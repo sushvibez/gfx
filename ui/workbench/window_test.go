@@ -339,6 +339,33 @@ func TestLeaveIsAsked(t *testing.T) {
 	}
 }
 
+func TestPrompt(t *testing.T) {
+	w := open(t, Options{})
+	got := ""
+	ask := func() {
+		w.s.Prompt("Name the chat", "Shown on its tab.", "old name", "Rename", func(s string) { got = s })
+		w.frame()
+		w.frame()
+	}
+	ask()
+	w.typed("new") // over what is there, which is selected
+	w.key(0, app.KeyEnter, "")
+	if got != "new" || w.s.dialog != nil {
+		t.Errorf("got %q, dialog %v", got, w.s.dialog != nil)
+	}
+	got = ""
+	ask()
+	w.key(0, app.KeyEscape, "")
+	if got != "" || w.s.dialog != nil {
+		t.Error("Escape gave an answer")
+	}
+	ask()
+	w.press("Rename")
+	if got != "old name" {
+		t.Errorf("the button gives %q", got)
+	}
+}
+
 func TestThemeIsTheWindows(t *testing.T) {
 	dirs := folders(t, "alpha", "beta")
 	x := newSite(t, dirs[0])
