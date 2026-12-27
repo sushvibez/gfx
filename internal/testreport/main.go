@@ -40,6 +40,12 @@
 // ends. A run that was cut off is summarised afterwards by reading its log
 // the same way: testreport -name "cut off" -summary out.md < out/test.log
 //
+// The summary file is kept under what GitHub shows of a step's summary
+// (1 MiB; a larger one is not shown at all): a run that fails so badly
+// that its summary would pass 900 KB, with what the file already holds,
+// shows less of each failure, the failing tests' lines first, and says
+// under its heading what was cut. The log has everything.
+//
 // go test can fail without a line this command recognises: a go.mod it
 // cannot read, a kill between two packages. Its exit status is the
 // caller's to keep (pipefail, or PIPESTATUS), and the caller can hand it
@@ -111,6 +117,7 @@ type quiet struct {
 	part    []byte   // the start of a line whose end has not been written yet
 	held    []string // a package's verbose output so far
 	holding bool
+	st      pkgState // what the held lines say of the package's tests
 }
 
 // verboseStart is the first line of a package's output under -v: its first
@@ -136,15 +143,18 @@ func (q *quiet) Write(p []byte) (int, error) {
 
 // line takes one line, without its newline.
 func (q *quiet) line(s string) error {
+	q.st.see(s)
 	switch {
-	case okLine.MatchString(s):
+	case okLine.MatchString(s) && !q.st.printedOK():
 		q.held, q.holding = q.held[:0], false
+		q.st = pkgState{}
 	case failLine.MatchString(s):
 		if err := q.flush(); err != nil {
 			return err
 		}
 	case skipLine.MatchString(s):
-		// Another package's, with nothing of the one that is held.
+		// Another package's, with nothing of the one that is held: it is
+		// passed on, and what is held stays held.
 	case q.holding || verboseStart.MatchString(s):
 		q.held, q.holding = append(q.held, s), true
 		return nil
@@ -161,6 +171,7 @@ func (q *quiet) flush() error {
 		}
 	}
 	q.held, q.holding = q.held[:0], false
+	q.st = pkgState{}
 	return nil
 }
 
@@ -263,9 +274,15 @@ func (o options) run(stdin io.Reader, stdout, stderr io.Writer) int {
 		status = 2
 	}
 	if sumPath != "" {
+		// The file is one step's, and other runs have written to it: this one
+		// takes what they left of summaryMax.
+		limit := summaryMax
+		if fi, err := os.Stat(sumPath); err == nil {
+			limit = max(summaryLeast, summaryMax-int(fi.Size()))
+		}
 		f, err := os.OpenFile(sumPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 		if err == nil {
-			_, err = io.WriteString(f, rep.markdown(name))
+			_, err = io.WriteString(f, rep.markdownWithin(name, limit))
 			if cerr := f.Close(); err == nil {
 				err = cerr
 			}
@@ -323,6 +340,104 @@ type timed struct {
 	pkg, name string
 	verdict   string // PASS, FAIL or SKIP
 	seconds   float64
+	glued     bool // read after a print that started with white space (verdictOf): it stands unless the test has another
+}
+
+// pkgState is what the lines read since the last package's result say of
+// that package's tests, in output of go test -v: which test the lines are
+// now, which tests have started and have no verdict yet, and whether one
+// has failed. The report and the -quiet filter each keep one.
+type pkgState struct {
+	now    string          // the test the last "===" line named; "" after its verdict
+	open   map[string]bool // tests (not subtests) with a "=== RUN" line and no verdict yet
+	failed bool            // a test's FAIL verdict has been read
+}
+
+// verdictAtEnd is a verdict and nothing after it.
+var verdictAtEnd = regexp.MustCompile(`^--- (PASS|FAIL|SKIP): (\S+) \((\d+(?:\.\d+)?)s\)\s*$`)
+
+// verdictOf reads s as a test's verdict, where now is the test the last
+// "===" line named. Three forms are a verdict:
+//
+//	--- PASS: TestX (0.00s)                   at the start of the line
+//	progress 99%--- PASS: TestX (0.00s)       after a print that had no newline
+//	  progress 99%--- PASS: TestX (0.00s)     the same, the print starting with white space
+//
+// The third looks like a line of a test's log that quotes another run
+// ("    a_test.go:4: --- FAIL: TestGhost (1.00s)"), and like a subtest's
+// verdict under its test's, so it is taken only when it names the test
+// whose lines these are (go test -v prints "=== NAME" before a verdict
+// whose test is not the one that printed last; a subtest's verdict comes
+// after its test's, when the lines are nobody's), and then as glued: a
+// test that quotes a verdict of its own name in its log gets its real
+// verdict afterwards, and the quoted one is dropped for it (timed.glued,
+// gluedVerdicts). The print can be white space and nothing else.
+func verdictOf(s, now string) (verdict, name, secs string, glued, ok bool) {
+	if m := testTime.FindStringSubmatch(s); m != nil {
+		return m[1], m[2], m[3], false, true
+	}
+	if now == "" || s == "" || s[0] != ' ' && s[0] != '\t' {
+		return
+	}
+	i := strings.LastIndex(s, "--- ")
+	if i < 0 {
+		return
+	}
+	if m := verdictAtEnd.FindStringSubmatch(s[i:]); m != nil && m[2] == now {
+		return m[1], m[2], m[3], true, true
+	}
+	return
+}
+
+// see takes one line, and returns the verdict it is, if it is one.
+func (st *pkgState) see(s string) (t timed, ok bool) {
+	if strings.HasPrefix(s, "=== ") {
+		if m := testMark.FindStringSubmatch(s); m != nil {
+			st.now = m[2]
+			switch {
+			case m[1] == "PAUSE":
+				st.now = ""
+			case m[1] == "RUN" && !strings.Contains(m[2], "/"):
+				if st.open == nil {
+					st.open = map[string]bool{}
+				}
+				st.open[m[2]] = true
+			}
+		}
+		return
+	}
+	if !strings.Contains(s, "--- ") {
+		return
+	}
+	verdict, name, secs, glued, ok := verdictOf(s, st.now)
+	if !ok {
+		return
+	}
+	// After its verdict a test prints nothing more. A glued one may yet be
+	// a line of the test's log, and the lines go on being the test's.
+	if !glued {
+		st.now = ""
+	}
+	delete(st.open, name)
+	if verdict == "FAIL" {
+		st.failed = true
+	}
+	sec, _ := strconv.ParseFloat(secs, 64)
+	return timed{name: name, verdict: verdict, seconds: sec, glued: glued}, true
+}
+
+// printedOK reports whether a line that reads as a package's "ok" line is
+// something a test printed (a test that runs go test and passes its output
+// on). Go test prints a package's "ok" line when the test binary has
+// ended and no test failed; so with a test's FAIL read and another test
+// started and not yet ended, the line is not go test's. Both are asked
+// for, so that one line that only looks like go test's (a quoted "=== RUN"
+// or a quoted verdict, printed and not logged) cannot make a real "ok" line
+// pass for a print. Taken for a result, as it was, it threw away what was
+// read of the failing test: -quiet did not pass its lines on and the
+// summary did not name it.
+func (st *pkgState) printedOK() bool {
+	return st.failed && len(st.open) > 0
 }
 
 type report struct {
@@ -352,6 +467,7 @@ type report struct {
 	verbose bool
 	pending []timed // verdicts since the last package's result line
 	tests   []timed // every verdict read, with the package whose result line followed
+	st      pkgState
 }
 
 var (
@@ -398,15 +514,11 @@ func compilerLine(s string) bool {
 
 // line takes one line of go test's output.
 func (r *report) line(s string) {
-	if strings.HasPrefix(s, "=== ") {
-		if testMark.MatchString(s) {
-			r.verbose = true
-		}
-	} else if strings.Contains(s, "--- ") {
-		if m := testTime.FindStringSubmatch(s); m != nil {
-			sec, _ := strconv.ParseFloat(m[3], 64)
-			r.pending = append(r.pending, timed{name: m[2], verdict: m[1], seconds: sec})
-		}
+	if strings.HasPrefix(s, "=== ") && testMark.MatchString(s) {
+		r.verbose = true
+	}
+	if t, ok := r.st.see(s); ok {
+		r.pending = append(r.pending, t)
 	}
 	if r.held != nil {
 		// A heading is the compiler's when the compiler's lines follow it. A
@@ -430,7 +542,7 @@ func (r *report) line(s string) {
 		r.held = []string{s}
 		return
 	}
-	if m := okLine.FindStringSubmatch(s); m != nil {
+	if m := okLine.FindStringSubmatch(s); m != nil && !r.st.printedOK() {
 		r.inBuild = ""
 		r.results++
 		r.passed = append(r.passed, pkgResult{path: m[1], seconds: seconds(m[2])})
@@ -455,6 +567,7 @@ func (r *report) line(s string) {
 		r.inBuild = ""
 		r.results++
 		r.block = r.block[:0]
+		r.st = pkgState{}
 		return
 	}
 	if r.inBuild != "" {
@@ -473,11 +586,51 @@ func (r *report) line(s string) {
 // package: the one whose result line has just been read, or none ("")
 // when the output ended without one.
 func (r *report) settle(pkg string) {
-	for _, t := range r.pending {
+	// A verdict read after a print that started with white space stands
+	// only as its test's one verdict: the test's real one, or the last of
+	// its kind, replaces it (verdictOf).
+	real, last := map[string]bool{}, map[string]int{}
+	for i, t := range r.pending {
+		if t.glued {
+			last[t.name] = i
+		} else {
+			real[t.name] = true
+		}
+	}
+	for i, t := range r.pending {
+		if t.glued && (real[t.name] || last[t.name] != i) {
+			continue
+		}
 		t.pkg = pkg
 		r.tests = append(r.tests, t)
 	}
 	r.pending = r.pending[:0]
+	r.st = pkgState{}
+}
+
+// gluedVerdicts is the lines of a package's output that are a test's
+// verdict after a print that started with white space, by their place in
+// block: the ones settle keeps, found the same way.
+func gluedVerdicts(block []string) map[int]timed {
+	var st pkgState
+	real, last := map[string]bool{}, map[string]int{}
+	found := map[int]timed{}
+	for i, s := range block {
+		t, ok := st.see(s)
+		switch {
+		case !ok:
+		case t.glued:
+			found[i], last[t.name] = t, i
+		default:
+			real[t.name] = true
+		}
+	}
+	for i, t := range found {
+		if real[t.name] || last[t.name] != i {
+			delete(found, i)
+		}
+	}
+	return found
 }
 
 // end gives the packages that did not build their compiler output, and
@@ -530,10 +683,10 @@ func (r *report) end() {
 // printed itself (not through t.Log) included, since nothing else says
 // whose it is and a message can be glued to such a print. Output without
 // marks (no -v) gives nothing.
-func verboseLines(block []string) map[string][]string {
+func verboseLines(block []string, glued map[int]timed) map[string][]string {
 	var said map[string][]string
 	now := "" // the test whose lines these are
-	for _, s := range block {
+	for i, s := range block {
 		if strings.HasPrefix(s, "=== ") {
 			if m := testMark.FindStringSubmatch(s); m != nil {
 				now = m[2]
@@ -549,8 +702,9 @@ func verboseLines(block []string) map[string][]string {
 		// A verdict that is not indented ends the test's lines (under -v the
 		// subtests' verdicts come after it, and an indented one before it is
 		// a line of a message); so does whatever ends the binary.
+		_, isGlued := glued[i]
 		if s == "FAIL" || s == "PASS" || strings.HasPrefix(s, "panic: ") || strings.HasPrefix(s, "fatal error: ") ||
-			strings.Contains(s, "--- ") && testTime.MatchString(s) {
+			strings.Contains(s, "--- ") && testTime.MatchString(s) || isGlued {
 			now = ""
 			continue
 		}
@@ -567,11 +721,23 @@ func verboseLines(block []string) map[string][]string {
 // read finds the failing tests, and a panic or timeout, in the lines a
 // failing package printed.
 func (p *pkgResult) read(block []string) {
-	said := verboseLines(block)
+	glued := gluedVerdicts(block)
+	said := verboseLines(block, glued)
 	cur := -1 // the test whose lines are being read
 	top := "" // the last failing test whose verdict was not indented
 	for i := 0; i < len(block); i++ {
 		s := block[i]
+		// A verdict after a print that started with white space is the
+		// test's own (verdictOf), and the parent of the indented ones after it.
+		if g, ok := glued[i]; ok {
+			cur = -1
+			if g.verdict == "FAIL" {
+				top = g.name
+				p.tests = append(p.tests, failed{name: g.name, took: fmt.Sprintf("%.2fs", g.seconds), lines: said[g.name]})
+				cur = len(p.tests) - 1
+			}
+			continue
+		}
 		// An indented verdict is a subtest's, under its parent's and named
 		// after it. One that is not is a line of a message that quotes
 		// another run, and stays with the test that printed it.
@@ -647,6 +813,49 @@ const (
 	maxTests   = 40  // failing tests listed for one package
 )
 
+// GitHub shows a step's summary up to 1 MiB and nothing of one that is
+// larger, and the summary that gets there is the one of the run that
+// failed worst. summaryMax is what one summary file is kept under: every
+// run that writes to it (both modules, a job's cut-off step) measures the
+// file first and takes what is left, summaryLeast at least, so that a
+// later run can still say what it is. The rest up to 1 MiB is for what
+// else writes there (check.sh, for a stage that failed).
+const (
+	summaryMax   = 900 << 10
+	summaryLeast = 8 << 10
+)
+
+// detail is how much of a failing run a summary shows. The first of
+// details is everything, bounded a package and a test at a time as it
+// always was; each one after it shows less, and markdownWithin takes the
+// first that fits. What goes first is what there is most of and what the
+// log has anyway, the lines the failing tests printed; the names of what
+// failed go last.
+type detail struct {
+	testLines  int    // lines of one failing test
+	maxTests   int    // failing tests named for one package
+	otherLines int    // lines of a package's panic, build output or last lines; -1 for all that are shown in full
+	list       bool   // the folded list of every test of a second or more
+	cut        string // what is missing against the first, for the page
+}
+
+var details = []detail{
+	{testLines, maxTests, -1, true, ""},
+	{8, maxTests, -1, true, "each failing test has its first 8 lines"},
+	{3, maxTests, -1, true, "each failing test has its first 3 lines"},
+	{0, maxTests, 5, true, "the failing tests are named without the lines they printed, and a panic, build output or a package's last lines are cut to 5 lines"},
+	{0, 10, 5, false, "a failing package has its first 10 failing tests named, without the lines they printed; a panic, build output or a package's last lines are cut to 5 lines; the list of every test of 1 s or more is left out"},
+	{0, 0, 0, false, "a failing package has its name and the number of its failing tests, and nothing it printed; the list of every test of 1 s or more is left out"},
+}
+
+// lines is the bound for a block that is otherwise shown up to full lines.
+func (d detail) lines(full int) int {
+	if d.otherLines >= 0 && d.otherLines < full {
+		return d.otherLines
+	}
+	return full
+}
+
 // stoppedLines is what a panic says: its message (for a timeout, the
 // tests that were running), and for anything but a timeout the start of
 // the first goroutine's trace, which is the one that panicked.
@@ -692,30 +901,36 @@ func packages(n int) string {
 // lines, the panic or timeout that stopped it, the compiler's lines, or
 // its last lines when none of those says why it failed. loose is for the
 // output after the last package's result, which is no package's.
-func (p *pkgResult) write(b *strings.Builder, loose bool) {
+func (p *pkgResult) write(b *strings.Builder, loose bool, d detail) {
 	for i, t := range p.tests {
-		if i == maxTests {
-			fmt.Fprintf(b, "- and %d more failing tests, in the log\n", len(p.tests)-maxTests)
+		if i == d.maxTests {
+			if i == 0 {
+				fmt.Fprintf(b, "- failing tests: %d, in the log\n", len(p.tests))
+			} else {
+				fmt.Fprintf(b, "- and %d more failing tests, in the log\n", len(p.tests)-d.maxTests)
+			}
 			break
 		}
 		fmt.Fprintf(b, "- `%s` (%s)\n", t.name, t.took)
-		fence(b, t.lines, testLines)
+		if d.testLines > 0 {
+			fence(b, t.lines, d.testLines)
+		}
 	}
 	if p.stopped != nil {
 		b.WriteString("- the test binary stopped, so the tests after this did not run:\n")
-		fence(b, p.stopped, len(p.stopped))
+		fence(b, p.stopped, d.lines(len(p.stopped)))
 	}
 	if p.build != nil {
 		b.WriteString("- it did not build:\n")
-		fence(b, p.build, testLines)
+		fence(b, p.build, d.lines(testLines))
 	}
 	switch {
 	case p.tail != nil && p.build == nil && loose:
 		b.WriteString("- the last lines of the output:\n")
-		fence(b, p.tail, tailLines)
+		fence(b, p.tail, d.lines(tailLines))
 	case p.tail != nil && p.build == nil:
 		b.WriteString("- no failing test is named; the last lines it printed:\n")
-		fence(b, p.tail, tailLines)
+		fence(b, p.tail, d.lines(tailLines))
 	case len(p.tests) == 0 && p.stopped == nil && p.build == nil && loose:
 		b.WriteString("- `go test` ended with `FAIL` and nothing else: see the log\n")
 	case len(p.tests) == 0 && p.stopped == nil && p.build == nil:
@@ -731,7 +946,44 @@ func (p *pkgResult) write(b *strings.Builder, loose bool) {
 // heading says which, and the last lines of the output follow. All end
 // with the slowest packages, and a -v run with its slowest tests under
 // them (writeTests), which is where to look when a run nears its timeout.
+// It is at most summaryMax bytes (markdownWithin).
 func (r *report) markdown(name string) string {
+	return r.markdownWithin(name, summaryMax)
+}
+
+// markdownWithin is the summary in at most limit bytes: with everything,
+// when that fits, and else with the most that does (details), under a
+// line that says what was cut and that the log has it. A run with more
+// failing packages than even their names have room for is cut off at the
+// end of a line, and says so.
+func (r *report) markdownWithin(name string, limit int) string {
+	const note = "**Shortened**, to stay within what GitHub shows of a step's summary (1 MiB): %s. The log, which is the job's artifact, has every line.\n\n"
+	var md string
+	for _, d := range details {
+		md = r.markdownAt(name, d)
+		if d.cut != "" {
+			// Under the heading, which is the summary's first line.
+			head, rest, _ := strings.Cut(md, "\n\n")
+			md = head + "\n\n" + fmt.Sprintf(note, d.cut) + rest
+		}
+		if len(md) <= limit {
+			return md
+		}
+	}
+	// Nothing in the last of details is a code block, so any line can be
+	// the last one.
+	const end = "\n… cut off here: there is more than the page has room for, and the log has all of it.\n"
+	md = md[:max(0, min(len(md), limit-len(end)))]
+	if i := strings.LastIndexByte(md, '\n'); i >= 0 {
+		md = md[:i]
+	} else {
+		md = ""
+	}
+	return md + end
+}
+
+// markdownAt is the summary with as much of a failing run as d says.
+func (r *report) markdownAt(name string, d detail) string {
 	var b strings.Builder
 	total := len(r.passed) + len(r.failed)
 	switch {
@@ -759,7 +1011,7 @@ func (r *report) markdown(name string) string {
 			fmt.Fprintf(&b, " %s", p.note)
 		}
 		b.WriteString("\n\n")
-		p.write(&b, false)
+		p.write(&b, false, d)
 	}
 	if len(r.failed) == 0 && !r.afterFailed && r.goStatus != 0 {
 		// The caller's word that go test failed, and nothing read says where.
@@ -786,11 +1038,11 @@ func (r *report) markdown(name string) string {
 		default:
 			b.WriteString("The output after the last package's result has no result line of its own: the run stopped there, or was stopped. A step that failed failed here.\n\n")
 		}
-		r.after.write(&b, true)
+		r.after.write(&b, true, d)
 	}
 	if len(r.other) > 0 {
 		b.WriteString("Build output with no package result:\n\n")
-		fence(&b, r.other, 2*testLines)
+		fence(&b, r.other, d.lines(2*testLines))
 		b.WriteString("\n")
 	}
 	all := append(append([]pkgResult{}, r.passed...), r.failed...)
@@ -805,7 +1057,7 @@ func (r *report) markdown(name string) string {
 	if len(slow) > 0 {
 		fmt.Fprintf(&b, "Slowest: %s\n\n", strings.Join(slow, ", "))
 	}
-	r.writeTests(&b)
+	r.writeTests(&b, d.list)
 	return b.String()
 }
 
@@ -879,8 +1131,10 @@ func (t timed) line() string {
 // writeTests is the tests' times in the summary: how many tests ran, the
 // slowest of them in a table, and under it, folded, every test of
 // listFrom seconds or more as "seconds package test" lines, which is what
-// a split of a package over several jobs is worked out from.
-func (r *report) writeTests(b *strings.Builder) {
+// a split of a package over several jobs is worked out from. Without list
+// the table stands alone (a summary that has to be short: the same lines
+// are printed under -times).
+func (r *report) writeTests(b *strings.Builder, list bool) {
 	tt := r.times()
 	if tt == nil {
 		return
@@ -897,6 +1151,10 @@ func (r *report) writeTests(b *strings.Builder) {
 	b.WriteString("\n")
 	if tt.listed <= tt.n {
 		return // the table has them all
+	}
+	if !list {
+		fmt.Fprintf(b, "And %d more tests of %g s or more, in the log.\n\n", tt.listed-tt.n, listFrom)
+		return
 	}
 	fmt.Fprintf(b, "<details><summary>Every test of %g s or more: %d tests, %s; the other %d took %s</summary>\n\n```\n",
 		listFrom, tt.listed, took(tt.listedSum), len(tt.all)-tt.listed, took(tt.sum-tt.listedSum))
@@ -986,9 +1244,14 @@ func took(s float64) string {
 }
 
 // fence writes lines as a code block inside a list item, at most max of
-// them, each cut to lineWidth.
+// them, each cut to lineWidth. With max 0 it says how many there are, and
+// writes no block.
 func fence(b *strings.Builder, lines []string, max int) {
 	if len(lines) == 0 {
+		return
+	}
+	if max <= 0 {
+		fmt.Fprintf(b, "  %d lines, in the log\n", len(lines))
 		return
 	}
 	b.WriteString("  ```\n")
