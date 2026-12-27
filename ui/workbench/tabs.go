@@ -262,6 +262,8 @@ func (s *Workbench) tab(g dock.GroupBox, id string, w float32) ui.Element {
 	default:
 		b.HoverBg(c.Hover)
 	}
+	m := s.tabMark(id)
+	fg = m.color(fg, s)
 	b.OnClick(func() { s.Open(id) }).OnDoubleClick(func() { s.expand(id) }).
 		OnSecondaryClick(func() { r := b.Rect(); s.OpenMenu(r.X, r.Y+r.H+4, s.paneMenu(id)) }).
 		Access(ui.Access{Role: ui.RoleTab, Name: s.title(id), Selected: id == g.Active, Checked: -1, Expanded: -1})
@@ -271,12 +273,18 @@ func (s *Workbench) tab(g dock.GroupBox, id string, w float32) ui.Element {
 		return s.tipMore(b, s.title(id), s.placeOf(id))
 	}
 	mark, place := Icon("close", 14, c.Faint), s.placeOf(id)
-	if s.unsaved(id) { // the x is a dot, and closes all the same: it asks
-		mark = ui.Div().Size(8, 8).Rounded(4).Bg(c.Text)
+	say := func(what string) {
 		if place == "" {
 			place = s.title(id)
 		}
-		place += ", not saved"
+		place += ", " + what
+	}
+	if m != markNone {
+		say(markSay[m].word)
+	}
+	if s.unsaved(id) { // the x is a dot, and closes all the same: it asks
+		mark = ui.Div().Size(8, 8).Rounded(4).Bg(c.Text)
+		say("not saved")
 	}
 	b.Children(Icon(s.iconOf(id), 18, fg), s.text(s.elide(s.title(id), w-8-18-6-12-tabX), fg), ui.Div().Grow(),
 		ui.Div().Size(18, 18).Rounded(4).JustifyCenter().ItemsCenter().HoverBg(c.Hover).OnClick(func() { s.ClosePane(id) }).

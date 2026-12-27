@@ -545,7 +545,7 @@ func TestCloudFolders(t *testing.T) {
 	// Git is not run there by itself.
 	ran := 0
 	old := runGit
-	runGit = func(string) ([]byte, error) { ran++; return nil, nil }
+	runGit = func(string, bool) ([]byte, error) { ran++; return nil, nil }
 	defer func() { runGit = old }()
 	dir := filepath.Join(t.TempDir(), "OneDrive", "p")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -591,7 +591,7 @@ func TestGitWords(t *testing.T) {
 		"no repository": {git.ErrNone, true},
 		"other failure": {errors.New("fatal: detected dubious ownership"), false},
 	} {
-		runGit = func(string) ([]byte, error) { return nil, c.err }
+		runGit = func(string, bool) ([]byte, error) { return nil, c.err }
 		w := open(t, Options{})
 		w.s.Open(GitID)
 		w.frame()

@@ -13,8 +13,8 @@ import (
 )
 
 // gitState is what the workbench knows about the open folder's repository. It
-// is read when the Git window is first shown, when the user asks, and from
-// then on in Refresh.
+// is read when the file tree, a file or the Git window is first shown, when
+// the user asks, and from then on after notices (watch.go) and in Refresh.
 type gitState struct {
 	branch        string
 	upstream      string
@@ -24,6 +24,11 @@ type gitState struct {
 	again         bool   // asked for while reading
 	none          bool   // not in a repository
 	err           string // what git said
+
+	ignored []string
+	slow    bool   // finding what is ignored takes long
+	prefix  string // the project's path in its repository
+	marks   *marks // nil when Git had no answer
 }
 
 // gitFile is a changed file: its states in the index and in the folder, as
@@ -54,6 +59,8 @@ func parseStatus(out []byte) gitState {
 			}
 		case strings.HasPrefix(f, "? "):
 			g.files = append(g.files, gitFile{path: f[2:], index: '?', worktree: '?'})
+		case strings.HasPrefix(f, "! "):
+			g.ignored = append(g.ignored, f[2:])
 		case len(f) > 4 && (f[0] == '1' || f[0] == '2' || f[0] == 'u') && f[1] == ' ':
 			// The path is what is left after a fixed number of fields.
 			n := map[byte]int{'1': 9, '2': 10, 'u': 11}[f[0]]
@@ -76,9 +83,14 @@ func parseStatus(out []byte) gitState {
 }
 
 // runGit asks git for the folder's status. It takes no locks and writes
-// nothing, not even a refreshed index.
-var runGit = func(dir string) ([]byte, error) {
-	return git.Repo{Dir: dir}.Run("", "status", "--porcelain=v2", "--branch", "-z")
+// nothing, not even a refreshed index. A folder with nothing but new or
+// ignored files is one entry, whatever the user's settings say.
+var runGit = func(dir string, ignored bool) ([]byte, error) {
+	args := []string{"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"}
+	if ignored {
+		args = append(args, "--ignored=traditional")
+	}
+	return git.Repo{Dir: dir}.Run("", args...)
 }
 
 // refreshGit reads the status in the background, once at a time, and then
@@ -102,10 +114,22 @@ func (s *Workbench) readGit() {
 	s.git.reading = true
 	full := s.watch.gitFull
 	s.watch.gitFull = false
+	old := s.git
 	s.background(func() func() {
 		began := time.Now()
-		out, err := runGit(dir)
+		out, all, err := askStatus(dir, full || !old.slow)
 		took := time.Since(began)
+		var found gitState
+		if err == nil {
+			found = parseStatus(out)
+			if found.slow = !all || took > slowIgnored; !all {
+				found.ignored = old.ignored
+			}
+			var ok bool
+			if found.prefix, ok = placeInRepo(dir); ok {
+				found.marks = newMarks(found.files, found.ignored)
+			}
+		}
 		return func() {
 			if s.project != dir {
 				return
@@ -120,13 +144,18 @@ func (s *Workbench) readGit() {
 			case err != nil:
 				g.err = err.Error()
 			default:
-				g = parseStatus(out)
+				g = found
 			}
 			g.read = true
 			was := s.git
 			s.git = g
-			s.watch.gitRead(took, was.branch != g.branch || was.upstream != g.upstream || was.ahead != g.ahead ||
-				was.behind != g.behind || was.err != g.err || !slices.Equal(was.files, g.files))
+			marked := was.prefix != g.prefix || (was.marks == nil) != (g.marks == nil) ||
+				!slices.Equal(was.files, g.files) || !slices.Equal(was.ignored, g.ignored)
+			if marked {
+				s.marksNew++
+			}
+			s.watch.git.looked(took, marked || was.branch != g.branch || was.upstream != g.upstream || was.ahead != g.ahead ||
+				was.behind != g.behind || was.err != g.err)
 			if again {
 				s.watch.gitFull = s.watch.gitFull || full
 				s.readGit()

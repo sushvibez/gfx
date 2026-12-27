@@ -201,6 +201,11 @@ func (f *filePane) save() {
 func (f *filePane) wrote(err error) {
 	if err == nil {
 		f.gone, f.trouble, f.ends = false, "", endsOf(f.doc)
+		if f.s.watch.w == nil && !f.s.hidden { // no notice will come
+			n := news{paths: map[string]bool{pathKey(f.path): true}}
+			f.s.gitSoon(n, false)
+			f.s.innerSoon(n)
+		}
 	}
 	if err == nil || errors.Is(err, textbuf.ErrChanged) {
 		f.load() // what is there now; if it isn't ours, it asks

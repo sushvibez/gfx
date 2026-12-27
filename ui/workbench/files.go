@@ -31,6 +31,10 @@ type fileNode struct {
 	kids          []*fileNode
 	again         bool // asked for while reading
 	pace          pace // of reading it after notices
+
+	mark    mark
+	inside  bool // mark is that of something in the folder
+	marksOf int  // Workbench.marksNew when it was looked up
 }
 
 // readDir is os.ReadDir; a test counts the calls.
@@ -126,9 +130,16 @@ func (f *files) load(n *fileNode) {
 		began := time.Now()
 		des, err := readDir(n.path)
 		kids := make([]*fileNode, 0, len(des))
+		repos, looked := map[string][]string{}, 0
 		for _, d := range des {
 			if d.Name() == ".git" {
 				continue
+			}
+			if d.IsDir() && looked < maxProbe {
+				looked++
+				if p := filepath.Join(n.path, d.Name()); repoAt(p) {
+					repos[p] = gitDirs(p)
+				}
 			}
 			kids = append(kids, &fileNode{name: d.Name(), path: filepath.Join(n.path, d.Name()), dir: d.IsDir()})
 		}
@@ -162,6 +173,9 @@ func (f *files) load(n *fileNode) {
 				}
 			}
 			n.kids, n.read, n.reading, n.err = kids, true, false, ""
+			if f.root != nil && within(f.Shell.project, n.path) {
+				f.Shell.foundRepos(n.path, repos)
+			}
 			if n.again {
 				n.again = false
 				f.load(n)
@@ -254,6 +268,18 @@ func (f *files) list() []Row {
 		if depth == 0 {
 			r.Detail = filepath.Dir(n.path)
 		}
+		if n.marksOf != f.Shell.marksNew {
+			n.marksOf = f.Shell.marksNew
+			n.mark, n.inside = f.Shell.markOf(n.path, n.dir)
+		}
+		if n.mark != markNone {
+			col := n.mark.color(ui.RGBA{}, f.Shell)
+			if r.State = markSay[n.mark].word; n.inside {
+				r.Dot, r.State = col, r.State+" files in it"
+			} else {
+				r.Mark, r.LabelColor = markSay[n.mark].letter, col
+			}
+		}
 		out = append(out, r)
 		if !r.Expanded {
 			return
@@ -316,7 +342,17 @@ func (f *files) Actions() []Action {
 	if f.root == nil {
 		return nil
 	}
-	return []Action{{"collapse", "Collapse all", f.collapse}, {"refresh", "Refresh", f.refresh}}
+	acts := []Action{}
+	if f.Shell.git.marks != nil || len(f.Shell.inner.list) > 0 {
+		acts = append(acts, Action{"info", "What the Git marks mean", f.Shell.openLegend})
+	}
+	return append(acts, []Action{{"collapse", "Collapse all", f.collapse}, {"refresh", "Refresh", func() {
+		f.refresh()
+		if f.Shell.git.read {
+			f.Shell.refreshGit()
+			f.Shell.innerAll()
+		}
+	}}}...)
 }
 
 func (f *files) View() ui.Element {

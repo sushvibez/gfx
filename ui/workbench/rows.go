@@ -17,6 +17,9 @@ type Row struct {
 	LabelColor ui.RGBA // zero: the text colour
 	Detail     string  // after the label, dim
 	Chip       string  // at the end, in a box
+	Mark       string  // a letter at the very end, in the label's colour
+	Dot        ui.RGBA // or a dot there, zero for none
+	State      string  // what Mark or Dot say, for a screen reader
 	Expandable bool
 	Expanded   bool
 	Heading    bool // a section title: not selectable
@@ -89,6 +92,7 @@ const (
 	rowEnd   = 8  // free at a row's right end
 	barRoom  = 10 // of a scrollbar
 	paneSide = 6  // free at a list's sides
+	markW    = 14 // of a mark at the end
 )
 
 // indent is where a row's first part begins.
@@ -109,6 +113,9 @@ func (l *RowList) width(r Row) float32 {
 	}
 	if r.Chip != "" {
 		w += l.s.textWidth(r.Chip) + 2*chipPad + rowGap
+	}
+	if r.Mark != "" || r.Dot.A > 0 {
+		w += markW + rowGap
 	}
 	return w + 1 // for rounding
 }
@@ -218,7 +225,7 @@ func (l *RowList) View(dbl bool) ui.Element {
 		sc := l.list.Scroll()
 		hidden := max(sc.MaxX()-sc.X, 0)
 		box := ui.Div().Key(r.Key).Row().H(l.h).Padding(0, rowEnd+hidden, 0, indent(r)).Gap(rowGap).Rounded(5).ItemsCenter().Clip().
-			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
+			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Description: r.State, Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
 		switch {
 		case r.Key == l.Selected && focused:
 			box.Bg(c.RowFocus)
@@ -274,6 +281,13 @@ func (l *RowList) View(dbl bool) ui.Element {
 		box.Children(s.text(r.Label, col), s.text(r.Detail, c.Faint).Grow().Truncate())
 		if r.Chip != "" {
 			box.Children(ui.Div().Row().H(20).PadXY(chipPad, 0).Rounded(4).Bg(c.Chip).ItemsCenter().Children(s.text(r.Chip, c.ChipText)))
+		}
+		if r.Mark != "" || r.Dot.A > 0 {
+			sign := ui.Element(s.text(r.Mark, col))
+			if r.Dot.A > 0 {
+				sign = markDot(r.Dot)
+			}
+			box.Children(ui.Div().Row().W(markW).JustifyCenter().ItemsCenter().Children(sign))
 		}
 		return box
 	}).Grow().Bars(barRoom, paneSide).ContentWidth(l.contentWidth()).BarColor(barColor))

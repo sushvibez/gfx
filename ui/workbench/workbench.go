@@ -129,6 +129,8 @@ type Workbench struct {
 
 	problems Problems
 	git      gitState
+	inner    innerRepos
+	marksNew int // counts the changes of git's and inner's marks
 	gone     goneFiles
 	watch    fileWatch
 	names    fileNames
@@ -335,6 +337,7 @@ func (s *Workbench) openProject(path string) {
 	}
 	s.gone.stop()
 	s.unwatch()
+	s.dropInner()
 	s.project, s.focus, s.git, s.names = path, "", gitState{}, fileNames{} // unwatch has ended the old list
 	s.firstLayout()
 	if s.cfg.dir != "" {
@@ -647,6 +650,7 @@ func (s *Workbench) Refresh() {
 	s.checkGone()
 	if s.git.read {
 		s.refreshGit()
+		s.innerAll()
 	}
 }
 
@@ -844,6 +848,7 @@ func (s *Workbench) addBuiltinCommands() {
 		{ID: "file.goto", Title: "Go to file...", Icon: "file", Keys: "Ctrl+P", Enabled: inProject, Run: s.openGoToFile},
 		{ID: "file.save", Title: "Save", Icon: "save", Keys: "Ctrl+S", Enabled: s.canSave, Run: s.saveFocused},
 		{ID: "file.saveAll", Title: "Save all", Icon: "save", Keys: "Ctrl+Shift+S", Enabled: func() bool { return len(s.allKeepers()) > 0 }, Run: s.saveAll},
+		{ID: "git.marks", Title: "What the Git marks mean", Icon: "info", Enabled: inProject, Run: s.openLegend},
 		{ID: "layout.reset", Title: "Reset layout", Icon: "refresh", Run: s.ResetLayout},
 		{ID: "themes", Title: "Themes...", Icon: "settings", Run: s.openThemes},
 		{ID: "app.quit", Title: "Exit", Icon: "close", Keys: "Ctrl+Q", Run: s.quit},

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -39,14 +40,16 @@ type fileWatch struct {
 	again   bool // want has changed meanwhile
 
 	gitFull bool // the branches and the log are to be looked at too
-	git     pace
-	same    int             // looks at the repository that found nothing new
-	noise   map[string]bool // what had been written before them
+	git     gitPace
 
 	mu       sync.Mutex
-	gitDirs  []string // where the repository keeps its own files
+	gitDirs  []string   // where the repository keeps its own files
+	inner    []innerDir // and those inside the project
 	notesPad string
 }
+
+// innerDir is a folder in which the repository with that key keeps its files.
+type innerDir struct{ path, key string }
 
 // news is a watch.Change sorted by what it means.
 type news struct {
@@ -55,6 +58,8 @@ type news struct {
 	files bool            // there are such
 	repo  bool            // the branch, the index or a ref has changed
 	begun bool            // a .git has come or gone
+	at    []string        // the folders that it is in
+	inner map[string]bool // repo, for those inside the project
 }
 
 // pathKey is the same for all ways to write a path.
@@ -121,7 +126,10 @@ func (s *Workbench) unwatch() {
 		go x.w.Close() // it may wait for a drive that does not answer
 	}
 	x.git.stop()
-	x.w, x.want, x.setting, x.again, x.same, x.noise = nil, nil, false, false, 0, nil
+	for _, r := range s.inner.list {
+		r.pace.stop()
+	}
+	x.w, x.want, x.setting, x.again = nil, nil, false, false
 	s.dropNames() // nothing would keep them up to date
 }
 
@@ -132,6 +140,9 @@ func (s *Workbench) watchFiles() {
 	if s.hidden || s.project == "" {
 		s.unwatch()
 		return
+	}
+	if !web && !s.git.read && !s.git.reading && s.wantsMarks() && !cloudSynced(s.project, cloudRoots()) {
+		s.refreshGit()
 	}
 	if x.none || s.opts.Sync && !watchSync {
 		return
@@ -212,8 +223,14 @@ func (s *Workbench) setWatch(first bool) {
 		dirs := gitDirs(project)
 		x.mu.Lock()
 		x.gitDirs = dirs
+		all := slices.Clone(dirs)
+		for _, d := range x.inner {
+			if !slices.Contains(all, d.path) {
+				all = append(all, d.path)
+			}
+		}
 		x.mu.Unlock()
-		_ = w.Set(append(slices.Clone(want), gitFolders(project, dirs)...))
+		_ = w.Set(append(slices.Clone(want), gitFolders(project, all)...))
 		s.Post(func() {
 			if x.w != w {
 				return
@@ -314,7 +331,7 @@ func gitMatters(rel string) bool {
 // sort says what a change means. It runs on the watcher's goroutine.
 func (x *fileWatch) sort(c watch.Change) news {
 	x.mu.Lock()
-	dirs := x.gitDirs
+	dirs, inner := x.gitDirs, x.inner
 	x.mu.Unlock()
 	n := news{Change: c, paths: make(map[string]bool, len(c.Paths))}
 	const dotGit = string(filepath.Separator) + ".git"
@@ -330,7 +347,17 @@ func (x *fileWatch) sort(c watch.Change) news {
 		if i := strings.LastIndex(p, dotGit); !own && i >= 0 { // of a repository inside, or a new one
 			rest := p[i+len(dotGit):]
 			own = rest == "" || os.IsPathSeparator(rest[0])
-			n.begun = n.begun || rest == ""
+			if rest == "" {
+				n.begun, n.at = true, append(n.at, p[:i])
+			}
+		}
+		for _, d := range inner {
+			if rel, err := filepath.Rel(d.path, p); err == nil && filepath.IsLocal(rel) && gitMatters(rel) {
+				if n.inner == nil {
+					n.inner = map[string]bool{}
+				}
+				n.inner[d.key] = true
+			}
 		}
 		if !own {
 			n.files = true
@@ -359,12 +386,20 @@ func (s *Workbench) noticed(n news) {
 		if !synced {
 			s.refreshDocuments()
 			s.gitSoon(n, true)
+			s.innerSoon(n)
 		}
 		return
 	}
 	if h := s.panes[FilesID]; h != nil && len(n.Names) > 0 {
 		if f, ok := h.pane.(*files); ok {
 			f.changed(n.Names)
+		}
+	}
+	if h := s.panes[FilesID]; h != nil && len(n.at) > 0 {
+		if f, ok := h.pane.(*files); ok { // which look for repositories
+			for _, d := range n.at {
+				f.changed([]string{filepath.Dir(d)})
+			}
 		}
 	}
 	if n.paths[pad] {
@@ -402,6 +437,7 @@ func (s *Workbench) noticed(n news) {
 	if n.files || n.repo || n.begun {
 		s.gitSoon(n, n.repo || n.begun)
 	}
+	s.innerSoon(n)
 }
 
 // touches reports whether a path, or a folder it is in, is among those that
@@ -433,30 +469,76 @@ func (n news) ends(rel string) bool {
 // and less often while that changes nothing.
 func (s *Workbench) gitSoon(n news, full bool) {
 	x := &s.watch
-	if !s.git.read && !s.git.reading {
+	if !s.git.read && !s.git.reading || s.git.none && !n.begun && !n.All {
+		return
+	}
+	if !full && !slices.ContainsFunc(slices.Collect(maps.Keys(n.paths)), s.tells) {
 		return
 	}
 	x.gitFull = x.gitFull || full
-	fresh := full
-	for p := range n.paths {
-		if !x.noise[p] && len(x.noise) < 4096 {
-			if x.noise == nil {
-				x.noise = map[string]bool{}
-			}
-			x.noise[p], fresh = true, true
-		}
-	}
-	if fresh && x.same > 1 {
-		x.same = 1
-		x.git.hurry(gitRest)
-	}
-	s.soon(&x.git, s.readGit)
+	x.git.hear(n.paths, full)
+	s.soon(&x.git.pace, s.readGit)
 }
 
-// gitRead sets the rest after a look at the repository that took d.
-func (x *fileWatch) gitRead(d time.Duration, news bool) {
-	if x.same++; news {
-		x.same, x.noise = 0, nil
+// innerSoon looks at the repositories inside the project that something has
+// changed in.
+func (s *Workbench) innerSoon(n news) {
+	if len(s.inner.list) == 0 {
+		return
 	}
-	x.git.rest(max(4*d, gitRest) << min(max(x.same-1, 0), 6))
+	in := map[*innerRepo]map[string]bool{}
+	for p := range n.paths {
+		if x, rel := s.innerOf(p); x != nil && x.marks.under(rel) != markIgnored {
+			if in[x] == nil {
+				in[x] = map[string]bool{}
+			}
+			in[x][p] = true
+		}
+	}
+	for k, x := range s.inner.list {
+		if own := n.All || n.inner[k]; own || in[x] != nil {
+			x.pace.hear(in[x], own)
+			s.soon(&x.pace.pace, func() {
+				x.want = true
+				s.readInner()
+			})
+		}
+	}
+}
+
+// gitPace is the pace of looking at a repository.
+type gitPace struct {
+	pace
+	same  int             // looks that found nothing new
+	noise map[string]bool // what had been written before them
+}
+
+func (g *gitPace) stop() {
+	g.pace.stop()
+	g.same, g.noise = 0, nil
+}
+
+// hear notes that these files have changed, or with full more than files.
+func (g *gitPace) hear(paths map[string]bool, full bool) {
+	fresh := full
+	for p := range paths {
+		if !g.noise[p] && len(g.noise) < 4096 {
+			if g.noise == nil {
+				g.noise = map[string]bool{}
+			}
+			g.noise[p], fresh = true, true
+		}
+	}
+	if fresh && g.same > 1 {
+		g.same = 1
+		g.hurry(gitRest)
+	}
+}
+
+// looked sets the rest after a look that took d.
+func (g *gitPace) looked(d time.Duration, news bool) {
+	if g.same++; news {
+		g.same, g.noise = 0, nil
+	}
+	g.rest(max(4*d, gitRest) << min(max(g.same-1, 0), 6))
 }

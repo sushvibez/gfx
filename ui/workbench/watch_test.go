@@ -270,7 +270,7 @@ func TestWatchedGit(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var looks atomic.Int32
 			was := runGit
-			runGit = func(d string) ([]byte, error) { looks.Add(1); return was(d) }
+			runGit = func(d string, ignored bool) ([]byte, error) { looks.Add(1); return was(d, ignored) }
 			defer func() { runGit = was }()
 			w := watching(t, Options{Project: dir})
 			w.s.Open(GitID)
@@ -316,7 +316,7 @@ func TestWatchMany(t *testing.T) {
 	dir, _ := repository(t)
 	var looks atomic.Int32
 	was := runGit
-	runGit = func(d string) ([]byte, error) { looks.Add(1); return was(d) }
+	runGit = func(d string, ignored bool) ([]byte, error) { looks.Add(1); return was(d, ignored) }
 	defer func() { runGit = was }()
 	many := filepath.Join(dir, "many")
 	if err := os.Mkdir(many, 0o700); err != nil {
@@ -377,7 +377,7 @@ func TestWatchNotSynced(t *testing.T) {
 	w := watching(t, Options{Project: dir})
 	var looks atomic.Int32
 	was := runGit
-	runGit = func(string) ([]byte, error) { looks.Add(1); return nil, nil }
+	runGit = func(string, bool) ([]byte, error) { looks.Add(1); return nil, nil }
 	defer func() { runGit = was }()
 	w.s.git.read = true
 	w.s.OpenFile(filepath.Join(dir, "a.txt"))

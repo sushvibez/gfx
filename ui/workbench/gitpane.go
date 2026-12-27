@@ -727,11 +727,11 @@ func (p *gitPane) treeRows() []Row {
 func (s *Workbench) statusColor(b byte) ui.RGBA {
 	c := s.colors
 	switch b {
-	case 'A', 'C':
+	case 'A', 'C', '?': // as in the file tree
 		return c.Green
 	case 'D':
 		return c.Muted
-	case 'U', '?':
+	case 'U':
 		return c.Red
 	}
 	return c.Blue

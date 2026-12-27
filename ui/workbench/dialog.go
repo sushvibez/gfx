@@ -25,7 +25,8 @@ type dialog struct {
 	careful, chosen bool
 
 	folder *folderPick
-	line   *ui.InputState // of Prompt
+	view   func(width float32) ui.Element // something to read, with only one button
+	line   *ui.InputState                 // of Prompt
 	themes *themePick
 }
 
@@ -129,7 +130,7 @@ func (s *Workbench) dialogView() ui.Element {
 	if d.themes != nil {
 		w = min(780, s.w-24)
 	}
-	if d.folder != nil || len(d.others) > 1 {
+	if d.folder != nil || d.view != nil || len(d.others) > 1 {
 		w = min(560, s.w-24)
 	}
 	box := ui.Div().Col().W(w).P(18).Gap(12).Rounded(10).Bg(c.Popup).Border(1, c.PopupLine).Shadow(28, 0, 10, ui.RGBA{A: 0.45})
@@ -139,6 +140,8 @@ func (s *Workbench) dialogView() ui.Element {
 		box.Children(s.themesView(d.themes, w-36))
 	case d.folder != nil:
 		s.folderView(box, d.folder, w-36)
+	case d.view != nil:
+		box.Children(d.view(w - 36))
 	default:
 		for _, line := range strings.Split(d.text, "\n") {
 			box.Children(ui.Wrapped(line, c.Muted, w-36).SizePx(fontPx))
@@ -154,6 +157,7 @@ func (s *Workbench) dialogView() ui.Element {
 	yes := filled(d.yes, s.acceptDialog)
 	row := ui.Div().Row().Gap(8).Padding(4, 0, 0, 0).Children(ui.Div().Grow())
 	switch {
+	case d.view != nil:
 	case d.careful && !d.chosen:
 		row.Children(filled("Cancel", s.cancelDialog))
 		yes = s.outlineButton("", d.yes, s.acceptDialog)
