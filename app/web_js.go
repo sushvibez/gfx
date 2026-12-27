@@ -4,6 +4,8 @@ package app
 
 import (
 	"fmt"
+	"strings"
+	"sync"
 	"syscall/js"
 	"time"
 )
@@ -200,9 +202,15 @@ func NewWindow(o Options) (*Window, error) {
 			e := args[0]
 			key := e.Get("key").String()
 			ke := KeyEvent{Down: down, Key: domKeys[key],
-				Shift: e.Get("shiftKey").Bool(), Ctrl: e.Get("ctrlKey").Bool()}
+				Shift: e.Get("shiftKey").Bool(), Ctrl: e.Get("ctrlKey").Bool(), Alt: e.Get("altKey").Bool()}
 			if ke.Key == KeyNone && len([]rune(key)) == 1 {
 				ke.Rune = []rune(key)[0]
+			}
+			if MacKeys() {
+				ke.Ctrl = ke.Ctrl || e.Get("metaKey").Bool()
+				if ke.Rune != 0 {
+					ke.Alt = false // Option with a letter types another letter
+				}
 			}
 			// A keyup's key is read with the current Shift state, so a
 			// release carries the rune its keydown typed (by e.code, the
@@ -360,6 +368,15 @@ func SetClipboardText(s string) {
 		cb.Call("writeText", s).Call("catch", fail)
 	}
 }
+
+var macKeys = sync.OnceValue(func() bool {
+	p := js.Global().Get("navigator").Get("platform")
+	return p.Type() == js.TypeString && strings.HasPrefix(p.String(), "Mac")
+})
+
+// MacKeys reports whether the keyboard is a Mac's: the Command key comes as
+// Ctrl then, and words are moved by with Alt (Option).
+func MacKeys() bool { return macKeys() }
 
 // isClipboardChord reports a Ctrl+C / Ctrl+V / Ctrl+X keydown: left to the
 // browser so its copy/paste/cut events fire (the paste one carries the
