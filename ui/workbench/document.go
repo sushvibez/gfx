@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sushvibez/gfx/app"
+	corefiles "github.com/sushvibez/gfx/core/files"
 	"github.com/sushvibez/gfx/ui"
 	"github.com/sushvibez/gfx/ui/codeview"
 	"github.com/sushvibez/gfx/ui/git"
@@ -113,7 +114,7 @@ func hasText(path string) bool {
 	if err != nil || !st.Mode().IsRegular() {
 		return false
 	}
-	h, err := os.Open(path)
+	h, err := corefiles.Open(path)
 	if err != nil {
 		return false
 	}
@@ -220,6 +221,8 @@ type filePane struct {
 	pageE string
 	line  int // to go to once there is text
 	build uint64
+	pace  pace
+	twice bool // see settling
 }
 
 type fileInfo struct {
@@ -346,7 +349,7 @@ func readFile(path string, old *fileInfo, plain bool) (l loaded) {
 		l.same = true
 		return l
 	}
-	h, err := os.Open(path)
+	h, err := corefiles.Open(path) // others may be replacing it
 	if err != nil {
 		return loaded{err: err}
 	}
@@ -387,14 +390,35 @@ func (f *filePane) load() {
 	}
 	path, plain := f.path, f.viewer == nil
 	f.s.background(func() func() {
+		began := time.Now()
 		l := readFile(path, old, plain)
-		return func() { f.got(l) }
+		took := time.Since(began)
+		return func() {
+			f.pace.rest(4 * took)
+			f.got(l)
+		}
 	})
+}
+
+// settling reports whether the file is probably being written just now: it
+// is empty where there was text, or the other program keeps it to itself. It
+// is looked at once more then, before the view loses its place.
+func (f *filePane) settling(l loaded) bool {
+	odd := f.read && f.err == "" && f.info.size > 0 &&
+		(l.err != nil && !errors.Is(l.err, os.ErrNotExist) || l.err == nil && !l.same && l.info.size == 0)
+	if !odd || f.twice || f.s.opts.Sync && !watchSync {
+		f.twice = false
+		return false
+	}
+	f.twice = true
+	time.AfterFunc(300*time.Millisecond, func() { f.s.Post(f.load) })
+	return true
 }
 
 func (f *filePane) got(l loaded) {
 	f.reading = false
 	switch {
+	case f.settling(l):
 	case l.err != nil && f.read && f.err == "" && errors.Is(l.err, os.ErrNotExist):
 		f.gone = true // what was read stays for as long as the tab does
 		f.s.checkGone()

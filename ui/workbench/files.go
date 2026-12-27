@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
@@ -29,6 +30,7 @@ type fileNode struct {
 	err           string
 	kids          []*fileNode
 	again         bool // asked for while reading
+	pace          pace // of reading it after notices
 }
 
 // readDir is os.ReadDir; a test counts the calls.
@@ -56,7 +58,62 @@ func (f *files) expand(n *fileNode) {
 	if !n.read {
 		f.load(n)
 	}
+	f.Shell.watchFiles()
 	f.Shell.Redraw()
+}
+
+// expanded are the folders whose content is in the tree.
+func (f *files) expanded() (out []string) {
+	var visit func(n *fileNode)
+	visit = func(n *fileNode) {
+		if n.dir && n.open {
+			out = append(out, n.path)
+			for _, k := range n.kids {
+				visit(k)
+			}
+		}
+	}
+	if f.root != nil {
+		visit(f.root)
+	}
+	return out
+}
+
+// changed reads these folders again, as far as the tree has them.
+func (f *files) changed(folders []string) {
+	for _, d := range folders {
+		n := f.node(d)
+		switch {
+		case n == nil || !n.dir:
+		case n.open:
+			f.Shell.soon(&n.pace, func() { f.load(n) })
+		default:
+			n.read = false // at its next expansion
+		}
+	}
+}
+
+// node is the tree's entry for a path, nil when it has not been read.
+func (f *files) node(path string) *fileNode {
+	if f.root == nil {
+		return nil
+	}
+	rel, err := filepath.Rel(f.root.path, path)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil
+	}
+	n := f.root
+	if rel == "." {
+		return n
+	}
+	for name := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		i := slices.IndexFunc(n.kids, func(k *fileNode) bool { return pathKey(k.name) == pathKey(name) })
+		if i < 0 {
+			return nil
+		}
+		n = n.kids[i]
+	}
+	return n
 }
 
 func (f *files) load(n *fileNode) {
@@ -66,6 +123,7 @@ func (f *files) load(n *fileNode) {
 	}
 	n.reading = true
 	f.Shell.background(func() func() {
+		began := time.Now()
 		des, err := readDir(n.path)
 		kids := make([]*fileNode, 0, len(des))
 		for _, d := range des {
@@ -83,7 +141,17 @@ func (f *files) load(n *fileNode) {
 			}
 			return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 		})
+		took := time.Since(began)
 		return func() {
+			n.pace.rest(8 * took)
+			if err != nil { // what was in it stays for its return
+				n.read, n.reading, n.err = true, false, "Could not read this folder: "+err.Error()
+				if n.again {
+					n.again = false
+					f.load(n)
+				}
+				return
+			}
 			old := map[string]*fileNode{}
 			for _, k := range n.kids {
 				old[k.name] = k
@@ -94,9 +162,6 @@ func (f *files) load(n *fileNode) {
 				}
 			}
 			n.kids, n.read, n.reading, n.err = kids, true, false, ""
-			if err != nil {
-				n.err = "Could not read this folder: " + err.Error()
-			}
 			if n.again {
 				n.again = false
 				f.load(n)
@@ -196,6 +261,7 @@ func (f *files) list() []Row {
 		switch {
 		case n.err != "":
 			out = append(out, Row{Depth: depth + 1, Icon: "warning", IconColor: f.Shell.colors.Yellow, Label: n.err, LabelColor: f.Shell.colors.Muted, Key: n.path + "\x00error"})
+			return
 		case n.reading && !n.read:
 			out = append(out, Row{Depth: depth + 1, Label: "Reading...", LabelColor: f.Shell.colors.Faint, Key: n.path + "\x00reading"})
 		case len(n.kids) == 0:

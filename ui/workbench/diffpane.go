@@ -6,6 +6,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
@@ -65,6 +66,7 @@ type diffPane struct {
 	err            string
 	reading, again bool
 	build          uint64
+	pace           pace
 }
 
 func newDiff(c Context) (Pane, error) {
@@ -124,13 +126,16 @@ func (d *diffPane) load() {
 	d.reading = true
 	repo, spec, old := git.Repo{Dir: d.c.Project}, d.spec, d.raw
 	d.s.background(func() func() {
+		began := time.Now()
 		raw, err := repo.Diff(spec)
+		took := time.Since(began)
 		var text *git.Text
 		if err == nil && (raw != old || old == "") {
 			text = git.ParseDiff(spec.Path, raw)
 		}
 		return func() {
 			d.reading = false
+			d.pace.rest(max(4*took, gitRest))
 			switch {
 			case err != nil:
 				d.err = err.Error()

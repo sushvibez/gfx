@@ -159,15 +159,36 @@ func (v *View) SetSource(s Source) {
 	v.Replace(s)
 }
 
-// Replace shows a newer state of the same text: the view stays where it is.
+// Replace shows a newer state of the same text: the view stays where it is,
+// and so does the selection where the text in it is the same.
 func (v *View) Replace(s Source) {
+	old := v.src
 	v.src = s
-	v.anchor, v.caret = v.inside(v.anchor), v.inside(v.caret)
-	if v.anchor != v.caret {
-		v.anchor = v.caret // it may be other text now
+	if v.anchor != v.caret && !v.sameSelected(old) {
+		v.caret = v.inside(v.caret)
+		v.anchor = v.caret
 	}
+	v.anchor, v.caret = v.inside(v.anchor), v.inside(v.caret)
 	v.search(false)
 	v.o.Redraw()
+}
+
+// sameSelected reports whether the selected rows are as they were in the old
+// source. A very long selection is not compared, and counts as changed.
+func (v *View) sameSelected(old Source) bool {
+	from, to := v.anchor.Row, v.caret.Row
+	if from > to {
+		from, to = to, from
+	}
+	if old == nil || to-from > 2000 || to >= v.src.Rows() || to >= old.Rows() {
+		return false
+	}
+	for i := from; i <= to; i++ {
+		if old.Row(i).Text != v.src.Row(i).Text {
+			return false
+		}
+	}
+	return true
 }
 
 // Source is what it shows.

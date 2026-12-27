@@ -546,6 +546,7 @@ func (s *Workbench) leave() {
 	}
 	s.saveNotes()
 	s.hidden = true
+	s.unwatch() // enter looks at everything again
 	for _, f := range s.onShow {
 		f(false)
 	}

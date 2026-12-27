@@ -130,6 +130,7 @@ type Workbench struct {
 	problems Problems
 	git      gitState
 	gone     goneFiles
+	watch    fileWatch
 	openers  map[string]func(path string)
 	asked    map[string]bool // the documents the user has opened since the start
 	inFront  bool            // the window has the keyboard
@@ -331,6 +332,7 @@ func (s *Workbench) openProject(path string) {
 		s.Say(err.Error())
 	}
 	s.gone.stop()
+	s.unwatch()
 	s.project, s.focus, s.git = path, "", gitState{}
 	s.firstLayout()
 	if s.cfg.dir != "" {
@@ -364,6 +366,7 @@ func (s *Workbench) openProject(path string) {
 	}
 	s.focusShown()
 	s.Redraw()
+	s.watchFiles()
 }
 
 // OnProject calls f after the project has changed, before its panes are
@@ -398,6 +401,7 @@ func (s *Workbench) layoutChanged() {
 			s.Say("Could not save the layout: " + err.Error())
 		}
 	}
+	s.watchFiles() // other files may be open
 	s.Redraw()
 }
 
@@ -628,6 +632,10 @@ func (s *Workbench) SetOpener(ext string, open func(path string)) { s.openers[ex
 func (s *Workbench) Refresh() {
 	if s.hidden || s.project == "" {
 		return // enter will
+	}
+	watched := s.watch.w != nil
+	if s.watchFiles(); watched && s.watch.w != nil {
+		s.setWatch(false) // a drive that was away may be there again
 	}
 	s.FilesChanged()
 	s.refreshDocuments()

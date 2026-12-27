@@ -3,8 +3,10 @@ package workbench
 import (
 	"errors"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sushvibez/gfx/ui/dock"
 	"github.com/sushvibez/gfx/ui/git"
@@ -82,6 +84,13 @@ var runGit = func(dir string) ([]byte, error) {
 // refreshGit reads the status in the background, once at a time, and then
 // has the Git window look at the branches again.
 func (s *Workbench) refreshGit() {
+	s.watch.gitFull = true
+	s.readGit()
+}
+
+// readGit is refreshGit, but leaves the branches out unless gitFull asks for
+// them: a file that was written changes the status only.
+func (s *Workbench) readGit() {
 	if s.project == "" {
 		return
 	}
@@ -91,8 +100,12 @@ func (s *Workbench) refreshGit() {
 	}
 	dir := s.project
 	s.git.reading = true
+	full := s.watch.gitFull
+	s.watch.gitFull = false
 	s.background(func() func() {
+		began := time.Now()
 		out, err := runGit(dir)
+		took := time.Since(began)
 		return func() {
 			if s.project != dir {
 				return
@@ -110,12 +123,16 @@ func (s *Workbench) refreshGit() {
 				g = parseStatus(out)
 			}
 			g.read = true
+			was := s.git
 			s.git = g
+			s.watch.gitRead(took, was.branch != g.branch || was.upstream != g.upstream || was.ahead != g.ahead ||
+				was.behind != g.behind || was.err != g.err || !slices.Equal(was.files, g.files))
 			if again {
-				s.refreshGit()
+				s.watch.gitFull = s.watch.gitFull || full
+				s.readGit()
 				return
 			}
-			if h := s.panes[GitID]; h != nil && err == nil {
+			if h := s.panes[GitID]; h != nil && err == nil && full {
 				if p, ok := h.pane.(*gitPane); ok {
 					p.refresh()
 				}
