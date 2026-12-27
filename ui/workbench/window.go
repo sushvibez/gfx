@@ -414,6 +414,17 @@ func (w *Window) settle(list []*openProject, what string, then func()) {
 	s.askBusy(strings.Join(busy, "\n"), what, func() { s.askKeepers(keep, strings.Join(unsaved, "\n"), what, then) })
 }
 
+// Busy reports whether closing the window would stop or lose work in a pane
+// of any project: whether QuitThen would ask.
+func (w *Window) Busy() bool {
+	for _, wb := range w.Workbenches() {
+		if keep, _ := wb.keepers(""); len(keep) > 0 || wb.busy("") != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Quit closes the window, asking first if that would stop or lose work.
 func (w *Window) Quit() {
 	if w.o.Leave == nil {

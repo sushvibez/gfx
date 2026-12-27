@@ -434,7 +434,13 @@ func TestHide(t *testing.T) {
 	x.s = x.win.Current()
 	x.s.Open(canvasID)
 	x.frame()
+	if x.win.Busy() {
+		t.Error("busy with nothing")
+	}
 	x.panes[dirs[1]][canvasID].busy = "An export is running."
+	if !x.win.Busy() {
+		t.Error("not busy with an export")
+	}
 	x.win.Hide()
 	x.win.Quit()
 	if x.win.Hidden() || x.win.Current().dialog == nil || x.win.closing {
