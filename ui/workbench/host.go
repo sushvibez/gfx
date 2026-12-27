@@ -49,11 +49,11 @@ func findFont(name string) string {
 // falls back to the interface font.
 func setFonts(r *render.Renderer2D) {
 	for family, file := range map[string]string{familySemibold: "Inter-SemiBold.ttf", FamilyCode: "JetBrainsMono-Regular.ttf"} {
-		if b, err := os.ReadFile(findFont(file)); err == nil {
+		if b, err := app.MapFile(findFont(file)); err == nil {
 			r.RegisterFont(family, b)
 		}
 	}
-	if b, err := os.ReadFile(findFont("JetBrainsMono-Medium.ttf")); err == nil {
+	if b, err := app.MapFile(findFont("JetBrainsMono-Medium.ttf")); err == nil {
 		r.RegisterFontStyled(FamilyCode, render.StyleBold, b)
 	}
 }

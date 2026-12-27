@@ -1,12 +1,11 @@
 package shell
 
 import (
-	"os"
-
 	"golang.org/x/image/font/gofont/gobold"
 	"golang.org/x/image/font/gofont/gobolditalic"
 	"golang.org/x/image/font/gofont/goitalic"
 
+	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/render"
 )
 
@@ -128,7 +127,7 @@ var defaultStyleFiles = map[string]styledFaces{
 func registerStyledFaces(r *render.Renderer2D, family string, faces styledFaces) {
 	for style, paths := range faces {
 		for _, p := range paths {
-			b, err := os.ReadFile(p)
+			b, err := app.MapFile(p)
 			if err != nil {
 				continue
 			}

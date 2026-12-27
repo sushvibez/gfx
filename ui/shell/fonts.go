@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/image/font/gofont/goregular"
 
+	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/render"
 )
 
@@ -105,7 +106,7 @@ var namedFamilyFiles = map[string][]string{
 func registerNamedFonts(r *render.Renderer2D) {
 	for family, paths := range namedFamilyFiles {
 		for _, p := range paths {
-			if b, err := os.ReadFile(p); err == nil {
+			if b, err := app.MapFile(p); err == nil {
 				r.RegisterFont(family, b)
 				break
 			}
@@ -184,17 +185,17 @@ var appDir = sync.OnceValue(func() string {
 // runs in whatever folder its user is in.
 func readFallback(p string) ([]byte, error) {
 	if name, ok := strings.CutPrefix(p, "build/fonts/"); ok {
-		if b, err := os.ReadFile(filepath.Join(appDir(), "fonts", name)); err == nil {
+		if b, err := app.MapFile(filepath.Join(appDir(), "fonts", name)); err == nil {
 			return b, nil
 		}
 	}
-	return os.ReadFile(p)
+	return app.MapFile(p)
 }
 
 // fallbackFontBytes returns CJK fallback font bytes if one is available, else nil.
 func fallbackFontBytes() []byte {
 	if p := os.Getenv("GFX_CJK_FONT"); p != "" {
-		if b, err := os.ReadFile(p); err == nil {
+		if b, err := app.MapFile(p); err == nil {
 			return b
 		}
 	}
@@ -243,7 +244,7 @@ var symbolFallbackFonts = [][]string{
 func symbolFontChain() [][]byte {
 	var chain [][]byte
 	if p := os.Getenv("GFX_SYMBOL_FONT"); p != "" {
-		if b, err := os.ReadFile(p); err == nil {
+		if b, err := app.MapFile(p); err == nil {
 			chain = append(chain, b)
 		}
 	}
@@ -269,7 +270,7 @@ var emojiFallbackFonts = []string{
 // emojiFontBytes returns color-emoji font bytes if a face is available.
 func emojiFontBytes() []byte {
 	if p := os.Getenv("GFX_EMOJI_FONT"); p != "" {
-		if b, err := os.ReadFile(p); err == nil {
+		if b, err := app.MapFile(p); err == nil {
 			return b
 		}
 	}
@@ -295,12 +296,12 @@ func defaultFontBytes() []byte {
 // bold/italic companions (see fonts_styled.go).
 func defaultFontFile() ([]byte, string) {
 	if p := os.Getenv("GFX_FONT"); p != "" {
-		if b, err := os.ReadFile(p); err == nil {
+		if b, err := app.MapFile(p); err == nil {
 			return b, p
 		}
 	}
 	for _, p := range gpuiFallbackFonts() {
-		if b, err := os.ReadFile(p); err == nil {
+		if b, err := app.MapFile(p); err == nil {
 			return b, p
 		}
 	}

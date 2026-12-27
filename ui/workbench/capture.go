@@ -79,7 +79,7 @@ func NewCaptureRenderer() (_ *CaptureRenderer, err error) {
 		return nil, err
 	}
 	c.free = append(c.free, c.r.Release)
-	ttf, err := os.ReadFile(findFont("Inter-Regular.ttf"))
+	ttf, err := app.MapFile(findFont("Inter-Regular.ttf"))
 	if err != nil {
 		ttf = goregular.TTF // the letters differ, the layout works
 	}
@@ -187,6 +187,10 @@ func (r *CaptureRenderer) capture(s surface, w, h int, scale float32) (*Capture,
 	}
 	return c, nil
 }
+
+// Device is what it draws on: Device().Allocations() tells what the window
+// keeps in graphics memory.
+func (c *Capture) Device() *gpu.Device { return c.device }
 
 // UI is the toolkit's side of the window, to send it clicks.
 func (c *Capture) UI() *ui.UI { return c.app.UI }
