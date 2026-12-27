@@ -3,7 +3,6 @@ package textbuf
 import (
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -13,8 +12,8 @@ import (
 )
 
 // ErrChanged says that a file on disk is not as it was when it was last read
-// or written here. Nothing was written.
-var ErrChanged = errors.New("the file was changed by another program")
+// or written here. Nothing was written, and Again looks at the contents next.
+var ErrChanged = files.ErrChanged
 
 // ErrTooLarge says that a file is larger than the limit. It is not read in
 // part, since saving a part would lose the rest.
@@ -99,9 +98,10 @@ func (f *File) Again(limit int64) (s string, changed bool, err error) {
 }
 
 // Write writes the text: beside the file first and then over it, so that
-// there is never half a file, with the permissions the old one had. If the
-// file has changed since it was last seen it gives ErrChanged. A file that
-// was deleted meanwhile is made again.
+// there is never half a file, with what belongs to the old one
+// (files.Rewrite). If the file has changed since it was last seen, or does
+// so while it is written, it gives ErrChanged. A file that was deleted
+// meanwhile is made again.
 func (f *File) Write(t Text) error { return f.write(t, false) }
 
 // Overwrite writes the text whatever is there now.
@@ -112,24 +112,22 @@ func (f *File) write(t Text, anyway bool) error {
 	if err != nil {
 		return err
 	}
-	if !anyway {
-		// By its contents: two changes may have the same time.
-		now := File{Path: f.Path}
-		switch _, err := now.look(0); {
-		case errors.Is(err, fs.ErrNotExist):
-		case err != nil:
-			return fmt.Errorf("can't tell whether it has changed: %w", err)
-		case !f.exists || now.hash != f.hash:
-			return ErrChanged
+	var mod time.Time // none: Again compares the contents
+	if anyway {
+		err = files.Rewrite(f.Path, data)
+	} else {
+		var was *files.Sum
+		if f.exists {
+			was = &f.hash
 		}
+		mod, err = files.RewriteIf(f.Path, data, was)
 	}
-	if err := files.Rewrite(f.Path, data); err != nil {
+	if err != nil {
+		if errors.Is(err, ErrChanged) {
+			f.mod = time.Time{} // size and time may be the same
+		}
 		return err
 	}
-	f.exists, f.size, f.hash = true, int64(len(data)), sha256.Sum256(data)
-	f.mod = time.Time{}
-	if st, err := os.Stat(f.Path); err == nil && st.Size() == f.size {
-		f.mod = st.ModTime()
-	}
+	f.exists, f.size, f.mod, f.hash = true, int64(len(data)), mod, sha256.Sum256(data)
 	return nil
 }

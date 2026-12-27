@@ -60,6 +60,15 @@ func TestReplaceMoreThanAsked(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	f.stop, f.going = stop, true
 	w.frame()
+	if w.named("Replace 1") {
+		t.Error("it can be replaced while the search goes on")
+	}
+	f.askReplace()
+	if w.s.dialog != nil {
+		t.Error("it asks while the search goes on")
+	}
+	f.going = false
+	w.frame()
 	w.press("Replace 1")
 	if ctx.Err() == nil { // what the search posts
 		f.results.Add(list[1])

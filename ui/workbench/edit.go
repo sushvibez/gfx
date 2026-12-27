@@ -27,6 +27,9 @@ func lockedFor(path string, st fs.FileInfo) string {
 	if st.Mode()&0o200 == 0 {
 		return "Read only: the file is marked as that."
 	}
+	if err := corefiles.Rewritable(st); err != nil {
+		return "Read only: " + err.Error() + "."
+	}
 	// Opening it changes nothing. Another program that has it open just now
 	// is no reason: saving will tell.
 	h, err := os.OpenFile(path, os.O_WRONLY, 0)
@@ -201,6 +204,9 @@ func (f *filePane) save() {
 func (f *filePane) wrote(err error) {
 	if err == nil {
 		f.gone, f.trouble, f.ends = false, "", endsOf(f.doc)
+	}
+	if errors.Is(err, textbuf.ErrChanged) {
+		f.info = fileInfo{} // size and time may be as they were
 	}
 	if err == nil || errors.Is(err, textbuf.ErrChanged) {
 		f.load() // what is there now; if it isn't ours, it asks

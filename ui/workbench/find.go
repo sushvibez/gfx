@@ -251,27 +251,33 @@ func said(s search.Summary, err error) string {
 
 func (f *finder) askReplace() {
 	n := f.results.Chosen()
-	if f.writing || f.request.Replace == nil || n == 0 {
+	if !f.canReplace() || n == 0 {
 		return
 	}
+	// What the question is about is what changes: the list as it is now.
+	request, list := f.request, slices.Clone(f.results.Files())
+	for i := range list {
+		list[i].Matches = slices.Clone(list[i].Matches)
+	}
 	files := 0
-	for _, x := range f.results.Files() {
+	for _, x := range list {
 		if slices.ContainsFunc(x.Matches, func(m search.Match) bool { return !m.Skip }) {
 			files++
 		}
 	}
 	places := count(n, "place")
 	f.s.AskCareful("Replace in "+count(files, "file")+"?", fmt.Sprintf("%s will change. The files are saved at once; tabs with unsaved changes stay unsaved.", places),
-		"Replace", f.replace)
+		"Replace", func() { f.replace(request, list) })
 }
 
-func (f *finder) replace() {
-	f.stop() // the search, if it goes on
-	f.writing, f.going = true, false
-	request, list := f.request, slices.Clone(f.results.Files())
-	for i := range list { // the boxes stay in use
-		list[i].Matches = slices.Clone(list[i].Matches)
-	}
+// canReplace reports whether the search that is listed was for replacing, has
+// ended, and is still what the fields say.
+func (f *finder) canReplace() bool {
+	return f.request.Replace != nil && !f.writing && !f.going && f.done == f.asked()
+}
+
+func (f *finder) replace(request search.Request, list []search.File) {
+	f.writing = true
 	request.Current = f.unsaved()
 	go func() {
 		out := search.Apply(context.Background(), request, list)
@@ -354,7 +360,7 @@ func (f *finder) View() ui.Element {
 	if f.replacing {
 		next()
 		bar.Children(field(f.with, "Replace with", fw))
-		if n := f.results.Chosen(); n > 0 && f.request.Replace != nil && !f.writing && f.done == f.asked() {
+		if n := f.results.Chosen(); n > 0 && f.canReplace() {
 			bar.Children(s.outlineButton("", fmt.Sprintf("Replace %d", n), f.askReplace))
 		}
 	}

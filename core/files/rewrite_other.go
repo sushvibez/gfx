@@ -3,35 +3,40 @@
 package files
 
 import (
+	"errors"
 	"io/fs"
 	"os"
-	"path/filepath"
-	"strconv"
 	"syscall"
-	"time"
 )
 
-// beside makes a file in the same folder. Its mode is what any new file
-// gets, which os.CreateTemp's is not.
-func beside(path string) (*os.File, error) {
-	for try := 0; ; try++ {
-		name := path + "." + strconv.FormatInt(time.Now().UnixNano()+int64(try), 36) + ".tmp"
-		if base := filepath.Base(name); len(base) > 250 {
-			name = filepath.Join(filepath.Dir(path), base[len(base)-40:])
-		}
-		f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
-		if !os.IsExist(err) || try > 100 {
-			return f, err
-		}
-	}
-}
+func losing(fs.FileInfo) error { return nil }
 
-// keep gives the new file the owner and the mode of the old.
-func keep(_, to string, old fs.FileInfo) error {
+func settled(path string) (Sum, error) { return sumOf(path) }
+
+// keep gives the new file the owner, the mode and the attributes of the old.
+func keep(path, to string, old fs.FileInfo) error {
 	if st, ok := old.Sys().(*syscall.Stat_t); ok {
 		if os.Chown(to, int(st.Uid), int(st.Gid)) != nil {
 			os.Chown(to, -1, int(st.Gid)) // the group alone, if one is in it
 		}
 	}
-	return os.Chmod(to, old.Mode()&(fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky))
+	if err := os.Chmod(to, old.Mode()&(fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky)); err != nil {
+		return err
+	}
+	return keepMore(path, to)
+}
+
+// place moves a file to where there is none: fs.ErrExist.
+func place(from, path string) error {
+	err := os.Link(from, path)
+	if err == nil {
+		return os.Remove(from)
+	}
+	if errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if _, e := os.Lstat(path); e == nil { // there are no hard links here
+		return &os.LinkError{Op: "rename", Old: from, New: path, Err: fs.ErrExist}
+	}
+	return os.Rename(from, path)
 }
