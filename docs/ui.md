@@ -166,7 +166,7 @@ A tool that is worked in all day (an editor, a CAD program, a console) needs
 more window than `shell.RunUI` gives. `ui/workbench` is that window: a title
 bar with the project switcher, rails of icons, tool windows docked at the
 left, the right and the bottom, tabs that split side by side and stacked, a
-status bar, menus, a command palette, a dark and a light theme.
+status bar, menus, a command palette, and themes (`ui/theme`).
 `examples/workbench` is a complete small program.
 
 ```go

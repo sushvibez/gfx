@@ -580,6 +580,7 @@ var wndProc = sync.OnceValue(func() uintptr {
 				w.keepMaximized(lparam)
 			}
 		case wmSettingChange:
+			systemSettings.Add(1)
 			if w != nil && wparam == spiSetWorkArea {
 				w.refitMaximized()
 			}

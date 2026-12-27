@@ -17,6 +17,8 @@ import (
 	"github.com/sushvibez/gfx/md/mdrender"
 	"github.com/sushvibez/gfx/md/mdui"
 	"github.com/sushvibez/gfx/ui"
+	"github.com/sushvibez/gfx/ui/syntax"
+	"github.com/sushvibez/gfx/ui/theme"
 	"github.com/sushvibez/gfx/ui/workbench"
 )
 
@@ -38,7 +40,7 @@ type page struct {
 	d      workbench.Document
 	view   *mdui.View
 	images *mdrender.Images
-	dark   bool
+	theme  theme.Theme // of view
 	src    string
 	scroll ui.ScrollState
 }
@@ -63,13 +65,14 @@ func (p *page) Update(data []byte) error {
 }
 
 func (p *page) make() {
-	c := p.d.Shell.Colors()
-	p.dark = c.Dark
-	o := mdui.Light(14.5)
-	if p.dark {
+	p.theme = p.d.Shell.Theme()
+	c, o := p.theme.Colors, mdui.Light(14.5)
+	if c.Dark {
 		o = mdui.Dark(14.5)
 	}
-	o.Style.Text, o.Style.Muted, o.Style.Link = c.Text, c.Muted, c.Blue
+	o.Style.Text, o.Style.Muted, o.Style.Link, o.Style.Check = c.Text, c.Muted, c.Blue, c.Green
+	o.Style.Code, o.Style.CodeBg = p.theme.Kinds[syntax.Plain], p.theme.Diff.Hunk
+	o.Style.Rule, o.Style.HeaderBg = c.Outline, p.theme.Diff.Hunk
 	o.Images, o.OnLink = p.images, p.follow
 	p.view = mdui.NewView(p.src, o)
 	p.view.OnScroll = func(y float32) { p.scroll.Y = max(y-8, 0); p.d.Redraw() }
@@ -99,7 +102,7 @@ func (p *page) follow(dest string) {
 }
 
 func (p *page) View() ui.Element {
-	if p.view == nil || p.dark != p.d.Shell.Colors().Dark {
+	if p.view == nil || p.theme != p.d.Shell.Theme() {
 		p.make()
 	}
 	w := p.d.Shell.PaneWidth()

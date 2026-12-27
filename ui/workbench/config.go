@@ -56,7 +56,10 @@ func (c config) write(name string, v any) error {
 func (c config) layouts() dock.Store { return dock.Store{Dir: filepath.Join(c.dir, "layouts")} }
 
 type settings struct {
-	Theme string `json:"theme"` // "dark" or "light"
+	Theme string `json:"theme"` // an ID, or System
+	// What System stands for, "" for our own.
+	Dark  string `json:"dark,omitempty"`
+	Light string `json:"light,omitempty"`
 }
 
 // maxRecent is how many project folders are remembered.

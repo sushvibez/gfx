@@ -21,6 +21,7 @@ type dialog struct {
 	runNo  func()
 	folder *folderPick
 	line   *ui.InputState // of Prompt
+	themes *themePick
 }
 
 // Prompt asks for a line of text, which starts as value; run gets it when
@@ -90,14 +91,20 @@ func (s *Workbench) dialogKey(ev app.KeyEvent) bool {
 func (s *Workbench) dialogView() ui.Element {
 	c, d := s.colors, s.dialog
 	w := min(440, s.w-24)
+	if d.themes != nil {
+		w = min(780, s.w-24)
+	}
 	if d.folder != nil {
 		w = min(560, s.w-24)
 	}
 	box := ui.Div().Col().W(w).P(18).Gap(12).Rounded(10).Bg(c.Popup).Border(1, c.PopupLine).Shadow(28, 0, 10, ui.RGBA{A: 0.45})
 	box.Children(s.heading(d.title))
-	if d.folder != nil {
+	switch {
+	case d.themes != nil:
+		box.Children(s.themesView(d.themes, w-36))
+	case d.folder != nil:
 		s.folderView(box, d.folder, w-36)
-	} else {
+	default:
 		for _, line := range strings.Split(d.text, "\n") {
 			box.Children(ui.Wrapped(line, c.Muted, w-36).SizePx(fontPx))
 		}
@@ -107,7 +114,10 @@ func (s *Workbench) dialogView() ui.Element {
 	}
 	yes := ui.Div().Row().H(28).PadXY(14, 0).Rounded(5).ItemsCenter().Bg(c.Accent).OnClick(s.acceptDialog).
 		Role(ui.RoleButton, d.yes).Children(s.text(d.yes, c.OnAccent))
-	row := ui.Div().Row().Gap(8).Padding(4, 0, 0, 0).Children(ui.Div().Grow(), s.outlineButton("", "Cancel", s.closeDialog))
+	row := ui.Div().Row().Gap(8).Padding(4, 0, 0, 0).Children(ui.Div().Grow())
+	if d.themes == nil {
+		row.Children(s.outlineButton("", "Cancel", s.closeDialog))
+	}
 	if d.no != "" {
 		row.Children(s.outlineButton("", d.no, func() { s.closeDialog(); d.runNo() }))
 	}

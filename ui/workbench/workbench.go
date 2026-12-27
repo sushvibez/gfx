@@ -18,6 +18,7 @@ import (
 
 	"github.com/sushvibez/gfx/ui/dock"
 	"github.com/sushvibez/gfx/ui/keys"
+	"github.com/sushvibez/gfx/ui/theme"
 )
 
 // Options configures a workbench. The zero value is a window with no tools
@@ -59,8 +60,13 @@ type Options struct {
 	UpgradeLayout  func(*dock.Layout)
 	// Project is the folder to open; "" opens none.
 	Project string
-	// Theme is "dark" or "light"; "" is the saved one, dark at first.
+	// Theme is the ID of a theme ("dark", "light", "nord", …) or System; "" is
+	// the saved one, "dark" at first.
 	Theme string
+	// Themes are the program's own, beside the built-in ones.
+	Themes []theme.Palette
+	// ThemeSwitches are what else the chooser of themes offers.
+	ThemeSwitches []ThemeSwitch
 	// PickFolder replaces the workbench's own folder picker.
 	PickFolder func() (string, bool)
 	// EmbedsWindows is for panes that hold a window of another program
@@ -94,12 +100,16 @@ type Workbench struct {
 	onClose []func() // see OnClose
 	onShow  []func(bool)
 
-	opts   Options
-	cfg    config
-	app    *uishell.App
-	colors Colors
-	rev    core.Property[int]
-	w, h   float32 // window size, logical
+	opts    Options
+	cfg     config
+	app     *uishell.App
+	set     settings
+	theme   theme.Theme
+	colors  Colors // theme.Colors
+	sysDark bool   // what the system said last
+	sysSeen uint32 // app.SystemSettings then
+	rev     core.Property[int]
+	w, h    float32 // window size, logical
 
 	tools     map[string]*Tool
 	toolOrder []string
@@ -184,7 +194,9 @@ func New(o Options) *Workbench {
 	if o.Theme != "" {
 		set.Theme = o.Theme
 	}
-	s.applyTheme(set.Theme)
+	s.set, s.sysDark = set, true
+	s.applyTheme()
+	s.askSystem(true)
 
 	s.addBuiltinCommands()
 	for _, t := range o.Tools {
@@ -213,35 +225,6 @@ func New(o Options) *Workbench {
 
 // Colors is the palette in use.
 func (s *Workbench) Colors() Colors { return s.colors }
-
-func (s *Workbench) applyTheme(name string) {
-	s.colors = darkColors()
-	if name == "light" {
-		s.colors = lightColors()
-	}
-	ui.SetTheme(s.colors.uiTheme())
-	s.Redraw()
-}
-
-func (s *Workbench) themeName() string {
-	if s.colors.Dark {
-		return "dark"
-	}
-	return "light"
-}
-
-// SetTheme switches the window to "dark" or "light" and saves the choice.
-func (s *Workbench) SetTheme(name string) {
-	if s.win != nil {
-		for _, wb := range s.win.Workbenches() {
-			wb.applyTheme(name)
-		}
-	}
-	s.applyTheme(name)
-	if err := s.cfg.write("settings.json", settings{Theme: name}); err != nil {
-		s.Say("Could not save the settings: " + err.Error())
-	}
-}
 
 // Redraw asks for a frame, unless another project shows. UI goroutine only;
 // elsewhere use Post.
@@ -640,10 +623,14 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 		if on := s.app.Win.Focused(); on != s.inFront {
 			if s.inFront = on; on {
 				s.Refresh() // other programs had their turn
+				s.askSystem(false)
 			} else {
 				s.saveNotes()
 			}
 		}
+	}
+	if s.sysSeen != app.SystemSettings() {
+		s.askSystem(true)
 	}
 	if s.message != "" && time.Since(s.messageAt) > messageFor {
 		s.message = ""
@@ -806,8 +793,7 @@ func (s *Workbench) addBuiltinCommands() {
 			s.focusShown()
 		}},
 		{ID: "layout.reset", Title: "Reset layout", Icon: "refresh", Run: s.ResetLayout},
-		{ID: "theme.dark", Title: "Use dark theme", Icon: "settings", Enabled: func() bool { return !s.colors.Dark }, Run: func() { s.SetTheme("dark") }},
-		{ID: "theme.light", Title: "Use light theme", Icon: "settings", Enabled: func() bool { return s.colors.Dark }, Run: func() { s.SetTheme("light") }},
+		{ID: "themes", Title: "Themes...", Icon: "settings", Run: s.openThemes},
 		{ID: "app.quit", Title: "Quit", Icon: "close", Keys: "Ctrl+Q", Run: s.quit},
 	} {
 		if err := s.AddCommand(c); err != nil {

@@ -411,11 +411,12 @@ func TestPaletteRuns(t *testing.T) {
 	w := open(t, Options{})
 	w.key('p', 0, "cs")
 	w.frame()
-	w.typed("light")
+	w.typed("themes")
 	w.key(0, app.KeyEnter, "")
-	if w.s.Colors().Dark || w.s.palette != nil {
-		t.Fatal("the light theme was not picked")
+	if w.s.dialog == nil || w.s.palette != nil {
+		t.Fatal("the chooser of themes did not open")
 	}
+	w.key(0, app.KeyEscape, "")
 	if _, ok := match("xyz", "Reset layout"); ok {
 		t.Error("matched letters that are not there")
 	}

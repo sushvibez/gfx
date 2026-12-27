@@ -230,10 +230,7 @@ func (p *picture) draw(r *render.Renderer2D, rect ui.Rect) {
 		return
 	}
 	// Squares behind what can be seen through.
-	c, d := ui.RGB(0x2a2536), ui.RGB(0x363044)
-	if !p.s.colors.Dark {
-		c, d = ui.RGB(0xffffff), ui.RGB(0xebe7f1)
-	}
+	c, d := p.s.colors.Checker[0], p.s.colors.Checker[1]
 	r.PushClip(max(x, rect.X), max(y, rect.Y), max(min(x+w, rect.X+rect.W)-max(x, rect.X), 0), max(min(y+h, rect.Y+rect.H)-max(y, rect.Y), 0))
 	r.FillRect(rect.X, rect.Y, rect.W, rect.H, c)
 	const sq = 12

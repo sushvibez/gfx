@@ -223,13 +223,7 @@ func (s *Workbench) mainMenu() []MenuItem {
 }
 
 func (s *Workbench) settingsMenu() []MenuItem {
-	theme := func(name, label string, on bool) MenuItem {
-		return MenuItem{Label: label, Checked: on, Run: func() { s.SetTheme(name) }}
-	}
-	return []MenuItem{
-		{Label: "Theme"}, theme("dark", "Dark", s.colors.Dark), theme("light", "Light", !s.colors.Dark), {},
-		s.commandItem("layout.reset"), s.commandItem("palette"),
-	}
+	return []MenuItem{s.commandItem("themes"), {}, s.commandItem("layout.reset"), s.commandItem("palette")}
 }
 
 func (s *Workbench) projectMenu(x, y float32) {

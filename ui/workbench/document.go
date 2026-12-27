@@ -131,34 +131,11 @@ func (s *Workbench) PaneHeight() float32 { return s.partH }
 // CodeStyle is the look of a codeview in the workbench's colours.
 func (s *Workbench) CodeStyle() codeview.Style {
 	c := s.colors
-	st := codeview.Style{Family: FamilyCode, Size: 13, Back: c.Panel, Text: c.Text, Number: c.Faint, Muted: c.Muted,
-		Field: c.Back, FieldLine: c.Line, Bar: barColor, HunkText: c.Muted}
-	hex := func(k syntax.Kind, dark, light uint32) {
-		if !c.Dark {
-			dark = light
-		}
-		st.Kinds[k] = ui.RGB(dark)
-	}
-	hex(syntax.Comment, 0x7f848c, 0x6f7480)
-	hex(syntax.Keyword, 0xd08e6b, 0x0a3bb0)
-	hex(syntax.String, 0x7fb07a, 0x1a7a2f)
-	hex(syntax.Number, 0x4fb3c0, 0x1758d8)
-	hex(syntax.Type, 0x74b9c4, 0x0f6d80)
-	hex(syntax.Function, 0x6aaef2, 0x21627c)
-	hex(syntax.Key, 0xc08cc4, 0x871094)
-	hex(syntax.Tag, 0xd5b778, 0x0a3bb0)
-	hex(syntax.Heading, 0xe3c07a, 0x0a3bb0)
-	hex(syntax.Added, 0x7fb07a, 0x1a7a2f)
-	hex(syntax.Removed, 0xe0808a, 0xb02a37)
-	if c.Dark {
-		st.Select, st.Found, st.FoundNow = ui.RGB(0x43357a), ui.RGB(0x4d4526), ui.RGB(0x7a6417)
-		st.AddBack, st.DelBack, st.AddEmph, st.DelEmph = ui.RGB(0x20332a), ui.RGB(0x3a2528), ui.RGB(0x2f5a41), ui.RGB(0x6b3138)
-		st.HunkBack = ui.RGB(0x241f30)
-	} else {
-		st.Select, st.Found, st.FoundNow = ui.RGB(0xd6c9fb), ui.RGB(0xfbeeb0), ui.RGB(0xf5cf52)
-		st.AddBack, st.DelBack, st.AddEmph, st.DelEmph = ui.RGB(0xe3f6e7), ui.RGB(0xfde8ea), ui.RGB(0xb4e5c0), ui.RGB(0xf7bcc2)
-		st.HunkBack = ui.RGB(0xf1edf8)
-	}
+	st := codeview.Style{Family: FamilyCode, Size: 13, Back: c.Panel, Text: s.theme.Kinds[syntax.Plain], Number: c.Faint, Muted: c.Muted,
+		Field: c.Back, FieldLine: c.Line, Bar: barColor, HunkText: c.Muted, Kinds: s.theme.Kinds,
+		Select: c.Select, Found: c.Found, FoundNow: c.FoundNow}
+	d := s.theme.Diff
+	st.AddBack, st.DelBack, st.AddEmph, st.DelEmph, st.HunkBack = d.Added, d.Removed, d.AddedPart, d.RemovedPart, d.Hunk
 	return st
 }
 

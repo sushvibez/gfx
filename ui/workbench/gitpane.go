@@ -500,10 +500,8 @@ func (p *gitPane) filters(w float32) ui.Element {
 	return bar
 }
 
-// laneColors are the graph's lines'.
-var laneColors = []uint32{0x3f8fa8, 0x8a9b3a, 0x8452b8, 0x4f9d4f, 0xb5476f, 0xc07f35, 0x5577cc, 0x2f9d8a, 0xa8554a, 0x9a7fd0}
-
-func laneColor(i int) ui.RGBA { return ui.RGB(laneColors[i%len(laneColors)]) }
+// lane is the colour of a line of the graph.
+func (p *gitPane) lane(i int) ui.RGBA { l := &p.Shell.theme.Lanes; return ui.RGB(l[i%len(l)]) }
 
 func (p *gitPane) logRows(w float32) ui.Element {
 	s, c := p.Shell, p.Shell.colors
@@ -600,7 +598,7 @@ func (p *gitPane) drawGraph(r *render.Renderer2D, rect ui.Rect, i int, head bool
 			var l render.Path
 			l.MoveTo(x(g.From), top)
 			l.LineTo(x(g.To), top+rect.H)
-			r.StrokePathAA(&l, 1.6, laneColor(g.Color))
+			r.StrokePathAA(&l, 1.6, p.lane(g.Color))
 		}
 	}
 	if i > 0 {
@@ -611,12 +609,12 @@ func (p *gitPane) drawGraph(r *render.Renderer2D, rect ui.Rect, i int, head bool
 	const dot = 4
 	cx := x(n.Col)
 	if head {
-		r.FillRoundRect(cx-dot-2, mid-dot-2, 2*dot+4, 2*dot+4, dot+2, laneColor(n.Color))
+		r.FillRoundRect(cx-dot-2, mid-dot-2, 2*dot+4, 2*dot+4, dot+2, p.lane(n.Color))
 		r.FillRoundRect(cx-dot-0.5, mid-dot-0.5, 2*dot+1, 2*dot+1, dot+0.5, p.Shell.colors.Panel)
-		r.FillRoundRect(cx-dot+1, mid-dot+1, 2*dot-2, 2*dot-2, dot-1, laneColor(n.Color))
+		r.FillRoundRect(cx-dot+1, mid-dot+1, 2*dot-2, 2*dot-2, dot-1, p.lane(n.Color))
 		return
 	}
-	r.FillRoundRect(cx-dot, mid-dot, 2*dot, 2*dot, dot, laneColor(n.Color))
+	r.FillRoundRect(cx-dot, mid-dot, 2*dot, 2*dot, dot, p.lane(n.Color))
 }
 
 // ago is a time as one speaks of it.

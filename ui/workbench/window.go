@@ -219,8 +219,9 @@ func (w *Window) adopt(wb *Workbench) {
 	}
 	wb.shared = w.shared
 	wb.hidden = true
-	if w.cur != nil && wb.colors.Dark != w.cur.wb.colors.Dark {
-		wb.applyTheme(w.cur.wb.themeName())
+	if w.cur != nil && wb.theme != w.cur.wb.theme {
+		wb.set, wb.sysDark = w.cur.wb.set, w.cur.wb.sysDark
+		wb.applyTheme()
 	}
 	if w.app != nil {
 		wb.join(w.app)
