@@ -1000,7 +1000,7 @@ func (u *UI) Focus(s *InputState) {
 			u.focusIdx = i
 		}
 	}
-	u.ctx.focus = s
+	u.ctx.setFocus(s)
 }
 
 // isFocusable reports whether el opts into keyboard focus.

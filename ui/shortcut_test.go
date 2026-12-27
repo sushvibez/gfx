@@ -68,6 +68,9 @@ func TestDivShortcut(t *testing.T) {
 	})
 	u.Layout(200, 100)
 	u.Focus(field)
+	if !field.HasFocus() {
+		t.Error("the field does not know that it has the focus")
+	}
 	for _, ev := range []app.KeyEvent{
 		{Down: true, Rune: 's', Ctrl: true},
 		{Down: true, Rune: 'f', Ctrl: true},

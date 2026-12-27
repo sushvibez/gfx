@@ -1,15 +1,21 @@
-// Package codeview shows text to read, not to change: source with line
-// numbers and colours, a diff. Only the rows in sight are laid out, so its
-// cost does not grow with the text. Text can be selected and copied,
-// searched (Ctrl+F, F3) and gone to by line (Ctrl+G).
+// Package codeview shows long text with line numbers and colours: source to
+// read (Text), a diff, or a document to edit (Doc). Only the rows in sight
+// are laid out, so its cost does not grow with the text. Text can be selected
+// and copied, searched (Ctrl+F, F3) and gone to by line (Ctrl+G).
 //
 //	v := codeview.New(codeview.Options{Style: style, Redraw: redraw})
 //	v.SetSource(codeview.NewText("main.go", data))
 //	... each frame: v.View()
+//	... each key: v.HandleKey(ev)
+//
+// With a Doc the same View is an editor:
+//
+//	doc, err := codeview.OpenDoc("main.go", 0)
+//	v.SetSource(doc)
+//	... on Ctrl+S: err = doc.Save()
 package codeview
 
 import (
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,7 +32,7 @@ import (
 )
 
 // Source is what a View shows. Any goroutine may read it: it must not
-// change.
+// change. A Doc does; searches read its Snapshot.
 type Source interface {
 	Rows() int
 	Row(i int) Row
@@ -69,6 +75,10 @@ type Style struct {
 	AddBack, DelBack, AddEmph, DelEmph          ui.RGBA
 	HunkBack, HunkText                          ui.RGBA
 	Kinds                                       [syntax.Kinds]ui.RGBA
+
+	// For editing: the cursor (Text without it), the row it is in (nothing)
+	// and a bracket with its partner (Select).
+	Caret, Line, Match ui.RGBA
 }
 
 // Options configures a View.
@@ -80,8 +90,13 @@ type Options struct {
 	Post func(f func())
 	// Menu is asked for at a right click.
 	Menu func(x, y float32)
-	// Copy takes copied text; the system's clipboard without it.
-	Copy func(string)
+	// Copy takes copied text and Paste gives it; without them it is the
+	// clipboard of the text fields, which is the system's in a window.
+	Copy  func(string)
+	Paste func() string
+	// Mac is for the keys of a Mac, where the Command key comes as Ctrl:
+	// lines with Command, words with Option. It is found out by itself.
+	Mac bool
 }
 
 // Pos is a place in the text, before the byte of a row.
@@ -91,8 +106,12 @@ func (a Pos) less(b Pos) bool { return a.Row < b.Row || a.Row == b.Row && a.Byte
 
 // View is the state of a text on screen. It belongs to the UI goroutine.
 type View struct {
+	// ReadOnly keeps a Doc from being changed here. Cursor and keys stay.
+	ReadOnly bool
+
 	o   Options
 	src Source
+	doc *Doc // src, if it is one
 
 	x, y float64 // scrolled, in pixels: too many for a float32
 
@@ -105,30 +124,25 @@ type View struct {
 	anchor, caret Pos
 	drag          int // 1 selects, 2 and 3 move the scrollbars
 	grab          float32
+	dragX, dragY  float32 // where the pointer is meanwhile
+	from, to      Pos     // what the press selected, which stays selected
 	clicks        int
 	clickAt       time.Time
 	clickPos      Pos
 
-	box     int // 0, or which field is open
-	query   string
-	goLine  string
-	found   []Pos
-	at      int // which of found, -1 for none
-	looking int // the search under way
-	stop    chan struct{}
-	want    int // row to bring into view once the size is known, -1
+	goal  float32 // the column that Up and Down keep to, -1 for the caret's
+	away  bool    // it does not have the keyboard: see SetFocused
+	pair  [2]int  // the brackets at the caret, in the text; -1 for none
+	pairs pairKey // what pair was found for
+
+	finding
+	want int // row to bring into view once the size is known, -1
 }
 
 const (
-	boxFind = 1 + iota
-	boxLine
-)
-
-const (
-	barW     = 10
-	padX     = 8
-	tabCols  = 4
-	maxFound = 10000
+	barW    = 10
+	padX    = 8
+	tabCols = 4
 )
 
 // New makes a view of nothing.
@@ -140,10 +154,18 @@ func New(o Options) *View {
 		o.Redraw = func() {}
 	}
 	if o.Copy == nil {
-		o.Copy = func(s string) { app.SetClipboardText(s) }
+		o.Copy = ui.CopyText
 	}
-	return &View{o: o, src: NewText("", nil), at: -1, want: -1, cw: 8, rowH: 20}
+	if o.Paste == nil {
+		o.Paste = ui.PasteText
+	}
+	o.Mac = o.Mac || app.MacKeys()
+	return &View{o: o, src: NewText("", nil), finding: newFinding(), want: -1, cw: 8, rowH: 20, goal: -1}
 }
+
+// SetFocused says whether it has the keyboard, which it takes for granted
+// until told: without it no cursor is drawn.
+func (v *View) SetFocused(on bool) { v.away = !on }
 
 // SetStyle changes how it looks.
 func (v *View) SetStyle(s Style) {
@@ -153,8 +175,12 @@ func (v *View) SetStyle(s Style) {
 	v.o.Style = s
 }
 
-// SetSource shows another text, from its top.
+// SetSource shows another text, from its top; nil shows none. A View that is
+// done with a Doc that lives on is given nil.
 func (v *View) SetSource(s Source) {
+	if s == nil {
+		s = NewText("", nil)
+	}
 	v.x, v.y, v.anchor, v.caret, v.want = 0, 0, Pos{}, Pos{}, -1
 	v.Replace(s)
 }
@@ -164,11 +190,21 @@ func (v *View) SetSource(s Source) {
 func (v *View) Replace(s Source) {
 	old := v.src
 	v.src = s
+	if v.doc != nil {
+		v.doc.views = slices.DeleteFunc(v.doc.views, func(w *View) bool { return w == v })
+	}
+	if v.doc, _ = s.(*Doc); v.doc != nil {
+		v.doc.views = append(v.doc.views, v)
+	}
+	v.goal, v.pairs = -1, pairKey{}
 	if v.anchor != v.caret && !v.sameSelected(old) {
 		v.caret = v.inside(v.caret)
 		v.anchor = v.caret
 	}
-	v.anchor, v.caret = v.inside(v.anchor), v.inside(v.caret)
+	for _, p := range []*Pos{&v.anchor, &v.caret, &v.from, &v.to, &v.scope[0], &v.scope[1]} {
+		*p = v.inside(*p)
+	}
+	v.found = nil // they are places in the old one
 	v.search(false)
 	v.o.Redraw()
 }
@@ -208,44 +244,16 @@ func (v *View) inside(p Pos) Pos {
 func (v *View) View() ui.Element {
 	grid := ui.Div().Col().Grow().CrossFill().Shrink().Cursor(app.CursorText).Key(v).
 		OnPointer(v.pointer).OnWheel(v.wheel).
-		Access(ui.Access{Role: ui.RoleGroup, Name: "Text", Checked: -1, Expanded: -1}).
+		Access(v.access()).
 		Children(ui.NewCanvasFont(0, 0, v.draw).Grow().CrossFill())
 	if v.o.Menu != nil {
 		grid.OnSecondaryClick(func() { v.o.Menu(v.rect.X+v.numW, v.rect.Y+8) })
 	}
 	root := ui.Div().Col().Grow().CrossFill().Shrink().Bg(v.o.Style.Back)
 	if v.box != 0 {
-		root.Children(v.field())
+		root.Children(v.bar())
 	}
 	return root.Children(grid)
-}
-
-func (v *View) field() ui.Element {
-	st := &v.o.Style
-	label, text, note := "Find", v.query, ""
-	if v.box == boxLine {
-		label, text = "Go to line", v.goLine
-		if t, ok := v.src.(*Text); ok {
-			note = fmt.Sprintf("of %d", t.Lines())
-		}
-	} else if v.query != "" {
-		switch n := len(v.found); {
-		case v.stop != nil:
-			note = "Searching..."
-		case n == 0:
-			note = "Not found"
-		case n >= maxFound:
-			note = fmt.Sprintf("%d of %d or more", v.at+1, n)
-		default:
-			note = fmt.Sprintf("%d of %d", v.at+1, n)
-		}
-	}
-	if r := []rune(text); len(r) > 60 {
-		text = "..." + string(r[len(r)-57:])
-	}
-	return ui.Div().Row().CrossFill().H(32).PadXY(10, 0).Gap(8).ItemsCenter().Bg(st.Field).BorderBottom(1, st.FieldLine).
-		Access(ui.Access{Role: ui.RoleTextField, Name: label, Value: text, Checked: -1, Expanded: -1}).
-		Children(ui.Text(label, st.Muted).SizePx(13), ui.Text(text+"|", st.Text).SizePx(13), ui.Div().Grow(), ui.Text(note, st.Muted).SizePx(13))
 }
 
 func digits(n int) int { return len(strconv.Itoa(n)) }
@@ -288,11 +296,22 @@ func (v *View) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 		return
 	}
 	n := v.src.Rows()
+	v.dragOn()
 	first := max(int(v.y/float64(v.rowH)), 0)
 	from, to := v.selection()
+	var pair []Pos
+	if v.doc != nil {
+		if !v.doc.colour(first+int(rect.H/v.rowH)+2, 256<<10) {
+			v.o.Redraw() // the rest in the next frames
+		}
+		pair = v.pairAt()
+	}
 	_, two := v.src.(interface{ Numbers() int })
 	textX := rect.X + v.numW
-	hit, _ := slices.BinarySearchFunc(v.found, Pos{Row: first}, func(a, b Pos) int { return a.Row - b.Row })
+	next := 0 // of the places found
+	if first < n {
+		next, _ = slices.BinarySearchFunc(v.found, v.place(Pos{Row: first}), func(h hit, at int) int { return h.to - at })
+	}
 	for i := first; i < n; i++ {
 		y := rect.Y + float32(float64(i)*float64(v.rowH)-v.y)
 		if y >= rect.Y+rect.H {
@@ -308,6 +327,9 @@ func (v *View) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 			emph = st.DelEmph
 		case Hunk:
 			r.FillRect(rect.X, y, rect.W, v.rowH, st.HunkBack)
+		}
+		if v.doc != nil && i == v.caret.Row && from == to && st.Line.A > 0 {
+			r.FillRect(rect.X, y, rect.W, v.rowH, st.Line)
 		}
 		number := func(k int, right float32) {
 			if k > 0 {
@@ -332,12 +354,22 @@ func (v *View) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 		for _, e := range row.Emph {
 			mark(e[0], e[1], emph)
 		}
-		for ; hit < len(v.found) && v.found[hit].Row == i; hit++ {
-			c := st.Found
-			if hit == v.at {
-				c = st.FoundNow
+		if len(v.found) > 0 {
+			start := v.place(Pos{Row: i})
+			for ; next < len(v.found) && v.found[next].from <= start+len(row.Text); next++ {
+				h := v.found[next]
+				c := st.Found
+				if next == v.at {
+					c = st.FoundNow
+				}
+				mark(max(h.from-start, 0), min(h.to-start, len(row.Text)), c)
+				if h.to > start+len(row.Text) {
+					break // it goes on in the next row
+				}
 			}
-			mark(v.found[hit].Byte, min(v.found[hit].Byte+v.foundLen(row.Text[v.found[hit].Byte:]), len(row.Text)), c)
+		}
+		if v.box == boxFind && v.how.Within && i >= v.scope[0].Row && i <= v.scope[1].Row && v.scope[0] != v.scope[1] {
+			r.FillRect(textX-5, y, 2, v.rowH, st.Muted)
 		}
 		if from != to && i >= from.Row && i <= to.Row {
 			a, b := 0, len(row.Text)
@@ -352,7 +384,23 @@ func (v *View) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 				r.FillRect(x0+v.xOf(row.Text, b), y, v.cw/2, v.rowH, st.Select)
 			}
 		}
+		for _, p := range pair {
+			if p.Row == i {
+				c := st.Match
+				if c.A == 0 {
+					c = st.Select
+				}
+				mark(p.Byte, p.Byte+1, c)
+			}
+		}
 		v.drawRow(r, row, x0, y+v.base, textX, rect.X+rect.W)
+		if v.doc != nil && i == v.caret.Row && !v.away && v.in == inText {
+			c := st.Caret
+			if c.A == 0 {
+				c = st.Text
+			}
+			r.FillRect(x0+v.xOf(row.Text, v.caret.Byte), y, 1.5, v.rowH, c)
+		}
 		r.PopClip()
 	}
 	v.drawBars(r)
@@ -448,13 +496,28 @@ func (v *View) xOf(s string, n int) float32 {
 	return x
 }
 
-// byteAt is the byte before which a place in a row is.
+// byteAt is the byte before which a place in a row is, never within a
+// character.
 func (v *View) byteAt(s string, at float32) int {
-	x := float32(0)
-	for i, q := range s {
-		w := v.runeW(q, x)
+	if ascii(s) {
+		x := float32(0)
+		for i, q := range s {
+			w := v.runeW(q, x)
+			if at < x+w/2 {
+				return i
+			}
+			x += w
+		}
+		return len(s)
+	}
+	x, bounds := float32(0), ui.Graphemes(s)
+	for k, from := range bounds[:len(bounds)-1] {
+		w := float32(0)
+		for _, q := range s[from:bounds[k+1]] {
+			w += v.runeW(q, x+w)
+		}
 		if at < x+w/2 {
-			return i
+			return from
 		}
 		x += w
 	}
@@ -581,38 +644,85 @@ func (v *View) pointer(x, y float32, phase ui.DragPhase) {
 		} else {
 			v.clicks = 1
 		}
-		v.clickAt, v.clickPos, v.drag = now, p, 1
-		v.anchor, v.caret = p, p
-		switch {
-		case x < v.rect.X+v.numW-padX || v.clicks%3 == 0:
-			v.anchor, v.caret = v.lineAt(p.Row)
-			v.drag = 0
-		case v.clicks%3 == 2:
-			s := v.src.Row(p.Row).Text
-			a, b := wordAt(s, p.Byte)
-			v.anchor.Byte, v.caret.Byte = a, b
-			v.drag = 0
+		v.clickAt, v.clickPos, v.drag, v.dragX, v.dragY = now, p, 1, x, y
+		if v.doc != nil {
+			v.in = inText // the search stays open
 		}
+		if x < v.rect.X+v.numW-padX {
+			v.clicks = 3 // a line's number selects the line
+		}
+		if shift, _ := ui.DragModifiers(); shift && v.clicks == 1 {
+			v.from, v.to = v.anchor, v.anchor
+		} else {
+			v.from, v.to = v.unitAt(p)
+		}
+		v.dragTo(p)
 	case ui.DragMove:
+		v.dragX, v.dragY = x, y
 		switch v.drag {
 		case 1:
-			if y < v.rect.Y {
-				v.y += float64(y - v.rect.Y)
-			} else if low := v.rect.Y + v.rect.H; y > low {
-				v.y += float64(y - low)
-			}
-			if x > v.rect.X+v.rect.W-barW {
-				v.x += float64(4 * v.cw)
-			} else if x < v.rect.X+v.numW-padX {
-				v.x -= float64(4 * v.cw)
-			}
-			v.clamp()
-			v.caret = v.posAt(x, y)
+			v.dragScroll()
 		case 2, 3:
 			v.dragBar(x, y)
 		}
 	case ui.DragEnd:
 		v.drag = 0
+	}
+}
+
+// unitAt is what a press selects: nothing, a word or a line, by how many
+// there have been.
+func (v *View) unitAt(p Pos) (from, to Pos) {
+	switch v.clicks % 3 {
+	case 0:
+		return v.lineAt(p.Row)
+	case 2:
+		if v.src.Rows() > 0 {
+			a, b := wordAt(v.src.Row(p.Row).Text, p.Byte)
+			return Pos{p.Row, a}, Pos{p.Row, b}
+		}
+	}
+	return p, p
+}
+
+// dragTo selects from what was pressed to a place, by whole units.
+func (v *View) dragTo(p Pos) {
+	a, b := v.unitAt(p)
+	if a.less(v.from) {
+		v.anchor, v.caret = v.to, a
+	} else {
+		v.anchor, v.caret = v.from, b
+	}
+	v.goal = -1
+	if v.doc != nil {
+		v.doc.buf.Seal()
+	}
+}
+
+// dragScroll selects to the pointer and scrolls if it is outside the text.
+func (v *View) dragScroll() bool {
+	x, y := v.x, v.y
+	if v.dragY < v.rect.Y {
+		v.y += float64(v.dragY - v.rect.Y)
+	} else if low := v.rect.Y + v.rect.H; v.dragY > low {
+		v.y += float64(v.dragY - low)
+	}
+	if v.dragX > v.rect.X+v.rect.W-barW {
+		v.x += float64(4 * v.cw)
+	} else if v.dragX < v.rect.X+v.numW-padX {
+		v.x -= float64(4 * v.cw)
+	}
+	v.clamp()
+	v.dragTo(v.posAt(v.dragX, v.dragY))
+	return x != v.x || y != v.y
+}
+
+// dragOn goes on scrolling while the pointer is held outside the text.
+func (v *View) dragOn() {
+	r := v.rect
+	out := v.dragY < r.Y || v.dragY > r.Y+r.H || v.dragX < r.X+v.numW-padX || v.dragX > r.X+r.W-barW
+	if v.drag == 1 && out && v.dragScroll() {
+		v.o.Redraw()
 	}
 }
 
@@ -741,6 +851,9 @@ func (v *View) CopySelection() bool {
 func (v *View) SelectAll() {
 	n := max(v.src.Rows()-1, 0)
 	v.anchor, v.caret = Pos{}, v.inside(Pos{n, 1 << 30})
+	if v.doc != nil {
+		v.moved()
+	}
 	v.o.Redraw()
 }
 
@@ -755,194 +868,61 @@ func (v *View) SetMark(row int) {
 	v.ShowRow(v.anchor.Row)
 }
 
-// GoTo shows a line of a Text and selects it; lines count from 1.
+// lined is a Source whose rows are lines, or parts of long ones.
+type lined interface {
+	Lines() int
+	RowOf(line int) int
+}
+
+// GoTo shows a line and selects it, or puts the cursor there in a Doc; lines
+// count from 1.
 func (v *View) GoTo(line int) {
 	row := line - 1
-	if t, ok := v.src.(*Text); ok {
+	if t, ok := v.src.(lined); ok {
 		row = t.RowOf(line)
 	}
 	row = v.inside(Pos{Row: row}).Row
 	v.anchor, v.caret = v.lineAt(row)
+	if v.doc != nil {
+		v.caret = v.anchor
+		v.moved()
+	}
 	v.x = 0
 	v.ShowRow(row)
-}
-
-// ---- searching ----------------------------------------------------------
-
-// OpenFind shows the search field, with the selected word in it.
-func (v *View) OpenFind() {
-	if s := v.Selected(); s != "" && len(s) < 200 && !strings.Contains(s, "\n") {
-		v.query = s
-	}
-	v.box = boxFind
-	v.search(true)
-	v.o.Redraw()
-}
-
-// OpenGoTo asks for a line's number.
-func (v *View) OpenGoTo() {
-	v.box, v.goLine = boxLine, ""
-	v.o.Redraw()
-}
-
-// Find looks for text, whatever the case of its letters, from the selection
-// on.
-func (v *View) Find(text string) {
-	v.query, v.box = text, boxFind
-	v.search(true)
-	v.o.Redraw()
-}
-
-func (v *View) closeBox() {
-	v.box, v.query, v.goLine = 0, "", ""
-	v.search(false)
-	v.o.Redraw()
-}
-
-// search finds every place, and with move goes to the next one.
-func (v *View) search(move bool) {
-	if v.stop != nil {
-		close(v.stop)
-		v.stop = nil
-	}
-	v.looking++
-	v.found, v.at = nil, -1
-	if v.query == "" {
-		return
-	}
-	src, query, id, stop := v.src, []rune(v.query), v.looking, make(chan struct{})
-	from, _ := v.selection()
-	if move && from == (Pos{}) {
-		from = Pos{Row: v.Top()}
-	}
-	done := func(found []Pos) {
-		if v.looking != id {
-			return
-		}
-		v.found, v.stop = found, nil
-		if len(found) > 0 && move {
-			i, _ := slices.BinarySearchFunc(found, from, compare)
-			v.goFound(i % len(found))
-		}
-		v.o.Redraw()
-	}
-	if v.o.Post == nil {
-		done(findAll(src, query, stop))
-		return
-	}
-	v.stop = stop
-	go func() {
-		found := findAll(src, query, stop)
-		v.o.Post(func() { done(found) })
-	}()
-}
-
-func compare(a, b Pos) int {
-	if a.Row != b.Row {
-		return a.Row - b.Row
-	}
-	return a.Byte - b.Byte
-}
-
-func (v *View) goFound(i int) {
-	v.at = i
-	p := v.found[i]
-	s := v.src.Row(p.Row).Text
-	v.anchor, v.caret = p, Pos{p.Row, p.Byte + v.foundLen(s[p.Byte:])}
-	v.ShowRow(p.Row)
-	if a, w := float64(v.xOf(s, p.Byte)), float64(v.textW()); w > 0 && (a < v.x || a+float64(v.cw)*float64(len(v.query)) > v.x+w) {
-		v.x = max(a-w/3, 0)
-	}
-}
-
-// Next goes to the next place found, or with -1 the one before.
-func (v *View) Next(step int) {
-	if n := len(v.found); n > 0 {
-		v.goFound(((v.at+step)%n + n) % n)
-	}
-}
-
-// foundLen is how long a match at the start of s is.
-func (v *View) foundLen(s string) int { return matchAt(s, []rune(v.query)) }
-
-func findAll(src Source, query []rune, stop chan struct{}) []Pos {
-	var out []Pos
-	lo, up := string(unicode.ToLower(query[0])), string(unicode.ToUpper(query[0]))
-	for i := range src.Rows() {
-		if i%1024 == 0 {
-			select {
-			case <-stop:
-				return nil
-			default:
-			}
-		}
-		s := textOf(src, i)
-		for at := 0; at < len(s); {
-			n := strings.Index(s[at:], lo)
-			if up != lo {
-				end := len(s)
-				if n >= 0 {
-					end = at + n
-				}
-				if m := strings.Index(s[at:end], up); m >= 0 {
-					n = m
-				}
-			}
-			if n < 0 {
-				break
-			}
-			at += n
-			if k := matchAt(s[at:], query); k > 0 {
-				out = append(out, Pos{i, at})
-				if len(out) >= maxFound {
-					return out
-				}
-				at += k
-			} else {
-				_, k := utf8.DecodeRuneInString(s[at:])
-				at += k
-			}
-		}
-	}
-	return out
-}
-
-// textOf is a row's text without the cost of its colours, where the source
-// has a way.
-func textOf(src Source, i int) string {
-	if t, ok := src.(*Text); ok {
-		return t.row(i)
-	}
-	return src.Row(i).Text
-}
-
-func matchAt(s string, query []rune) int {
-	at := 0
-	for _, q := range query {
-		r, n := utf8.DecodeRuneInString(s[at:])
-		if n == 0 || r != q && unicode.ToLower(r) != unicode.ToLower(q) {
-			return 0
-		}
-		at += n
-	}
-	return at
 }
 
 // ---- keys ---------------------------------------------------------------
 
 // HandleKey takes a key, reporting whether it used it.
 func (v *View) HandleKey(ev app.KeyEvent) bool {
-	if !ev.Down || ev.Alt {
+	if !ev.Down {
 		return false
+	}
+	if v.findKey(ev) {
+		return true
+	}
+	if v.in != inText {
+		if v.boxKey(ev) {
+			v.o.Redraw()
+			return true
+		}
+		if v.doc != nil {
+			return false
+		}
+	}
+	if v.doc != nil && v.editKey(ev) {
+		v.o.Redraw()
+		return true
+	}
+	if ev.Alt {
+		return false
+	}
+	if ev.Key == app.KeyEscape && v.box != 0 {
+		v.closeBox()
+		return true
 	}
 	if ev.Ctrl && !ev.Shift {
 		switch unicode.ToLower(ev.Rune) {
-		case 'f':
-			v.OpenFind()
-			return true
-		case 'g':
-			v.OpenGoTo()
-			return true
 		case 'a':
 			v.SelectAll()
 			return true
@@ -950,17 +930,6 @@ func (v *View) HandleKey(ev app.KeyEvent) bool {
 			v.CopySelection()
 			return true
 		}
-	}
-	if ev.Key == app.KeyF3 && !ev.Ctrl {
-		if ev.Shift {
-			v.Next(-1)
-		} else {
-			v.Next(1)
-		}
-		return true
-	}
-	if v.box != 0 && v.boxKey(ev) {
-		return true
 	}
 	page := float64(max(v.rect.H-2*v.rowH, v.rowH))
 	switch {
@@ -990,47 +959,6 @@ func (v *View) HandleKey(ev app.KeyEvent) bool {
 		return false
 	}
 	v.clamp()
-	v.o.Redraw()
-	return true
-}
-
-func (v *View) boxKey(ev app.KeyEvent) bool {
-	text := &v.query
-	if v.box == boxLine {
-		text = &v.goLine
-	}
-	switch {
-	case ev.Key == app.KeyEscape:
-		v.closeBox()
-		return true
-	case ev.Key == app.KeyEnter && v.box == boxLine:
-		n, err := strconv.Atoi(v.goLine)
-		v.closeBox()
-		if err == nil {
-			v.GoTo(n)
-		}
-		return true
-	case ev.Key == app.KeyEnter && ev.Shift:
-		v.Next(-1)
-		return true
-	case ev.Key == app.KeyEnter:
-		v.Next(1)
-		return true
-	case ev.Key == app.KeyBackspace:
-		_, n := utf8.DecodeLastRuneInString(*text)
-		*text = (*text)[:len(*text)-n]
-	case ev.Ctrl || ev.Rune < ' ' || ev.Rune == 0x7f:
-		return false
-	case v.box == boxLine && (ev.Rune < '0' || ev.Rune > '9' || len(v.goLine) > 8):
-		return true
-	default:
-		*text += string(ev.Rune)
-	}
-	if v.box == boxFind {
-		from, _ := v.selection() // it goes on from where the match began
-		v.anchor, v.caret = from, from
-		v.search(true)
-	}
 	v.o.Redraw()
 	return true
 }

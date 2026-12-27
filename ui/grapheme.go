@@ -101,6 +101,25 @@ func graphemeBounds(runes []rune) []int {
 	return append(b, len(runes))
 }
 
+// Graphemes lists where the characters of s begin, in bytes, and at last its
+// length: the places a caret can stand. A byte that is no UTF-8 is a
+// character of its own.
+func Graphemes(s string) []int {
+	runes, at := make([]rune, 0, len(s)), make([]int, 0, len(s)+1)
+	for i, q := range s {
+		runes, at = append(runes, q), append(at, i)
+	}
+	out := graphemeBounds(runes)
+	for i, n := range out {
+		if n == len(runes) {
+			out[i] = len(s)
+		} else {
+			out[i] = at[n]
+		}
+	}
+	return out
+}
+
 // graphemeJoin reports whether no boundary falls between a code point of
 // property prev and one of p (emoji and ri the state before p).
 func graphemeJoin(prev, p gbProp, emoji, ri int) bool {
