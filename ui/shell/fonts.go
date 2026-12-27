@@ -2,8 +2,11 @@ package shell
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
+	"sync"
 
 	"golang.org/x/image/font/gofont/goregular"
 
@@ -167,6 +170,27 @@ var cjkFallbackFonts = []string{
 	"/usr/share/fonts/truetype/noto/NotoSansSC-Regular.otf",
 }
 
+// appDir is the program's folder.
+var appDir = sync.OnceValue(func() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return "."
+	}
+	return filepath.Dir(exe)
+})
+
+// readFallback reads a font of the lists here. One of build/fonts is looked
+// for in a fonts folder beside the program first: an installed program
+// runs in whatever folder its user is in.
+func readFallback(p string) ([]byte, error) {
+	if name, ok := strings.CutPrefix(p, "build/fonts/"); ok {
+		if b, err := os.ReadFile(filepath.Join(appDir(), "fonts", name)); err == nil {
+			return b, nil
+		}
+	}
+	return os.ReadFile(p)
+}
+
 // fallbackFontBytes returns CJK fallback font bytes if one is available, else nil.
 func fallbackFontBytes() []byte {
 	if p := os.Getenv("GFX_CJK_FONT"); p != "" {
@@ -175,7 +199,7 @@ func fallbackFontBytes() []byte {
 		}
 	}
 	for _, p := range cjkFallbackFonts {
-		if b, err := os.ReadFile(p); err == nil {
+		if b, err := readFallback(p); err == nil {
 			return b
 		}
 	}
@@ -225,7 +249,7 @@ func symbolFontChain() [][]byte {
 	}
 	for _, group := range symbolFallbackFonts {
 		for _, p := range group {
-			if b, err := os.ReadFile(p); err == nil {
+			if b, err := readFallback(p); err == nil {
 				chain = append(chain, b)
 				break // the rest of the group is the same face elsewhere
 			}
@@ -250,7 +274,7 @@ func emojiFontBytes() []byte {
 		}
 	}
 	for _, p := range emojiFallbackFonts {
-		if b, err := os.ReadFile(p); err == nil {
+		if b, err := readFallback(p); err == nil {
 			return b
 		}
 	}

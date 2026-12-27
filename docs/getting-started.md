@@ -93,8 +93,9 @@ Default font resolution (`ui/shell/fonts.go`): `GFX_FONT` if set; otherwise
 the system UI font (Segoe UI, then Arial on Windows; Ubuntu Sans, Ubuntu,
 Cantarell, Noto Sans, DejaVu Sans on Linux); otherwise the bundled Go Regular,
 which always works, including on wasm. The CJK, emoji and symbol fallbacks are
-looked up in `build/fonts/` (and `../build/fonts/` when launched from a module
-directory), then in the usual Linux system font paths.
+looked up in `fonts/` beside the program, in `build/fonts/` (and
+`../build/fonts/` when launched from a module directory), then in the usual
+Linux system font paths.
 
 ## Environment variables
 

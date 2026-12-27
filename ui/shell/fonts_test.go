@@ -50,6 +50,25 @@ func TestSymbolFontChain(t *testing.T) {
 	}
 }
 
+// An installed program has its fonts beside it, wherever it is run.
+func TestFallbackFontBesideTheProgram(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "fonts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fonts", "NotoSansCJKsc-Regular.otf"), []byte("CJK"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	saved := appDir
+	appDir = func() string { return dir }
+	defer func() { appDir = saved }()
+	t.Chdir(t.TempDir())
+	t.Setenv("GFX_CJK_FONT", "")
+	if got := string(fallbackFontBytes()); got != "CJK" {
+		t.Errorf("the fallback is %q", got)
+	}
+}
+
 // The default sans is what the SYSTEM resolves for "sans-serif" — on a
 // current Ubuntu that is Ubuntu Sans, which is what Qt and a browser pick.
 // Ours tried the older Ubuntu face first, whose typographic metrics are a
