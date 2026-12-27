@@ -32,6 +32,15 @@ type Format struct {
 
 const bom8 = "\xef\xbb\xbf"
 
+// Binary reports whether the start of a file is not text: it has a zero byte
+// in its first 8 KB and does not begin as UTF-16 does.
+func Binary(head []byte) bool {
+	if bytes.HasPrefix(head, []byte{0xff, 0xfe}) || bytes.HasPrefix(head, []byte{0xfe, 0xff}) {
+		return false
+	}
+	return bytes.IndexByte(head[:min(len(head), 8192)], 0) >= 0
+}
+
 // Decode reads the bytes of a file. In UTF-8 the text is those bytes, also
 // where they are no letters. A file without a byte order mark that is no
 // UTF-8 is taken for Windows-1252, unless most of its letters beyond ASCII

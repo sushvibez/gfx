@@ -60,7 +60,7 @@ func (f *File) look(limit int64) ([]byte, error) {
 	switch {
 	case err != nil:
 		return nil, err
-	case !st.Mode().IsRegular():
+	case !files.Plain(st):
 		return nil, &fs.PathError{Op: "read", Path: f.Path, Err: errors.New("not a regular file")}
 	case limit > 0 && st.Size() > limit:
 		return nil, ErrTooLarge

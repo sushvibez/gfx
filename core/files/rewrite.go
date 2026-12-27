@@ -31,7 +31,7 @@ func Rewrite(path string, data []byte) error {
 		old = nil
 	case err != nil:
 		return err
-	case !old.Mode().IsRegular():
+	case !Plain(old):
 		return &fs.PathError{Op: "write", Path: path, Err: errors.New("not a regular file")}
 	case old.Mode()&0o200 == 0:
 		return &fs.PathError{Op: "write", Path: path, Err: fs.ErrPermission}

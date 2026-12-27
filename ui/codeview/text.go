@@ -1,7 +1,6 @@
 package codeview
 
 import (
-	"bytes"
 	"unicode/utf8"
 
 	"github.com/sushvibez/gfx/core/textbuf"
@@ -24,12 +23,7 @@ type Text struct {
 }
 
 // Binary reports whether the start of a file is not text.
-func Binary(head []byte) bool {
-	if bytes.HasPrefix(head, []byte{0xff, 0xfe}) || bytes.HasPrefix(head, []byte{0xfe, 0xff}) {
-		return false // UTF-16
-	}
-	return bytes.IndexByte(head[:min(len(head), 8192)], 0) >= 0
-}
+func Binary(head []byte) bool { return textbuf.Binary(head) }
 
 // NewText reads the bytes of a file. The name decides its colours. It takes
 // a while for a long one: do it on a goroutine.
