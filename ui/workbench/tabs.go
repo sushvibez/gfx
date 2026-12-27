@@ -84,6 +84,9 @@ func (s *Workbench) fitTabs(g dock.GroupBox) tabFit {
 		f.widths = append(f.widths, w)
 	}
 	f.total -= tabGap
+	if f.fixed > 0 && f.fixed < len(g.Tabs) {
+		f.fixedW += 1 + tabGap // a line after them
+	}
 	f.room -= f.fixedW
 	if f.over = f.total > f.room; f.over {
 		f.room = max(f.room-30, 40) // the arrow
@@ -158,6 +161,10 @@ func (s *Workbench) group(g dock.GroupBox) ui.Element {
 		row.Children(s.tab(g, id, w))
 		boxes = append(boxes, dock.Rect{X: left, Y: g.Rect.Y + 7, W: w, H: tabH})
 		left += w + tabGap
+	}
+	if f.fixed > 0 && f.fixed < len(g.Tabs) {
+		row.Children(ui.Div().Size(1, 18).Bg(c.Outline))
+		left += 1 + tabGap
 	}
 	x := left - t.scroll.X
 	for i, id := range g.Tabs {

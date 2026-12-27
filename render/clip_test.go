@@ -98,10 +98,10 @@ func TestPushClipRoundAppliesToImages(t *testing.T) {
 	}
 }
 
-// Nested clips intersect. A rounded clip inside a box keeps its corners;
-// two overlapping ROUNDED clips cannot be expressed as one rounded box, so
-// the intersection falls back to the box rather than rounding the wrong
-// corners.
+// Nested clips intersect. A rounded clip inside a box keeps its corners, and
+// a box inside a rounded clip is cut by the corners it reaches into. Of two
+// overlapping ROUNDED clips that are different boxes the inner one's corners
+// are cut.
 func TestClipIntersection(t *testing.T) {
 	r := &Renderer2D{}
 	r.Begin(200, 200)
@@ -146,12 +146,26 @@ func TestClipIntersection(t *testing.T) {
 	r.PopClip()
 	r.PopClip()
 
-	// Two rounded clips that only partly overlap: neither box survives, so
-	// the shape is the intersection box.
+	// A box that reaches into the bottom corners only is cut there, and by
+	// the whole shape's corners, not its own.
+	r.PushClipRound(0, 0, 100, 100, 10)
+	r.PushClip(0, 30, 100, 70)
+	if got := r.clip(); got.r != 10 || got.ry != 0 || got.rh != 100 || got.y != 30 || got.h != 70 {
+		t.Errorf("a box in the lower part of a rounded clip = %+v", got)
+	}
+	r.PushClip(10, 80, 80, 20) // between them
+	if got := r.clip(); got.r != 0 {
+		t.Errorf("a box between the corners = %+v, want a plain one", got)
+	}
+	r.PopClip()
+	r.PopClip()
+	r.PopClip()
+
+	// Two rounded clips that only partly overlap.
 	r.PushClipRound(0, 0, 100, 100, 20)
 	r.PushClipRound(50, 50, 100, 100, 20)
-	if got := r.clip(); got.r != 0 || got.x != 50 || got.w != 50 {
-		t.Errorf("partly overlapping rounded clips = %+v, want the box 50,50 50x50", got)
+	if got := r.clip(); got.r != 20 || got.rw != 100 || got.x != 50 || got.w != 50 {
+		t.Errorf("partly overlapping rounded clips = %+v, want the box 50,50 50x50 with the inner corners", got)
 	}
 	r.PopClip()
 	r.PopClip()

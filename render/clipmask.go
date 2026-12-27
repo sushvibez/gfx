@@ -83,6 +83,7 @@ func (r *Renderer2D) PushClipPath(p *Path, rule FillRule) {
 		x0, y0 := max(box.x, top.x), max(box.y, top.y)
 		x1, y1 := min(box.x+box.w, top.x+top.w), min(box.y+box.h, top.y+top.h)
 		box = clipRect{x: x0, y: y0, w: max(0, x1-x0), h: max(0, y1-y0)}
+		box.takeCorners(top)
 		parent = top.maskID
 	}
 	if box.w <= 0 || box.h <= 0 {

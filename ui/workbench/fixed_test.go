@@ -57,7 +57,7 @@ func TestFixedTab(t *testing.T) {
 	if got := w.s.tabRects[g.Node.ID][0]; got != at || got.X != g.Rect.X+tabsLeft {
 		t.Errorf("it moved from %+v to %+v", at, got)
 	}
-	if first := w.s.tabRects[g.Node.ID][1]; first.X != at.X+at.W+tabGap || slices.Contains(w.s.hiddenTabs(w.s.arr.Groups[0]), ids[0]) {
+	if first := w.s.tabRects[g.Node.ID][1]; first.X != at.X+at.W+tabGap+1+tabGap || slices.Contains(w.s.hiddenTabs(w.s.arr.Groups[0]), ids[0]) {
 		t.Errorf("the first of the others is at %+v", first)
 	}
 	w.click(at.X+at.W/2, at.Y+at.H/2)

@@ -227,7 +227,11 @@ var clipWriteEvery bool
 // clip at all".
 type clipRect struct {
 	x, y, w, h int
-	r          float32 // corner radius, in framebuffer pixels
+	// The rounded box whose corners are cut, in framebuffer pixels: the
+	// clip's own, or one of an outer clip that this box reaches into. r is
+	// its radius, and all are 0 when no corner is to be cut.
+	rx, ry, rw, rh int
+	r              float32
 	// maskID is 1-based into clipMasks when the clip carries a coverage
 	// mask — an arbitrary path, or a soft mask (see clipmask.go); 0 means
 	// the shape is the box and its radius.
@@ -1721,9 +1725,10 @@ func (r *Renderer2D) PushClip(x, y, w, h float32) {
 // The box is a scissor as before; the corners are cut in the shaders, so
 // they antialias like any other rounded edge.
 //
-// Two overlapping ROUNDED clips cannot be expressed as one rounded box, so
-// the intersection keeps the corners of whichever clip's box survives it
-// and falls back to the plain box when neither does.
+// A clip inside a rounded one, rounded or not, keeps the outer corners that
+// it reaches into. Only one rounded box can be cut at a time: where a clip
+// reaches into its own corners and into those of an outer one that is
+// another box, its own are cut.
 func (r *Renderer2D) PushClipRound(x, y, w, h, radius float32) {
 	// The box arrives in the caller's own coordinates, so it goes through
 	// the transform stack like any drawn geometry: a clip inside a layer's
@@ -1737,6 +1742,7 @@ func (r *Renderer2D) PushClipRound(x, y, w, h, radius float32) {
 		r: max(radius, 0) * rs * s}
 	// A radius past half the box is a stadium, as everywhere else.
 	c.r = min(c.r, float32(min(c.w, c.h))/2)
+	c.rx, c.ry, c.rw, c.rh = c.x, c.y, c.w, c.h
 	if top := r.clip(); top.w >= 0 {
 		x0, y0 := max(c.x, top.x), max(c.y, top.y)
 		x1, y1 := min(c.x+c.w, top.x+top.w), min(c.y+c.h, top.y+top.h)
@@ -1745,20 +1751,27 @@ func (r *Renderer2D) PushClipRound(x, y, w, h, radius float32) {
 		// own extent: narrowing the box only trims what shows through.
 		box.maskID = top.maskID
 		box.mx, box.my, box.mw, box.mh = top.mx, top.my, top.mw, top.mh
-		same := func(a clipRect) bool { return box.x == a.x && box.y == a.y && box.w == a.w && box.h == a.h }
-		switch {
-		case same(c) && same(top):
-			// The same box twice (DrawImageCropped's square clip inside a
-			// card's rounded one): the intersection is the rounder of the two.
-			box.r = max(c.r, top.r)
-		case same(c):
-			box.r = c.r // the new clip is the whole intersection
-		case same(top):
-			box.r = top.r // the old one is
+		if box.takeCorners(c); box.r > 0 && c.rx == top.rx && c.ry == top.ry && c.rw == top.rw && c.rh == top.rh {
+			box.r = max(c.r, top.r) // the same box twice: the rounder of the two
+		} else if box.r == 0 {
+			box.takeCorners(top)
 		}
 		c = box
+	} else if c.r == 0 {
+		c.rx, c.ry, c.rw, c.rh = 0, 0, 0, 0
 	}
 	r.clips = append(r.clips, c)
+}
+
+// takeCorners has c cut the corners that a cuts, if c reaches into one of
+// them, and else none.
+func (c *clipRect) takeCorners(a clipRect) {
+	c.rx, c.ry, c.rw, c.rh, c.r = 0, 0, 0, 0, 0
+	d := int(math.Ceil(float64(a.r)))
+	if d <= 0 || c.x >= a.rx+d && c.x+c.w <= a.rx+a.rw-d || c.y >= a.ry+d && c.y+c.h <= a.ry+a.rh-d {
+		return
+	}
+	c.rx, c.ry, c.rw, c.rh, c.r = a.rx, a.ry, a.rw, a.rh, a.r
 }
 
 // PopClip restores the clip active before the matching PushClip.
@@ -1806,6 +1819,7 @@ func (r *Renderer2D) prepareClipsIn(batches []batch) {
 			batches[i].clipSlot = 0
 			continue
 		}
+		c.x, c.y, c.w, c.h = 0, 0, 0, 0 // the scissor's: clips that differ in it alone share a shape
 		slot, ok := r.clipIndex[c]
 		if !ok {
 			slot = len(r.clipIndex) + 1 // 0 is the identity
@@ -1816,11 +1830,11 @@ func (r *Renderer2D) prepareClipsIn(batches []batch) {
 			if c.maskID > 0 && view != r.white.view {
 				hasMask = 1
 			}
-			// rect (x, y, w, h), params (radius, has-mask, _, _), then the
+			// rect (the rounded box), params (radius, has-mask, _, _), then the
 			// mask's extent — the rectangle the mask texture covers, which
 			// is how the shader maps a device position into it.
 			r.writeClipSlot(slot, [clipUniformFloats]float32{
-				float32(c.x), float32(c.y), float32(c.w), float32(c.h),
+				float32(c.rx), float32(c.ry), float32(c.rw), float32(c.rh),
 				c.r, hasMask, 0, 0,
 				float32(c.mx), float32(c.my), float32(c.mw), float32(c.mh),
 			})
