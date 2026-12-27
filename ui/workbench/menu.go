@@ -14,6 +14,8 @@ import (
 type MenuItem struct {
 	Label, Keys, Icon string
 	Avatar            string // a name, drawn as its coloured initial in place of Icon
+	Detail            string // after the label, dim
+	Note              string // at the end, with a yellow dot: it wants attention
 	Checked, Disabled bool
 	Run               func()
 }
@@ -90,6 +92,15 @@ func (s *Workbench) menuView() ui.Element {
 		if it.Keys != "" {
 			need += 24 + s.textWidth(it.Keys)
 		}
+		if it.Note != "" {
+			need += 24 + 14 + s.textWidth(it.Note)
+		}
+		if it.Detail != "" {
+			need += 8 + min(s.textWidth(it.Detail), 200)
+		}
+		if it.Avatar != "" && it.Checked {
+			need += 24
+		}
 		w = max(w, need+12)
 	}
 	w = min(w, 420, s.w-8)
@@ -128,7 +139,25 @@ func (s *Workbench) menuView() ui.Element {
 		if it.Keys != "" {
 			room -= s.textWidth(it.Keys) + 24
 		}
-		row.Children(s.text(s.elide(it.Label, room), fg), ui.Div().Grow())
+		if it.Note != "" {
+			room -= s.textWidth(it.Note) + 38
+		}
+		tick := it.Avatar != "" && it.Checked
+		if tick {
+			room -= 24
+		}
+		label := s.elide(it.Label, room)
+		row.Children(s.text(label, fg))
+		if left := room - s.textWidth(label) - 8; it.Detail != "" && left > 30 {
+			row.Children(s.text(s.elide(it.Detail, left), c.Faint))
+		}
+		row.Children(ui.Div().Grow())
+		if it.Note != "" {
+			row.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(s.waitDot(), s.text(it.Note, c.Muted)))
+		}
+		if tick {
+			row.Children(Icon("check", 16, ic))
+		}
 		if it.Keys != "" {
 			row.Children(s.text(it.Keys, c.Faint))
 		}
@@ -172,17 +201,42 @@ func (s *Workbench) projectMenu(x, y float32) {
 	if s.project != "" {
 		items = append(items, s.commandItem("project.close"))
 	}
-	if len(s.recent) > 0 {
-		items = append(items, MenuItem{}, MenuItem{Label: "Recent projects"})
-		for i, p := range s.recent {
-			if i == 8 {
-				break
+	open := func(string) bool { return false }
+	if w := s.win; w != nil {
+		open = func(p string) bool { return w.find(p) != nil }
+		items = append(items, MenuItem{}, MenuItem{Label: "Open projects"})
+		for _, p := range w.list {
+			it := MenuItem{Label: nameOf(p.path), Avatar: nameOf(p.path), Checked: p == w.cur, Run: func() {
+				if err := w.show(p); err != nil {
+					s.Say(err.Error())
+				}
+			}}
+			if p.path != "" {
+				it.Detail = filepath.Dir(p.path)
 			}
-			items = append(items, MenuItem{Label: filepath.Base(p), Avatar: filepath.Base(p),
+			it.Note, _ = w.attention(p.path)
+			items = append(items, it)
+		}
+	}
+	var recent []MenuItem
+	for _, p := range s.recent {
+		if len(recent) == 8 {
+			break
+		}
+		if !open(p) {
+			recent = append(recent, MenuItem{Label: filepath.Base(p), Avatar: filepath.Base(p), Detail: filepath.Dir(p),
 				Disabled: s.project != "" && SamePath(p, s.project), Run: func() { s.OpenProject(p) }})
 		}
 	}
+	if len(recent) > 0 {
+		items = append(append(items, MenuItem{}, MenuItem{Label: "Recent projects"}), recent...)
+	}
 	s.OpenMenu(x, y, items)
+}
+
+// waitDot marks what waits for the user.
+func (s *Workbench) waitDot() ui.Element {
+	return ui.Div().Size(8, 8).Rounded(4).Bg(s.colors.Yellow)
 }
 
 func (s *Workbench) runMenu(x, y float32) {

@@ -22,7 +22,7 @@ func TestNoTools(t *testing.T) {
 	s := New(Options{Sync: true})
 	defer s.Close()
 	s.w, s.h = 800, 600
-	w := &window{t, s, ui.New(nil, nil, s.View)}
+	w := &window{t: t, s: s, u: ui.New(nil, nil, s.View)}
 	s.app = &uishell.App{UI: w.u}
 	w.frame()
 	s.Problems().Set("x", []Problem{{Severity: Error, Text: "bad"}}) // no window for it: no line that leads there
@@ -55,7 +55,7 @@ func TestOptions(t *testing.T) {
 	s := New(o)
 	defer s.Close()
 	s.w, s.h = 1200, 700
-	w := &window{t, s, ui.New(nil, nil, s.View)}
+	w := &window{t: t, s: s, u: ui.New(nil, nil, s.View)}
 	s.app = &uishell.App{UI: w.u}
 	w.frame()
 	if got := s.windowTitle(); !strings.HasSuffix(got, " - Notes") {

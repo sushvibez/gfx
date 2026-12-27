@@ -78,6 +78,10 @@ type Command struct {
 // Workbench is the window's state. It belongs to the UI goroutine, except
 // Post.
 type Workbench struct {
+	*shared
+	hidden  bool     // another project of the window shows
+	onClose []func() // see OnClose
+
 	opts   Options
 	cfg    config
 	app    *uishell.App
@@ -91,7 +95,6 @@ type Workbench struct {
 	focus     string // the pane with the keyboard
 
 	project     string
-	recent      []string
 	layout      *dock.Layout
 	freshLayout bool // no saved layout: tools open where they ask to
 
@@ -143,7 +146,7 @@ type Workbench struct {
 // New makes a workbench with the project opened. Register what else it
 // shows, then Run.
 func New(o Options) *Workbench {
-	s := &Workbench{opts: o, cfg: config{dir: o.ConfigDir}, tools: map[string]*Tool{}, panes: map[string]*held{},
+	s := &Workbench{shared: &shared{}, opts: o, cfg: config{dir: o.ConfigDir}, tools: map[string]*Tool{}, panes: map[string]*held{},
 		commands: map[string]*Command{}, layout: dock.New(), freshLayout: true, w: 1280, h: 800,
 		tips: map[tipKey]*tipState{}, openers: map[string]func(string){}, tabRects: map[int][]dock.Rect{}}
 	s.router.Map = &s.keymap
@@ -202,16 +205,33 @@ func (s *Workbench) applyTheme(name string) {
 	s.Redraw()
 }
 
-// SetTheme switches to "dark" or "light" and saves the choice.
+func (s *Workbench) themeName() string {
+	if s.colors.Dark {
+		return "dark"
+	}
+	return "light"
+}
+
+// SetTheme switches the window to "dark" or "light" and saves the choice.
 func (s *Workbench) SetTheme(name string) {
+	if s.win != nil {
+		for _, wb := range s.win.Workbenches() {
+			wb.applyTheme(name)
+		}
+	}
 	s.applyTheme(name)
 	if err := s.cfg.write("settings.json", settings{Theme: name}); err != nil {
 		s.Say("Could not save the settings: " + err.Error())
 	}
 }
 
-// Redraw asks for a frame. UI goroutine only; elsewhere use Post.
-func (s *Workbench) Redraw() { s.rev.Set(s.rev.Get() + 1) }
+// Redraw asks for a frame, unless another project shows. UI goroutine only;
+// elsewhere use Post.
+func (s *Workbench) Redraw() {
+	if !s.hidden {
+		s.rev.Set(s.rev.Get() + 1)
+	}
+}
 
 // Say shows a line in the status bar for a while.
 func (s *Workbench) Say(text string) {
@@ -275,8 +295,17 @@ func (s *Workbench) runPosted() {
 // Project is the open folder, "" when none is.
 func (s *Workbench) Project() string { return s.project }
 
-// OpenProject switches to a folder, asking first if that would stop work.
+// OpenProject switches to a folder, asking first if that would stop work;
+// "" closes the one that is open. In a Window the others stay open.
 func (s *Workbench) OpenProject(path string) {
+	if s.win != nil {
+		if path == "" {
+			s.win.CloseProject(s.project)
+		} else {
+			s.win.OpenProject(path)
+		}
+		return
+	}
 	if path != "" && s.project != "" && SamePath(path, s.project) {
 		return
 	}
@@ -329,7 +358,7 @@ func (s *Workbench) openProject(path string) {
 
 // OnProject calls f after the project has changed, before its panes are
 // made: with the folder, "" when it was closed. The project that is open
-// already is not told.
+// already is not told. In a Window a workbench never changes its project.
 func (s *Workbench) OnProject(f func(path string)) { s.onProject = append(s.onProject, f) }
 
 func (s *Workbench) windowTitle() string {
@@ -428,12 +457,16 @@ func (s *Workbench) ClosePane(id string) {
 // whenIdle runs f, after a question when it would stop work in a pane
 // (id "": in any), and another when it would lose some.
 func (s *Workbench) whenIdle(id, what string, f func()) {
-	why := s.busy(id)
+	s.askBusy(s.busy(id), what, func() { s.WhenSaved(id, what, f) })
+}
+
+// askBusy runs f, after a question when why names work that it stops.
+func (s *Workbench) askBusy(why, what string, f func()) {
 	if why == "" {
-		s.WhenSaved(id, what, f)
+		f()
 		return
 	}
-	s.Ask(what+"?", why+"\nThis will stop it.", what, func() { s.WhenSaved(id, what, f) })
+	s.Ask(what+"?", why+"\nThis will stop it.", what, f)
 }
 
 // WhenSaved runs f, which ends what the pane id shows (what names it:
@@ -442,13 +475,16 @@ func (s *Workbench) whenIdle(id, what string, f func()) {
 // saving fails.
 func (s *Workbench) WhenSaved(id, what string, f func()) {
 	keep, text := s.keepers(id)
+	s.askKeepers(keep, text, what, f)
+}
+
+func (s *Workbench) askKeepers(keep []Keeper, text, what string, f func()) {
 	if len(keep) == 0 {
 		f()
 		return
 	}
-	s.menu, s.palette = nil, nil
-	s.dialog = &dialog{title: what + "?", text: text, yes: "Save", no: "Don't save",
-		run: func() {
+	s.Choose(what+"?", text,
+		Choice{"Save", func() {
 			for _, k := range keep {
 				if err := k.Save(); err != nil {
 					s.Say("Not saved: " + err.Error())
@@ -456,14 +492,13 @@ func (s *Workbench) WhenSaved(id, what string, f func()) {
 				}
 			}
 			f()
-		},
-		runNo: func() {
+		}},
+		Choice{"Don't save", func() {
 			for _, k := range keep {
 				k.Discard()
 			}
 			f()
-		}}
-	s.Redraw()
+		}})
 }
 
 // shownNow lists the panes on screen.
@@ -507,11 +542,11 @@ func (s *Workbench) setFocus(id string) {
 	if id == s.focus {
 		return
 	}
-	if h := s.panes[s.focus]; h != nil && h.pane != nil {
+	if h := s.panes[s.focus]; h != nil && h.pane != nil && !s.hidden {
 		h.pane.SetFocused(false)
 	}
 	s.focus = id
-	if h := s.panes[id]; h != nil && h.pane != nil {
+	if h := s.panes[id]; h != nil && h.pane != nil && !s.hidden { // else enter tells it
 		h.pane.SetFocused(true)
 	}
 	s.Redraw()
@@ -549,8 +584,7 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 	}
 	for _, id := range s.framed {
 		if !slices.Contains(framed, id) {
-			s.framePane(id, dt, []app.MouseEvent{{Kind: app.MouseCancel, Button: 1},
-				{Kind: app.MouseCancel, Button: 2}, {Kind: app.MouseCancel, Button: 3}})
+			s.framePane(id, dt, cancelled())
 		}
 	}
 	s.framed = framed
@@ -562,7 +596,12 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 			ks[i] = app.KeyEvent{}
 		}
 	}
-	core.SetExternalAnimation(s, s.animating())
+	core.SetExternalAnimation(s, !s.hidden && s.animating()) // a key may have shown another project
+}
+
+// cancelled is what a pane's raw pointer input ends with.
+func cancelled() []app.MouseEvent {
+	return []app.MouseEvent{{Kind: app.MouseCancel, Button: 1}, {Kind: app.MouseCancel, Button: 2}, {Kind: app.MouseCancel, Button: 3}}
 }
 
 // framePane gives a pane its pointer input, if it is one that takes it.
@@ -657,6 +696,7 @@ func (s *Workbench) RunCommand(id string) bool {
 
 func (s *Workbench) addBuiltinCommands() {
 	inProject := func() bool { return s.project != "" }
+	several := func() bool { return s.win != nil && len(s.win.list) > 1 }
 	tabFocused := func() bool { return s.layout.PlaceOf(s.focus) == dock.Main }
 	split := func(e dock.Edge) func() {
 		return func() {
@@ -670,6 +710,8 @@ func (s *Workbench) addBuiltinCommands() {
 		{ID: "palette", Title: "Search commands", Icon: "search", Keys: "Ctrl+Shift+P", Reserved: true, Run: s.openPalette},
 		{ID: "project.open", Title: "Open folder...", Icon: "files", Keys: "Ctrl+Shift+O", Enabled: s.canPickFolder, Run: s.pickFolder},
 		{ID: "project.close", Title: "Close folder", Icon: "close", Enabled: inProject, Run: func() { s.OpenProject("") }},
+		{ID: "project.next", Title: "Next open project", Icon: "right", Keys: "Ctrl+Alt+PgDown", Reserved: true, Enabled: several, Run: func() { s.win.step(1) }},
+		{ID: "project.previous", Title: "Previous open project", Icon: "right", Keys: "Ctrl+Alt+PgUp", Reserved: true, Enabled: several, Run: func() { s.win.step(-1) }},
 		{ID: "tab.next", Title: "Next tab", Icon: "right", Keys: "Ctrl+Tab", Reserved: true, Run: func() { s.stepTab(1) }},
 		{ID: "tab.previous", Title: "Previous tab", Icon: "right", Keys: "Ctrl+Shift+Tab", Reserved: true, Run: func() { s.stepTab(-1) }},
 		{ID: "tab.close", Title: "Close tab", Icon: "close", Keys: "Ctrl+W", Enabled: tabFocused, Run: func() { s.ClosePane(s.focus) }},
@@ -699,6 +741,10 @@ func (s *Workbench) stepTab(step int) {
 }
 
 func (s *Workbench) quit() {
+	if s.win != nil {
+		s.win.Quit()
+		return
+	}
 	s.whenIdle("", "Quit", func() {
 		s.closing = true
 		if s.app != nil && s.app.Win != nil {

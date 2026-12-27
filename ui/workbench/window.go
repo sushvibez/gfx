@@ -1,0 +1,513 @@
+package workbench
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/render"
+	"github.com/sushvibez/gfx/ui"
+	uishell "github.com/sushvibez/gfx/ui/shell"
+)
+
+// WindowConfig configures a Window.
+type WindowConfig struct {
+	// New makes the workbench of a project folder ("": no folder is open),
+	// with its tools registered: workbench.New with Options.Project. It is
+	// called when the project is first shown. Options.ConfigDir is to be
+	// the same for all.
+	New func(project string) (*Workbench, error)
+	// ConfigDir remembers which projects are open. "" remembers nothing.
+	ConfigDir string
+	// Project is shown first, beside those that were open the last time.
+	Project string
+	// Attention says that something in a project waits for the user, and
+	// what ("Needs input"). It is asked for every open project, shown or
+	// not, whenever one of them has posted work. Nil: nothing ever does.
+	Attention func(project string) (text string, ok bool)
+	// Leave is asked before projects are closed, or the window (quit): it
+	// calls then to go on, now or after a question of its own
+	// (Workbench.Choose on Window.Current). Work that a pane reports as
+	// Busy is asked about after it. Nil: nothing else is asked.
+	Leave func(projects []string, quit bool, then func())
+}
+
+// Window is one window with several projects open. Each has a Workbench of
+// its own: its layout, panes and state stay as they are while another one
+// shows. A project that does not show draws nothing and gets no input; what
+// its goroutines Post still runs.
+//
+// It belongs to the UI goroutine.
+type Window struct {
+	o       WindowConfig
+	shared  *shared
+	list    []*openProject // as opened
+	cur     *openProject
+	app     *uishell.App
+	glow    *render.Image
+	waits   []string // what Attention last said, by project
+	closing bool     // the window may close without asking
+	done    bool
+}
+
+// openProject is a project of the window's list. One that has not been
+// shown yet has no workbench.
+type openProject struct {
+	path string
+	wb   *Workbench
+}
+
+// shared is what the workbenches of a window have in common.
+type shared struct {
+	recent []string
+	win    *Window // nil for a workbench by itself
+}
+
+// openFile remembers the open projects.
+const openFile = "open.json"
+
+type openState struct {
+	Projects []string `json:"projects"`
+	Current  string   `json:"current"`
+}
+
+// NewWindow makes a window with the projects that were open the last time,
+// and Project. Only the one that shows is loaded.
+func NewWindow(o WindowConfig) (*Window, error) {
+	w := &Window{o: o, shared: &shared{}}
+	w.shared.win = w
+	var was openState
+	readErr := config{dir: o.ConfigDir}.read(openFile, &was)
+	for _, p := range was.Projects {
+		if p != "" && w.find(p) == nil {
+			w.list = append(w.list, &openProject{path: p})
+		}
+	}
+	first := was.Current
+	if o.Project != "" {
+		first = o.Project
+		if abs, err := filepath.Abs(first); err == nil {
+			first = abs
+		}
+	}
+	var openErr error
+	if first != "" {
+		openErr = w.open(first)
+	}
+	if w.cur == nil {
+		if err := w.showEmpty(); err != nil {
+			return nil, err
+		}
+	}
+	if err := errors.Join(openErr, readErr); err != nil {
+		w.cur.wb.Say(err.Error())
+	}
+	return w, nil
+}
+
+// Current is the workbench that shows.
+func (w *Window) Current() *Workbench { return w.cur.wb }
+
+// Workbenches are those of the projects that have been shown.
+func (w *Window) Workbenches() []*Workbench {
+	var out []*Workbench
+	for _, p := range w.list {
+		if p.wb != nil {
+			out = append(out, p.wb)
+		}
+	}
+	return out
+}
+
+// Projects are the folders of the open projects, as opened.
+func (w *Window) Projects() []string {
+	var out []string
+	for _, p := range w.list {
+		if p.path != "" {
+			out = append(out, p.path)
+		}
+	}
+	return out
+}
+
+func (w *Window) find(path string) *openProject {
+	for _, p := range w.list {
+		if p.path == path || p.path != "" && path != "" && SamePath(p.path, path) {
+			return p
+		}
+	}
+	return nil
+}
+
+// OpenProject shows a project, opening it if it is not. The others stay
+// open.
+func (w *Window) OpenProject(path string) {
+	if err := w.open(path); err != nil {
+		w.cur.wb.Say(err.Error())
+	}
+}
+
+func (w *Window) open(path string) error {
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	p := w.find(path)
+	if p == nil || p.wb == nil {
+		if st, err := os.Stat(path); err != nil || !st.IsDir() {
+			return fmt.Errorf("could not open %s: it is not a folder that can be read", path)
+		}
+	}
+	if p == nil {
+		p = &openProject{path: path}
+	}
+	return w.show(p)
+}
+
+// showEmpty shows the window with no folder.
+func (w *Window) showEmpty() error {
+	p := w.find("")
+	if p == nil {
+		p = &openProject{}
+	}
+	return w.show(p)
+}
+
+// show brings a project to the front. When that fails nothing changes.
+func (w *Window) show(p *openProject) error {
+	if p == w.cur {
+		return nil
+	}
+	if p.wb == nil {
+		wb, err := w.o.New(p.path)
+		if err != nil {
+			return fmt.Errorf("could not open %s: %w", nameOf(p.path), err)
+		}
+		w.adopt(wb)
+		p.wb = wb
+	}
+	if !slices.Contains(w.list, p) {
+		w.list = append(w.list, p)
+	}
+	old := w.cur
+	if old != nil {
+		old.wb.leave()
+	}
+	w.cur = p
+	p.wb.enter()
+	if p.path != "" {
+		w.shared.recent = addRecent(w.shared.recent, p.path)
+		p.wb.saveRecent()
+	}
+	// The window without a folder was only a start, unless there is work in it.
+	if old != nil && old.path == "" && old.wb.busy("") == "" {
+		if keep, _ := old.wb.keepers(""); len(keep) == 0 {
+			w.drop(old)
+		}
+	}
+	w.changed()
+	return nil
+}
+
+// adopt makes a new workbench one of the window's.
+func (w *Window) adopt(wb *Workbench) {
+	if w.cur == nil {
+		w.shared.recent = wb.recent
+	}
+	wb.shared = w.shared
+	wb.hidden = true
+	if w.cur != nil && wb.colors.Dark != w.cur.wb.colors.Dark {
+		wb.applyTheme(w.cur.wb.themeName())
+	}
+	if w.app != nil {
+		wb.join(w.app, w.glow)
+	}
+}
+
+// drop closes a workbench and takes it off the list.
+func (w *Window) drop(p *openProject) {
+	w.list = slices.DeleteFunc(w.list, func(x *openProject) bool { return x == p })
+	if p.wb != nil {
+		if err := p.wb.Close(); err != nil && w.cur != nil && w.cur != p {
+			w.cur.wb.Say(err.Error())
+		}
+	}
+}
+
+// changed follows a change of the list or of what shows.
+func (w *Window) changed() {
+	if w.app != nil && w.app.Win != nil {
+		w.app.Win.SetTitle(w.cur.wb.windowTitle())
+	}
+	if err := (config{dir: w.o.ConfigDir}).write(openFile, openState{Projects: w.Projects(), Current: w.cur.path}); err != nil {
+		w.cur.wb.Say("Could not save which projects are open: " + err.Error())
+	}
+	w.look()
+	w.cur.wb.Redraw()
+}
+
+// CloseProject closes an open project, asking first if that would stop or
+// lose work. Its neighbour in the list shows next.
+func (w *Window) CloseProject(path string) {
+	p := w.find(path)
+	if p == nil || path == "" {
+		return
+	}
+	what := "Close " + nameOf(p.path)
+	w.asked([]*openProject{p}, false, what, func() {
+		i := slices.Index(w.list, p)
+		if i < 0 {
+			return
+		}
+		if p == w.cur {
+			var err error
+			before := slices.Clone(w.list[:i])
+			slices.Reverse(before)
+			for _, q := range append(slices.Clone(w.list[i+1:]), before...) {
+				if err = w.show(q); err == nil {
+					break
+				}
+			}
+			if p == w.cur {
+				err = w.showEmpty()
+			}
+			if p == w.cur {
+				p.wb.Say(err.Error())
+				return
+			}
+		}
+		w.drop(p)
+		w.changed()
+	})
+}
+
+// asked runs then once everything that closing these projects would stop
+// or lose has been asked about.
+func (w *Window) asked(list []*openProject, quit bool, what string, then func()) {
+	var paths []string
+	for _, p := range list {
+		if p.path != "" {
+			paths = append(paths, p.path)
+		}
+	}
+	rest := func() {
+		var busy, unsaved []string
+		var keep []Keeper
+		for _, p := range list {
+			if p.wb == nil {
+				continue
+			}
+			prefix := ""
+			if len(list) > 1 {
+				prefix = nameOf(p.path) + ": "
+			}
+			add := func(to *[]string, text string) {
+				for _, line := range strings.Split(text, "\n") {
+					if line != "" {
+						*to = append(*to, prefix+line)
+					}
+				}
+			}
+			add(&busy, p.wb.busy(""))
+			k, text := p.wb.keepers("")
+			keep = append(keep, k...)
+			add(&unsaved, text)
+		}
+		s := w.cur.wb
+		s.askBusy(strings.Join(busy, "\n"), what, func() { s.askKeepers(keep, strings.Join(unsaved, "\n"), what, then) })
+	}
+	if w.o.Leave != nil {
+		w.o.Leave(paths, quit, rest)
+		return
+	}
+	rest()
+}
+
+// Quit closes the window, asking first if that would stop or lose work.
+func (w *Window) Quit() {
+	w.asked(w.list, true, "Quit", func() {
+		w.closing = true
+		if w.app != nil && w.app.Win != nil {
+			w.app.Win.Close()
+		}
+	})
+}
+
+// mayClose answers a request to close the window that did not come from
+// the workbench: Alt+F4, the taskbar.
+func (w *Window) mayClose() bool {
+	if !w.closing {
+		w.Quit() // closes the window by itself when there is nothing to ask
+	}
+	return w.closing
+}
+
+// step shows the next open project (1) or the one before (-1).
+func (w *Window) step(d int) {
+	i := slices.Index(w.list, w.cur)
+	if n := len(w.list); n > 1 {
+		if err := w.show(w.list[(i+d+n)%n]); err != nil {
+			w.cur.wb.Say(err.Error())
+		}
+	}
+}
+
+// ---- who waits ------------------------------------------------------------
+
+// attention is what a project waits for the user with.
+func (w *Window) attention(path string) (string, bool) {
+	if w.o.Attention == nil || path == "" {
+		return "", false
+	}
+	return w.o.Attention(path)
+}
+
+// othersWait reports whether something waits in a project that does not
+// show.
+func (w *Window) othersWait() bool {
+	for _, p := range w.list {
+		if p != w.cur {
+			if _, ok := w.attention(p.path); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// look draws the window again when another project has begun to wait, or
+// has stopped.
+func (w *Window) look() {
+	now := make([]string, len(w.list))
+	for i, p := range w.list {
+		if text, ok := w.attention(p.path); ok {
+			now[i] = p.path + "\x00" + text
+		}
+	}
+	if !slices.Equal(now, w.waits) {
+		w.waits = now
+		w.cur.wb.Redraw()
+	}
+}
+
+// ---- running ----------------------------------------------------------------
+
+// Run opens the window and returns when it is closed.
+func (w *Window) Run() error { return uishell.Run(w.cur.wb.WindowOptions(), w.Hooks()) }
+
+// View builds the project that shows.
+func (w *Window) View() ui.Element { return w.cur.wb.View() }
+
+func (w *Window) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) {
+	for _, p := range slices.Clone(w.list) {
+		if p != w.cur && p.wb != nil {
+			p.wb.runPosted()
+		}
+	}
+	w.cur.wb.frame(dt, mouse, ks)
+	w.look()
+}
+
+func (w *Window) attach(a *uishell.App) {
+	w.app = a
+	setFonts(a.R2)
+	w.glow = glowImage(a.R2)
+	for _, wb := range w.Workbenches() {
+		wb.join(a, w.glow)
+	}
+	if a.Win != nil {
+		a.Win.OnCloseRequest = w.mayClose
+	}
+}
+
+func (w *Window) detach() {
+	w.app = nil
+	for _, wb := range w.Workbenches() {
+		wb.app = nil
+	}
+}
+
+// Close closes every project. The list of open ones stays for the next
+// start.
+func (w *Window) Close() error {
+	if w.done {
+		return nil
+	}
+	w.done = true
+	var errs []error
+	for _, wb := range w.Workbenches() {
+		errs = append(errs, wb.Close())
+	}
+	if w.glow != nil {
+		w.glow.Release()
+		w.glow = nil
+	}
+	return errors.Join(errs...)
+}
+
+func nameOf(path string) string {
+	if path == "" {
+		return "No folder"
+	}
+	return filepath.Base(path)
+}
+
+// ---- a workbench in a window --------------------------------------------------
+
+// Window is the window with several projects that this workbench is in, nil
+// when it is a window by itself.
+func (s *Workbench) Window() *Window { return s.shared.win }
+
+// Shown reports whether the workbench is the one its window shows.
+func (s *Workbench) Shown() bool { return !s.hidden }
+
+// OnClose calls f when the workbench has closed its panes for good: to
+// free what belongs to its project. The last one added is called first.
+func (s *Workbench) OnClose(f func()) { s.onClose = append(s.onClose, f) }
+
+// join gives the workbench the window's renderer.
+func (s *Workbench) join(a *uishell.App, glow *render.Image) {
+	s.app, s.glow = a, glow
+	if a.Win != nil {
+		s.jobMu.Lock()
+		s.wake = a.Win.Wake
+		s.jobMu.Unlock()
+	}
+}
+
+// leave stops drawing and input. Everything else goes on.
+func (s *Workbench) leave() {
+	s.menu, s.palette = nil, nil
+	s.cancelDrag()
+	s.resizing = false
+	for _, id := range s.framed {
+		s.framePane(id, 0, cancelled())
+	}
+	s.framed = nil
+	if h := s.panes[s.focus]; h != nil && h.pane != nil {
+		h.pane.SetFocused(false)
+	}
+	s.build++
+	s.dropTips()
+	core.SetExternalAnimation(s, false)
+	if s.app != nil && s.app.UI != nil {
+		s.app.UI.Focus(nil)
+	}
+	s.hidden = true
+}
+
+func (s *Workbench) enter() {
+	s.hidden = false
+	if s.message != "" { // said while nobody could read it
+		s.messageAt = time.Now()
+	}
+	if h := s.panes[s.focus]; h != nil && h.pane != nil {
+		h.pane.SetFocused(true)
+	}
+	s.Redraw()
+}

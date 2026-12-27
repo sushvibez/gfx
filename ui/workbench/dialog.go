@@ -29,6 +29,19 @@ func (s *Workbench) Ask(title, text, yes string, run func()) {
 	s.Redraw()
 }
 
+// Choice is an answer to a question: its button and what it does.
+type Choice struct {
+	Label string
+	Run   func()
+}
+
+// Choose puts a question with two answers that both go ahead, beside
+// Cancel, which does nothing. Enter gives the first.
+func (s *Workbench) Choose(title, text string, first, second Choice) {
+	s.Ask(title, text, first.Label, first.Run)
+	s.dialog.no, s.dialog.runNo = second.Label, second.Run
+}
+
 func (s *Workbench) closeDialog() {
 	s.dialog = nil
 	if s.app != nil && s.app.UI != nil {

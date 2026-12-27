@@ -39,6 +39,11 @@ func (p *projects) list() []Row {
 			Open: func() { s.OpenProject(path) }}
 		if s.project != "" && SamePath(path, s.project) {
 			r.Chip, r.Detail = "Open", ""
+		} else if s.win != nil && s.win.find(path) != nil {
+			r.Chip = "Open"
+			if text, ok := s.win.attention(path); ok {
+				r.Chip = text
+			}
 		}
 		r.Menu = func() []MenuItem {
 			return []MenuItem{{Label: "Open", Icon: "projects", Run: r.Open},

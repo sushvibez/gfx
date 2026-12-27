@@ -132,7 +132,7 @@ func (s *Workbench) View() ui.Element {
 	s.build++
 	s.part, s.partW = "", 0
 	defer s.dropTips()
-	root := ui.Div().AnchorMode().Size(s.w, s.h).Bg(c.Back).Clip()
+	root := ui.Div().Key(s).AnchorMode().Size(s.w, s.h).Bg(c.Back).Clip()
 	s.projectGlow(root)
 	root.Children(at(s.titleBar(), 0, 0))
 	s.rails = s.rails[:0]
@@ -218,12 +218,18 @@ func (s *Workbench) titleBar() ui.Element {
 	if s.w < 700 {
 		nameW = 90
 	}
+	var els []ui.Element
+	tip := "Open a project"
 	if s.project != "" {
-		name = filepath.Base(s.project)
-		left.Children(pill("Switch project", s.projectMenu, s.avatar(name, 20), s.text(s.elide(name, nameW), c.Text), chev()))
-	} else {
-		left.Children(pill("Open a project", s.projectMenu, s.text(s.elide(name, nameW), c.Text), chev()))
+		tip, name = "Switch project", filepath.Base(s.project)
+		els = append(els, s.avatar(name, 20))
 	}
+	els = append(els, s.text(s.elide(name, nameW), c.Text))
+	if s.win != nil && s.win.othersWait() {
+		tip = "Switch project: another one waits for you"
+		els = append(els, s.waitDot())
+	}
+	left.Children(pill(tip, s.projectMenu, append(els, chev())...))
 	if s.git.branch != "" && s.w >= 860 {
 		left.Children(pill("Git", func(x, y float32) { s.Open(GitID) },
 			Icon("git", 16, c.Muted), s.text(s.elide(s.git.branch, 200), c.Text)))

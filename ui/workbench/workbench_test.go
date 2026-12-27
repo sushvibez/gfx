@@ -26,6 +26,8 @@ type window struct {
 	t *testing.T
 	s *Workbench
 	u *ui.UI
+	// win, when there is one, is driven, and s is the workbench it shows.
+	win *Window
 }
 
 // Tools the tests add to the ready-made ones. The first two are placeholders
@@ -59,16 +61,26 @@ func open(t *testing.T, o Options) *window {
 	s := New(withTools(o))
 	t.Cleanup(func() { s.Close() })
 	s.w, s.h = 1437, 851
-	w := &window{t, s, ui.New(nil, nil, s.View)}
+	w := &window{t: t, s: s, u: ui.New(nil, nil, s.View)}
 	s.app = &uishell.App{UI: w.u}
 	w.frame()
 	return w
 }
 
-func (w *window) frame() { w.u.Layout(w.s.w, w.s.h) }
+func (w *window) frame() {
+	if w.win != nil {
+		w.s = w.win.Current()
+		w.s.w, w.s.h = 1437, 851
+	}
+	w.u.Layout(w.s.w, w.s.h)
+}
 
 func (w *window) send(mouse []app.MouseEvent, ks ...app.KeyEvent) {
-	w.s.frame(1.0/60, mouse, ks)
+	if w.win != nil {
+		w.win.frame(1.0/60, mouse, ks)
+	} else {
+		w.s.frame(1.0/60, mouse, ks)
+	}
 	w.u.Mouse(mouse)
 	for _, k := range ks {
 		w.u.Key(k)
@@ -389,7 +401,7 @@ func TestReservedSetIsSmall(t *testing.T) {
 	if !s.WindowOptions().EmbedsWindows || New(withTools(Options{})).WindowOptions().EmbedsWindows {
 		t.Error("EmbedsWindows does not reach the window")
 	}
-	if want := []string{"Alt+F12", "Ctrl+Shift+F12", "Ctrl+Shift+P", "Ctrl+Shift+Tab", "Ctrl+Tab"}; !slices.Equal(got, want) {
+	if want := []string{"Alt+F12", "Ctrl+Alt+PgDown", "Ctrl+Alt+PgUp", "Ctrl+Shift+F12", "Ctrl+Shift+P", "Ctrl+Shift+Tab", "Ctrl+Tab"}; !slices.Equal(got, want) {
 		t.Errorf("reserved: %v", got)
 	}
 }

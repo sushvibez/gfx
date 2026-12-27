@@ -15,6 +15,7 @@ type Capture struct{ W, H int }
 var errNoCapture = errors.New("workbench: drawing without a window is for the desktop; on the web use gfx.captureFrame()")
 
 func NewCapture(*Workbench, int, int, float32) (*Capture, error)      { return nil, errNoCapture }
+func NewWindowCapture(*Window, int, int, float32) (*Capture, error)   { return nil, errNoCapture }
 func (*Capture) UI() *ui.UI                                           { return nil }
 func (*Capture) Send(mouse []app.MouseEvent, ks []app.KeyEvent) error { return errNoCapture }
 func (*Capture) Frame() error                                         { return errNoCapture }

@@ -34,12 +34,21 @@ type Capture struct {
 	msaa    *gpu.TextureView
 	r       *render.Renderer2D
 	app     *uishell.App
-	s       *Workbench
+	s       surface
 }
 
 // NewCapture sets up a renderer of its own and attaches s to it. The error
 // is about the GPU: there is none, or its library is missing.
-func NewCapture(s *Workbench, w, h int, scale float32) (_ *Capture, err error) {
+func NewCapture(s *Workbench, w, h int, scale float32) (*Capture, error) {
+	return newCapture(s, w, h, scale)
+}
+
+// NewWindowCapture is NewCapture for a window with several projects.
+func NewWindowCapture(s *Window, w, h int, scale float32) (*Capture, error) {
+	return newCapture(s, w, h, scale)
+}
+
+func newCapture(s surface, w, h int, scale float32) (_ *Capture, err error) {
 	if scale <= 0 {
 		scale = 1
 	}
@@ -177,7 +186,7 @@ func (c *Capture) Close() error {
 	c.device.WaitIdle()
 	err := c.s.Close()
 	c.free()
-	c.s.app = nil
+	c.s.detach()
 	return err
 }
 

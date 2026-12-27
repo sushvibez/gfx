@@ -5,6 +5,7 @@ package workbench
 import (
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/core"
@@ -83,39 +84,56 @@ func (s *Workbench) ReservedKeys() []string {
 
 // Hooks connect the workbench to the runner. Encode3D is set only when a tool
 // draws 3D, since it costs the window its partial repaints.
-func (s *Workbench) Hooks() uishell.Hooks {
+func (s *Workbench) Hooks() uishell.Hooks { return hooks(s, func() *Workbench { return s }) }
+
+// Hooks connect the window to the runner, as Workbench.Hooks does. Whether a
+// tool draws 3D is taken from the project that shows now: all are to have the
+// same tools.
+func (w *Window) Hooks() uishell.Hooks { return hooks(w, w.Current) }
+
+// surface is what a window or a capture drives: a Workbench or a Window.
+type surface interface {
+	View() ui.Element
+	Close() error
+	frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
+	encode3D(enc *gpu.CommandEncoder) error
+	attach(a *uishell.App)
+	detach()
+}
+
+func hooks(s surface, shown func() *Workbench) uishell.Hooks {
 	h := uishell.Hooks{
 		Init: func(a *uishell.App) (func() ui.Element, error) {
 			s.attach(a)
 			return s.View, nil
 		},
 		FrameStart: func(a *uishell.App, dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) { s.frame(dt, mouse, ks) },
-		DragRegion: func(_ *uishell.App, x, y float32) bool { return s.dragRegion(x, y) },
+		DragRegion: func(_ *uishell.App, x, y float32) bool { return shown().dragRegion(x, y) },
 		MinSize:    func(*uishell.App) (int, int) { return 480, 320 },
 		Close:      func(*uishell.App) { _ = s.Close() },
 	}
-	for _, t := range s.tools {
+	for _, t := range shown().tools {
 		if t.Scene3D {
 			h.Offscreen3D = true
-			h.Active = func(*uishell.App) bool { return s.animating() }
+			h.Active = func(*uishell.App) bool { return shown().animating() }
 			h.Encode3D = func(_ *uishell.App, enc *gpu.CommandEncoder, _, _ *gpu.TextureView) error { return s.encode3D(enc) }
 		}
 	}
 	return h
 }
 
+func (w *Window) encode3D(enc *gpu.CommandEncoder) error { return w.cur.wb.encode3D(enc) }
+
 // attach gives the workbench its renderer and window.
 func (s *Workbench) attach(a *uishell.App) {
-	s.app = a
 	setFonts(a.R2)
-	s.glow = glowImage(a.R2)
+	s.join(a, glowImage(a.R2))
 	if a.Win != nil {
-		s.jobMu.Lock()
-		s.wake = a.Win.Wake
-		s.jobMu.Unlock()
 		a.Win.OnCloseRequest = s.mayClose
 	}
 }
+
+func (s *Workbench) detach() { s.app = nil }
 
 func (s *Workbench) encode3D(enc *gpu.CommandEncoder) error {
 	for _, id := range s.shownNow() {
@@ -146,14 +164,20 @@ func (s *Workbench) mayClose() bool {
 // Run opens the window and returns when it is closed.
 func (s *Workbench) Run() error { return uishell.Run(s.WindowOptions(), s.Hooks()) }
 
-// Close closes every pane.
+// Close closes every pane, and then what OnClose was given.
 func (s *Workbench) Close() error {
 	s.build++
 	s.dropTips()
 	core.SetExternalAnimation(s, false)
-	if s.glow != nil {
+	if s.glow != nil && s.win == nil {
 		s.glow.Release()
-		s.glow = nil
 	}
-	return s.closePanesOf("")
+	s.glow = nil
+	err := s.closePanesOf("")
+	list := s.onClose
+	s.onClose = nil
+	for _, f := range slices.Backward(list) {
+		f()
+	}
+	return err
 }
