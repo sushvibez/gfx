@@ -7,6 +7,9 @@
 package theme
 
 import (
+	"math"
+	"slices"
+
 	"github.com/sushvibez/gfx/ui"
 	"github.com/sushvibez/gfx/ui/syntax"
 )
@@ -92,7 +95,11 @@ type Colors struct {
 	Select, Found, FoundNow ui.RGBA // behind code
 
 	Red, Yellow, Green, Blue ui.RGBA
-	Term                     ui.RGBA // a terminal's surface
+	// The names of files that are new, changed or in conflict: green, blue (or
+	// yellow, where blue would look like another) and red, moved towards Text
+	// as far as it takes to read them on every row and tab.
+	New, Changed, Conflict ui.RGBA
+	Term                   ui.RGBA // a terminal's surface
 }
 
 // Diff are the colours behind the lines of a difference, and behind the parts
@@ -126,6 +133,34 @@ func apart(a, b ui.RGBA) float32 {
 	return (d(a.R, b.R) + d(a.G, b.G) + d(a.B, b.B)) / 3
 }
 
+// contrast is the ratio of the web's accessibility guidelines, from 1 to 21.
+func contrast(a, b ui.RGBA) float64 {
+	lum := func(c ui.RGBA) float64 {
+		f := func(v float32) float64 {
+			x := float64(v)
+			if x <= 0.04045 {
+				return x / 12.92
+			}
+			return math.Pow((x+0.055)/1.055, 2.4)
+		}
+		return 0.2126*f(c.R) + 0.7152*f(c.G) + 0.0722*f(c.B)
+	}
+	x, y := lum(a), lum(b)
+	return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+}
+
+// readable is a colour with as much of the text's in it as it takes to have
+// that contrast on all these grounds.
+func readable(c, text ui.RGBA, need float64, grounds []ui.RGBA) ui.RGBA {
+	for k := float32(0); k < 1; k += 0.05 {
+		m := Mix(c, text, k)
+		if !slices.ContainsFunc(grounds, func(g ui.RGBA) bool { return contrast(m, g) < need }) {
+			return m
+		}
+	}
+	return text
+}
+
 // Theme works the palette out.
 func (p Palette) Theme() Theme {
 	ink := uint32(0x000000)
@@ -152,6 +187,17 @@ func (p Palette) Theme() Theme {
 	if apart(t.Colors.PopupRow, t.Colors.Popup) < seen {
 		t.Colors.PopupRow = Mix(t.Colors.Popup, c(0xffffff-ink), 0.5)
 	}
+	need := 3.0
+	if p.From == "" { // our own can do better
+		need = 4.5
+	}
+	x := &t.Colors
+	grounds := []ui.RGBA{x.Panel, x.Popup, x.Row, x.RowFocus, x.TabIdle, Mix(x.Panel, c(ink), hover)}
+	changed := x.Blue
+	if apart(changed, x.Green) < 2*seen || apart(changed, x.Text) < 2*seen { // some have one colour for both
+		changed = x.Yellow
+	}
+	x.New, x.Changed, x.Conflict = readable(x.Green, x.Text, need, grounds), readable(changed, x.Text, need, grounds), readable(x.Red, x.Text, need, grounds)
 	t.Diff = Diff{
 		Added: Mix(c(p.Panel), c(p.Green), 0.1), Removed: Mix(c(p.Panel), c(p.Red), 0.1),
 		AddedPart: Mix(c(p.Panel), c(p.Green), 0.24), RemovedPart: Mix(c(p.Panel), c(p.Red), 0.24),

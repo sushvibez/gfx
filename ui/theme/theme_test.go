@@ -10,22 +10,6 @@ import (
 	"github.com/sushvibez/gfx/ui/syntax"
 )
 
-// contrast is the ratio of the web's accessibility guidelines, from 1 to 21.
-func contrast(a, b ui.RGBA) float64 {
-	lum := func(c ui.RGBA) float64 {
-		f := func(v float32) float64 {
-			x := float64(v)
-			if x <= 0.04045 {
-				return x / 12.92
-			}
-			return math.Pow((x+0.055)/1.055, 2.4)
-		}
-		return 0.2126*f(c.R) + 0.7152*f(c.G) + 0.0722*f(c.B)
-	}
-	x, y := lum(a), lum(b)
-	return (max(x, y) + 0.05) / (min(x, y) + 0.05)
-}
-
 func over(top, under ui.RGBA) ui.RGBA { return Mix(under, top, top.A) }
 
 // pair is a colour on a ground as the window draws them, and what it needs:
@@ -50,6 +34,12 @@ func pairs(t Theme) []pair {
 	}
 	for where, bg := range map[string]ui.RGBA{"back": c.Back, "panel": c.Panel, "popup": c.Popup, "row": c.Row} {
 		for name, fg := range map[string]ui.RGBA{"red": c.Red, "yellow": c.Yellow, "green": c.Green, "blue": c.Blue} {
+			add(name+" on "+where, fg, bg, 3, 4.5)
+		}
+	}
+	for where, bg := range map[string]ui.RGBA{"panel": c.Panel, "popup": c.Popup, "row": c.Row, "focused row": c.RowFocus, "idle tab": c.TabIdle,
+		"hovered panel": over(c.Hover, c.Panel)} {
+		for name, fg := range map[string]ui.RGBA{"new": c.New, "changed": c.Changed, "conflict": c.Conflict} {
 			add(name+" on "+where, fg, bg, 3, 4.5)
 		}
 	}
@@ -221,6 +211,22 @@ func TestPopupRow(t *testing.T) {
 	for _, p := range All() {
 		if c := p.Theme().Colors; apart(c.PopupRow, c.Popup) < seen {
 			t.Errorf("%s: a menu's row under the pointer looks like the menu, %.3f apart", p.ID, apart(c.PopupRow, c.Popup))
+		}
+	}
+}
+
+// TestMarks: new, changed and in conflict are told apart, and from plain
+// names, in every theme.
+func TestMarks(t *testing.T) {
+	for _, p := range All() {
+		c := p.Theme().Colors
+		list := map[string]ui.RGBA{"new": c.New, "changed": c.Changed, "conflict": c.Conflict, "text": c.Text}
+		for a, x := range list {
+			for b, y := range list {
+				if a < b && apart(x, y) < 0.08 {
+					t.Errorf("%s: %s and %s are %.3f apart", p.ID, a, b, apart(x, y))
+				}
+			}
 		}
 	}
 }

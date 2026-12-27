@@ -199,7 +199,7 @@ func TestMarks(t *testing.T) {
 		if now, _ := os.ReadFile(filepath.Join(dir, ".git", "index")); string(now) != string(index) {
 			t.Error("the index was written")
 		}
-		for name, want := range map[string]string{"changed.txt": "M", "added.txt": "N", "new.txt": "N", "fresh": "N", "x.o": "I", "both.txt": "C", "same.txt": "", "deep": "", "gone": ""} {
+		for name, want := range map[string]string{"changed.txt": "M", "added.txt": "N", "new.txt": "N", "fresh": "N", "x.o": "i", "both.txt": "C", "same.txt": "", "deep": "", "gone": ""} {
 			n := w.s.panes[FilesID].pane.(*files).node(filepath.Join(dir, name))
 			if got := markSay[n.mark].letter; got != want && !n.inside {
 				t.Errorf("%s: %q", name, got)
@@ -438,6 +438,10 @@ func TestMarksPictures(t *testing.T) {
 	if err := s.Register(FileTool()); err != nil {
 		t.Fatal(err)
 	}
+	if err := c.Send(nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.hide(chatID)
 	f := s.panes[FilesID].pane.(*files)
 	for _, n := range []string{"deep", "deep/er", "deep/er/est", "fresh", "gone"} {
 		f.expand(f.node(filepath.Join(dir, filepath.FromSlash(n))))
@@ -447,7 +451,7 @@ func TestMarksPictures(t *testing.T) {
 	}
 	f.Rows.Selected = filepath.Join(dir, "changed.txt")
 	shot := func(name string) {
-		if _, err := c.Image(); err != nil {
+		if err := c.Send(nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.Save(filepath.Join(out, name+".png")); err != nil {

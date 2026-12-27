@@ -34,7 +34,7 @@ const (
 
 // markSay is how a mark is written and explained.
 var markSay = [...]struct{ letter, word, means string }{
-	markIgnored:  {"I", "ignored", "Git is told to leave it out."},
+	markIgnored:  {"i", "ignored", "Git is told to leave it out."},
 	markNew:      {"N", "new", "It is in no commit yet."},
 	markChanged:  {"M", "changed", "It differs from the last commit, or has another name."},
 	markConflict: {"C", "in conflict", "A merge left two versions to choose from."},
@@ -45,11 +45,11 @@ func (m mark) color(c ui.RGBA, of *Workbench) ui.RGBA {
 	case markIgnored:
 		return of.colors.Muted
 	case markNew:
-		return of.colors.Green
+		return of.colors.New
 	case markChanged:
-		return of.colors.Blue
+		return of.colors.Changed
 	case markConflict:
-		return of.colors.Red
+		return of.colors.Conflict
 	}
 	return c
 }
@@ -150,29 +150,23 @@ func repoAt(dir string) bool {
 }
 
 // placeInRepo is the path of a folder from the root of the repository that it
-// is in, "" for the root itself. The folder may be reached through a link.
+// is in, "" for the root itself.
 func placeInRepo(dir string) (string, bool) {
-	find := func(dir string) (string, bool) {
-		for up := dir; ; up = filepath.Dir(up) {
-			if repoAt(up) {
-				rel, err := filepath.Rel(up, dir)
-				if rel == "." {
-					rel = ""
-				}
-				return filepath.ToSlash(rel), err == nil
+	for up := dir; ; up = filepath.Dir(up) {
+		if repoAt(up) {
+			rel, err := filepath.Rel(up, dir)
+			if rel == "." {
+				rel = ""
 			}
-			if filepath.Dir(up) == up {
-				return "", false
-			}
+			return filepath.ToSlash(rel), err == nil
+		}
+		if filepath.Dir(up) == up {
+			break
 		}
 	}
-	if p, ok := find(dir); ok {
-		return p, true
-	}
-	if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir {
-		return find(real)
-	}
-	return "", false
+	// It is reached through a link: git knows the way behind that.
+	out, err := git.Repo{Dir: dir}.Run("", "rev-parse", "--show-prefix")
+	return strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "/"), err == nil
 }
 
 // ---- repositories inside the project ------------------------------------------
@@ -430,7 +424,7 @@ func (s *Workbench) openLegend() {
 		}
 		x := markSay[markIgnored]
 		line(s.text(x.letter, c.Muted), x.word, c.Muted, x.means)
-		line(markDot(c.Blue), "folder", c.Text, "Something in it has the mark of that colour.")
+		line(markDot(c.Changed), "folder", c.Text, "Something in it has the mark of that colour.")
 		return box
 	}
 }

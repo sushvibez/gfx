@@ -728,13 +728,13 @@ func (s *Workbench) statusColor(b byte) ui.RGBA {
 	c := s.colors
 	switch b {
 	case 'A', 'C', '?': // as in the file tree
-		return c.Green
+		return c.New
 	case 'D':
 		return c.Muted
 	case 'U':
-		return c.Red
+		return c.Conflict
 	}
-	return c.Blue
+	return c.Changed
 }
 
 // changedRow is a file in a list of changes.
