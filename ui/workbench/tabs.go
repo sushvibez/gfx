@@ -262,7 +262,7 @@ func (s *Workbench) tab(g dock.GroupBox, id string, w float32) ui.Element {
 	default:
 		b.HoverBg(c.Hover)
 	}
-	b.OnClick(func() { s.Open(id) }).
+	b.OnClick(func() { s.Open(id) }).OnDoubleClick(func() { s.expand(id) }).
 		OnSecondaryClick(func() { r := b.Rect(); s.OpenMenu(r.X, r.Y+r.H+4, s.paneMenu(id)) }).
 		Access(ui.Access{Role: ui.RoleTab, Name: s.title(id), Selected: id == g.Active, Checked: -1, Expanded: -1})
 	s.dragSource(b, id)

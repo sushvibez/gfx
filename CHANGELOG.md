@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ui/workbench`: a double click on a tab gives its group the whole window; another, Esc where nothing else takes it, or showing something outside the group brings back what was there. Also "Expand" in the tab's menu and Shift+F12 (`tab.expand`). `ui/dock`: `Layout.Expand`, `Expanded` and `Restore`; it is not saved.
+- `ui/workbench`: `EditName` and `NameField` edit a name where it stands: Enter keeps it, Esc gives up.
 - `ui/workbench`: a pane with a `Header` method has something of its own, such as its tabs, beside the title of its docked tool window.
 - `ui/theme`: `Colors.PopupRow` is the row of a menu under the pointer, and always differs from the menu; in Dracula and Solarized dark it could not be seen. `ui/workbench` uses it for menus, the palette and lists in dialogs.
 - `core/watch` tells which files and folders have changed, by the system's notices (Windows, Linux) and never by looking again and again: gathered for a moment, with one "look at everything" where the system has lost some. `ErrNone` says that there are none here. `core/files`: `Open` reads a file without keeping others from renaming or deleting it.

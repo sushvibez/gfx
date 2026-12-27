@@ -359,6 +359,17 @@ func TestRandomOperations(t *testing.T) {
 		case 6:
 			l.HideTools()
 		}
+		if i%5 == 0 && l.GroupOf(id) != nil {
+			l.Expand(id)
+			if a := l.Arrange(area, nil, id); len(a.Groups) != 1 || len(a.Panels) != 0 || a.Groups[0].Rect != area || a.Groups[0].Active != id {
+				t.Fatalf("%s expanded: %+v", id, a)
+			}
+		} else if i%7 == 0 {
+			l.Restore()
+		}
+		if l.Expanded() && l.GroupByID(l.alone) == nil {
+			t.Fatal("the expanded group is gone")
+		}
 		check(t, l)
 		inside(t, l.Arrange(area, nil, id))
 		if i%50 == 0 {

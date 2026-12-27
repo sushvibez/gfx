@@ -61,6 +61,10 @@ type Arrangement struct {
 // too small for everything the panel holding focus is the last to go.
 func (l *Layout) Arrange(area Rect, known func(string) bool, focus string) Arrangement {
 	a := Arrangement{Area: area}
+	if g := l.GroupByID(l.alone); g != nil && visible(g, known) {
+		a.groups(g, area, known)
+		return a
+	}
 	open := func(s Slot) string {
 		if id := l.Open[s]; id != "" && (known == nil || known(id)) {
 			return id

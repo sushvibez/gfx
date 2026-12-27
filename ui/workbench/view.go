@@ -373,6 +373,9 @@ func (s *Workbench) railButton(id string) ui.Element {
 	fg := c.Icon
 	b := ui.Div().Key("rail "+id).AnchorMode().Size(railBtn, railBtn).Rounded(6).Role(ui.RoleButton, s.title(id))
 	place := s.layout.PlaceOf(id)
+	if s.layout.Expanded() && place != dock.Main {
+		place = "" // out of sight for now
+	}
 	on := place != "" && (place != dock.Main || s.focus == id)
 	switch {
 	case on && s.focus == id && place != dock.Main:

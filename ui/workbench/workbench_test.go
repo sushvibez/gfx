@@ -402,7 +402,7 @@ func TestReservedSetIsSmall(t *testing.T) {
 	if !s.WindowOptions().EmbedsWindows || New(withTools(Options{})).WindowOptions().EmbedsWindows {
 		t.Error("EmbedsWindows does not reach the window")
 	}
-	if want := []string{"Alt+F12", "Ctrl+Alt+PgDown", "Ctrl+Alt+PgUp", "Ctrl+Shift+F12", "Ctrl+Shift+P", "Ctrl+Shift+Tab", "Ctrl+Tab"}; !slices.Equal(got, want) {
+	if want := []string{"Alt+F12", "Ctrl+Alt+PgDown", "Ctrl+Alt+PgUp", "Ctrl+Shift+F12", "Ctrl+Shift+P", "Ctrl+Shift+Tab", "Ctrl+Tab", "Shift+F12"}; !slices.Equal(got, want) {
 		t.Errorf("reserved: %v", got)
 	}
 }

@@ -163,6 +163,7 @@ type Workbench struct {
 	partW    float32 // its width, 0 outside panels, for empty
 	partH    float32 // the height of the pane's content
 	notes    *pad    // nil until they are asked for
+	naming   *nameEdit
 
 	message   string // the status bar's transient text
 	messageAt time.Time
@@ -613,6 +614,9 @@ func (s *Workbench) setFocus(id string) {
 	}
 	s.focus = id
 	if s.app != nil && s.app.UI != nil && s.app.UI.TextFocused() {
+		if s.naming != nil {
+			s.naming.end(true)
+		}
 		s.app.UI.Focus(nil) // a field of the pane that was left; a press gives it to another after this
 	}
 	if h := s.panes[id]; h != nil && h.pane != nil && !s.hidden { // else enter tells it
@@ -751,7 +755,14 @@ func (s *Workbench) Key(ev app.KeyEvent) bool {
 	if h := s.panes[s.focus]; h != nil && h.pane != nil {
 		f.Pane = h.pane.HandleKey
 	}
-	return s.router.Route(ev, f)
+	if s.router.Route(ev, f) {
+		return true
+	}
+	if ev.Down && ev.Key == app.KeyEscape && s.layout.Expanded() && f.Popup == nil && !f.TextField {
+		s.restore() // nothing else wants it
+		return true
+	}
+	return false
 }
 
 // ---- commands -----------------------------------------------------------
@@ -822,6 +833,8 @@ func (s *Workbench) addBuiltinCommands() {
 			Run: func() { s.closeTabs(s.TabIDs()) }},
 		{ID: "tab.splitRight", Title: "Split right", Icon: "splitR", Enabled: canSplit, Run: split(dock.EdgeRight)},
 		{ID: "tab.splitDown", Title: "Split down", Icon: "splitD", Enabled: canSplit, Run: split(dock.EdgeBottom)},
+		{ID: "tab.expand", Title: "Expand the tab, or bring the rest back", Icon: "max", Keys: "Shift+F12", Reserved: true,
+			Enabled: func() bool { return tabFocused() || s.layout.Expanded() }, Run: func() { s.expand(s.focus) }},
 		{ID: "layout.hideTools", Title: "Hide or show all tool windows", Icon: "max", Keys: "Ctrl+Shift+F12", Reserved: true, Run: func() {
 			s.layout.HideTools()
 			s.layoutChanged()

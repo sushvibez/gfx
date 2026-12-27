@@ -80,6 +80,8 @@ type Layout struct {
 	// Revision is the program's: which of its first layouts this one began
 	// as. The package only keeps it.
 	Revision int `json:"revision,omitempty"`
+
+	alone int // the tab group that has the whole area for now, 0 none
 }
 
 // New is an empty layout: no tools, one empty tab group.
@@ -179,14 +181,38 @@ func (l *Layout) Show(id string) {
 	}
 	if g := l.GroupOf(id); g != nil {
 		g.Active, l.Group = id, g.ID
+		l.together(g.ID)
 		return
 	}
 	if home := l.HomeOf(id); home != "" && !l.Tools[l.tool(id)].Tab {
+		l.alone = 0
 		l.Open[home] = id
 		l.Stashed = nil
 		return
 	}
 	l.MoveToMain(id, l.Group, -1)
+}
+
+// Expand gives the tab group of a pane the whole area, and shows the pane.
+// Nothing else of the layout changes: Restore brings back what was there.
+// Showing something outside the group does so too. It is not saved.
+func (l *Layout) Expand(id string) {
+	if g := l.GroupOf(id); g != nil {
+		g.Active, l.Group, l.alone = id, g.ID, g.ID
+	}
+}
+
+// Expanded reports whether a tab group has the whole area.
+func (l *Layout) Expanded() bool { return l.alone != 0 }
+
+// Restore ends Expand.
+func (l *Layout) Restore() { l.alone = 0 }
+
+// together ends Expand unless the group is the expanded one.
+func (l *Layout) together(group int) {
+	if group != l.alone {
+		l.alone = 0
+	}
 }
 
 // Hide closes a side's panel if it shows id. A tab is not hidden: CloseTab.
@@ -200,6 +226,7 @@ func (l *Layout) Hide(id string) {
 
 // HideTools hides every side panel, or brings back what it hid last.
 func (l *Layout) HideTools() {
+	l.alone = 0
 	if len(l.Open) > 0 {
 		l.Stashed, l.Open = l.Open, map[Slot]string{}
 		return
@@ -218,6 +245,7 @@ func (l *Layout) MoveTool(id string, slot Slot, index int) {
 	if id == "" || !slot.Valid() {
 		return
 	}
+	l.alone = 0
 	l.Hide(id)
 	l.removeTab(id)
 	if i := l.tool(id); i >= 0 {
@@ -318,6 +346,7 @@ func (l *Layout) MoveToMain(id string, group, index int) {
 	}
 	g.Tabs = slices.Insert(g.Tabs, index, id)
 	g.Active, l.Group = id, g.ID
+	l.together(g.ID)
 }
 
 // AddTab adds a tab to the current group behind the one that shows; with no
@@ -367,6 +396,9 @@ func (l *Layout) removeTab(id string) {
 		}
 	}
 	if len(g.Tabs) == 0 {
+		if l.alone == g.ID {
+			l.alone = 0
+		}
 		l.dropGroup(g.ID)
 	}
 }
@@ -409,6 +441,7 @@ func (l *Layout) Split(id string, group int, edge Edge) bool {
 	if id == "" || g == nil || len(g.Tabs) == 0 || len(g.Tabs) == 1 && g.Tabs[0] == id {
 		return false
 	}
+	l.alone = 0
 	l.Hide(id)
 	l.removeTab(id)
 	g = l.GroupByID(group)
