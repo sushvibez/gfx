@@ -188,8 +188,8 @@ type Renderer3D struct {
 	// Whether the maps have their size yet (shadowmaps.go).
 	sunSized, skySized bool
 	spotSized          [MaxSpotShadows]bool
-	skyBind  *gpu.BindGroup
-	skyOn    bool
+	skyBind            *gpu.BindGroup
+	skyOn              bool
 	// The trace scene (trace.go): the BVH and its shapes, for traced light.
 	traceNodes, traceInsts *gpu.Buffer
 	traceTris              *gpu.Buffer // the trace scene's mesh triangles
