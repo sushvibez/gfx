@@ -240,7 +240,7 @@ func TestSummaryIsCutToFit(t *testing.T) {
 	seen := map[int]bool{}
 	const cutOff = "\n… cut off here: there is more than the page has room for, and the log has all of it.\n"
 	for _, c := range []struct{ pkgs, tests, lines, width int }{
-		{4, 40, 20, 380}, {8, 40, 20, 380}, {30, 40, 20, 380}, {50, 60, 12, 200}, {1100, 40, 1, 10}, {3000, 11, 1, 10}, {14000, 1, 1, 10},
+		{4, 40, 20, 380}, {8, 40, 20, 380}, {30, 40, 20, 380}, {50, 60, 12, 200}, {200, 60, 12, 200}, {1100, 40, 1, 10}, {3000, 11, 1, 10}, {14000, 1, 1, 10},
 	} {
 		in := badRun(c.pkgs, c.tests, c.lines, c.width)
 		r, md := reportOf(in)

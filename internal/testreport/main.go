@@ -843,6 +843,7 @@ var details = []detail{
 	{testLines, maxTests, -1, true, ""},
 	{8, maxTests, -1, true, "each failing test has its first 8 lines"},
 	{3, maxTests, -1, true, "each failing test has its first 3 lines"},
+	{1, maxTests, -1, true, "each failing test has its first line"},
 	{0, maxTests, 5, true, "the failing tests are named without the lines they printed, and a panic, build output or a package's last lines are cut to 5 lines"},
 	{0, 10, 5, false, "a failing package has its first 10 failing tests named, without the lines they printed; a panic, build output or a package's last lines are cut to 5 lines; the list of every test of 1 s or more is left out"},
 	{0, 0, 0, false, "a failing package has its name and the number of its failing tests, and nothing it printed; the list of every test of 1 s or more is left out"},
