@@ -47,6 +47,14 @@ func (s *Workbench) Prompt(title, text, value, yes string, run func(string)) {
 	s.dialog.line = in
 }
 
+// PromptValid is Prompt for a line that can be wrong: check says what is, and
+// the question stays with that until it says "".
+func (s *Workbench) PromptValid(title, text, value, yes string, check func(string) string, run func(string)) {
+	s.Prompt(title, text, value, yes, run)
+	d := s.dialog
+	d.check = func() string { return check(strings.TrimSpace(d.line.Text.Get())) }
+}
+
 // Ask puts a question; run answers yes, whose button says yes.
 func (s *Workbench) Ask(title, text, yes string, run func()) {
 	s.menu, s.bar, s.palette = nil, nil, nil

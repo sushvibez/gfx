@@ -152,17 +152,21 @@ func (s *Workbench) fileMenu() []MenuItem {
 	if name != "" {
 		it.Label = "Of " + name + "..."
 	}
-	return []MenuItem{
+	project := []MenuItem{s.commandItem("project.close")}
+	if s.commands["project.rename"] != nil {
+		project = append(project, s.commandItem("project.rename"))
+	}
+	return slices.Concat([]MenuItem{
 		{Label: "New", Icon: "plus", Items: []MenuItem{s.line("file.new", "File..."), s.line("project.new", "Project...")}},
 		{Label: "Open", Icon: "files", Items: []MenuItem{s.line("file.open", "File..."), s.line("project.open", "Project...")}},
 		recent, {},
-		s.commandItem("project.close"), {},
+	}, project, []MenuItem{{},
 		s.commandItem("file.save"), s.commandItem("file.saveAll"), {},
 		s.commandItem("settings"),
 		{Label: "Properties", Icon: "info", Items: []MenuItem{s.line("project.properties", "Of the project..."), it}}, {},
 		s.commandItem("export"), {},
 		s.commandItem("app.quit"),
-	}
+	})
 }
 
 // clearRecent forgets the projects that are not open.

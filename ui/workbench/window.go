@@ -37,6 +37,11 @@ type WindowConfig struct {
 	// undone belongs into last (or nil), which runs just before the
 	// projects close. Nil: nothing else is asked.
 	Leave func(projects []string, quit bool, then func(last func()))
+	// Rename is run by the command to rename a project, with its folder: it
+	// asks for the name, closes the project (CloseProjectThen), renames the
+	// folder, tells the window (ProjectMoved) and opens it again. Nil: there
+	// is no such command.
+	Rename func(project string)
 	// Closing is asked when the user closes the window: its own button,
 	// Alt+F4, the taskbar, but not the command to exit. True means that the
 	// program sees to it, now or a little later: it hides the window
@@ -307,6 +312,13 @@ func (w *Window) adopt(wb *Workbench) {
 	}
 	wb.shared = w.shared
 	wb.hidden = true
+	if w.o.Rename != nil {
+		err := wb.AddCommand(Command{ID: "project.rename", Title: "Rename project...", Enabled: func() bool { return wb.project != "" },
+			Why: func() string { return "No project is open" }, Run: func() { w.o.Rename(wb.project) }})
+		if err != nil {
+			wb.Say(err.Error())
+		}
+	}
 	if w.cur != nil && wb.theme != w.cur.wb.theme {
 		wb.set, wb.sysDark = w.cur.wb.set, w.cur.wb.sysDark
 		wb.applyTheme()
@@ -346,31 +358,36 @@ func (w *Window) CloseProject(path string) {
 		return
 	}
 	what := "Close " + nameOf(p.path)
-	w.asked(p, what, func() {
-		i := slices.Index(w.list, p)
-		if i < 0 {
-			return
+	w.asked(p, what, func() { w.remove(p) })
+}
+
+// remove closes a project without a question. It stays when nothing else can
+// be shown.
+func (w *Window) remove(p *openProject) bool {
+	i := slices.Index(w.list, p)
+	if i < 0 {
+		return false
+	}
+	if p == w.cur {
+		var err error
+		before := slices.Clone(w.list[:i])
+		slices.Reverse(before)
+		for _, q := range append(slices.Clone(w.list[i+1:]), before...) {
+			if err = w.show(q); err == nil {
+				break
+			}
 		}
 		if p == w.cur {
-			var err error
-			before := slices.Clone(w.list[:i])
-			slices.Reverse(before)
-			for _, q := range append(slices.Clone(w.list[i+1:]), before...) {
-				if err = w.show(q); err == nil {
-					break
-				}
-			}
-			if p == w.cur {
-				err = w.showEmpty()
-			}
-			if p == w.cur {
-				p.wb.Say(err.Error())
-				return
-			}
+			err = w.showEmpty()
 		}
-		w.drop(p)
-		w.changed()
-	})
+		if p == w.cur {
+			p.wb.Say(err.Error())
+			return false
+		}
+	}
+	w.drop(p)
+	w.changed()
+	return true
 }
 
 // asked runs then once everything that closing a project would stop or lose
