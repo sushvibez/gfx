@@ -1,9 +1,9 @@
 // Package git reads a Git repository for a viewer: branches, the log with
 // its graph, commits, differences, worktrees. It asks the user's git
-// program and only reads. No command here changes the repository, takes a
-// lock, asks for a password, fetches, or runs what the repository's own
+// program. What reads changes nothing in the repository, takes no lock, asks
+// for no password, fetches nothing, and runs nothing that the repository's own
 // settings name (a pager, a difference tool, a text converter), unless Allow
-// was called for it.
+// was called for it. What changes a repository is in change.go.
 package git
 
 import (
@@ -87,13 +87,23 @@ func (r Repo) run(stdin string, args ...string) ([]byte, error) {
 		return nil, errors.New("git took longer than a minute")
 	case strings.Contains(said, "not a git repository"):
 		return nil, ErrNone
-	case err != nil && said != "":
-		return nil, errors.New(said)
 	case err != nil:
-		return nil, err
+		if said == "" {
+			said = err.Error()
+		}
+		return nil, &exitError{c.ProcessState.ExitCode(), out, said}
 	}
 	return out, readErr
 }
+
+// exitError is for a git that ended with a code: often an answer too.
+type exitError struct {
+	code int
+	out  []byte
+	said string
+}
+
+func (e *exitError) Error() string { return e.said }
 
 // fields cuts an answer into its zero-ended parts.
 func fields(out []byte) []string {
@@ -329,10 +339,11 @@ func between(c Commit) []string {
 
 func (r Repo) changes(c Commit) ([]Change, error) {
 	b, err := r.Run("", append([]string{"diff-tree", "-r", "-z", "-M", "--name-status"}, between(c)...)...)
-	if err != nil {
-		return nil, err
-	}
-	var out []Change
+	return parseChanges(b), err
+}
+
+// parseChanges reads what --name-status -z says.
+func parseChanges(b []byte) (out []Change) {
 	for f := fields(b); len(f) >= 2; {
 		x := Change{Status: f[0][0], Path: f[1]}
 		f = f[2:]
@@ -342,7 +353,7 @@ func (r Repo) changes(c Commit) ([]Change, error) {
 		}
 		out = append(out, x)
 	}
-	return out, nil
+	return out
 }
 
 // ---- differences --------------------------------------------------------------
@@ -354,12 +365,13 @@ const (
 	OfCommit Which = iota // a commit against its first parent
 	Staged                // the index against the last commit
 	Changed               // the folder against the index
+	Since                 // the folder against a commit; "HEAD" is the last one
 )
 
 // Spec names a difference of one file.
 type Spec struct {
 	Which    Which
-	Hash     string // OfCommit
+	Hash     string // OfCommit, Since
 	Path     string // from the repository's root
 	From     string // the former name, of one renamed
 	Whole    bool   // all lines, not only those around the changes
@@ -386,6 +398,13 @@ func (r Repo) Diff(s Spec) (string, error) {
 	case Changed:
 		// A file in conflict is compared with this branch's side.
 		args = append(append([]string{"diff", "--ours", "--ignore-submodules=dirty"}, opt...), paths...)
+	case Since:
+		b, err := r.Run("", "rev-parse", "--verify", "--quiet", "--end-of-options", s.Hash+"^{commit}")
+		if err != nil {
+			return "", errors.New("there is no such commit")
+		}
+		args = append(append([]string{"diff", "--ignore-submodules=dirty"}, opt...), strings.TrimSpace(string(b)))
+		args = append(args, paths...)
 	default:
 		b, err := r.Run("", "log", "-z", "-1", "--no-walk", logFormat, "--end-of-options", s.Hash, "--")
 		if err != nil {

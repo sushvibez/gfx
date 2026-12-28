@@ -41,7 +41,7 @@ func Linked(dir string) (worktrees []string, self bool) {
 
 // Repair has git write the paths of a repository and its linked worktrees
 // anew, after one or the other was moved: worktrees are where they are now.
-// This and Init are all in this package that writes to a repository.
+// It starts no program, so it needs no more leave than reading.
 func (r Repo) Repair(worktrees []string) error {
 	_, err := r.Run("", append([]string{"worktree", "repair"}, worktrees...)...)
 	return err
