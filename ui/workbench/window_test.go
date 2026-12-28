@@ -590,17 +590,23 @@ func TestThemeIsTheWindows(t *testing.T) {
 // TestWindowScreens draws the dropdown. WORKBENCH_SHOTS keeps the
 // pictures.
 func TestWindowScreens(t *testing.T) {
-	dirs := folders(t, "firmware", "sensor-board", "website")
+	dirs := folders(t, "firmware", "sensor-board", "website", "old-tests", "sketches", "notes")
 	for _, theme := range []string{"dark", "light"} {
 		x := newSite(t, dirs[1])
-		x.waits[dirs[0]] = "Needs input"
+		x.waits[dirs[0]], x.news[dirs[1]] = "Needs input", "Finished"
+		x.win.o.Activity = func(p string) Activity { return Activity{Runs: slices.Contains(dirs[:3], p)} }
 		x.s.SetTheme(theme)
+		for _, d := range dirs[3:5] {
+			x.win.OpenProject(d)
+		}
+		x.win.shared.recent = append(x.win.shared.recent, dirs[5])
 		c, err := NewWindowCapture(x.win, 1200, 700, 1)
 		if err != nil {
 			t.Skip("no GPU to draw with: ", err)
 		}
 		x.win.OpenProject(dirs[0])
 		x.win.OpenProject(dirs[2])
+		x.win.Current().Open(ProjectsID)
 		if err := c.Frame(); err != nil {
 			t.Fatal(err)
 		}

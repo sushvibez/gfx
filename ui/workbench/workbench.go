@@ -101,6 +101,7 @@ type Command struct {
 type Workbench struct {
 	*shared
 	hidden  bool     // another project of the window shows
+	entered int      // how often it has come to the front
 	onClose []func() // see OnClose
 	onShow  []func(bool)
 

@@ -18,32 +18,47 @@ const (
 
 // ---- projects -----------------------------------------------------------
 
-type projects struct{ ListPane }
+type projects struct {
+	ListPane
+	rest, idle []*openProject // the open ones as they are listed, see openRows
+	entered    int
+	build      uint64
+}
 
-// ProjectsTool lists the folders opened before.
+// ProjectsTool lists the open projects and the folders opened before.
 func ProjectsTool() Tool {
 	return Tool{ID: ProjectsID, Title: "Projects", Icon: "projects", Slot: dock.Left, New: newProjects}
 }
 
 func newProjects(c Context) (Pane, error) {
-	p := &projects{NewListPane(c, 28)}
+	p := &projects{ListPane: NewListPane(c, 28)}
 	p.Rows.Build = p.list
 	return p, nil
+}
+
+func (s *Workbench) projectRow(path string) Row {
+	return Row{Key: path, Avatar: filepath.Base(path), Label: filepath.Base(path), Detail: filepath.Dir(path),
+		Open: func() { s.OpenProject(path) }}
 }
 
 func (p *projects) list() []Row {
 	s := p.Shell
 	var out []Row
+	if s.win != nil {
+		out = p.openRows()
+	}
+	head := len(out) > 0
 	for _, path := range s.recent {
-		r := Row{Key: path, Avatar: filepath.Base(path), Label: filepath.Base(path), Detail: filepath.Dir(path),
-			Open: func() { s.OpenProject(path) }}
+		if s.win != nil && s.win.find(path) != nil {
+			continue
+		}
+		if head {
+			head = false
+			out = append(out, Row{Heading: true, Label: "Recent"})
+		}
+		r := s.projectRow(path)
 		if s.project != "" && SamePath(path, s.project) {
 			r.Chip, r.Detail = "Open", ""
-		} else if s.win != nil && s.win.find(path) != nil {
-			r.Chip = "Open"
-			if text, x := s.win.sign(path); x != NoSign {
-				r.Chip, r.Sign = text, x
-			}
 		}
 		r.Menu = func() []MenuItem {
 			return []MenuItem{{Label: "Open", Icon: "projects", Run: r.Open},
@@ -66,7 +81,7 @@ func (p *projects) Actions() []Action {
 }
 
 func (p *projects) View() ui.Element {
-	if len(p.Shell.recent) == 0 {
+	if len(p.Shell.recent) == 0 && len(p.list()) == 0 {
 		return p.Shell.offerFolder("No recent projects.", "A project is a folder. The ones you open are listed here.")
 	}
 	return p.Rows.View(true)

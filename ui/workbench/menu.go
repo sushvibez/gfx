@@ -229,6 +229,16 @@ func (s *Workbench) settingsMenu() []MenuItem {
 }
 
 func (s *Workbench) projectMenu(x, y float32) {
+	var list []*openProject
+	if w := s.win; w != nil {
+		list = w.ordered(w.list)
+	}
+	s.projectMenuOf(x, y, list)
+}
+
+// projectMenuOf lists the open projects in this order, which stays while the
+// menu does.
+func (s *Workbench) projectMenuOf(x, y float32, list []*openProject) {
 	items := []MenuItem{s.commandItem("project.open")}
 	if s.project != "" {
 		items = append(items, s.commandItem("project.close"))
@@ -236,19 +246,10 @@ func (s *Workbench) projectMenu(x, y float32) {
 	open := func(string) bool { return false }
 	if w := s.win; w != nil {
 		open = func(p string) bool { return w.find(p) != nil }
-		items = append(items, MenuItem{}, MenuItem{Label: "Open projects"})
-		for _, p := range w.list {
-			it := MenuItem{Label: nameOf(p.path), Avatar: nameOf(p.path), Checked: p == w.cur, Run: func() {
-				if err := w.show(p); err != nil {
-					s.Say(err.Error())
-				}
-			}}
-			if p.path != "" {
-				it.Detail = filepath.Dir(p.path)
-			}
-			it.Note, it.Sign = w.sign(p.path)
-			items = append(items, it)
-		}
+		items = append(items, w.openItems(list, func() {
+			// It is off the list, and the menu goes on without it.
+			w.cur.wb.projectMenuOf(x, y, slices.DeleteFunc(list, func(p *openProject) bool { return !slices.Contains(w.list, p) }))
+		})...)
 	}
 	var recent []MenuItem
 	for _, p := range s.recent {
