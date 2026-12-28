@@ -170,7 +170,8 @@ func TestScreens(t *testing.T) {
 			on := true
 			s.AddSettings(SettingsPage{"Notices", []Setting{
 				{Title: "Show notices", Why: "One when something waits, while the window is behind another.", On: func() bool { return on }, Set: func(v bool) { on = v }},
-				{Title: "The folder to look in", Why: "New versions are looked for there.", Folder: func() string { return filepath.Join(repo, "new") }, SetFolder: func(string) {}}}})
+				{Title: "The folder to look in", Why: "New versions are looked for there.", Folder: func() string { return filepath.Join(repo, "new") }, SetFolder: func(string) {}},
+				{Title: "Whether they show", Why: "The system can keep them back.", Text: func() string { return "website: its own\nfirmware: nothing yet" }, Button: "Send a test notice", Run: func() {}}}})
 			s.OpenSettings("Notices")
 		}},
 		{"newfile", []size{std}, func(s *Workbench) {

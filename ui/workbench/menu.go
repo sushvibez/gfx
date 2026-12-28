@@ -16,7 +16,8 @@ type MenuItem struct {
 	Label, Keys, Icon string
 	Avatar            string // a name, drawn as its coloured initial in place of Icon
 	Detail            string // after the label, dim
-	Note              string // at the end, with a yellow dot: it wants attention
+	Note              string // at the end, with a Sign before it
+	Sign              Sign   // of the Note; NoSign is Waits
 	Why               string // beside it while it is Disabled: the reason
 	Checked, Disabled bool
 	Run               func()
@@ -312,7 +313,7 @@ func (s *Workbench) menuBox(m *menu, w float32) (ui.Element, float32) {
 		}
 		row.Children(ui.Div().Grow())
 		if it.Note != "" {
-			row.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(s.waitDot(), s.text(it.Note, c.Muted)))
+			row.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(s.Sign(max(it.Sign, Waits)), s.text(it.Note, c.Muted)))
 		}
 		if tick {
 			row.Children(Icon("check", 16, ic))
@@ -354,24 +355,25 @@ func (s *Workbench) commandItem(id string) MenuItem {
 }
 
 func (s *Workbench) projectMenu(x, y float32) {
+	var list []*openProject
+	if w := s.win; w != nil {
+		list = w.ordered(w.list)
+	}
+	s.projectMenuOf(x, y, list)
+}
+
+// projectMenuOf lists the open projects in this order, which stays while the
+// menu does.
+func (s *Workbench) projectMenuOf(x, y float32, list []*openProject) {
 	items := []MenuItem{s.commandItem("project.open")}
 	if s.project != "" {
 		items = append(items, s.commandItem("project.close"))
 	}
 	if w := s.win; w != nil {
-		items = append(items, MenuItem{}, MenuItem{Label: "Open projects"})
-		for _, p := range w.list {
-			it := MenuItem{Label: nameOf(p.path), Avatar: nameOf(p.path), Checked: p == w.cur, Run: func() {
-				if err := w.show(p); err != nil {
-					s.Say(err.Error())
-				}
-			}}
-			if p.path != "" {
-				it.Detail = filepath.Dir(p.path)
-			}
-			it.Note, _ = w.attention(p.path)
-			items = append(items, it)
-		}
+		items = append(items, w.openItems(list, func() {
+			// It is off the list, and the menu goes on without it.
+			w.cur.wb.projectMenuOf(x, y, slices.DeleteFunc(list, func(p *openProject) bool { return !slices.Contains(w.list, p) }))
+		})...)
 	}
 	if recent := s.recentItems(); len(recent) > 0 {
 		items = append(append(items, MenuItem{}, MenuItem{Label: "Recent projects"}), recent...)
@@ -395,11 +397,6 @@ func (s *Workbench) recentItems() (out []MenuItem) {
 		}
 	}
 	return out
-}
-
-// waitDot marks what waits for the user.
-func (s *Workbench) waitDot() ui.Element {
-	return ui.Div().Size(8, 8).Rounded(4).Bg(s.colors.Yellow)
 }
 
 func (s *Workbench) runMenu(x, y float32) {

@@ -31,6 +31,13 @@ type WindowConfig struct {
 	// what ("Needs input"). It is asked for every open project, shown or
 	// not, whenever one of them has posted work. Nil: nothing ever does.
 	Attention func(project string) (text string, ok bool)
+	// News is the same for what the user has not looked at yet and what does
+	// not wait ("Finished"). It counts where Attention says nothing.
+	News func(project string) (text string, ok bool)
+	// Activity is asked for the order in which the open projects are listed.
+	// Those in which nothing runs stand at the end, in a group that can be
+	// closed at once. Nil: only what the user does counts.
+	Activity func(project string) Activity
 	// Leave is asked before projects are closed, or the window (quit): it
 	// calls then to go on, now or after a question of its own
 	// (Workbench.Choose on Window.Current). Work in the panes is asked
@@ -78,12 +85,14 @@ type Window struct {
 	list    []*openProject // as opened
 	cur     *openProject
 	app     *uishell.App
-	waits   []string // what Attention last said, by project
+	signs   []string // what Attention and News last said, by project
 	closing bool     // the window may close without asking
 	done    bool
 	inFront bool // the window has the keyboard
 	away    bool // see Hide
 	button  *TitleButton
+	used    time.Time // the last of the projects' times
+	saved   time.Time // when they were last written
 
 	jobMu sync.Mutex // guards what follows
 	jobs  []func()
@@ -162,6 +171,7 @@ func (w *Window) SetTitleButton(b *TitleButton) {
 type openProject struct {
 	path string
 	wb   *Workbench
+	used time.Time // when the user last did something there
 }
 
 // shared is what the workbenches of a window have in common.
@@ -176,6 +186,8 @@ const openFile = "open.json"
 type openState struct {
 	Projects []string `json:"projects"`
 	Current  string   `json:"current"`
+	// Used is when something last happened in each, in milliseconds since 1970.
+	Used map[string]int64 `json:"used,omitempty"`
 }
 
 // NewWindow makes a window with the projects that were open the last time,
@@ -187,7 +199,11 @@ func NewWindow(o WindowConfig) (*Window, error) {
 	readErr := config{dir: o.ConfigDir}.read(openFile, &was)
 	for _, p := range was.Projects {
 		if p != "" && w.find(p) == nil {
-			w.list = append(w.list, &openProject{path: p})
+			x := &openProject{path: p}
+			if at := was.Used[p]; at > 0 {
+				x.used = time.UnixMilli(at)
+			}
+			w.list = append(w.list, x)
 		}
 	}
 	first := was.Current
@@ -300,6 +316,7 @@ func (w *Window) show(p *openProject) error {
 		old.wb.leave()
 	}
 	w.cur = p
+	w.use(p)
 	p.wb.enter()
 	if p.path != "" {
 		w.shared.recent = addRecent(w.shared.recent, p.path)
@@ -374,58 +391,82 @@ func (w *Window) changed() {
 	if w.app != nil && w.app.Win != nil {
 		w.app.Win.SetTitle(w.cur.wb.windowTitle())
 	}
-	if err := (config{dir: w.o.ConfigDir}).write(openFile, openState{Projects: w.Projects(), Current: w.cur.path}); err != nil {
+	if err := w.save(); err != nil {
 		w.cur.wb.Say("Could not save which projects are open: " + err.Error())
 	}
 	w.look()
 	w.cur.wb.Redraw()
 }
 
-// CloseProject closes an open project, asking first if that would stop or
-// lose work. Its neighbour in the list shows next.
-func (w *Window) CloseProject(path string) {
-	p := w.find(path)
-	if p == nil || path == "" {
-		return
+// save writes which projects are open.
+func (w *Window) save() error {
+	w.saved = time.Now()
+	st := openState{Projects: w.Projects(), Current: w.cur.path, Used: map[string]int64{}}
+	for _, p := range w.list {
+		if at := w.lastUse(p); p.path != "" && !at.IsZero() {
+			st.Used[p.path] = at.UnixMilli()
+		}
 	}
-	what := "Close " + nameOf(p.path)
-	w.asked(p, what, func() { w.remove(p) })
+	return config{dir: w.o.ConfigDir}.write(openFile, st)
 }
 
-// remove closes a project without a question. It stays when nothing else can
-// be shown.
-func (w *Window) remove(p *openProject) bool {
-	i := slices.Index(w.list, p)
-	if i < 0 {
-		return false
+// CloseProject closes an open project, asking first if that would stop or
+// lose work. The one that was used last shows next.
+func (w *Window) CloseProject(path string) {
+	if p := w.find(path); p != nil && path != "" {
+		w.close([]*openProject{p}, nil)
 	}
-	if p == w.cur {
+}
+
+// close closes projects, asking first about work, and calls then (or nil)
+// when it has.
+func (w *Window) close(list []*openProject, then func()) {
+	what := "Close them"
+	if len(list) == 1 {
+		what = "Close " + nameOf(list[0].path)
+	}
+	w.asked(list, what, func() {
+		if w.remove(list) && then != nil {
+			then()
+		}
+	})
+}
+
+// remove closes projects without a question. They stay when nothing else can
+// be shown.
+func (w *Window) remove(list []*openProject) bool {
+	goes := func(p *openProject) bool { return slices.Contains(list, p) }
+	if goes(w.cur) {
+		next := slices.DeleteFunc(slices.Clone(w.list), goes)
+		slices.SortStableFunc(next, func(a, b *openProject) int { return w.lastUse(b).Compare(w.lastUse(a)) })
 		var err error
-		before := slices.Clone(w.list[:i])
-		slices.Reverse(before)
-		for _, q := range append(slices.Clone(w.list[i+1:]), before...) {
+		for _, q := range next {
 			if err = w.show(q); err == nil {
 				break
 			}
 		}
-		if p == w.cur {
+		if goes(w.cur) {
 			err = w.showEmpty()
 		}
-		if p == w.cur {
-			p.wb.Say(err.Error())
+		if goes(w.cur) {
+			w.cur.wb.Say(err.Error())
 			return false
 		}
 	}
-	w.drop(p)
+	for _, p := range list {
+		if slices.Contains(w.list, p) {
+			w.drop(p)
+		}
+	}
 	w.changed()
 	return true
 }
 
-// asked runs then once everything that closing a project would stop or lose
+// asked runs then once everything that closing projects would stop or lose
 // has been asked about.
-func (w *Window) asked(p *openProject, what string, then func()) {
+func (w *Window) asked(list []*openProject, what string, then func()) {
 	rest := func(last func()) {
-		w.settle([]*openProject{p}, what, func() {
+		w.settle(list, what, func() {
 			if last != nil {
 				last()
 			}
@@ -433,7 +474,11 @@ func (w *Window) asked(p *openProject, what string, then func()) {
 		})
 	}
 	if w.o.Leave != nil {
-		w.o.Leave([]string{p.path}, false, rest)
+		var paths []string
+		for _, p := range list {
+			paths = append(paths, p.path)
+		}
+		w.o.Leave(paths, false, rest)
 		return
 	}
 	rest(nil)
@@ -493,13 +538,7 @@ func (w *Window) Quit() {
 		w.QuitThen("Exit", nil)
 		return
 	}
-	var paths []string
-	for _, p := range w.list {
-		if p.path != "" {
-			paths = append(paths, p.path)
-		}
-	}
-	w.o.Leave(paths, true, func(last func()) { w.QuitThen("Exit", last) })
+	w.o.Leave(w.ByActivity(), true, func(last func()) { w.QuitThen("Exit", last) })
 }
 
 // QuitThen is Quit by a program that has its own reason, such as a restart,
@@ -507,7 +546,7 @@ func (w *Window) Quit() {
 // on the button of a question about work that would stop or be lost. then
 // runs when nothing speaks against closing any more, just before.
 func (w *Window) QuitThen(what string, then func()) {
-	w.settle(w.list, what, func() {
+	w.settle(w.ordered(w.list), what, func() {
 		if then != nil {
 			then()
 		}
@@ -553,30 +592,20 @@ func (w *Window) attention(path string) (string, bool) {
 	return w.o.Attention(path)
 }
 
-// othersWait reports whether something waits in a project that does not
-// show.
-func (w *Window) othersWait() bool {
-	for _, p := range w.list {
-		if p != w.cur {
-			if _, ok := w.attention(p.path); ok {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// look draws the window again when another project has begun to wait, or
-// has stopped.
+// look draws the window again when there is something else to say about a
+// project.
 func (w *Window) look() {
 	now := make([]string, len(w.list))
 	for i, p := range w.list {
-		if text, ok := w.attention(p.path); ok {
-			now[i] = p.path + "\x00" + text
+		if text, x := w.sign(p.path); x != NoSign {
+			now[i] = p.path + "\x00" + string(rune('0'+x)) + text
+		}
+		if w.o.Activity != nil && w.group(p) == nothingRuns { // the list of projects has these apart
+			now[i] += "\x00"
 		}
 	}
-	if !slices.Equal(now, w.waits) {
-		w.waits = now
+	if !slices.Equal(now, w.signs) {
+		w.signs = now
 		w.cur.wb.Redraw()
 	}
 }
@@ -604,6 +633,7 @@ func (w *Window) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) {
 		}
 	}
 	if !w.away {
+		w.input(mouse, ks)
 		w.cur.wb.frame(dt, mouse, ks)
 	}
 	w.look()
@@ -644,7 +674,7 @@ func (w *Window) Close() error {
 		return nil
 	}
 	w.done = true
-	var errs []error
+	errs := []error{w.save()}
 	for _, wb := range w.Workbenches() {
 		errs = append(errs, wb.Close())
 	}
@@ -713,6 +743,7 @@ func (s *Workbench) leave() {
 
 func (s *Workbench) enter() {
 	s.hidden = false
+	s.entered++
 	for _, f := range s.onShow {
 		f(true)
 	}

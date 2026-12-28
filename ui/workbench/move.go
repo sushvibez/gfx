@@ -81,8 +81,13 @@ func MoveProject(configDir, from, to string) error {
 	}
 	l, news := follow(open.Projects)
 	current, ok := Moved(open.Current, from, to)
+	used := map[string]int64{}
+	for p, at := range open.Used {
+		now, _ := Moved(p, from, to)
+		used[now] = max(used[now], at)
+	}
 	if (news || ok && current != open.Current) && readable[1] {
-		errs = append(errs, c.write(openFile, openState{Projects: l, Current: current}))
+		errs = append(errs, c.write(openFile, openState{Projects: l, Current: current, Used: used}))
 	}
 	return errors.Join(errs...)
 }
@@ -193,7 +198,7 @@ func (w *Window) ProjectMoved(from, to string) error {
 func (w *Window) CloseProjectThen(path, what string, then func()) {
 	if p := w.find(path); p != nil && path != "" {
 		w.settle([]*openProject{p}, what, func() {
-			if w.remove(p) {
+			if w.remove([]*openProject{p}) {
 				then()
 			}
 		})

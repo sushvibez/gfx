@@ -204,9 +204,17 @@ func (s *Workbench) titleBar() ui.Element {
 		els = append(els, s.avatar(name, 20))
 	}
 	els = append(els, s.text(s.elide(name, nameW), c.Text))
-	if s.win != nil && s.win.othersWait() {
-		tip = "Switch project: another one waits for you"
-		els = append(els, s.waitDot())
+	if s.win != nil {
+		x := s.win.others()
+		switch x {
+		case Waits:
+			tip = "Switch project: another one waits for you"
+		case News:
+			tip = "Switch project: another one has news"
+		}
+		if x != NoSign {
+			els = append(els, s.Sign(x))
+		}
 	}
 	if s.bar == nil { // else its titles are here
 		left.Children(pill(tip, s.projectMenu, append(els, chev())...))
@@ -393,7 +401,11 @@ func (s *Workbench) railButton(id string) ui.Element {
 	s.dragSource(b, id)
 	b.Children(at(Icon(s.iconOf(id), 20, fg), 5, 5))
 	if dot, ok := s.badge(id); ok {
-		b.Children(at(ui.Div().Size(8, 8).Rounded(4).Bg(dot).Border(1, c.Back), 19, 3))
+		mark := ui.Div().Size(8, 8).Rounded(4).Bg(dot).Border(1, c.Back)
+		if dot == c.Blue { // a ring, as News is
+			mark = ui.Div().Size(9, 9).Rounded(4.5).Bg(c.Back).Border(2, dot)
+		}
+		b.Children(at(mark, 19, 3))
 	}
 	return s.tip(b, s.tipKeys(s.title(id), "tool."+id))
 }

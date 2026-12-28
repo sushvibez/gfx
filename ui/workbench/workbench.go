@@ -63,6 +63,10 @@ type Options struct {
 	// FileIcon names the icon of a file in the Files window by its name,
 	// "" for the usual one.
 	FileIcon func(name string) string
+	// NoViewer are the endings (".stl") of files that only another program
+	// shows, even where they are written as text: their content is not read,
+	// nor offered as text. A Viewer or an opener for one of them wins.
+	NoViewer []string
 
 	// ConfigDir keeps settings, recent projects, the user's shortcuts and
 	// layouts. "" keeps nothing (see ConfigDir).
@@ -113,6 +117,7 @@ type Command struct {
 type Workbench struct {
 	*shared
 	hidden  bool     // another project of the window shows
+	entered int      // how often it has come to the front
 	onClose []func() // see OnClose
 	onShow  []func(bool)
 

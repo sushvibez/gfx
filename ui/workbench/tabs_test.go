@@ -232,7 +232,7 @@ func TestOutside(t *testing.T) {
 	if err := w.s.Register(FileTool()); err != nil {
 		t.Fatal(err)
 	}
-	const byDefault = "Open in the default program"
+	const byDefault = "Open in another program"
 
 	w.s.OpenFile(filepath.Join(dir, "film.mp4"))
 	w.frame()
