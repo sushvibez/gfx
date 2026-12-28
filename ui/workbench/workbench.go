@@ -47,7 +47,8 @@ type Options struct {
 	// is open. They follow the workbench's own: open a folder, open each
 	// tool that is a tab, search commands, show files.
 	Welcome []string
-	// Menu are ids of commands to add to the main menu, under Help.
+	// Menu are ids of commands to add to the main menu, under Help. "" is a
+	// line between them.
 	Menu []string
 	// Version and About, lines of text, are what Help says about the
 	// program.

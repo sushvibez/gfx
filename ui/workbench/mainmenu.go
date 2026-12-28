@@ -257,6 +257,8 @@ func (s *Workbench) helpMenu() []MenuItem {
 	for _, id := range s.opts.Menu {
 		if s.commands[id] != nil {
 			items = append(items, s.commandItem(id))
+		} else if id == "" && items[len(items)-1].Label != "" {
+			items = append(items, MenuItem{})
 		}
 	}
 	return append(items, s.commandItem("help.about"))
