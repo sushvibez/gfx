@@ -203,7 +203,7 @@ func TestScreens(t *testing.T) {
 		{"noproject", []size{std}, func(s *Workbench) { s.openProject("") }},
 	} {
 		for _, theme := range []string{"dark", "light"} {
-			if theme == "light" && sc.name != "first" && sc.name != "full" && sc.name != "notes" && sc.name != "tabs" && sc.name != "tabsbar" && sc.name != "filemenu" && sc.name != "export" && sc.name != "newfile" {
+			if theme == "light" && sc.name != "first" && sc.name != "full" && sc.name != "notes" && sc.name != "tabs" && sc.name != "tabsbar" && sc.name != "filemenu" && sc.name != "export" && sc.name != "newfile" && sc.name != "settings" {
 				continue // the same shapes in the same colours as those
 			}
 			for _, z := range sc.sizes {
