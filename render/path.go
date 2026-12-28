@@ -1061,8 +1061,8 @@ func (r *Renderer2D) StrokePathRound(p *Path, width float32, c RGBA) {
 }
 
 func (r *Renderer2D) strokePath(p *Path, width float32, c RGBA, round bool) {
-	if r.smooth && c.A >= 1 { // the discs at its corners would show through a translucent one
-		r.StrokePathAA(p, width, c)
+	if r.smooth {
+		r.strokeSmooth(p, width, c, round)
 		return
 	}
 	p.flushSub()

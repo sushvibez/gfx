@@ -4,6 +4,8 @@ import (
 	"slices"
 	"syscall"
 	"unsafe"
+
+	"github.com/sushvibez/gfx/ffi"
 )
 
 var procVirtualQuery = syscall.NewLazyDLL("kernel32.dll").NewProc("VirtualQuery")
@@ -38,7 +40,7 @@ func DriverBlocks() []int64 {
 	var l []int64
 	var m memoryBasicInformation
 	for at := uintptr(0); ; at = m.base + m.size {
-		if n, _, _ := procVirtualQuery.Call(at, uintptr(unsafe.Pointer(&m)), unsafe.Sizeof(m)); n == 0 || m.size == 0 {
+		if n, _, _ := procVirtualQuery.Call(at, ffi.Ptr(unsafe.Pointer(&m)), unsafe.Sizeof(m)); n == 0 || m.size == 0 {
 			break
 		}
 		if m.state == memCommit && m.kind == memPrivate && m.protect&pageWriteCombine != 0 && m.size >= 1<<20 {

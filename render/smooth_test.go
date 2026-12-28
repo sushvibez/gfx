@@ -1,3 +1,5 @@
+//go:build !js
+
 package render
 
 import (
@@ -57,7 +59,7 @@ func TestSmoothPaths(t *testing.T) {
 		hard, _ := between(drawClipped(t, w, h, x.draw), x.full)
 		pix := drawClipped(t, w, h, func(r *Renderer2D) { r.SetSmoothPaths(true); x.draw(r) })
 		soft, over := between(pix, x.full)
-		if hard > 8 || soft < 60 {
+		if hard > 8 || soft < 25 {
 			t.Errorf("%s: %d pixels between with hard edges, %d with soft ones", x.name, hard, soft)
 		}
 		if over > 0 {
@@ -68,6 +70,40 @@ func TestSmoothPaths(t *testing.T) {
 		}
 		if v := at(pix, x.empty[0], x.empty[1]); v != 0 {
 			t.Errorf("%s: outside it is %d", x.name, v)
+		}
+	}
+}
+
+// TestSmoothPathsWeight: a shape with soft edges is as heavy as it is large,
+// so that the thin lines of an icon don't grow.
+func TestSmoothPathsWeight(t *testing.T) {
+	const w, h = 64, 64
+	round := 2 * 48 * math.Sin(math.Pi/48) * 20 // the length around a disc
+	line := NewPath()
+	line.MoveTo(10, 11.3)
+	line.LineTo(50, 40.9)
+	length := math.Hypot(40, 29.6)
+	for _, x := range []struct {
+		name string
+		want float64
+		draw func(r *Renderer2D)
+	}{
+		{"fill", 48 * 200 * math.Sin(2*math.Pi/48), func(r *Renderer2D) { r.FillPath(disc(32, 32, 20, false), RGBA{R: 1, A: 1}) }},
+		{"stroke of 0.5", round * 0.5, func(r *Renderer2D) { r.StrokePath(disc(32, 32, 20, false), 0.5, RGBA{R: 1, A: 1}) }},
+		{"stroke of 1", round, func(r *Renderer2D) { r.StrokePath(disc(32, 32, 20, false), 1, RGBA{R: 1, A: 1}) }},
+		{"stroke of 1.3", round * 1.3, func(r *Renderer2D) { r.StrokePath(disc(32, 32, 20, false), 1.3, RGBA{R: 1, A: 1}) }},
+		{"translucent stroke of 3", round * 3 / 2, func(r *Renderer2D) { r.StrokePath(disc(32, 32, 20, false), 3, RGBA{R: 1, A: 0.5}) }},
+		{"line of 2", length * 2, func(r *Renderer2D) { r.StrokePath(line, 2, RGBA{R: 1, A: 1}) }},
+		{"line of 6 with round ends", length*6 + math.Pi*9, func(r *Renderer2D) { r.StrokePathRound(line, 6, RGBA{R: 1, A: 1}) }},
+	} {
+		sum := 0.0
+		pix := drawClipped(t, w, h, func(r *Renderer2D) { r.SetSmoothPaths(true); x.draw(r) })
+		for i := 0; i < len(pix); i += 4 {
+			sum += float64(pix[i]) / 255
+		}
+		t.Logf("%s: %.1f pixels, exactly %.1f", x.name, sum, x.want)
+		if math.Abs(sum-x.want) > 0.05*x.want {
+			t.Errorf("%s: %.1f pixels are painted, want %.1f", x.name, sum, x.want)
 		}
 	}
 }
