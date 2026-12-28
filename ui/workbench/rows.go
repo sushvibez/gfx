@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
@@ -20,6 +21,9 @@ type Row struct {
 	Expandable bool
 	Expanded   bool
 	Heading    bool // a section title: not selectable
+	// Button is for a line that does something, among others that are
+	// things: a click is enough, also where those take two to open.
+	Button bool
 	// Key stays with the line when others come and go, and no two lines
 	// share one: the selected line is found by it.
 	Key any
@@ -202,10 +206,11 @@ func (l *RowList) activate(r Row) {
 func (l *RowList) View(dbl bool) ui.Element {
 	s, c := l.s, l.s.colors
 	l.rows = l.Build()
-	rows := l.rows
+	rows, all := l.rows, dbl
 	focused := s.focus == l.pane && (l.keys == nil || *l.keys == l.part)
 	return ui.Div().Col().Grow().Padding(0, 0, 0, paneSide).Children(ui.List(&l.list, l.h, len(rows), func(i int) ui.Element {
 		r := rows[i]
+		dbl := all && !r.Button
 		if r.Heading {
 			return ui.Div().Row().H(l.h).PadXY(8, 0).ItemsCenter().Children(ui.Text(r.Label, c.Faint).SizePx(12))
 		}
@@ -218,7 +223,7 @@ func (l *RowList) View(dbl bool) ui.Element {
 		sc := l.list.Scroll()
 		hidden := max(sc.MaxX()-sc.X, 0)
 		box := ui.Div().Key(r.Key).Row().H(l.h).Padding(0, rowEnd+hidden, 0, indent(r)).Gap(rowGap).Rounded(5).ItemsCenter().Clip().
-			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
+			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Description: strings.Trim(r.Detail+", "+r.Chip, ", "), Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
 		switch {
 		case r.Key == l.Selected && focused:
 			box.Bg(c.RowFocus)
