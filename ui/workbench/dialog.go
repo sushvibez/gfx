@@ -132,6 +132,13 @@ func (s *Workbench) dialogView() ui.Element {
 	if d.folder != nil || len(d.others) > 1 {
 		w = min(560, s.w-24)
 	}
+	// All buttons are in sight: in a wider box, or else below each other.
+	need := 28 + s.textWidth(d.yes) + 8 + 28 + s.textWidth("Cancel")
+	for _, x := range d.others {
+		need += 8 + 28 + s.textWidth(x.Label)
+	}
+	w = max(w, min(need+36, s.w-24))
+	stacked := need > w-36
 	box := ui.Div().Col().W(w).P(18).Gap(12).Rounded(10).Bg(c.Popup).Border(1, c.PopupLine).Shadow(28, 0, 10, ui.RGBA{A: 0.45})
 	box.Children(s.heading(d.title))
 	switch {
@@ -153,6 +160,9 @@ func (s *Workbench) dialogView() ui.Element {
 	}
 	yes := filled(d.yes, s.acceptDialog)
 	row := ui.Div().Row().Gap(8).Padding(4, 0, 0, 0).Children(ui.Div().Grow())
+	if stacked {
+		row = ui.Div().Col().Gap(8).Padding(4, 0, 0, 0)
+	}
 	switch {
 	case d.careful && !d.chosen:
 		row.Children(filled("Cancel", s.cancelDialog))

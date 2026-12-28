@@ -532,6 +532,19 @@ func TestChooseAmongThree(t *testing.T) {
 	if got != "321" || w.s.dialog != nil {
 		t.Errorf("ran %q", got)
 	}
+	// Many answers stay in the box, and in the window.
+	long := func(s string) Choice { return Choice{s + " and nothing else of all this", func() { got += s }} }
+	w.s.Choose("Which?", "", long("A"), long("B"), long("C"), long("D"), long("E"), long("F"))
+	w.frame()
+	for _, x := range "ABCDEF" {
+		if px, py := w.find(string(x) + " and nothing else of all this"); px < 0 || px > w.s.w || py < 0 || py > w.s.h {
+			t.Errorf("%c is at %v, %v", x, px, py)
+		}
+	}
+	w.press("F and nothing else of all this")
+	if got != "321F" {
+		t.Errorf("ran %q", got)
+	}
 }
 
 func TestChooseFolder(t *testing.T) {
