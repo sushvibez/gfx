@@ -379,9 +379,9 @@ func programList(programs []git.Program) string {
 	text := ""
 	for i, p := range programs {
 		if i == most {
-			return text + "and " + strconv.Itoa(len(programs)-most) + " more.\n"
+			return text + listed + "and " + strconv.Itoa(len(programs)-most) + " more.\n"
 		}
-		text += oneLine(p.Setting, 80) + ": " + oneLine(p.Command, 200) + "\n"
+		text += listed + oneLine(p.Setting, 80) + ": " + oneLine(p.Command, 200) + "\n"
 	}
 	return text
 }
@@ -391,10 +391,10 @@ func some[T any](list []T, all int, line func(T) string) string {
 	const most = 8
 	var b strings.Builder
 	for _, x := range list[:min(len(list), most)] {
-		b.WriteString("\n" + line(x))
+		b.WriteString("\n" + listed + line(x))
 	}
 	if n := all - min(len(list), most); n > 0 {
-		b.WriteString("\nand " + strconv.Itoa(n) + " more")
+		b.WriteString("\n" + listed + "and " + strconv.Itoa(n) + " more")
 	}
 	return b.String()
 }
@@ -520,20 +520,20 @@ func (s *Workbench) askPush(p git.Push) {
 		s.tell(title, there+" has everything that is in "+p.Branch+".")
 		return
 	}
-	text := "Sends " + count(p.N, "commit") + " to the branch " + p.To + " of " + p.Remote + ":"
+	where := p.Remote + " (" + oneLine(strings.Join(p.Address, ", "), 300) + ")"
+	text := "Sends " + count(p.N, "commit") + " to the branch " + p.To + " of " + where + ":"
 	if p.New {
-		text = "Makes the branch " + p.To + " at " + p.Remote
+		text = "Makes the branch " + p.To + " at " + where
 		if p.N == 0 {
-			text += ". All its commits are there already:"
+			text += ". All its commits are there already."
 		} else {
 			text += " and sends " + count(p.N, "commit") + ":"
 		}
 	}
-	text += someLines(p.Address)
 	if p.N > 0 {
-		text += "\n" + someCommits(p.Commits, p.N)
+		text += someCommits(p.Commits, p.N)
 	}
-	text += "\n\n"
+	text += "\n"
 	if p.Follow {
 		text += p.Branch + " follows it from then on. "
 	}

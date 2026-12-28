@@ -13,7 +13,7 @@ import (
 
 // dialog is the open modal: a question, or the folder picker.
 type dialog struct {
-	title, text, yes string
+	title, text, yes string // a line of the text can be listed
 	run              func()
 	// undo takes back what the dialog has already done, when it is cancelled.
 	undo func()
@@ -37,6 +37,9 @@ type dialog struct {
 	line     *ui.InputState                 // of Prompt
 	settings *settingsView
 }
+
+// listed begins a line of a dialog's text that is one of a list.
+const listed = "\t"
 
 // Prompt asks for a line of text, which starts as value; run gets it when
 // the button that says yes is pressed, or Enter.
@@ -178,8 +181,21 @@ func (s *Workbench) dialogView() ui.Element {
 	case d.view != nil:
 		box.Children(d.view(w - 36))
 	default:
+		var list *ui.DivEl // the lines of a list are close together
 		for _, line := range strings.Split(d.text, "\n") {
-			box.Children(ui.Wrapped(line, c.Muted, w-36).SizePx(fontPx))
+			item, ok := strings.CutPrefix(line, listed)
+			switch {
+			case line == "": // the parts have room between them anyhow
+			case !ok:
+				list = nil
+				box.Children(ui.Wrapped(line, c.Muted, w-36).SizePx(fontPx))
+			default:
+				if list == nil {
+					list = ui.Div().Col().Gap(3).Padding(0, 0, 0, 12)
+					box.Children(list)
+				}
+				list.Children(ui.Wrapped(item, c.Text, w-48).SizePx(fontPx))
+			}
 		}
 	}
 	if d.line != nil {
