@@ -26,6 +26,7 @@ type site struct {
 	views  map[string]int                  // how often each project's canvas was built
 	closed []string
 	waits  map[string]string
+	news   map[string]string
 	config WindowConfig
 }
 
@@ -39,7 +40,7 @@ func (p countPane) View() ui.Element { p.n(); return p.demoPane.View() }
 
 func newSite(t *testing.T, first string) *site {
 	t.Helper()
-	x := &site{cfg: t.TempDir(), panes: map[string]map[string]*demoPane{}, views: map[string]int{}, waits: map[string]string{}}
+	x := &site{cfg: t.TempDir(), panes: map[string]map[string]*demoPane{}, views: map[string]int{}, waits: map[string]string{}, news: map[string]string{}}
 	x.config = WindowConfig{ConfigDir: x.cfg, Project: first,
 		New: func(project string) (*Workbench, error) {
 			if strings.HasSuffix(project, "broken") {
@@ -59,7 +60,8 @@ func newSite(t *testing.T, first string) *site {
 			s.OnClose(func() { x.closed = append(x.closed, project) })
 			return s, nil
 		},
-		Attention: func(p string) (string, bool) { text := x.waits[p]; return text, text != "" }}
+		Attention: func(p string) (string, bool) { text := x.waits[p]; return text, text != "" },
+		News:      func(p string) (string, bool) { text := x.news[p]; return text, text != "" }}
 	x.start(t)
 	return x
 }
@@ -203,8 +205,25 @@ func TestProjectDropdown(t *testing.T) {
 		t.Fatalf("in %s", x.s.Project())
 	}
 
-	// beta begins to wait: the button says so without being asked.
+	// Something is done in beta that nobody has looked at.
 	rev := core.Revision()
+	x.news[dirs[1]] = "Finished"
+	x.win.Workbenches()[1].Post(func() {})
+	x.send(nil)
+	if core.Revision() == rev {
+		t.Error("nobody drew the ring")
+	}
+	x.press("Switch project: another one has news")
+	if !slices.ContainsFunc(x.s.menu.items, func(it MenuItem) bool {
+		return it.Label == "beta" && it.Note == "Finished" && it.Sign == News
+	}) {
+		t.Errorf("the list has no news: %+v", x.s.menu.items)
+	}
+	x.key(0, app.KeyEscape, "")
+
+	// beta begins to wait, which counts more: the button says so without
+	// being asked.
+	rev = core.Revision()
 	x.waits[dirs[1]] = "Needs input"
 	x.win.Workbenches()[1].Post(func() {})
 	x.send(nil)

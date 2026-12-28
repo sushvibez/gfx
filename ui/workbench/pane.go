@@ -160,7 +160,8 @@ type Tool struct {
 	// for documents ("text:path").
 	Hidden bool
 	// Badge puts a dot on the icon while ok: something in the tool wants
-	// attention. The colour is the severity's. It is asked every frame.
+	// attention. The colour is the severity's; Info is a ring, as News is.
+	// It is asked every frame.
 	Badge func(*Workbench) (s Severity, ok bool)
 	// Tab, with a side as Slot, puts the icon on that side's rail and
 	// opens the tool as a tab. Where the user moves it, it opens from then.

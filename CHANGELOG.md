@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `ui/workbench`: `Sign` is a small mark beside a name, in two shapes: `Waits`, a filled dot, and `News`, a ring, for what the user has not looked at yet. `Row.Sign` and `MenuItem.Sign` have one, and `Workbench.Sign` draws it. `WindowConfig.News` says it of a project, beside `Attention`: at the project's name in the dropdown, and in the title bar for the projects that do not show. A `Tool.Badge` of severity `Info` is a ring too.
 - `ui/workbench`: `Row.Button` is a line of a list that acts on one click where the others open on two, and a screen reader is told what stands behind a line's name.
 - `ui/workbench`: **changed** `WindowConfig.Leave`: its `then` takes a function that runs once nothing can be cancelled any more, just before the projects close, or nil. What a program ended in `Leave` was ended even if the user cancelled the question after it. `Window.Asking` reports whether a question waits for an answer.
 - `ui/workbench`: a program may hide its window where the user closes it (`WindowConfig.Closing`, `Window.Hide`, `Show`, `Hidden`, `InFront`); nothing is drawn meanwhile and all else goes on. `WindowConfig.Frame` runs after each frame's work. The command that ends the program is called "Exit". `app.Window.Raise` shows a window and brings it to the front; `ui/shell`'s hook `Paused` stops the drawing.

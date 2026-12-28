@@ -41,8 +41,8 @@ func (p *projects) list() []Row {
 			r.Chip, r.Detail = "Open", ""
 		} else if s.win != nil && s.win.find(path) != nil {
 			r.Chip = "Open"
-			if text, ok := s.win.attention(path); ok {
-				r.Chip = text
+			if text, x := s.win.sign(path); x != NoSign {
+				r.Chip, r.Sign = text, x
 			}
 		}
 		r.Menu = func() []MenuItem {

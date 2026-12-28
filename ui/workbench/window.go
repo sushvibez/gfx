@@ -30,6 +30,9 @@ type WindowConfig struct {
 	// what ("Needs input"). It is asked for every open project, shown or
 	// not, whenever one of them has posted work. Nil: nothing ever does.
 	Attention func(project string) (text string, ok bool)
+	// News is the same for what the user has not looked at yet and what does
+	// not wait ("Finished"). It counts where Attention says nothing.
+	News func(project string) (text string, ok bool)
 	// Leave is asked before projects are closed, or the window (quit): it
 	// calls then to go on, now or after a question of its own
 	// (Workbench.Choose on Window.Current). Work in the panes is asked
@@ -72,7 +75,7 @@ type Window struct {
 	list    []*openProject // as opened
 	cur     *openProject
 	app     *uishell.App
-	waits   []string // what Attention last said, by project
+	signs   []string // what Attention and News last said, by project
 	closing bool     // the window may close without asking
 	done    bool
 	inFront bool // the window has the keyboard
@@ -505,30 +508,17 @@ func (w *Window) attention(path string) (string, bool) {
 	return w.o.Attention(path)
 }
 
-// othersWait reports whether something waits in a project that does not
-// show.
-func (w *Window) othersWait() bool {
-	for _, p := range w.list {
-		if p != w.cur {
-			if _, ok := w.attention(p.path); ok {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// look draws the window again when another project has begun to wait, or
-// has stopped.
+// look draws the window again when there is something else to say about a
+// project.
 func (w *Window) look() {
 	now := make([]string, len(w.list))
 	for i, p := range w.list {
-		if text, ok := w.attention(p.path); ok {
-			now[i] = p.path + "\x00" + text
+		if text, x := w.sign(p.path); x != NoSign {
+			now[i] = p.path + "\x00" + string(rune('0'+x)) + text
 		}
 	}
-	if !slices.Equal(now, w.waits) {
-		w.waits = now
+	if !slices.Equal(now, w.signs) {
+		w.signs = now
 		w.cur.wb.Redraw()
 	}
 }

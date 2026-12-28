@@ -16,7 +16,8 @@ type MenuItem struct {
 	Label, Keys, Icon string
 	Avatar            string // a name, drawn as its coloured initial in place of Icon
 	Detail            string // after the label, dim
-	Note              string // at the end, with a yellow dot: it wants attention
+	Note              string // at the end, with a Sign before it
+	Sign              Sign   // of the Note; NoSign is Waits
 	Checked, Disabled bool
 	Run               func()
 	Close             func() // an x at the end does this; the menu stays
@@ -172,7 +173,7 @@ func (s *Workbench) menuView() ui.Element {
 		}
 		row.Children(ui.Div().Grow())
 		if it.Note != "" {
-			row.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(s.waitDot(), s.text(it.Note, c.Muted)))
+			row.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(s.Sign(max(it.Sign, Waits)), s.text(it.Note, c.Muted)))
 		}
 		if tick {
 			row.Children(Icon("check", 16, ic))
@@ -245,7 +246,7 @@ func (s *Workbench) projectMenu(x, y float32) {
 			if p.path != "" {
 				it.Detail = filepath.Dir(p.path)
 			}
-			it.Note, _ = w.attention(p.path)
+			it.Note, it.Sign = w.sign(p.path)
 			items = append(items, it)
 		}
 	}
@@ -263,11 +264,6 @@ func (s *Workbench) projectMenu(x, y float32) {
 		items = append(append(items, MenuItem{}, MenuItem{Label: "Recent projects"}), recent...)
 	}
 	s.OpenMenu(x, y, items)
-}
-
-// waitDot marks what waits for the user.
-func (s *Workbench) waitDot() ui.Element {
-	return ui.Div().Size(8, 8).Rounded(4).Bg(s.colors.Yellow)
 }
 
 func (s *Workbench) runMenu(x, y float32) {
