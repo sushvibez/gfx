@@ -563,12 +563,12 @@ func (f *filePane) View() ui.Element {
 				why += " Its content is text."
 				items = append([]MenuItem{{Label: "Show the text", Run: func() { f.setMode(asText) }}}, items...)
 			}
-			return s.choices("The "+f.viewer.Name+" cannot be shown.", why, items...)
+			return s.Choices("The "+f.viewer.Name+" cannot be shown.", why, items...)
 		}
 		return col.Children(f.page.View())
 	}
 	if f.binary {
-		return s.choices(name+" can't be shown here.", kindName(f.path)+", "+sizeText(f.info.size), s.outsideItems(f.path)...)
+		return s.Choices(name+" can't be shown here.", kindName(f.path)+", "+sizeText(f.info.size), s.outsideItems(f.path)...)
 	}
 	if f.text == nil {
 		return s.Empty("Reading "+name+"...", "", "", nil)

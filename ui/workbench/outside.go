@@ -52,8 +52,9 @@ func (s *Workbench) outsideItems(path string) []MenuItem {
 	return []MenuItem{{Label: "Open in the default program", Icon: "play", Run: func() { s.OpenOutside(path) }}, show}
 }
 
-// choices is Empty with several buttons, the first of them the one to take.
-func (s *Workbench) choices(title, hint string, items ...MenuItem) ui.Element {
+// Choices is Empty with several buttons, the first of them the one to take:
+// a pane's page for a file that could not be shown.
+func (s *Workbench) Choices(title, hint string, items ...MenuItem) ui.Element {
 	c := s.colors
 	w := float32(320)
 	if s.partW > 0 {

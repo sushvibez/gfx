@@ -623,6 +623,11 @@ func TestWindowScreens(t *testing.T) {
 		if err := c.Frame(); err != nil {
 			t.Fatal(err)
 		}
+		if out := os.Getenv("WORKBENCH_SHOTS"); out != "" {
+			if err := c.Save(filepath.Join(out, "projects-tool-"+theme+".png")); err != nil {
+				t.Fatal(err)
+			}
+		}
 		x.u = c.UI()
 		px, py := x.find("Switch project: another one waits for you")
 		for _, k := range []app.MouseKind{app.MouseDown, app.MouseUp} {
