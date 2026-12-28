@@ -82,7 +82,8 @@ var kinds = []struct{ name, exts string }{
 	{"Spreadsheet", ".xls .xlsx .xlsm .ods .numbers"},
 	{"Presentation", ".ppt .pptx .odp .key"},
 	{"Font", ".ttf .otf .ttc .woff .woff2"},
-	{"3D model", ".stl .3mf .obj .fbx .glb .blend .step .stp .iges .igs .ply"},
+	{"3D model", ".stl .3mf .obj .fbx .glb .blend .step .stp .iges .igs .ply .gltf .amf .wrl"},
+	{"Drawing", ".dxf .dwg"},
 	{"Database", ".db .sqlite .sqlite3 .mdb .accdb"},
 	{"Shortcut", ".lnk"},
 }
@@ -91,7 +92,7 @@ var kinds = []struct{ name, exts string }{
 func namedBinary(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
-	case "", ".obj", ".step", ".stp", ".iges", ".igs", ".rtf": // of the kinds above, but text
+	case "", ".obj", ".step", ".stp", ".iges", ".igs", ".gltf", ".amf", ".wrl", ".dxf", ".rtf": // of the kinds above, but text
 		return false
 	case ".png", ".jpg", ".jpeg", ".gif", ".pdf":
 		return true

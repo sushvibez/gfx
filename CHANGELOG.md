@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `ui/workbench`: `Options.NoViewer` names the endings of files that only another program shows, such as ".stl", even where they are written as text. They show the page with the ways out, their content is not read, and nothing offers it as text. A `Viewer` or an opener for one of them wins.
 - `ui/workbench`: `Sign` is a small mark beside a name, in two shapes: `Waits`, a filled dot, and `News`, a ring, for what the user has not looked at yet. `Row.Sign` and `MenuItem.Sign` have one, and `Workbench.Sign` draws it. `WindowConfig.News` says it of a project, beside `Attention`: at the project's name in the dropdown, and in the title bar for the projects that do not show. A `Tool.Badge` of severity `Info` is a ring too.
 - `ui/workbench`: `Row.Button` is a line of a list that acts on one click where the others open on two, and a screen reader is told what stands behind a line's name.
 - `ui/workbench`: **changed** `WindowConfig.Leave`: its `then` takes a function that runs once nothing can be cancelled any more, just before the projects close, or nil. What a program ended in `Leave` was ended even if the user cancelled the question after it. `Window.Asking` reports whether a question waits for an answer.

@@ -59,7 +59,18 @@ type Statuser interface{ Status() string }
 // and what the viewers show. It opens every file that no opener is set for.
 func FileTool(viewers ...Viewer) Tool {
 	viewers = append(viewers, imageViewer())
-	return Tool{ID: FileID, Title: "File", Icon: "file", Hidden: true, New: func(c Context) (Pane, error) { return newFile(c, viewers) }}
+	var exts []string
+	for _, v := range viewers {
+		exts = append(exts, v.Exts...)
+	}
+	return Tool{ID: FileID, Title: "File", Icon: "file", Hidden: true, exts: exts, New: func(c Context) (Pane, error) { return newFile(c, viewers) }}
+}
+
+// sealed reports whether a file is for another program, whatever is in it:
+// see Options.NoViewer.
+func (s *Workbench) sealed(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return slices.Contains(s.opts.NoViewer, ext) && (s.tools[FileID] == nil || !slices.Contains(s.tools[FileID].exts, ext))
 }
 
 // fileID is the id of the pane for a file: by its place in the project, so
@@ -208,6 +219,7 @@ type filePane struct {
 
 	viewer *Viewer // nil: only text
 	mode   fileMode
+	sealed bool // only another program shows it
 
 	read, reading, again bool // again: asked for while reading
 	err                  string
@@ -238,7 +250,8 @@ func newFile(c Context, viewers []Viewer) (Pane, error) {
 	} else {
 		f.mode = asText
 	}
-	if f.s.asked[c.ID] || !cloudSynced(f.path, cloudRoots()) {
+	f.sealed = f.s.sealed(f.path)
+	if f.sealed || f.s.asked[c.ID] || !cloudSynced(f.path, cloudRoots()) {
 		f.load()
 	}
 	return f, nil
@@ -333,8 +346,9 @@ type loaded struct {
 // readFile reads a file for a pane. old is what the pane has.
 //
 // Without a viewer (plain) the rest of a file whose start is not text stays
-// unread: a film is not taken into memory to say that it can't be shown.
-func readFile(path string, old *fileInfo, plain bool) (l loaded) {
+// unread: a film is not taken into memory to say that it can't be shown. Of a
+// sealed one nothing is read.
+func readFile(path string, old *fileInfo, plain, sealed bool) (l loaded) {
 	st, err := os.Stat(path)
 	switch {
 	case err != nil:
@@ -347,6 +361,10 @@ func readFile(path string, old *fileInfo, plain bool) (l loaded) {
 	l.info = fileInfo{st.Size(), st.ModTime()}
 	if old != nil && *old == l.info {
 		l.same = true
+		return l
+	}
+	if sealed {
+		l.binary = true
 		return l
 	}
 	h, err := corefiles.Open(path) // others may be replacing it
@@ -388,10 +406,10 @@ func (f *filePane) load() {
 	if f.read && f.err == "" {
 		old = &f.info
 	}
-	path, plain := f.path, f.viewer == nil
+	path, plain, sealed := f.path, f.viewer == nil, f.sealed
 	f.s.background(func() func() {
 		began := time.Now()
-		l := readFile(path, old, plain)
+		l := readFile(path, old, plain, sealed)
 		took := time.Since(began)
 		return func() {
 			f.pace.rest(4 * took)

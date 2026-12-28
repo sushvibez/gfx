@@ -174,9 +174,12 @@ func TestAsText(t *testing.T) {
 		{"g.png", pic[:len(pic)/2], false, "", true},
 		{"h.png", "\x89PNG\r\n\x1a\n\x00\x00", false, "", true},
 		{"i.png", "words\n", true, "Show the text", true},
+		// Of NoViewer: text, and it does not matter. A viewer wins.
+		{"j.DXF", "0\nSECTION\n", false, "", true},
+		{"k.svg", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><rect width="9" height="9"/></svg>`, true, "Show the text", false},
 	} {
 		write(t, dir, map[string]string{x.name: x.data})
-		w := open(t, Options{Project: dir})
+		w := open(t, Options{Project: dir, NoViewer: []string{".dxf", ".svg"}})
 		page := Viewer{Name: "page", Exts: []string{".md"}, New: func(d Document) (DocumentView, error) { return &picture{d: d, s: d.Shell}, nil }}
 		if err := w.s.Register(FileTool(page)); err != nil {
 			t.Fatal(err)
@@ -206,6 +209,13 @@ func TestAsText(t *testing.T) {
 		for _, it := range w.s.paneMenu(FileID + ":" + x.name) {
 			if strings.Contains(strings.ToLower(it.Label), "text") {
 				t.Errorf("%s: the tab's menu has %q", x.name, it.Label)
+			}
+		}
+		if x.name == "j.DXF" {
+			w.s.OpenLine(filepath.Join(dir, x.name), 1) // whoever asks for it
+			w.frame()
+			if p := w.document("file:" + x.name); p.text != nil || p.data != nil || !w.named(byDefault) {
+				t.Error("its text was read")
 			}
 		}
 	}

@@ -173,6 +173,7 @@ type Tool struct {
 	Fixed bool
 
 	notes *NotesOptions
+	exts  []string // FileTool's: those of its viewers
 }
 
 // kindOf splits a pane id into its tool and argument.
