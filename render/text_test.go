@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/image/font/gofont/goregular"
@@ -53,6 +54,20 @@ func TestWrapText(t *testing.T) {
 	// Explicit newlines force breaks.
 	if l2 := r.WrapText(f, "a\nb", 500); len(l2) != 2 {
 		t.Fatalf("newline split = %v", l2)
+	}
+	// A word longer than two lines is broken as often as it takes.
+	long := strings.Repeat("abcdefgh-", 12)
+	lines = r.WrapText(f, long+" end", 120)
+	if got := strings.Join(lines, ""); len(lines) < 4 || strings.ReplaceAll(got, " ", "") != long+"end" {
+		t.Errorf("a long word: %q", lines)
+	}
+	for _, ln := range lines {
+		if w, _ := r.MeasureText(f, ln); w > 120 {
+			t.Errorf("line %q width %v exceeds 120", ln, w)
+		}
+	}
+	if l := r.WrapText(f, "WW", 1); len(l) != 2 {
+		t.Errorf("no room for a letter: %q", l)
 	}
 }
 

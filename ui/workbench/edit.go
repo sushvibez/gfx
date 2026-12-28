@@ -271,56 +271,6 @@ func (s *Workbench) unsaved(id string) bool {
 	return false
 }
 
-func (s *Workbench) canSave() bool {
-	if h := s.panes[s.focus]; h != nil {
-		if f, ok := h.pane.(*filePane); ok {
-			return f.toSave()
-		}
-	}
-	keep, _ := s.keepers(s.focus)
-	return s.focus != "" && len(keep) > 0
-}
-
-// saveFocused is Ctrl+S.
-func (s *Workbench) saveFocused() {
-	if h := s.panes[s.focus]; h != nil {
-		if f, ok := h.pane.(*filePane); ok {
-			f.save()
-			return
-		}
-	}
-	keep, _ := s.keepers(s.focus)
-	s.saveKeepers(keep)
-}
-
-// saveAll saves what is unsaved in every open project.
-func (s *Workbench) saveAll() { s.saveKeepers(s.allKeepers()) }
-
-func (s *Workbench) allKeepers() (keep []Keeper) {
-	list := []*Workbench{s}
-	if s.win != nil {
-		list = s.win.Workbenches()
-	}
-	for _, wb := range list {
-		k, _ := wb.keepers("")
-		keep = append(keep, k...)
-	}
-	return keep
-}
-
-func (s *Workbench) saveKeepers(keep []Keeper) {
-	var failed []string
-	for _, k := range keep {
-		if err := k.Save(); err != nil {
-			failed = append(failed, err.Error())
-		}
-	}
-	if len(failed) > 0 {
-		s.Say("Not saved: " + strings.Join(failed, " "))
-	}
-	s.Redraw()
-}
-
 // ---- what the pane says -------------------------------------------------------
 
 // notes puts what there is to know or to decide above the text or the page.

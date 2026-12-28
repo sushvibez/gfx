@@ -322,6 +322,7 @@ type xSizeHints struct {
 // Window is a native window plus its pending-event pump.
 type Window struct {
 	pressed pressRunes[uint32] // the rune each held keycode typed
+	alt     altTap
 	// detectableRepeat: XKB delivers autorepeat as presses alone. Without
 	// it, repeatPress marks the press half of a Release/Press pair whose
 	// release was dropped.
@@ -747,12 +748,13 @@ func (w *Window) apply(ev *xEvent) {
 	case xFocusIn:
 		w.focused = true
 	case xFocusOut:
-		w.focused = false
+		w.focused, w.alt = false, false
 		// Releases from here on go to another window: end every held key
 		// now, in the event stream, so the loss is seen even if focus is
 		// back before the next frame drains it.
 		w.keys = append(w.keys, w.pressed.cancel()...)
 	case xButtonPress, xButtonRelease:
+		w.alt = false
 		x, y := ev.pointerXY()
 		btn := ev.button()
 		// X11 buttons 4/5 are the vertical wheel, 6/7 the horizontal tilt;
@@ -832,6 +834,14 @@ func (w *Window) apply(ev *xEvent) {
 		var keysym uintptr
 		n := xLookupString(ev, &buf[0], int32(len(buf)), &keysym, 0)
 		state := ev.keyState()
+		switch alt := keysym == 0xFFE9 || keysym == 0xFFEA; { // Alt_L, Alt_R
+		case !alt:
+			w.alt = false
+		case ev.kind() == xKeyRelease:
+			w.keys = w.alt.up(w.keys)
+		case !autoRepeat && state&(1|4|8) == 0: // a repeat has Alt itself held
+			w.alt = true
+		}
 		ke := KeyEvent{
 			Down:  ev.kind() == xKeyPress,
 			Key:   x11Keys[keysym],

@@ -29,6 +29,8 @@ package workbench
 import (
 	"errors"
 	"fmt"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -279,7 +281,10 @@ func (s *Workbench) title(id string) string {
 			return t
 		}
 	}
-	kind, _ := kindOf(id)
+	kind, arg := kindOf(id)
+	if kind == FileID && arg != "" {
+		return path.Base(filepath.ToSlash(arg)) // a tab that has not been shown yet
+	}
 	if t := s.tools[kind]; t != nil {
 		return t.Title
 	}

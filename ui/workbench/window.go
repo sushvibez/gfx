@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sushvibez/gfx/app"
@@ -37,6 +38,11 @@ type WindowConfig struct {
 	// undone belongs into last (or nil), which runs just before the
 	// projects close. Nil: nothing else is asked.
 	Leave func(projects []string, quit bool, then func(last func()))
+	// Rename is run by the command to rename a project, with its folder: it
+	// asks for the name, closes the project (CloseProjectThen), renames the
+	// folder, tells the window (ProjectMoved) and opens it again. Nil: there
+	// is no such command.
+	Rename func(project string)
 	// Closing is asked when the user closes the window: its own button,
 	// Alt+F4, the taskbar, but not the command to exit. True means that the
 	// program sees to it, now or a little later: it hides the window
@@ -78,6 +84,36 @@ type Window struct {
 	inFront bool // the window has the keyboard
 	away    bool // see Hide
 	button  *TitleButton
+
+	jobMu sync.Mutex // guards what follows
+	jobs  []func()
+	wake  func()
+}
+
+// Post runs f on the UI goroutine, soon. It may be called from any goroutine.
+// Unlike what is posted to a Workbench, f also runs when the project that
+// showed is closed by then.
+func (w *Window) Post(f func()) {
+	w.jobMu.Lock()
+	w.jobs = append(w.jobs, f)
+	wake := w.wake
+	w.jobMu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
+
+func (w *Window) runPosted() {
+	w.jobMu.Lock()
+	jobs := w.jobs
+	w.jobs = nil
+	w.jobMu.Unlock()
+	for _, f := range jobs {
+		f()
+	}
+	if len(jobs) > 0 {
+		w.cur.wb.Redraw()
+	}
 }
 
 // InFront reports whether the user works with the window: it is there and
@@ -307,6 +343,13 @@ func (w *Window) adopt(wb *Workbench) {
 	}
 	wb.shared = w.shared
 	wb.hidden = true
+	if w.o.Rename != nil {
+		err := wb.AddCommand(Command{ID: "project.rename", Title: "Rename project...", Enabled: func() bool { return wb.project != "" },
+			Why: func() string { return "No project is open" }, Run: func() { w.o.Rename(wb.project) }})
+		if err != nil {
+			wb.Say(err.Error())
+		}
+	}
 	if w.cur != nil && wb.theme != w.cur.wb.theme {
 		wb.set, wb.sysDark = w.cur.wb.set, w.cur.wb.sysDark
 		wb.applyTheme()
@@ -346,31 +389,36 @@ func (w *Window) CloseProject(path string) {
 		return
 	}
 	what := "Close " + nameOf(p.path)
-	w.asked(p, what, func() {
-		i := slices.Index(w.list, p)
-		if i < 0 {
-			return
+	w.asked(p, what, func() { w.remove(p) })
+}
+
+// remove closes a project without a question. It stays when nothing else can
+// be shown.
+func (w *Window) remove(p *openProject) bool {
+	i := slices.Index(w.list, p)
+	if i < 0 {
+		return false
+	}
+	if p == w.cur {
+		var err error
+		before := slices.Clone(w.list[:i])
+		slices.Reverse(before)
+		for _, q := range append(slices.Clone(w.list[i+1:]), before...) {
+			if err = w.show(q); err == nil {
+				break
+			}
 		}
 		if p == w.cur {
-			var err error
-			before := slices.Clone(w.list[:i])
-			slices.Reverse(before)
-			for _, q := range append(slices.Clone(w.list[i+1:]), before...) {
-				if err = w.show(q); err == nil {
-					break
-				}
-			}
-			if p == w.cur {
-				err = w.showEmpty()
-			}
-			if p == w.cur {
-				p.wb.Say(err.Error())
-				return
-			}
+			err = w.showEmpty()
 		}
-		w.drop(p)
-		w.changed()
-	})
+		if p == w.cur {
+			p.wb.Say(err.Error())
+			return false
+		}
+	}
+	w.drop(p)
+	w.changed()
+	return true
 }
 
 // asked runs then once everything that closing a project would stop or lose
@@ -542,6 +590,7 @@ func (w *Window) Run() error { return uishell.Run(w.cur.wb.WindowOptions(), w.Ho
 func (w *Window) View() ui.Element { return w.cur.wb.View() }
 
 func (w *Window) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) {
+	w.runPosted()
 	for _, p := range slices.Clone(w.list) {
 		if (p != w.cur || w.away) && p.wb != nil {
 			p.wb.runPosted()
@@ -570,6 +619,9 @@ func (w *Window) attach(a *uishell.App) {
 		wb.join(a)
 	}
 	if a.Win != nil {
+		w.jobMu.Lock()
+		w.wake = a.Win.Wake
+		w.jobMu.Unlock()
 		a.Win.OnCloseRequest = w.mayClose
 		w.cur.wb.setIcon(a.Win)
 	}
@@ -577,6 +629,9 @@ func (w *Window) attach(a *uishell.App) {
 
 func (w *Window) detach() {
 	w.app = nil
+	w.jobMu.Lock()
+	w.wake = nil
+	w.jobMu.Unlock()
 	for _, wb := range w.Workbenches() {
 		wb.app = nil
 	}
@@ -632,7 +687,7 @@ func (s *Workbench) join(a *uishell.App) {
 
 // leave stops drawing and input. Everything else goes on.
 func (s *Workbench) leave() {
-	s.menu, s.palette = nil, nil
+	s.menu, s.bar, s.palette = nil, nil, nil
 	s.cancelDrag()
 	s.resizing = false
 	for _, id := range s.framed {

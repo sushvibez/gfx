@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,8 +46,20 @@ type Options struct {
 	// is open. They follow the workbench's own: open a folder, open each
 	// tool that is a tab, search commands, show files.
 	Welcome []string
-	// Menu are ids of commands to add to the main menu.
+	// Menu are ids of commands to add to the main menu, under Help.
 	Menu []string
+	// Version and About, lines of text, are what Help says about the
+	// program.
+	Version, About string
+	// NewFile makes new files of a kind, by the extension (".note"), where
+	// an empty file is not one. The path is free when it is called.
+	NewFile map[string]func(path string) error
+	// NewProjects is what "New project" offers beside a name and a folder;
+	// nil: nothing.
+	NewProjects *NewProjects
+	// NoExport is what the menu says beside Export while nothing in front
+	// can be exported ("Only drawings").
+	NoExport string
 	// FileIcon names the icon of a file in the Files window by its name,
 	// "" for the usual one.
 	FileIcon func(name string) string
@@ -87,7 +100,10 @@ type Command struct {
 	Reserved bool
 	// Enabled is asked before it is offered; nil means always.
 	Enabled func() bool
-	Run     func()
+	// Why says in a few words why it is not, for a menu, which shows it
+	// all the same. Nil says nothing.
+	Why func() string
+	Run func()
 	// Runner offers it in the title bar's run list.
 	Runner bool
 }
@@ -133,9 +149,14 @@ type Workbench struct {
 	watch    fileWatch
 	names    fileNames
 	openers  map[string]func(path string)
-	asked    map[string]bool // the documents the user has opened since the start
-	inFront  bool            // the window has the keyboard
-	diffTab  string          // the tab that the next difference takes over
+	// by extension, see SetExporter and SetDescriber
+	printers   map[string]func(path string) (*Print, string)
+	exporters  map[string]func(path string) ([]Export, string)
+	describers map[string]func(path string, show func([]Property))
+
+	asked   map[string]bool // the documents the user has opened since the start
+	inFront bool            // the window has the keyboard
+	diffTab string          // the tab that the next difference takes over
 	// onProject are told of a change of project.
 	onProject []func(path string)
 	// framed are the panes that got the last frame's pointer input.
@@ -152,10 +173,14 @@ type Workbench struct {
 	mark *render.Image // Options.Mark in the title bar
 
 	menu    *menu
+	bar     *menuBar // the main menu, while it is open
 	palette *palette
 	dialog  *dialog
-	drag    paneDrag
-	resize  dock.Splitter // as it was when its drag began
+	// pointing: the pointer has moved in this frame.
+	pointing bool
+	pages    []SettingsPage
+	drag     paneDrag
+	resize   dock.Splitter // as it was when its drag began
 	// resizing: that drag is going on.
 	resizing bool
 	tips     map[tipKey]*tipState
@@ -180,7 +205,8 @@ type Workbench struct {
 func New(o Options) *Workbench {
 	s := &Workbench{shared: &shared{}, opts: o, cfg: config{dir: o.ConfigDir}, tools: map[string]*Tool{}, panes: map[string]*held{},
 		commands: map[string]*Command{}, layout: dock.New(), freshLayout: true, w: 1280, h: 800,
-		tips: map[tipKey]*tipState{}, openers: map[string]func(string){}, tabRects: map[int][]dock.Rect{}, strips: map[int]*tabStrip{}}
+		tips: map[tipKey]*tipState{}, openers: map[string]func(string){}, tabRects: map[int][]dock.Rect{}, strips: map[int]*tabStrip{},
+		printers: map[string]func(string) (*Print, string){}, exporters: map[string]func(string) ([]Export, string){}, describers: map[string]func(string, func([]Property)){}}
 	s.router.Map = &s.keymap
 	s.problems.s = s
 
@@ -673,8 +699,11 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 		s.message = ""
 		s.Redraw()
 	}
+	s.pointing = false
 	for _, m := range mouse {
 		switch m.Kind {
+		case app.MouseMove:
+			s.pointing = true
 		case app.MouseDown:
 			if !s.popup() {
 				if id := s.arr.At(m.X, m.Y); id != "" {
@@ -720,7 +749,9 @@ func (s *Workbench) framePane(id string, dt float32, mouse []app.MouseEvent) {
 	}
 }
 
-func (s *Workbench) popup() bool { return s.menu != nil || s.palette != nil || s.dialog != nil }
+func (s *Workbench) popup() bool {
+	return s.menu != nil || s.bar != nil || s.palette != nil || s.dialog != nil
+}
 
 func (s *Workbench) animating() bool {
 	for _, id := range s.shownNow() {
@@ -741,11 +772,17 @@ func (s *Workbench) Key(ev app.KeyEvent) bool {
 		}
 		return true
 	}
+	if ev.Key == app.KeyMenu {
+		if ev.Down {
+			s.menuButton() // whatever has the keyboard
+		}
+		return true
+	}
 	f := keys.Focus{Do: s.RunCommand}
 	switch {
 	case s.dialog != nil:
 		f.Popup = s.dialogKey
-	case s.menu != nil:
+	case s.menu != nil || s.bar != nil:
 		f.Popup = s.menuKey
 	case s.palette != nil:
 		f.Popup = s.paletteKey
@@ -808,6 +845,16 @@ func (s *Workbench) RunCommand(id string) bool {
 	return true
 }
 
+// WhyNot is the reason that a command cannot run now, as its menu shows it,
+// "" for one that can or gives none.
+func (s *Workbench) WhyNot(id string) string {
+	c := s.commands[id]
+	if c == nil || c.Why == nil || c.Enabled == nil || c.Enabled() {
+		return ""
+	}
+	return c.Why()
+}
+
 func (s *Workbench) addBuiltinCommands() {
 	inProject := func() bool { return s.project != "" }
 	several := func() bool { return s.win != nil && len(s.win.list) > 1 }
@@ -821,31 +868,64 @@ func (s *Workbench) addBuiltinCommands() {
 	}
 	closable := func(id string) bool { return !s.fixed(id) }
 	canSplit := func() bool { return tabFocused() && len(s.layout.Current().Tabs) > 1 }
+	say := func(why string) func() string { return func() string { return why } }
+	firstClick := func(why string) func() string {
+		return func() string {
+			if !tabFocused() {
+				return "Click a tab first"
+			}
+			return why
+		}
+	}
+	noFolder := func() string {
+		if web {
+			return "Needs the desktop program"
+		}
+		return "Open a folder first"
+	}
 	for _, c := range []Command{
 		{ID: "palette", Title: "Search commands", Icon: "search", Keys: "Ctrl+Shift+P", Reserved: true, Run: s.openPalette},
-		{ID: "project.open", Title: "Open folder...", Icon: "files", Keys: "Ctrl+Shift+O", Enabled: s.canPickFolder, Run: s.pickFolder},
-		{ID: "project.close", Title: "Close folder", Icon: "close", Enabled: inProject, Run: func() { s.OpenProject("") }},
-		{ID: "project.next", Title: "Next open project", Icon: "right", Keys: "Ctrl+Alt+PgDown", Reserved: true, Enabled: several, Run: func() { s.win.step(1) }},
-		{ID: "project.previous", Title: "Previous open project", Icon: "right", Keys: "Ctrl+Alt+PgUp", Reserved: true, Enabled: several, Run: func() { s.win.step(-1) }},
+		{ID: "file.new", Title: "New file...", Icon: "plus", Keys: "Ctrl+N", Enabled: func() bool { return inProject() && !web }, Why: noFolder, Run: s.newFile},
+		{ID: "file.open", Title: "Open file...", Icon: "file", Keys: "Ctrl+O", Enabled: func() bool { return inProject() && !web }, Why: noFolder, Run: s.chooseFile},
+		{ID: "file.goto", Title: "Go to file...", Icon: "file", Keys: "Ctrl+P", Enabled: inProject, Why: noFolder, Run: s.openGoToFile},
+		{ID: "file.save", Title: "Save", Icon: "save", Keys: "Ctrl+S", Enabled: func() bool { return s.toSave() != nil }, Why: say("Nothing to save"), Run: func() {
+			if save := s.toSave(); save != nil {
+				save()
+			}
+		}},
+		{ID: "file.saveAll", Title: "Save all", Icon: "save", Keys: "Ctrl+Shift+S", Enabled: func() bool { return len(s.allKeepers()) > 0 }, Why: say("Nothing to save"),
+			Run: func() { s.saveKeepers(s.allKeepers()) }},
+		{ID: "settings", Title: "Settings...", Icon: "settings", Keys: "Ctrl+Alt+S", Run: func() { s.OpenSettings("") }},
+		{ID: "properties", Title: "Properties...", Icon: "info", Keys: "Alt+Enter", Enabled: func() bool { name, _ := s.subject(); return name != "" },
+			Why: say("Nothing is selected"), Run: s.showSelected},
+		{ID: "export", Title: "Export...", Icon: "up", Keys: "Ctrl+E", Enabled: func() bool { _, list, _ := s.exports(); return len(list) > 0 },
+			Why: func() string { _, _, why := s.exports(); return why }, Run: s.export},
+		{ID: "print", Title: "Print...", Enabled: func() bool { _, p, _ := s.prints(); return p != nil && !web },
+			Why: func() string { _, _, why := s.prints(); return why }, Run: s.print},
+		{ID: "project.new", Title: "New project...", Icon: "plus", Enabled: func() bool { return !web }, Why: noFolder, Run: s.newProject},
+		{ID: "project.open", Title: "Open project...", Icon: "files", Keys: "Ctrl+Shift+O", Enabled: s.canPickFolder, Why: noFolder, Run: s.pickFolder},
+		{ID: "project.close", Title: "Close project", Icon: "close", Enabled: inProject, Why: say("No project is open"), Run: func() { s.OpenProject("") }},
+		{ID: "project.properties", Title: "Properties of the project...", Icon: "projects", Enabled: inProject, Why: say("No project is open"), Run: s.projectProperties},
+		{ID: "project.next", Title: "Next project", Icon: "right", Keys: "Ctrl+Alt+PgDown", Reserved: true, Enabled: several, Why: say("No other is open"), Run: func() { s.win.step(1) }},
+		{ID: "project.previous", Title: "Previous project", Icon: "right", Keys: "Ctrl+Alt+PgUp", Reserved: true, Enabled: several, Why: say("No other is open"), Run: func() { s.win.step(-1) }},
 		{ID: "tab.next", Title: "Next tab", Icon: "right", Keys: "Ctrl+Tab", Reserved: true, Run: func() { s.stepTab(1) }},
 		{ID: "tab.previous", Title: "Previous tab", Icon: "right", Keys: "Ctrl+Shift+Tab", Reserved: true, Run: func() { s.stepTab(-1) }},
-		{ID: "tab.close", Title: "Close tab", Icon: "close", Keys: "Ctrl+W", Enabled: func() bool { return tabFocused() && !s.fixed(s.focus) }, Run: func() { s.ClosePane(s.focus) }},
-		{ID: "tab.closeAll", Title: "Close all tabs", Icon: "close", Enabled: func() bool { return slices.ContainsFunc(s.TabIDs(), closable) },
+		{ID: "tab.close", Title: "Close tab", Icon: "close", Keys: "Ctrl+W", Enabled: func() bool { return tabFocused() && !s.fixed(s.focus) }, Why: firstClick("This tab stays"), Run: func() { s.ClosePane(s.focus) }},
+		{ID: "tab.closeAll", Title: "Close all tabs", Icon: "close", Enabled: func() bool { return slices.ContainsFunc(s.TabIDs(), closable) }, Why: say("None is open"),
 			Run: func() { s.closeTabs(s.TabIDs()) }},
-		{ID: "tab.splitRight", Title: "Split right", Icon: "splitR", Enabled: canSplit, Run: split(dock.EdgeRight)},
-		{ID: "tab.splitDown", Title: "Split down", Icon: "splitD", Enabled: canSplit, Run: split(dock.EdgeBottom)},
-		{ID: "tab.expand", Title: "Expand the tab, or bring the rest back", Icon: "max", Keys: "Shift+F12", Reserved: true,
+		{ID: "tab.splitRight", Title: "Split right", Icon: "splitR", Enabled: canSplit, Why: firstClick("Needs two tabs"), Run: split(dock.EdgeRight)},
+		{ID: "tab.splitDown", Title: "Split down", Icon: "splitD", Enabled: canSplit, Why: firstClick("Needs two tabs"), Run: split(dock.EdgeBottom)},
+		{ID: "tab.expand", Title: "Expand the tab, or bring the rest back", Icon: "max", Keys: "Shift+F12", Reserved: true, Why: firstClick(""),
 			Enabled: func() bool { return tabFocused() || s.layout.Expanded() }, Run: func() { s.expand(s.focus) }},
 		{ID: "layout.hideTools", Title: "Hide or show all tool windows", Icon: "max", Keys: "Ctrl+Shift+F12", Reserved: true, Run: func() {
 			s.layout.HideTools()
 			s.layoutChanged()
 			s.focusShown()
 		}},
-		{ID: "file.goto", Title: "Go to file...", Icon: "file", Keys: "Ctrl+P", Enabled: inProject, Run: s.openGoToFile},
-		{ID: "file.save", Title: "Save", Icon: "save", Keys: "Ctrl+S", Enabled: s.canSave, Run: s.saveFocused},
-		{ID: "file.saveAll", Title: "Save all", Icon: "save", Keys: "Ctrl+Shift+S", Enabled: func() bool { return len(s.allKeepers()) > 0 }, Run: s.saveAll},
 		{ID: "layout.reset", Title: "Reset layout", Icon: "refresh", Run: s.ResetLayout},
 		{ID: "themes", Title: "Themes...", Icon: "settings", Run: s.openThemes},
+		{ID: "help.keys", Title: "Keys...", Run: s.showKeys},
+		{ID: "help.about", Title: strings.TrimSpace("About " + s.opts.Name), Icon: "info", Run: s.showAbout},
 		{ID: "app.quit", Title: "Exit", Icon: "close", Keys: "Ctrl+Q", Run: s.quit},
 	} {
 		if err := s.AddCommand(c); err != nil {

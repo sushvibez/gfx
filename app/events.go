@@ -123,7 +123,23 @@ const (
 	KeyF10
 	KeyF11
 	KeyF12
+	// KeyMenu is Alt pressed and let go with nothing in between: a press and
+	// a release, when it comes up. Windows and Linux only.
+	KeyMenu
 )
+
+// altTap finds KeyMenu: whether Alt went down by itself, and nothing else
+// has happened since.
+type altTap bool
+
+// up ends it with Alt's release.
+func (t *altTap) up(keys []KeyEvent) []KeyEvent {
+	if *t {
+		*t = false
+		keys = append(keys, KeyEvent{Down: true, Key: KeyMenu}, KeyEvent{Key: KeyMenu})
+	}
+	return keys
+}
 
 // KeyEvent is a keyboard event: Rune holds the printable character if any,
 // Key the editing/navigation key if any, plus the Shift/Ctrl/Alt modifier

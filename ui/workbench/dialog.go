@@ -24,9 +24,18 @@ type dialog struct {
 	// which is chosen then.
 	careful, chosen bool
 
-	folder *folderPick
-	line   *ui.InputState // of Prompt
-	themes *themePick
+	// check is asked before run: what is wrong shows, and the dialog stays.
+	check func() string
+	wrong string
+
+	folder   *folderPick
+	view     func(width float32) ui.Element // something to read, with only one button
+	both     bool                           // view has Cancel too
+	single   bool                           // the text has only one button
+	typing   bool                           // view has a text field, which gets the keys
+	key      func(app.Key) bool             // of view, before anything else
+	line     *ui.InputState                 // of Prompt
+	settings *settingsView
 }
 
 // Prompt asks for a line of text, which starts as value; run gets it when
@@ -38,9 +47,17 @@ func (s *Workbench) Prompt(title, text, value, yes string, run func(string)) {
 	s.dialog.line = in
 }
 
+// PromptValid is Prompt for a line that can be wrong: check says what is, and
+// the question stays with that until it says "".
+func (s *Workbench) PromptValid(title, text, value, yes string, check func(string) string, run func(string)) {
+	s.Prompt(title, text, value, yes, run)
+	d := s.dialog
+	d.check = func() string { return check(strings.TrimSpace(d.line.Text.Get())) }
+}
+
 // Ask puts a question; run answers yes, whose button says yes.
 func (s *Workbench) Ask(title, text, yes string, run func()) {
-	s.menu, s.palette = nil, nil
+	s.menu, s.bar, s.palette = nil, nil, nil
 	s.dialog = &dialog{title: title, text: text, yes: yes, run: run}
 	s.Redraw()
 }
@@ -93,16 +110,28 @@ func (s *Workbench) acceptDialog() {
 		d.folder.run(path)
 		return
 	}
+	if d.check != nil {
+		if d.wrong = d.check(); d.wrong != "" {
+			s.Redraw()
+			return
+		}
+	}
 	s.closeDialog()
 	d.run()
 }
 
 func (s *Workbench) dialogKey(ev app.KeyEvent) bool {
 	d := s.dialog
+	if d.key != nil && ev.Down && d.key(ev.Key) {
+		return true
+	}
 	switch ev.Key {
 	case app.KeyEscape:
 		s.cancelDialog()
 	case app.KeyEnter:
+		if d.typing && s.newLine(ev) {
+			return false
+		}
 		if d.careful && !d.chosen {
 			s.cancelDialog()
 			break
@@ -118,7 +147,7 @@ func (s *Workbench) dialogKey(ev app.KeyEvent) bool {
 		}
 		fallthrough
 	default:
-		return s.dialog.folder == nil && s.dialog.line == nil // the field takes the rest
+		return d.folder == nil && d.line == nil && !d.typing // the field takes the rest
 	}
 	return true
 }
@@ -126,19 +155,21 @@ func (s *Workbench) dialogKey(ev app.KeyEvent) bool {
 func (s *Workbench) dialogView() ui.Element {
 	c, d := s.colors, s.dialog
 	w := min(440, s.w-24)
-	if d.themes != nil {
-		w = min(780, s.w-24)
+	if d.settings != nil {
+		w = min(960, s.w-24)
 	}
-	if d.folder != nil || len(d.others) > 1 {
+	if d.folder != nil || d.view != nil || len(d.others) > 1 {
 		w = min(560, s.w-24)
 	}
 	box := ui.Div().Col().W(w).P(18).Gap(12).Rounded(10).Bg(c.Popup).Border(1, c.PopupLine).Shadow(28, 0, 10, ui.RGBA{A: 0.45})
 	box.Children(s.heading(d.title))
 	switch {
-	case d.themes != nil:
-		box.Children(s.themesView(d.themes, w-36))
+	case d.settings != nil:
+		box.Children(s.settingsPages(d.settings, w-36))
 	case d.folder != nil:
 		s.folderView(box, d.folder, w-36)
+	case d.view != nil:
+		box.Children(d.view(w - 36))
 	default:
 		for _, line := range strings.Split(d.text, "\n") {
 			box.Children(ui.Wrapped(line, c.Muted, w-36).SizePx(fontPx))
@@ -147,6 +178,9 @@ func (s *Workbench) dialogView() ui.Element {
 	if d.line != nil {
 		box.Children(ui.Input(d.line, w-36).SizePx(fontPx).Border(1, c.Outline).Bg(c.Panel).Focus())
 	}
+	if d.wrong != "" {
+		box.Children(ui.Wrapped(d.wrong, c.Red, w-36).SizePx(fontPx))
+	}
 	filled := func(label string, run func()) *ui.DivEl {
 		return ui.Div().Row().H(28).PadXY(14, 0).Rounded(5).ItemsCenter().Bg(c.Accent).OnClick(run).
 			Role(ui.RoleButton, label).Children(s.text(label, c.OnAccent))
@@ -154,6 +188,7 @@ func (s *Workbench) dialogView() ui.Element {
 	yes := filled(d.yes, s.acceptDialog)
 	row := ui.Div().Row().Gap(8).Padding(4, 0, 0, 0).Children(ui.Div().Grow())
 	switch {
+	case d.view != nil && !d.both || d.single:
 	case d.careful && !d.chosen:
 		row.Children(filled("Cancel", s.cancelDialog))
 		yes = s.outlineButton("", d.yes, s.acceptDialog)
@@ -196,15 +231,11 @@ func (s *Workbench) offerFolder(title, hint string) ui.Element {
 }
 
 func (s *Workbench) pickFolder() {
-	start := ""
-	if s.project != "" {
-		start = filepath.Dir(s.project)
-	} else if len(s.recent) > 0 {
-		start = filepath.Dir(s.recent[0])
-	} else if wd, err := os.Getwd(); err == nil {
-		start = wd
+	start := s.besideProject()
+	if start == "" {
+		start, _ = os.Getwd()
 	}
-	s.ChooseFolder("Open folder", "Open", start, s.OpenProject)
+	s.ChooseFolder("Open project", "Open", start, s.OpenProject)
 }
 
 // ChooseFolder asks for a folder, beginning in start; run gets it when the
@@ -217,7 +248,7 @@ func (s *Workbench) ChooseFolder(title, yes, start string, run func(path string)
 		return
 	}
 	f := &folderPick{input: ui.NewInput(start), run: run}
-	s.menu, s.palette = nil, nil
+	s.menu, s.bar, s.palette = nil, nil, nil
 	s.dialog = &dialog{title: title, yes: yes, folder: f}
 	s.goFolder(f, start)
 }
