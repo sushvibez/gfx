@@ -332,6 +332,10 @@ func (q *Queue) noteStaging(n int) {
 	}
 	if q.pending.Add(int64(n)) >= stagingFlush {
 		q.Flush()
+		// What is staged lives until the GPU has copied it. Without the wait
+		// a longer burst has it all alive at once, and past 64 MB the library
+		// takes a second block of memory for it, 128 MB, and keeps that.
+		wgpuDevicePoll(q.dev, 1, nil)
 	}
 }
 

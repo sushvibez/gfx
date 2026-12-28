@@ -437,20 +437,51 @@ func TestSwitch(t *testing.T) {
 		t.Fatalf("%+v, %v", d, err)
 	}
 	old := d
-	if err := r.Delete(d); err != nil {
+	if err := r.Delete(d, false); err != nil {
 		t.Error(err)
 	}
-	if err := r.Delete(old); !errors.Is(err, ErrMoved) {
+	if err := r.Delete(old, true); !errors.Is(err, ErrMoved) {
 		t.Errorf("deleted twice: %v", err)
 	}
 	git("switch", "-q", "main")
-	if d, err = r.PlanDelete(r.ref(t, "side")); err != nil || d.N != 1 || d.Lost[0].Subject != "Side" || r.Delete(d) == nil {
+	git("branch", "-D", "here") // it has the commit of "side" too
+	// One whose commit another branch has too, though not the one here.
+	git("branch", "other", "side")
+	other := r.ref(t, "other")
+	if d, err = r.PlanDelete(other); err != nil || d.N != 1 || d.NAlone != 0 {
+		t.Fatalf("%+v, %v", d, err)
+	}
+	if err := r.Delete(d, false); err != nil || git("branch", "--list", "other") != "" {
+		t.Errorf("another branch has its commit: %v", err)
+	}
+	// The other one goes between the question and the answer.
+	git("branch", "other", "side")
+	if d, err = r.PlanDelete(r.ref(t, "side")); err != nil || d.NAlone != 0 {
+		t.Fatalf("%+v, %v", d, err)
+	}
+	git("branch", "-D", "other")
+	if err := r.Delete(d, false); !errors.Is(err, ErrMoved) {
+		t.Errorf("nobody else has its commit any more: %v", err)
+	}
+	// Nobody else has it, and a stash does not count.
+	git("update-ref", "refs/stash", "side")
+	if d, err = r.PlanDelete(r.ref(t, "side")); err != nil || d.N != 1 || d.NAlone != 1 || d.Alone[0].Subject != "Side" || r.Delete(d, false) == nil {
 		t.Errorf("%+v, %v", d, err)
 	}
-	d.N = 0
-	if r.Delete(d) == nil {
+	git("update-ref", "-d", "refs/stash")
+	lied := d
+	lied.N, lied.NAlone = 0, 0
+	if r.Delete(lied, true) == nil {
 		t.Error("Git deleted a branch with commits of its own")
 	}
+	lied.N = 1
+	if err := r.Delete(lied, true); !errors.Is(err, ErrMoved) {
+		t.Errorf("more would be lost than was said: %v", err)
+	}
+	if err := r.Delete(d, true); err != nil || git("branch", "--list", "side") != "" {
+		t.Errorf("after a yes: %v", err)
+	}
+	git("branch", "side", d.Hash) // the way back
 
 	// One of a remote, and commits on no branch.
 	plain(t, r.Dir, "clone", "-q", "--bare", r.Dir, r.Dir+".git")

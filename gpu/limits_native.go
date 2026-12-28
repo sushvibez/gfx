@@ -57,6 +57,8 @@ var (
 	_ = [1]struct{}{}[unsafe.Offsetof(wgpuLimits{}.maxBufferSize)-96]
 	_ = [1]struct{}{}[unsafe.Offsetof(wgpuLimits{}.maxImmediateSize)-148]
 	_ = [1]struct{}{}[unsafe.Sizeof(wgpuLimits{})-152]
+	_ = [1]struct{}{}[unsafe.Offsetof(nativeLimits{}.maxNonSamplerBindings)-20]
+	_ = [1]struct{}{}[unsafe.Sizeof(nativeLimits{})-32]
 )
 
 // undefinedLimits is a WGPULimits asking for the defaults everywhere.
@@ -67,6 +69,29 @@ func undefinedLimits() wgpuLimits {
 		p[i] = limitU32Undefined
 	}
 	return l
+}
+
+// nativeLimits mirrors WGPUNativeLimits (wgpu.h v29), wgpu-native's own
+// limits, chained to WGPULimits.
+type nativeLimits struct {
+	chain                                 chainedStruct
+	maxImmediateSize                      uint32
+	maxNonSamplerBindings                 uint32
+	maxBindingArrayElementsPerShaderStage uint32
+	_                                     uint32
+}
+
+// maxBindings is how many buffers and textures all living bind groups may
+// hold together on D3D12. The device takes 64 bytes for each at once, and
+// wgpu's default of a million is 61 MB that an integrated GPU has from the
+// computer's own memory.
+const maxBindings = 100_000
+
+// fewerBindings is chained to the limits a device is requested with on
+// Windows. Other backends have no such table.
+func fewerBindings() *nativeLimits {
+	return &nativeLimits{chain: chainedStruct{sType: sTypeNativeLimits},
+		maxImmediateSize: limitU32Undefined, maxNonSamplerBindings: maxBindings, maxBindingArrayElementsPerShaderStage: limitU32Undefined}
 }
 
 // requestedLimits is the limits block a device is requested with: the

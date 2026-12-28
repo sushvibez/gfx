@@ -201,6 +201,9 @@ func (r *Renderer2D) FillPathRule(p *Path, c RGBA, rule FillRule) {
 		r.vertex(x, y, 0, 0, c)
 	}
 	b.count += len(tris)
+	if r.smooth {
+		r.featherFill(p.subs, c)
+	}
 }
 
 // GradientStop is one stop of a multi-stop ramp: a position along the
@@ -1058,6 +1061,10 @@ func (r *Renderer2D) StrokePathRound(p *Path, width float32, c RGBA) {
 }
 
 func (r *Renderer2D) strokePath(p *Path, width float32, c RGBA, round bool) {
+	if r.smooth {
+		r.strokeSmooth(p, width, c, round)
+		return
+	}
 	p.flushSub()
 	hw := width / 2
 	b := r.ensureBatch(kindSprite, r.white.bind, len(r.verts)/floatsPerVertex)

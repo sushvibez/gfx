@@ -104,6 +104,7 @@ type attr struct {
 	// belong to the use site's scope, not the component file's — which
 	// matters where the two use the same id, as `root` almost always is.
 	fromUse bool
+	focus   uint8 // whether it reads activeFocus: 0 not looked yet, 1 no, 2 yes
 }
 
 // Statement AST (exec methods live in stmt.go).

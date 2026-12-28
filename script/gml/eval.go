@@ -665,6 +665,25 @@ type elemObject struct {
 	// override the element picks up on its next build.
 	doc *docState
 	key keyID
+	// live: the element is looked up by key and never held in el. For an
+	// object made anew by every build: a handler in the new elements holds
+	// it, and with last frame's element in it each frame kept the one
+	// before, and that the one before it, for as long as the page was open.
+	live bool
+}
+
+// element is the element behind the object as the frame found it, or nil.
+func (o *elemObject) element() ui.Element {
+	if !o.live {
+		return o.el
+	}
+	el := o.doc.prevElems.get(o.key)
+	if el == nil {
+		if k, ok := o.doc.idKeys.get2(o.key); ok { // the instance the id was last built in
+			el = o.doc.prevElems.get(k)
+		}
+	}
+	return el
 }
 
 // setProp stores an exposed value, stamping its token when it changed.
@@ -853,7 +872,7 @@ func (o *elemObject) trackGeom() {
 	if k, ok := o.doc.idKeys.get2(key); ok {
 		key = k
 	}
-	o.doc.geoToken(key, o.el).Get()
+	o.doc.geoToken(key, o.element()).Get()
 }
 
 // geomHash folds everything a geometry read can observe about an element:
@@ -932,8 +951,8 @@ func (o *elemObject) member(name string) (any, bool) {
 		// + 20`) — its laid-out height there is the one being computed.
 		o.trackGeom()
 		w, h := o.natW, o.natH
-		if o.el != nil {
-			if iw, ih := ui.Implicit(o.el); iw > 0 || ih > 0 {
+		if el := o.element(); el != nil {
+			if iw, ih := ui.Implicit(el); iw > 0 || ih > 0 {
 				w, h = iw, ih
 			}
 		}
@@ -951,8 +970,8 @@ func (o *elemObject) member(name string) (any, bool) {
 		// sizes itself off it (`implicitWidth: contentWidth + padding`),
 		// and a page reads it to see how much room a label needs.
 		o.trackGeom()
-		if o.el != nil {
-			w, h := ui.Implicit(o.el)
+		if el := o.element(); el != nil {
+			w, h := ui.Implicit(el)
 			if name == "contentWidth" || name == "paintedWidth" {
 				return float64(w), true
 			}
@@ -976,8 +995,8 @@ func (o *elemObject) member(name string) (any, bool) {
 			}
 		}
 		var r ui.Rect
-		if o.el != nil {
-			r = ui.Bounds(o.el)
+		if el := o.element(); el != nil {
+			r = ui.Bounds(el)
 		}
 		if r.W == 0 && r.H == 0 {
 			r.W, r.H = o.natW, o.natH // frame one: the declared size
@@ -2942,9 +2961,11 @@ func (o *elemObject) parentOrigin() (float32, float32) {
 	// out yet), and without the offset x/y read as window coordinates —
 	// which is what a page positioning something by `-root.x` inside a
 	// component then lands off by.
-	if o.parentObj != nil && o.parentObj.el != nil {
-		pr := ui.Bounds(o.parentObj.el)
-		return pr.X, pr.Y
+	if o.parentObj != nil {
+		if el := o.parentObj.element(); el != nil {
+			pr := ui.Bounds(el)
+			return pr.X, pr.Y
+		}
 	}
 	if o.doc != nil && o.parentKey != 0 {
 		if pe, ok := o.doc.prevElems.get2(o.parentKey); ok {

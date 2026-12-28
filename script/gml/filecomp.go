@@ -138,7 +138,7 @@ func useSiteAttr(a attr, env *Env) attr {
 	switch v.(type) {
 	case float64, float32, int, string, colorVal, bool, []any, map[string]any, nil, nullValue:
 		out := a
-		out.expr = &litExpr{v: v}
+		out.expr, out.focus = &litExpr{v: v}, 1
 		return out
 	}
 	return a

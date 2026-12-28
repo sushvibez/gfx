@@ -35,6 +35,7 @@ const (
 	sTypeSurfaceSourceWaylandSurface      = 0x7
 	sTypeSurfaceSourceAndroidNativeWindow = 0x8
 	sTypeInstanceExtras                   = 0x00030006 // wgpu-native extension
+	sTypeNativeLimits                     = 0x00030002 // wgpu-native extension
 )
 
 // WGPUInstanceBackend bits (wgpu.h) — which backends the instance enumerates.
@@ -535,6 +536,11 @@ func (a *Adapter) RequestDevice() (*Device, error) {
 		feats = append(feats, featureTimestampQuery)
 	}
 	limits, got := a.requestedLimits()
+	var native *nativeLimits
+	if runtime.GOOS == "windows" {
+		native = fewerBindings()
+		limits.nextInChain = ffi.Ptr(unsafe.Pointer(native))
+	}
 	desc := deviceDescriptor{
 		requiredFeatureCount: uintptr(len(feats)),
 		requiredLimits:       ffi.Ptr(unsafe.Pointer(&limits)),
@@ -549,6 +555,7 @@ func (a *Adapter) RequestDevice() (*Device, error) {
 	runtime.KeepAlive(&desc)
 	runtime.KeepAlive(feats)
 	runtime.KeepAlive(&limits)
+	runtime.KeepAlive(native)
 	if err != nil {
 		return nil, err
 	}
@@ -618,7 +625,7 @@ func (d *Device) Queue() *Queue {
 	if d.staging == nil {
 		d.staging = new(atomic.Int64)
 	}
-	return &Queue{h: wgpuDeviceGetQueue(d.h), pending: d.staging}
+	return &Queue{h: wgpuDeviceGetQueue(d.h), pending: d.staging, dev: d.h}
 }
 
 // CreateShaderModuleWGSL compiles a WGSL source string.
@@ -1261,6 +1268,7 @@ func (e *CommandEncoder) NoteSubmit(dst *uint64, v uint64) { e.note, e.noteVal =
 type Queue struct {
 	h       uintptr
 	pending *atomic.Int64 // bytes staged since the last submit (may be nil)
+	dev     uintptr       // the device's handle, with pending
 }
 
 func (q *Queue) Release() { wgpuQueueRelease(q.h) }

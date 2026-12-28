@@ -1905,7 +1905,6 @@ type docState struct {
 	focusReq      map[keyID]bool                    // forceActiveFocus requests, applied on the next build (focus.go)
 	focusRefs     map[keyID]Ref                     // tracked activeFocus, by element (focus.go)
 	focusReports  map[keyID]func(bool)              // each tracked element's focus report, made once (focus.go)
-	readsFocus    map[*node]bool                    // items whose own attributes read activeFocus (focus.go)
 	inputKeys     map[*ui.InputState]keyID          // the element key a text field's state was built under (focus.go)
 	inputMasks    map[*ui.InputState]string         // the inputMask each text field has (buildTextField)
 	focusObjs     map[keyID]any                     // what activeFocusItem names, by element (focus.go)
@@ -2353,7 +2352,7 @@ func identical(a, b any) (same bool) {
 // stale geometry.
 func (doc *docState) refreshObj(v any) {
 	o, ok := v.(*elemObject)
-	if !ok || o == nil || o.doc != doc || o.key == 0 {
+	if !ok || o == nil || o.doc != doc || o.key == 0 || o.live {
 		return
 	}
 	key := o.key
@@ -3436,7 +3435,7 @@ func (doc *docState) refreshScopeGeometry(env *Env) {
 	for e := env; e != nil; e = e.parent {
 		for name, v := range e.vars {
 			obj, ok := v.(*elemObject)
-			if !ok || obj == nil {
+			if !ok || obj == nil || obj.live {
 				continue
 			}
 			if obj.el != nil {
@@ -4590,10 +4589,14 @@ func popupOrigin(n *node, env *Env) (x, y float32) {
 	if p.node == n || (p.doc != nil && p.key == p.doc.keyID(n)) {
 		p = p.parentObj
 	}
-	if p == nil || p.el == nil {
+	if p == nil {
 		return 0, 0
 	}
-	pr := ui.Bounds(p.el)
+	el := p.element()
+	if el == nil {
+		return 0, 0
+	}
+	pr := ui.Bounds(el)
 	return pr.X, pr.Y
 }
 
@@ -5743,7 +5746,7 @@ func parentObject(n *node, env *Env, doc *docState) *elemObject {
 		}
 		return pe
 	}
-	pe := &elemObject{el: doc.prevElems.get(key), node: n, nodeEnv: env, doc: doc, key: key, parentKey: ownerKey(n, doc)}
+	pe := &elemObject{live: true, node: n, nodeEnv: env, doc: doc, key: key, parentKey: ownerKey(n, doc)}
 	if id := nodeID(n); id != "" {
 		if obj := doc.elemObjs.get(doc.here(id)); obj != nil {
 			// Share the live maps: same refs, so writes stay visible.
@@ -8423,11 +8426,12 @@ func buildScroll(n *node, env *Env, doc *docState) (ui.Element, error) {
 	}
 	pobj.ovW, pobj.ovH = contentW, contentH
 	// (No element on the first frame: nothing has been laid out to read.)
-	if padding > 0 && pobj.el != nil {
-		if b := ui.Bounds(pobj.el); pobj.ovW == 0 && b.W > 0 {
+	if el := pobj.element(); padding > 0 && el != nil {
+		b := ui.Bounds(el)
+		if pobj.ovW == 0 && b.W > 0 {
 			pobj.ovW = b.W - 2*padding
 		}
-		if b := ui.Bounds(pobj.el); pobj.ovH == 0 && b.H > 0 {
+		if pobj.ovH == 0 && b.H > 0 {
 			pobj.ovH = b.H - 2*padding
 		}
 	}

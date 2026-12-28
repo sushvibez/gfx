@@ -105,6 +105,7 @@ type Renderer2D struct {
 
 	samples int               // MSAA sample count the pipelines were built for
 	format  gpu.TextureFormat // target format the pipelines were built for
+	smooth  bool              // paths get soft edges (SetSmoothPaths)
 
 	namedTTF     map[fontKey][]byte // (family, style) -> TTF/OTF bytes
 	namedFonts   map[fontKey]*Font  // (family, style) -> base Font (derived sizes cached on it)

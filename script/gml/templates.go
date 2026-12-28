@@ -650,7 +650,7 @@ func buildTemplateControl(kind string, n *node, env *Env, doc *docState) (ui.Ele
 			}
 			scope.props[name] = &elemObject{
 				props: map[string]any{}, node: delegate, nodeEnv: env,
-				doc: doc, key: doc.intern(key), el: doc.prevElems.get(doc.intern(key)),
+				doc: doc, key: doc.intern(key), live: true,
 				orgX: org.X, orgY: org.Y,
 			}
 		}

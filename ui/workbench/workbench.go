@@ -77,6 +77,10 @@ type Options struct {
 	// GitSince are moments that the folder can be compared with, such as
 	// the start of each thing that works in it.
 	GitSince func(*Workbench) []GitMoment
+	// Log writes down what the user may have to find again: how a deleted
+	// branch's commits can be had back. If it fails, nothing is deleted. nil:
+	// there is no log.
+	Log func(line string) error
 
 	// ConfigDir keeps settings, recent projects, the user's shortcuts and
 	// layouts. "" keeps nothing (see ConfigDir).

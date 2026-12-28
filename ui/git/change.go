@@ -834,10 +834,19 @@ type Removal struct {
 	Base         string   // the branch that has to have its commits
 	Lost         []Commit // that Base does not have, the first of them
 	N            int
+	Alone        []Commit // that no other branch or tag has at all
+	NAlone       int
+}
+
+// alone reads the commits that only a branch has. Stashes do not count: they
+// come and go.
+func (r Repo) alone(branch, hash string) ([]Commit, int, error) {
+	return r.list(inPlan, hash, "--not", "--exclude=refs/heads/"+branch, "--exclude=refs/stash", "--all")
 }
 
 // PlanDelete says whether another branch has all of a branch's commits: the
 // one it follows, else the one that is checked out. That is Git's own rule.
+// It also says which of them are nowhere else.
 func (r Repo) PlanDelete(ref Ref) (d Removal, err error) {
 	if err = r.MayChange(); err != nil {
 		return d, err
@@ -854,21 +863,45 @@ func (r Repo) PlanDelete(ref Ref) (d Removal, err error) {
 	} else if d.Base = at.Branch; d.Base == "" {
 		d.Base = "the commit that is checked out"
 	}
-	d.Lost, d.N, err = r.list(inPlan, ref.Hash, "--not", base)
+	if d.Lost, d.N, err = r.list(inPlan, ref.Hash, "--not", base); err == nil && d.N > 0 {
+		d.Alone, d.NAlone, err = r.alone(d.Branch, d.Hash)
+	}
 	return d, err
 }
 
-// Delete deletes the branch, if nothing is lost by it.
-func (r Repo) Delete(d Removal) error {
-	if d.N > 0 {
+// Delete deletes the branch. With commits that are nowhere else (d.Alone) it
+// does so only if they may be lost; the caller keeps d.Hash, which is the way
+// back to them until Git clears them away.
+func (r Repo) Delete(d Removal, lose bool) error {
+	if d.NAlone > 0 && !lose {
 		return errors.New("it has commits that would be lost")
 	}
 	b, err := r.Run("", "rev-parse", "--verify", "--quiet", "refs/heads/"+d.Branch)
 	if err != nil || strings.TrimSpace(string(b)) != d.Hash {
 		return ErrMoved
 	}
-	_, err = r.change(context.Background(), "", "branch", "--quiet", "--delete", "--", d.Branch)
-	return err
+	if d.N == 0 {
+		_, err = r.change(context.Background(), "", "branch", "--quiet", "--delete", "--", d.Branch)
+		return err
+	}
+	if _, n, err := r.alone(d.Branch, d.Hash); err != nil {
+		return err
+	} else if n > d.NAlone {
+		return ErrMoved // who had them has gone meanwhile
+	}
+	said, err := r.change(context.Background(), "", "branch", "--delete", "--force", "--", d.Branch)
+	if err != nil {
+		return err
+	}
+	// Git says which commit it was at. Another one was made in the moment
+	// between: that branch comes back.
+	if _, was, ok := strings.Cut(said, "(was "); ok {
+		if was, _, ok = strings.Cut(was, ")"); ok && !strings.HasPrefix(d.Hash, was) {
+			_, err = r.change(context.Background(), "", "branch", "--no-track", "--", d.Branch, was)
+			return errors.Join(ErrMoved, err)
+		}
+	}
+	return nil
 }
 
 // ---- looking back --------------------------------------------------------------------

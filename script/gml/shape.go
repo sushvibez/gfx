@@ -589,10 +589,14 @@ func parentSize(env *Env) (float32, float32, bool) {
 		return 0, 0, false
 	}
 	eo, ok := v.(*elemObject)
-	if !ok || eo.el == nil {
+	if !ok {
 		return 0, 0, false
 	}
-	b := ui.Bounds(eo.el)
+	el := eo.element()
+	if el == nil {
+		return 0, 0, false
+	}
+	b := ui.Bounds(el)
 	if b.W == 0 || b.H == 0 {
 		return 0, 0, false
 	}

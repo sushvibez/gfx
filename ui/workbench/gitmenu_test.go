@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"errors"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -214,7 +215,9 @@ func TestGitCommit(t *testing.T) {
 }
 
 func TestGitBranches(t *testing.T) {
-	w, run := gitWindow(t, Options{GitInUse: func(*Workbench) string { return "Somebody works here." }})
+	log, broken := "", error(nil)
+	w, run := gitWindow(t, Options{GitInUse: func(*Workbench) string { return "Somebody works here." },
+		Log: func(line string) error { log += line + "\n"; return broken }})
 	d := w.ask("newBranch")
 	contains(t, d.text, "It begins where main is now", "Somebody works here.")
 	w.typed("two words")
@@ -230,7 +233,6 @@ func TestGitBranches(t *testing.T) {
 	run("commit", "-qam", "Name the language")
 	w.s.Refresh()
 
-	// A branch with commits that would be lost stays.
 	w.pickBranchNamed("switch", "main")
 	d = w.question()
 	contains(t, d.text, "from oval to main", "1 file changes", "Somebody works here.")
@@ -238,11 +240,59 @@ func TestGitBranches(t *testing.T) {
 	if run("branch", "--show-current") != "main" {
 		t.Fatal("not switched")
 	}
+
+	// A branch with commits that would be lost takes two answers, and says how
+	// it can be had back. Enter is Cancel in both questions.
+	hash := run("rev-parse", "oval")
 	w.pickBranchNamed("delete", "oval")
 	d = w.question()
-	contains(t, d.text, "1 commit that", "Name the language", "stays")
+	contains(t, d.text, "1 commit that no other", "Name the language", "merge the branch first")
+	if !d.careful {
+		t.Error("Enter goes on")
+	}
 	w.yes()
-	run("rev-parse", "--verify", "oval")
+	d = w.question()
+	contains(t, d.title+d.text, "Delete oval and 1 commit?", "is nowhere else", "Name the language", "will be gone")
+	if !d.careful || d.yes != "Delete 1 commit" {
+		t.Errorf("careful %v, %q", d.careful, d.yes)
+	}
+	w.key(0, app.KeyEnter, "")
+	w.frame()
+	if run("rev-parse", "oval") != hash || log != "" {
+		t.Fatal("Enter deletes")
+	}
+	lose := func() {
+		w.pickBranchNamed("delete", "oval")
+		w.yes()
+		w.yes()
+	}
+	broken = errors.New("the disk is full")
+	lose()
+	contains(t, w.question().text, "he branch stays", "disk is full")
+	w.yes()
+	if run("rev-parse", "oval") != hash {
+		t.Fatal("deleted without a line in the log")
+	}
+	broken, log = nil, ""
+	lose()
+	d = w.question()
+	back := "git branch oval " + hash
+	contains(t, d.title+d.text, "oval is deleted", hash, back, "log of tests")
+	contains(t, log, "oval", "1 commit", back)
+	if run("branch", "--list", "oval") != "" {
+		t.Error("not deleted")
+	}
+	copied := ""
+	old := copyText
+	copyText = func(s string) { copied = s }
+	defer func() { copyText = old }()
+	w.press("Copy the command")
+	w.frame()
+	if copied != back || w.s.dialog != nil {
+		t.Errorf("copied %q", copied)
+	}
+	run(strings.Fields(back)[1:]...)
+	w.s.Refresh()
 
 	w.pickBranchNamed("merge", "oval")
 	d = w.question()
@@ -435,8 +485,21 @@ func TestGitMenuScreens(t *testing.T) {
 	run("checkout", "-q", "main")
 	write(t, dir, map[string]string{"src/round/circle.go": "package round\n", "docs/a-rather-long-name-for-a-file-about-circles.md": "# Circles\n"})
 	run("add", "src")
+	hash := run("rev-parse", "oval")
+	doomed := func(answers int) func(*Workbench) { // "oval", as far as the answers lead
+		return func(s *Workbench) {
+			run("branch", "-f", "oval", hash)
+			s.RunCommand("git.delete")
+			s.pickPalette(slices.IndexFunc(s.palette.hits, func(it paletteItem) bool { return it.title == "oval" }))
+			for range answers {
+				s.acceptDialog()
+			}
+		}
+	}
+	defer run("branch", "-f", "oval", hash)
 	for _, look := range []string{"dark", "light"} {
 		for name, show := range map[string]func(s *Workbench){
+			"delete-1": doomed(0), "delete-2": doomed(1), "delete-3": doomed(2),
 			"menu": func(s *Workbench) { s.openBar(true); s.barTo(2, true) },
 			"commit": func(s *Workbench) {
 				s.RunCommand("git.commit")

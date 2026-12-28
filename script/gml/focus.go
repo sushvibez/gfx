@@ -188,23 +188,31 @@ func (doc *docState) trackFocus(key keyID, obj any) (r Ref, fresh bool) {
 
 var activeFocusName = map[string]bool{"activeFocus": true}
 
+// mentionsFocus says whether the attribute reads activeFocus. The answer is
+// kept in the attribute, which copies of a node share or take along: a
+// component's instance is a new node on every build, and a list of nodes would
+// keep them all, each with what its build made.
+func (a *attr) mentionsFocus() bool {
+	if a.focus == 0 {
+		a.focus = 1
+		if attrMentions(a, activeFocusName) {
+			a.focus = 2
+		}
+	}
+	return a.focus == 2
+}
+
 // focusScope binds an item's own activeFocus by bare name for its
 // attributes and handlers (`color: activeFocus ? … : …`), as QML's item
 // scope resolves it — only for an item that mentions it, since binding it
 // starts tracking that item's focus.
 func (doc *docState) focusScope(n *node, env *Env) *Env {
-	if doc.readsFocus == nil {
-		doc.readsFocus = map[*node]bool{}
-	}
-	reads, seen := doc.readsFocus[n]
-	if !seen {
-		for i := range n.attrs {
-			if attrMentions(&n.attrs[i], activeFocusName) {
-				reads = true
-				break
-			}
+	reads := false
+	for i := range n.attrs {
+		if n.attrs[i].mentionsFocus() {
+			reads = true
+			break
 		}
-		doc.readsFocus[n] = reads
 	}
 	if !reads {
 		return env

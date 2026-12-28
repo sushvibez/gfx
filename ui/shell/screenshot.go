@@ -93,7 +93,7 @@ func screenshotRun(o Options, hooks Hooks, path string, step func(i int, u *ui.U
 	owned.add(func() { texView.Release(); target.Release() })
 
 	msaa := 0
-	if hooks.Encode3D == nil || hooks.Offscreen3D {
+	if hooks.multisampled(o) {
 		msaa = 4 // 2D over nothing drawn directly: anti-alias path/SVG edges via resolve
 	}
 	var r *render.Renderer2D
@@ -111,6 +111,7 @@ func screenshotRun(o Options, hooks Hooks, path string, step func(i int, u *ui.U
 		if err != nil {
 			return err
 		}
+		r.SetSmoothPaths(o.OneSample)
 	}
 	owned.add(r.Release)
 	font, err := newFont(r, o)
@@ -212,7 +213,7 @@ func screenshotRun(o Options, hooks Hooks, path string, step func(i int, u *ui.U
 			switch {
 			case msaa > 0:
 				pass = enc.BeginRenderPassResolve(msaaView, texView, clear)
-			case hooks.Encode3D != nil:
+			case hooks.windowDepth():
 				pass = enc.BeginRenderPassLoad(texView)
 			default:
 				pass = enc.BeginRenderPass(texView, clear)

@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/core/textbuf"
 	"github.com/sushvibez/gfx/ui/git"
 )
@@ -726,21 +728,60 @@ func (s *Workbench) gitDelete(ref git.Ref) {
 }
 
 func (s *Workbench) askDeleteBranch(ref git.Ref, d git.Removal) {
-	if d.N > 0 {
-		s.tell("Delete "+d.Branch, d.Branch+" has "+count(d.N, "commit")+" that "+d.Base+" does not have:"+someCommits(d.Lost, d.N)+
-			"\n\nThey would be hard to find again, so the branch stays. Merge it first.")
+	title := "Delete the branch " + d.Branch + "?"
+	if d.NAlone > 0 {
+		s.AskCareful(title, d.Branch+" has "+count(d.NAlone, "commit")+" that no other branch or tag has:"+someCommits(d.Alone, d.NAlone)+
+			"\n\nTo keep what is in it, merge the branch first. To delete that too, go on: you are asked once more.", "Go on...", func() { s.askLose(d) })
 		return
 	}
-	text := d.Base + " has all its commits, so none is lost. Only the name goes from this repository"
+	text := d.Base + " has all its commits, so none is lost."
+	if d.N > 0 {
+		text = d.Base + " does not have " + count(d.N, "commit") + " of it, but other branches or tags do, so none is lost."
+	}
+	text += " Only the name goes from this repository"
 	if ref.Upstream != "" && !ref.Gone {
 		text += ", and " + ref.Upstream + " stays"
 	}
-	s.AskCareful("Delete the branch "+d.Branch+"?", text+".", "Delete", func() {
+	s.AskCareful(title, text+".", "Delete", func() {
 		s.gitRun(gitWork{title: "Delete " + d.Branch, doing: "Deleting " + d.Branch, changes: true, do: func(_ context.Context, repo git.Repo) (func(), error) {
-			return func() { s.Say("The branch " + d.Branch + " is deleted.") }, repo.Delete(d)
+			return func() { s.Say("The branch " + d.Branch + " is deleted.") }, repo.Delete(d, false)
 		}})
 	})
 }
+
+// askLose is the second question about a branch whose commits are nowhere
+// else.
+func (s *Workbench) askLose(d git.Removal) {
+	them, are := count(d.NAlone, "commit"), "are"
+	if d.NAlone == 1 {
+		are = "is"
+	}
+	s.AskCareful("Delete "+d.Branch+" and "+them+"?", them+" of "+d.Branch+" "+are+" nowhere else in this repository, and will be gone, the newest first:"+
+		someCommits(d.Alone, d.NAlone)+"\n\nUntil Git clears such commits away there is a way back, which you are told next.", "Delete "+them, func() {
+		back := "git branch " + d.Branch + " " + d.Hash
+		s.gitRun(gitWork{title: "Delete " + d.Branch, doing: "Deleting " + d.Branch, changes: true, do: func(_ context.Context, repo git.Repo) (func(), error) {
+			where := ""
+			if s.opts.Log != nil {
+				if err := s.opts.Log("deleting the branch " + d.Branch + " with " + them + " in " + repo.Dir + "; to have it back: " + back); err != nil {
+					return nil, fmt.Errorf("the branch stays, for the way back to it could not be written down: %w", err)
+				}
+				where = "\nIt is in the log of " + s.opts.Name + " too."
+			}
+			return func() {
+				if s.hidden || s.popup() { // the user does something else now
+					s.Say("The branch " + d.Branch + " is deleted. This brings it back: " + back)
+					return
+				}
+				s.Choose("The branch "+d.Branch+" is deleted", "Its last commit was\n"+listed+d.Hash+"\nUntil Git clears that away, this brings the branch back:\n"+listed+back+where,
+					Choice{Label: "Close", Run: func() {}}, Choice{Label: "Copy the command", Run: func() { copyText(back) }})
+				s.dialog.single = true
+			}, repo.Delete(d, true)
+		}})
+	})
+}
+
+// copyText puts a text on the clipboard. Tests have their own.
+var copyText = app.SetClipboardText
 
 // pickBranch lets the user choose a branch that is not checked out here.
 func (s *Workbench) pickBranch(hint string, fits func(git.Ref, git.Refs) bool, run func(git.Ref)) {

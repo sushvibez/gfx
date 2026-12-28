@@ -104,7 +104,14 @@ func (v *View3D) ResizeScaled(w, h int, scale float32) {
 	if pw == v.pw && ph == v.ph && v.color != nil {
 		return
 	}
-	v.release()
+	if v.color != nil {
+		v.release()
+		// Released textures live until the GPU has finished the frame that
+		// used them. Without the wait the new ones are made beside the old,
+		// which may take the GPU library another block of memory, 256 MB,
+		// that it doesn't give back.
+		v.device.WaitIdle()
+	}
 	v.pw, v.ph = pw, ph
 	if v.device == nil {
 		return // test views without a device keep only the sizes
