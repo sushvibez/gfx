@@ -78,13 +78,13 @@ func TestPaneMenus(t *testing.T) {
 	w := open(t, Options{})
 	w.register(Tool{ID: "drawing", Title: "Drawing", New: func(Context) (Pane, error) { return p, nil }},
 		Tool{ID: "layers", Title: "Layers", Slot: dock.Right, New: func(Context) (Pane, error) { return &drawing{}, nil }})
-	plain := []string{"File", "Edit", "Window", "Help"}
+	plain := []string{"File", "Edit", "Git", "Window", "Help"}
 	if got := w.titles(); !slices.Equal(got, plain) {
 		t.Fatalf("without the tab: %q", got)
 	}
 	w.s.Open("drawing")
 	w.frame()
-	all := []string{"File", "Edit", "Shapes", "Styles", "Window", "Help"}
+	all := []string{"File", "Edit", "Shapes", "Styles", "Git", "Window", "Help"}
 	if got := w.titles(); !slices.Equal(got, all) {
 		t.Fatalf("with the tab: %q", got)
 	}
@@ -114,7 +114,7 @@ func TestPaneMenus(t *testing.T) {
 
 	// In a narrow window they are one menu.
 	w.s.w = 480
-	if got := w.titles(); !slices.Equal(got, []string{"File", "Edit", "Page", "Window", "Help"}) {
+	if got := w.titles(); !slices.Equal(got, []string{"File", "Edit", "Page", "Git", "Window", "Help"}) {
 		t.Errorf("narrow: %q", got)
 	}
 	if it := w.s.topMenus()[2].Items(); len(it) != 2 || it[1].Label != "Styles" || len(it[1].Items) != 1 {

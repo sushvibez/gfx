@@ -100,7 +100,7 @@ func TestMenuByKeys(t *testing.T) {
 	w.key(0, app.KeyRight, "")
 	w.key(0, app.KeyLeft, "")
 	w.key(0, app.KeyLeft, "")
-	if w.s.bar.at != 3 {
+	if w.s.bar.at != 4 {
 		t.Fatalf("round to %d", w.s.bar.at)
 	}
 	w.altTap()
