@@ -228,6 +228,16 @@ func (r *Renderer2D) drawSVG(s *SVG, x, y, sx, sy, angleRad float32, c RGBA, mix
 			} else {
 				r.fillTrisXF(sh.tris, mix(sh.fill, c), xf)
 			}
+			if r.smooth {
+				subs := make([][]core.Vec2, len(sh.path.subs))
+				for k, poly := range sh.path.subs {
+					subs[k] = make([]core.Vec2, len(poly))
+					for j, pt := range poly {
+						subs[k][j].X, subs[k][j].Y = xf(pt.X, pt.Y)
+					}
+				}
+				r.featherFill(subs, mix(sh.fill, c))
+			}
 		}
 		if !sh.hasStroke || sh.strokeW <= 0 {
 			continue

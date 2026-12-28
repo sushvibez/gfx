@@ -32,7 +32,6 @@ type Capture struct {
 	release []func()
 	target  *gpu.Texture
 	view    *gpu.TextureView
-	msaa    *gpu.TextureView
 	app     *uishell.App
 	s       surface
 }
@@ -75,9 +74,10 @@ func NewCaptureRenderer() (_ *CaptureRenderer, err error) {
 	c.free = append(c.free, c.device.Release)
 	c.queue = c.device.Queue()
 	c.free = append(c.free, c.queue.Release)
-	if c.r, err = render.New2DMSAA(c.device, c.queue, gpu.FormatRGBA8Unorm, 4); err != nil {
+	if c.r, err = render.New2D(c.device, c.queue, gpu.FormatRGBA8Unorm); err != nil { // as a window with OneSample
 		return nil, err
 	}
+	c.r.SetSmoothPaths(true)
 	c.free = append(c.free, c.r.Release)
 	ttf, err := app.MapFile(findFont("Inter-Regular.ttf"))
 	if err != nil {
@@ -171,9 +171,7 @@ func (r *CaptureRenderer) capture(s surface, w, h int, scale float32) (*Capture,
 	c := &Capture{W: w, H: h, Scale: scale, device: r.device, queue: r.queue, r: r.r, s: s}
 	c.target = c.device.CreateRenderTexture(w, h, gpu.FormatRGBA8Unorm)
 	c.view = c.target.CreateView()
-	ms := c.device.CreateMSAATexture(w, h, gpu.FormatRGBA8Unorm, 4)
-	c.msaa = ms.CreateView()
-	c.release = append(c.release, func() { c.msaa.Release(); ms.Release(); c.view.Release(); c.target.Release() })
+	c.release = append(c.release, func() { c.view.Release(); c.target.Release() })
 	c.r.SetScale(scale)
 	c.app = &uishell.App{Device: c.device, Queue: c.queue, Format: gpu.FormatRGBA8Unorm, GPU: r.name,
 		R2: c.r, Font: r.font, W: int(float32(w) / scale), H: int(float32(h) / scale)}
@@ -235,7 +233,7 @@ func (c *Capture) draw() error {
 	c.r.Begin(c.W, c.H)
 	c.r.SetScale(c.Scale)
 	u.Frame(w, h)
-	pass := enc.BeginRenderPassResolve(c.msaa, c.view, gpu.Color{A: 1})
+	pass := enc.BeginRenderPass(c.view, gpu.Color{A: 1})
 	if err := c.r.Flush(pass); err != nil {
 		return err
 	}

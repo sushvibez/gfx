@@ -98,6 +98,14 @@ type Options struct {
 	// EmbedsWindows lets windows of another program show inside this one,
 	// as children of App.Win.HWND() (Windows; see app.Options).
 	EmbedsWindows bool
+	// OneSample draws a 2D window (or one with Offscreen3D) without 4x
+	// multisampling: straight into the window, with paths that have soft
+	// edges of their own (render's SetSmoothPaths). The multisampled picture
+	// takes some 90 MB of graphics memory in a 2880x1800 window, and more of
+	// it where that makes the GPU library reserve another block. The window
+	// then has nothing to load its last frame from, and is always drawn in
+	// full: it is for windows that are anyway, as those with Encode3D are.
+	OneSample bool
 	// AcceptFiles lets the user drop files from other programs on the
 	// window: a ui.DropZone that accepts ui.Files gets them (Windows).
 	AcceptFiles bool
@@ -166,6 +174,9 @@ type App struct {
 // windowDepth says whether something needs a depth texture of the window's
 // size.
 func (h Hooks) windowDepth() bool { return h.Encode3D != nil && !h.Offscreen3D }
+
+// multisampled says whether the 2D pass draws with 4 samples.
+func (h Hooks) multisampled(o Options) bool { return !h.windowDepth() && !o.OneSample }
 
 // Hooks are the app-specific extension points; all optional except Init.
 type Hooks struct {
@@ -326,7 +337,7 @@ func Run(o Options, hooks Hooks) error {
 	// chain, matching the headless screenshot path: SDF quads and atlas text
 	// are already analytically smooth, but raw path/SVG triangles need it.
 	msaa := 0
-	if hooks.Encode3D == nil || hooks.Offscreen3D {
+	if hooks.multisampled(o) {
 		msaa = 4
 	}
 	var r *render.Renderer2D
@@ -347,6 +358,7 @@ func Run(o Options, hooks Hooks) error {
 		if err != nil {
 			return err
 		}
+		r.SetSmoothPaths(o.OneSample)
 	}
 	// The targets are remade on a resize: released as they stand at the end.
 	owned.add(func() {
@@ -871,7 +883,7 @@ func Run(o Options, hooks Hooks) error {
 			}
 		case msaaView != nil:
 			pass = enc.BeginRenderPassResolve(msaaView, view, clear)
-		case hooks.Encode3D != nil:
+		case hooks.windowDepth():
 			pass = enc.BeginRenderPassLoad(view)
 		default:
 			pass = enc.BeginRenderPass(view, clear)

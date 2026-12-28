@@ -67,7 +67,13 @@ func (s *Workbench) WindowOptions() uishell.Options {
 	if w <= 0 || h <= 0 {
 		w, h = 1280, 800
 	}
+	draws3D := false // the window is drawn in full then, and needs no picture to keep
+	for _, t := range s.tools {
+		draws3D = draws3D || t.Scene3D
+	}
 	return uishell.Options{
+		OneSample: draws3D, // most of its graphics memory otherwise
+
 		Title: s.windowTitle(), Width: w, Height: h, FontSize: fontPx,
 		FontPaths: []string{findFont("Inter-Regular.ttf")}, ClearHex: s.theme.Back,
 		Undecorated: true, EventDriven: true, EmbedsWindows: s.opts.EmbedsWindows,
