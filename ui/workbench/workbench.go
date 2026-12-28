@@ -197,6 +197,7 @@ type Workbench struct {
 	notes    *pad    // nil until they are asked for
 	naming   *nameEdit
 
+	choosing  bool   // the system's file dialog is open, or on its way
 	message   string // the status bar's transient text
 	messageAt time.Time
 	closing   bool // the window may close without asking

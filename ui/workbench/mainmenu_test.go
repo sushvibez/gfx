@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
@@ -325,6 +326,38 @@ func TestOpenFileFromTheMenu(t *testing.T) {
 	w.key(0, app.KeyEnter, "")
 	if got := w.tabs(); len(got) != 1 {
 		t.Errorf("typed: %q", got)
+	}
+}
+
+// The system's dialog can take long to come, and as long as the user likes to
+// be answered: the window goes on meanwhile, and asks for no second one.
+func TestFileDialogBesideTheWindow(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"a.txt": "a"})
+	was := pickFile
+	t.Cleanup(func() { pickFile = was })
+	asked, answer := make(chan bool, 5), make(chan string)
+	pickFile = func(*app.Window, app.FileDialogOptions) (string, bool, error) {
+		asked <- true
+		return <-answer, true, nil
+	}
+	w := open(t, Options{Project: dir})
+	w.register(FileTool())
+	w.s.opts.Sync = false
+	w.key('o', 0, "c")
+	<-asked
+	w.key('o', 0, "c")
+	w.key('o', 0, "c")
+	w.s.opts.Sync = true
+	if len(asked) != 0 || len(w.tabs()) != 0 {
+		t.Fatalf("%d more dialogs, tabs %q", len(asked), w.tabs())
+	}
+	answer <- filepath.Join(dir, "a.txt")
+	for end := time.Now().Add(5 * time.Second); len(w.tabs()) == 0 && time.Now().Before(end); time.Sleep(time.Millisecond) {
+		w.send(nil)
+	}
+	if got := w.tabs(); !slices.Equal(got, []string{"file:a.txt"}) || w.s.choosing {
+		t.Fatalf("tabs %q, choosing %v", got, w.s.choosing)
 	}
 }
 

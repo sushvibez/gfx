@@ -276,7 +276,21 @@ func (s *Workbench) chooseFile() {
 	if s.app != nil {
 		win = s.app.Win
 	}
-	path, ok, err := pickFile(win, app.FileDialogOptions{Title: "Open file", Dir: s.newIn()})
+	if s.choosing {
+		return // the dialog is on its way
+	}
+	s.choosing = true
+	o := app.FileDialogOptions{Title: "Open file", Dir: s.newIn()}
+	s.background(func() func() {
+		path, ok, err := pickFile(win, o)
+		return func() {
+			s.choosing = false
+			s.choseFile(path, ok, err)
+		}
+	})
+}
+
+func (s *Workbench) choseFile(path string, ok bool, err error) {
 	switch {
 	case err != nil:
 		s.Prompt("Open file", "The whole path of the file, or its path in the project.", "", "Open", func(p string) {
