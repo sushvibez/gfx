@@ -470,7 +470,7 @@ func (s *Workbench) placeMenu(id string) []MenuItem {
 				}
 			}}
 		}
-		others := slices.DeleteFunc(slices.Clone(g.Tabs), func(t string) bool { return t == id || s.fixed(t) })
+		others := s.othersThan(id)
 		items = append(items, MenuItem{}, s.expandItem(id), split("Split right", "splitR", dock.EdgeRight), split("Split down", "splitD", dock.EdgeBottom), MenuItem{})
 		if !s.fixed(id) {
 			items = append(items, MenuItem{Label: "Close", Icon: "close", Keys: s.keymap.Text("tab.close"), Run: func() { s.ClosePane(id) }})

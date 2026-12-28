@@ -25,7 +25,9 @@ type Row struct {
 	State      string  // what Mark or Dot say, for a screen reader
 	// More are dim lines below the label, each shortened to the width. The
 	// row is as much higher. They are for a list with Fit.
-	More       []string
+	More []string
+	// Cells are figures in the list's Columns.
+	Cells      []string
 	Expandable bool
 	Expanded   bool
 	Heading    bool // a section title: not selectable
@@ -63,6 +65,9 @@ type RowList struct {
 	// Fit shortens the labels to the width. Without it the list scrolls
 	// sideways to the end of the longest.
 	Fit bool
+	// Columns stand at the right end of a list with Fit, below a line with
+	// their titles. A row's Cells are in them.
+	Columns []Column
 
 	s    *Workbench
 	pane string // the pane it is in: decides the selection's colour
@@ -77,6 +82,54 @@ type RowList struct {
 	// says that the rows are others now.
 	widest float32
 	of     [2]int
+}
+
+// Column is a column of figures, set at its right side.
+type Column struct {
+	Title string
+	Width float32
+}
+
+// describe is what a screen reader says after a row's label, with its
+// figures by their columns' titles.
+func (l *RowList) describe(r *Row) string {
+	var parts []string
+	if d := r.describe(); d != "" {
+		parts = append(parts, d)
+	}
+	for i, c := range r.Cells {
+		if i < len(l.Columns) && c != "" {
+			parts = append(parts, l.Columns[i].Title+" "+c)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+// titles is the line above the columns, nil without any.
+func (l *RowList) titles() ui.Element {
+	if len(l.Columns) == 0 {
+		return nil
+	}
+	line := ui.Div().Row().CrossFill().H(24).Padding(0, paneSide+rowEnd, 0, paneSide).Gap(rowGap).ItemsCenter().
+		BorderBottom(1, l.s.colors.Line).Children(ui.Div().Grow())
+	for _, c := range l.Columns {
+		line.Children(ui.Div().Row().W(c.Width).Children(ui.Div().Grow(), ui.Text(c.Title, l.s.colors.Muted).SizePx(12)))
+	}
+	return line
+}
+
+// labelRoom is how long a label can be beside the columns.
+func (l *RowList) labelRoom(r Row) float32 {
+	r.Label = ""
+	w := l.list.Scroll().ViewW()
+	if w == 0 { // before the first frame
+		w = l.s.partW
+	}
+	w -= l.width(r)
+	for _, c := range l.Columns {
+		w -= c.Width + rowGap
+	}
+	return max(w, 40)
 }
 
 // height is a row's own.
@@ -255,7 +308,11 @@ func (l *RowList) View(dbl bool) ui.Element {
 	l.rows = l.Build()
 	rows, all := l.rows, dbl
 	focused := s.focus == l.pane && (l.keys == nil || *l.keys == l.part)
-	return ui.Div().Col().Grow().Padding(0, 0, 0, paneSide).Children(ui.List(&l.list, l.h, len(rows), func(i int) ui.Element {
+	col := ui.Div().Col().Grow().Padding(0, 0, 0, paneSide)
+	if line := l.titles(); line != nil {
+		col.Children(line)
+	}
+	return col.Children(ui.List(&l.list, l.h, len(rows), func(i int) ui.Element {
 		r := rows[i]
 		dbl := all && !r.Button
 		if r.Heading {
@@ -270,7 +327,7 @@ func (l *RowList) View(dbl bool) ui.Element {
 		sc := l.list.Scroll()
 		hidden := max(sc.MaxX()-sc.X, 0)
 		box := ui.Div().Key(r.Key).Row().H(l.height(r)).Padding(0, rowEnd+hidden, 0, indent(r)).Gap(rowGap).Rounded(5).ItemsCenter().Clip().
-			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Description: r.describe(), Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
+			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Description: l.describe(&r), Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
 		switch {
 		case r.Key == l.Selected && focused:
 			box.Bg(c.RowFocus)
@@ -327,6 +384,8 @@ func (l *RowList) View(dbl bool) ui.Element {
 		switch {
 		case !l.Fit && len(r.More) == 0:
 			box.Children(s.text(r.Label, col), s.text(r.Detail, c.Faint).Grow().Truncate())
+		case len(l.Columns) > 0: // the dim text begins at the label's end
+			box.Children(s.text(s.elide(r.Label, l.labelRoom(r)), col), s.text(r.Detail, c.Faint).Grow().Truncate())
 		default:
 			first := ui.Div().Row().CrossFill().H(18).Gap(rowGap).ItemsCenter().Children(s.text(r.Label, col).Grow().Truncate())
 			if r.Detail != "" {
@@ -337,6 +396,13 @@ func (l *RowList) View(dbl bool) ui.Element {
 				lines.Children(ui.Div().Row().CrossFill().H(moreH).ItemsCenter().Children(ui.Text(m, c.Muted).SizePx(12).Grow().Truncate()))
 			}
 			box.Children(lines)
+		}
+		for i, col := range l.Columns {
+			cell := ""
+			if i < len(r.Cells) {
+				cell = r.Cells[i]
+			}
+			box.Children(ui.Div().Row().W(col.Width).Children(ui.Div().Grow(), s.text(cell, c.Text)))
 		}
 		if r.Sign != NoSign {
 			box.Children(s.Sign(r.Sign))

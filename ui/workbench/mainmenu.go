@@ -214,13 +214,39 @@ func (s *Workbench) clearRecent() {
 	s.Redraw()
 }
 
+// othersThan are the tabs beside one that can be closed.
+func (s *Workbench) othersThan(id string) []string {
+	g := s.layout.GroupOf(id)
+	if g == nil {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(g.Tabs), func(t string) bool { return t == id || s.fixed(t) })
+}
+
+// openTabs lists every tab, a group after the other, to go to one.
+func (s *Workbench) openTabs() MenuItem {
+	it := MenuItem{Label: "Open tabs", Icon: "files"}
+	for _, g := range s.layout.Groups() {
+		if len(it.Items) > 0 && len(g.Tabs) > 0 {
+			it.Items = append(it.Items, MenuItem{})
+		}
+		for _, id := range g.Tabs {
+			it.Items = append(it.Items, MenuItem{Label: s.title(id), Icon: s.iconOf(id), Detail: s.placeOf(id), Checked: id == g.Active, Run: func() { s.Open(id) }})
+		}
+	}
+	if len(it.Items) == 0 {
+		it.Disabled, it.Why = true, "None is open"
+	}
+	return it
+}
+
 func (s *Workbench) windowMenu() []MenuItem {
 	return []MenuItem{
 		{Label: "Tool windows", Icon: "splitR", Items: s.toolsMenu()[1:]},
 		s.commandItem("layout.hideTools"), {},
-		s.commandItem("tab.next"), s.commandItem("tab.previous"), {},
-		s.commandItem("tab.expand"), s.commandItem("tab.splitRight"), s.commandItem("tab.splitDown"),
-		s.commandItem("tab.close"), s.commandItem("tab.closeAll"), {},
+		s.openTabs(), s.commandItem("tab.next"), s.commandItem("tab.previous"), {},
+		s.commandItem("tab.expand"), s.commandItem("tab.splitRight"), s.commandItem("tab.splitDown"), {},
+		s.commandItem("tab.close"), s.commandItem("tab.closeOthers"), s.commandItem("tab.closeAll"), {},
 		s.commandItem("project.next"), s.commandItem("project.previous"), {},
 		s.commandItem("themes"), s.commandItem("layout.reset"),
 	}

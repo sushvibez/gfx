@@ -999,6 +999,8 @@ func (s *Workbench) addBuiltinCommands() {
 		{ID: "tab.close", Title: "Close tab", Icon: "close", Keys: "Ctrl+W", Enabled: func() bool { return tabFocused() && !s.fixed(s.focus) }, Why: firstClick("This tab stays"), Run: func() { s.ClosePane(s.focus) }},
 		{ID: "tab.closeAll", Title: "Close all tabs", Icon: "close", Enabled: func() bool { return slices.ContainsFunc(s.TabIDs(), closable) }, Why: say("None is open"),
 			Run: func() { s.closeTabs(s.TabIDs()) }},
+		{ID: "tab.closeOthers", Title: "Close other tabs", Icon: "close", Enabled: func() bool { return len(s.othersThan(s.focus)) > 0 }, Why: firstClick("There are no others"),
+			Run: func() { s.closeTabs(s.othersThan(s.focus)) }},
 		{ID: "tab.splitRight", Title: "Split right", Icon: "splitR", Enabled: canSplit, Why: firstClick("Needs two tabs"), Run: split(dock.EdgeRight)},
 		{ID: "tab.splitDown", Title: "Split down", Icon: "splitD", Enabled: canSplit, Why: firstClick("Needs two tabs"), Run: split(dock.EdgeBottom)},
 		{ID: "tab.expand", Title: "Expand the tab, or bring the rest back", Icon: "max", Keys: "Shift+F12", Reserved: true, Why: firstClick(""),

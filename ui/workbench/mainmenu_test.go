@@ -185,6 +185,36 @@ func TestMenuByPointer(t *testing.T) {
 	}
 }
 
+// The Window menu goes to any tab, and closes those beside the one in front.
+func TestWindowMenuTabs(t *testing.T) {
+	w := open(t, Options{Project: t.TempDir()})
+	if it := w.item("Open tabs"); !it.Disabled || it.Why != "None is open" {
+		t.Errorf("without a tab: %+v", it)
+	}
+	for _, id := range []string{"one", "two", "three"} {
+		addDemo(t, w.s, Tool{ID: id, Title: strings.ToUpper(id)})
+		w.s.Open(id)
+	}
+	w.frame()
+	it := w.item("Open tabs")
+	if len(it.Items) != 3 || it.Items[0].Label != "ONE" || it.Items[0].Checked || !it.Items[2].Checked {
+		t.Fatalf("the open tabs: %+v", it.Items)
+	}
+	it.Items[1].Run()
+	w.frame()
+	if w.s.focus != "two" {
+		t.Errorf("the keyboard is with %q", w.s.focus)
+	}
+	w.item("Close other tabs").Run()
+	w.frame()
+	if got := w.tabs(); !slices.Equal(got, []string{"two"}) {
+		t.Errorf("left are %q", got)
+	}
+	if it := w.item("Close other tabs"); !it.Disabled || it.Why != "There are no others" {
+		t.Errorf("with one tab: %+v", it)
+	}
+}
+
 // Every command of the menu can be had, or says why not.
 func TestMenuReasons(t *testing.T) {
 	for _, project := range []bool{false, true} {

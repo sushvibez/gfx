@@ -62,6 +62,30 @@ func TestRowLines(t *testing.T) {
 	}
 }
 
+// TestRowColumns: figures stand below their titles at the right end, and the
+// label gives way to them.
+func TestRowColumns(t *testing.T) {
+	w := open(t, Options{Project: t.TempDir()})
+	w.frame()
+	l := &w.s.panes[FilesID].pane.(*files).Rows
+	rows := []Row{{Key: "a", Label: strings.Repeat("a long label ", 20), Cells: []string{"5 %", "1.2 GB"}}, {Key: "b", Label: "second", Detail: "dim", Cells: []string{"7 %"}}}
+	l.Fit, l.Columns, l.Build = true, []Column{{"Processor", 60}, {"Memory", 60}}, func() []Row { return rows }
+	w.frame()
+	w.frame()
+	if sc := l.list.Scroll(); sc.MaxX() != 0 {
+		t.Errorf("it scrolls %v sideways", sc.MaxX())
+	}
+	if got, most := w.s.textWidth(w.s.elide(rows[0].Label, l.labelRoom(rows[0]))), l.list.Scroll().ViewW()-2*60; got > most || got < 30 {
+		t.Errorf("the long label is %v wide, and %v are free", got, most)
+	}
+	if d := l.describe(&rows[0]); d != "Processor 5 %, Memory 1.2 GB" {
+		t.Errorf("it says %q", d)
+	}
+	if d := l.describe(&rows[1]); d != "dim, Processor 7 %" {
+		t.Errorf("it says %q", d)
+	}
+}
+
 // TestTreeBars:the file tree shows a scrollbar for as long as it overflows,
 // each way by itself and both.
 func TestTreeBars(t *testing.T) {
