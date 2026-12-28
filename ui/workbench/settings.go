@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/sushvibez/gfx/core"
 	"github.com/sushvibez/gfx/ui"
@@ -16,9 +17,9 @@ type SettingsPage struct {
 	Settings []Setting
 }
 
-// Setting is a line of a SettingsPage: a switch (On and Set), or a folder
-// (Folder and SetFolder). What the user changes holds at once, and Cancel
-// sets it back.
+// Setting is a line of a SettingsPage: a switch (On and Set), a folder
+// (Folder and SetFolder), or something to do (Button and Run). What the user
+// changes holds at once, and Cancel sets it back.
 type Setting struct {
 	Title, Why string
 	On         func() bool
@@ -27,6 +28,11 @@ type Setting struct {
 	SetFolder  func(path string)
 	// Pick says what the folder is for, as the title of its chooser.
 	Pick string
+	// Button is the label of what does Run; the settings stay open. Text is
+	// what there is to say about it now, a line each; nil is nothing.
+	Button string
+	Run    func()
+	Text   func() string
 }
 
 // AddSettings adds a page to the settings, or replaces the one of that title.
@@ -125,6 +131,19 @@ func (s *Workbench) settingsPages(v *settingsView, w float32) ui.Element {
 
 func (s *Workbench) settingView(v *settingsView, x *Setting, w float32) ui.Element {
 	c := s.colors
+	if x.Run != nil {
+		col := ui.Div().Col().W(w).Gap(6).Children(s.text(x.Title, c.Text))
+		text := x.Why
+		if x.Text != nil {
+			text += "\n" + x.Text()
+		}
+		for _, l := range strings.Split(text, "\n") {
+			if l != "" {
+				col.Children(ui.Wrapped(l, c.Muted, w).SizePx(12))
+			}
+		}
+		return col.Children(ui.Div().Row().Children(s.outlineButton("", x.Button, x.Run)))
+	}
 	if x.Folder == nil {
 		return s.switchRow(v.on[x], x.Title, x.Why, w, x.Set)
 	}

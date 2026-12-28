@@ -164,13 +164,24 @@ func TestScreens(t *testing.T) {
 			s.openBar(true)
 			s.menu.open(2)
 		}},
-		{"windowmenu", []size{std}, func(s *Workbench) { s.openBar(true); s.barTo(1, true) }},
-		{"helpmenu", []size{std}, func(s *Workbench) { s.openBar(true); s.barTo(2, true) }},
+		{"windowmenu", []size{std}, func(s *Workbench) { s.openBar(true); s.barTo(2, true) }},
+		{"helpmenu", []size{std}, func(s *Workbench) { s.openBar(true); s.barTo(3, true) }},
+		{"editmenu", []size{std, tiny}, func(s *Workbench) {
+			for _, x := range []Tool{SearchTool(), FileTool()} {
+				if err := s.Register(x); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.OpenFile(filepath.Join(repo, "layout.go"))
+			s.openBar(true)
+			s.barTo(1, true)
+		}},
 		{"settings", []size{std, tiny}, func(s *Workbench) {
 			on := true
 			s.AddSettings(SettingsPage{"Notices", []Setting{
 				{Title: "Show notices", Why: "One when something waits, while the window is behind another.", On: func() bool { return on }, Set: func(v bool) { on = v }},
-				{Title: "The folder to look in", Why: "New versions are looked for there.", Folder: func() string { return filepath.Join(repo, "new") }, SetFolder: func(string) {}}}})
+				{Title: "The folder to look in", Why: "New versions are looked for there.", Folder: func() string { return filepath.Join(repo, "new") }, SetFolder: func(string) {}},
+				{Title: "Whether they show", Why: "The system can keep them back.", Text: func() string { return "website: its own\nfirmware: nothing yet" }, Button: "Send a test notice", Run: func() {}}}})
 			s.OpenSettings("Notices")
 		}},
 		{"newfile", []size{std}, func(s *Workbench) {
@@ -202,7 +213,7 @@ func TestScreens(t *testing.T) {
 		{"noproject", []size{std}, func(s *Workbench) { s.openProject("") }},
 	} {
 		for _, theme := range []string{"dark", "light"} {
-			if theme == "light" && sc.name != "first" && sc.name != "full" && sc.name != "notes" && sc.name != "tabs" && sc.name != "tabsbar" && sc.name != "filemenu" && sc.name != "export" && sc.name != "newfile" {
+			if theme == "light" && sc.name != "first" && sc.name != "full" && sc.name != "notes" && sc.name != "tabs" && sc.name != "tabsbar" && sc.name != "filemenu" && sc.name != "export" && sc.name != "newfile" && sc.name != "settings" && sc.name != "editmenu" {
 				continue // the same shapes in the same colours as those
 			}
 			for _, z := range sc.sizes {

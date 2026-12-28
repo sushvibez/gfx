@@ -121,6 +121,14 @@ func (p *page) Selection() string {
 	return p.view.Selection()
 }
 
+// EditAction: the page is only read, so its text can be selected and copied.
+func (p *page) EditAction(a ui.EditAction) func() {
+	if p.view == nil || a != ui.EditSelectAll && (a != ui.EditCopy || p.view.Selection() == "") {
+		return nil
+	}
+	return func() { p.HandleKey(a.Key()) }
+}
+
 func (p *page) HandleKey(ev app.KeyEvent) bool {
 	if !ev.Down || ev.Alt || p.view == nil {
 		return false

@@ -79,6 +79,14 @@ type (
 	Header interface {
 		Header(width float32) ui.Element
 	}
+	// Editor is a pane that the Edit menu works on: it gives what one of the
+	// menu's actions does there now, or nil while it can't be done. Text
+	// fields that have the keyboard need nothing for it. A pane with other
+	// keys than the usual ones, such as a terminal, says so with
+	// EditKey(ui.EditAction) string.
+	Editor interface {
+		EditAction(ui.EditAction) func()
+	}
 	// Busier names work that closing the pane would stop ("an export is
 	// running"), or "". The workbench asks before it closes such a pane, or the
 	// window.
@@ -164,7 +172,8 @@ type Tool struct {
 	// for documents ("text:path").
 	Hidden bool
 	// Badge puts a dot on the icon while ok: something in the tool wants
-	// attention. The colour is the severity's. It is asked every frame.
+	// attention. The colour is the severity's; Info is a ring, as News is.
+	// It is asked every frame.
 	Badge func(*Workbench) (s Severity, ok bool)
 	// Tab, with a side as Slot, puts the icon on that side's rail and
 	// opens the tool as a tab. Where the user moves it, it opens from then.
@@ -177,6 +186,7 @@ type Tool struct {
 
 	notes    *NotesOptions
 	commands func(*Workbench) []Command // that come with it
+	exts     []string                   // FileTool's: those of its viewers
 }
 
 // kindOf splits a pane id into its tool and argument.

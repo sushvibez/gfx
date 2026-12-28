@@ -344,8 +344,8 @@ func (s *Workbench) selected() (where, text string) {
 // notesCommand is added with the tool.
 func (s *Workbench) notesCommand() Command {
 	return Command{ID: "notes.add", Title: "Add selection to notes", Icon: "notes", Keys: "Ctrl+Shift+N", Reserved: true,
-		Enabled: func() bool { _, text := s.selected(); return text != "" },
-		Run:     func() { s.AddToNotes(s.selected()) }}
+		Enabled: func() bool { _, text := s.selected(); return text != "" }, Why: func() string { return "Nothing is selected" },
+		Run: func() { s.AddToNotes(s.selected()) }}
 }
 
 // ---- the pane -----------------------------------------------------------

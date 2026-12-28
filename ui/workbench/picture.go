@@ -180,7 +180,7 @@ func (p *picture) HandleKey(ev app.KeyEvent) bool {
 
 func (p *picture) View() ui.Element {
 	if p.err != "" {
-		return p.s.choices("The picture cannot be shown.", p.err, p.s.outsideItems(p.d.Path)...)
+		return p.s.Choices("The picture cannot be shown.", p.err, p.s.outsideItems(p.d.Path)...)
 	}
 	c := p.s.colors
 	box := ui.Div().Col().Grow().CrossFill().Shrink().Clip().Key(p).

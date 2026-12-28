@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -119,6 +120,30 @@ func TestRenameProject(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(s.cfg.notes(two).pad + ".old1"); string(b) != "of an older folder" {
 		t.Errorf("other notes are lost: %q", b)
+	}
+}
+
+// TestMoveKeepsOrder: the times by which open projects are listed go along,
+// for a project in the renamed folder too.
+func TestMoveKeepsOrder(t *testing.T) {
+	root, dir := t.TempDir(), t.TempDir()
+	one, two, other := filepath.Join(root, "one"), filepath.Join(root, "two"), filepath.Join(root, "other")
+	c := config{dir: dir}
+	if err := c.write(openFile, openState{Projects: []string{other, one, filepath.Join(one, "sub")}, Current: other,
+		Used: map[string]int64{other: 5, one: 7, filepath.Join(one, "sub"): 3}}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := MoveProject(dir, one, two); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var st openState
+	if err := c.read(openFile, &st); err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]int64{other: 5, two: 7, filepath.Join(two, "sub"): 3}; !maps.Equal(st.Used, want) || st.Current != other {
+		t.Errorf("%+v", st)
 	}
 }
 

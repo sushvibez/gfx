@@ -63,6 +63,10 @@ type Options struct {
 	// FileIcon names the icon of a file in the Files window by its name,
 	// "" for the usual one.
 	FileIcon func(name string) string
+	// NoViewer are the endings (".stl") of files that only another program
+	// shows, even where they are written as text: their content is not read,
+	// nor offered as text. A Viewer or an opener for one of them wins.
+	NoViewer []string
 
 	// ConfigDir keeps settings, recent projects, the user's shortcuts and
 	// layouts. "" keeps nothing (see ConfigDir).
@@ -113,6 +117,7 @@ type Command struct {
 type Workbench struct {
 	*shared
 	hidden  bool     // another project of the window shows
+	entered int      // how often it has come to the front
 	onClose []func() // see OnClose
 	onShow  []func(bool)
 
@@ -172,10 +177,11 @@ type Workbench struct {
 
 	mark *render.Image // Options.Mark in the title bar
 
-	menu    *menu
-	bar     *menuBar // the main menu, while it is open
-	palette *palette
-	dialog  *dialog
+	menu      *menu
+	bar       *menuBar       // the main menu, while it is open
+	pressedIn *ui.InputState // the text field that had the keyboard at the last press
+	palette   *palette
+	dialog    *dialog
 	// pointing: the pointer has moved in this frame.
 	pointing bool
 	pages    []SettingsPage
@@ -706,6 +712,7 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 			s.pointing = true
 		case app.MouseDown:
 			if !s.popup() {
+				s.pressedIn = s.typingIn(false)
 				if id := s.arr.At(m.X, m.Y); id != "" {
 					s.setFocus(id)
 				}

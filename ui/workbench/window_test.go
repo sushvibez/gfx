@@ -26,6 +26,7 @@ type site struct {
 	views  map[string]int                  // how often each project's canvas was built
 	closed []string
 	waits  map[string]string
+	news   map[string]string
 	config WindowConfig
 }
 
@@ -39,7 +40,7 @@ func (p countPane) View() ui.Element { p.n(); return p.demoPane.View() }
 
 func newSite(t *testing.T, first string) *site {
 	t.Helper()
-	x := &site{cfg: t.TempDir(), panes: map[string]map[string]*demoPane{}, views: map[string]int{}, waits: map[string]string{}}
+	x := &site{cfg: t.TempDir(), panes: map[string]map[string]*demoPane{}, views: map[string]int{}, waits: map[string]string{}, news: map[string]string{}}
 	x.config = WindowConfig{ConfigDir: x.cfg, Project: first,
 		New: func(project string) (*Workbench, error) {
 			if strings.HasSuffix(project, "broken") {
@@ -59,7 +60,8 @@ func newSite(t *testing.T, first string) *site {
 			s.OnClose(func() { x.closed = append(x.closed, project) })
 			return s, nil
 		},
-		Attention: func(p string) (string, bool) { text := x.waits[p]; return text, text != "" }}
+		Attention: func(p string) (string, bool) { text := x.waits[p]; return text, text != "" },
+		News:      func(p string) (string, bool) { text := x.news[p]; return text, text != "" }}
 	x.start(t)
 	return x
 }
@@ -203,8 +205,25 @@ func TestProjectDropdown(t *testing.T) {
 		t.Fatalf("in %s", x.s.Project())
 	}
 
-	// beta begins to wait: the button says so without being asked.
+	// Something is done in beta that nobody has looked at.
 	rev := core.Revision()
+	x.news[dirs[1]] = "Finished"
+	x.win.Workbenches()[1].Post(func() {})
+	x.send(nil)
+	if core.Revision() == rev {
+		t.Error("nobody drew the ring")
+	}
+	x.press("Switch project: another one has news")
+	if !slices.ContainsFunc(x.s.menu.items, func(it MenuItem) bool {
+		return it.Label == "beta" && it.Note == "Finished" && it.Sign == News
+	}) {
+		t.Errorf("the list has no news: %+v", x.s.menu.items)
+	}
+	x.key(0, app.KeyEscape, "")
+
+	// beta begins to wait, which counts more: the button says so without
+	// being asked.
+	rev = core.Revision()
 	x.waits[dirs[1]] = "Needs input"
 	x.win.Workbenches()[1].Post(func() {})
 	x.send(nil)
@@ -513,6 +532,19 @@ func TestChooseAmongThree(t *testing.T) {
 	if got != "321" || w.s.dialog != nil {
 		t.Errorf("ran %q", got)
 	}
+	// Many answers stay in the box, and in the window.
+	long := func(s string) Choice { return Choice{s + " and nothing else of all this", func() { got += s }} }
+	w.s.Choose("Which?", "", long("A"), long("B"), long("C"), long("D"), long("E"), long("F"))
+	w.frame()
+	for _, x := range "ABCDEF" {
+		if px, py := w.find(string(x) + " and nothing else of all this"); px < 0 || px > w.s.w || py < 0 || py > w.s.h {
+			t.Errorf("%c is at %v, %v", x, px, py)
+		}
+	}
+	w.press("F and nothing else of all this")
+	if got != "321F" {
+		t.Errorf("ran %q", got)
+	}
 }
 
 func TestChooseFolder(t *testing.T) {
@@ -571,19 +603,30 @@ func TestThemeIsTheWindows(t *testing.T) {
 // TestWindowScreens draws the dropdown. WORKBENCH_SHOTS keeps the
 // pictures.
 func TestWindowScreens(t *testing.T) {
-	dirs := folders(t, "firmware", "sensor-board", "website")
+	dirs := folders(t, "firmware", "sensor-board", "website", "old-tests", "sketches", "notes")
 	for _, theme := range []string{"dark", "light"} {
 		x := newSite(t, dirs[1])
-		x.waits[dirs[0]] = "Needs input"
+		x.waits[dirs[0]], x.news[dirs[1]] = "Needs input", "Finished"
+		x.win.o.Activity = func(p string) Activity { return Activity{Runs: slices.Contains(dirs[:3], p)} }
 		x.s.SetTheme(theme)
+		for _, d := range dirs[3:5] {
+			x.win.OpenProject(d)
+		}
+		x.win.shared.recent = append(x.win.shared.recent, dirs[5])
 		c, err := NewWindowCapture(x.win, 1200, 700, 1)
 		if err != nil {
 			t.Skip("no GPU to draw with: ", err)
 		}
 		x.win.OpenProject(dirs[0])
 		x.win.OpenProject(dirs[2])
+		x.win.Current().Open(ProjectsID)
 		if err := c.Frame(); err != nil {
 			t.Fatal(err)
+		}
+		if out := os.Getenv("WORKBENCH_SHOTS"); out != "" {
+			if err := c.Save(filepath.Join(out, "projects-tool-"+theme+".png")); err != nil {
+				t.Fatal(err)
+			}
 		}
 		x.u = c.UI()
 		px, py := x.find("Switch project: another one waits for you")

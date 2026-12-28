@@ -98,7 +98,7 @@ func TestMenuByKeys(t *testing.T) {
 	w.key(0, app.KeyRight, "")
 	w.key(0, app.KeyLeft, "")
 	w.key(0, app.KeyLeft, "")
-	if w.s.bar.at != 2 {
+	if w.s.bar.at != 3 {
 		t.Fatalf("round to %d", w.s.bar.at)
 	}
 	w.altTap()
@@ -479,10 +479,11 @@ func TestByExtension(t *testing.T) {
 
 func TestSettings(t *testing.T) {
 	w := open(t, Options{})
-	on, folder := false, "first"
+	on, folder, tried := false, "first", 0
 	page := SettingsPage{"Notices", []Setting{
 		{Title: "Show them", Why: "w", On: func() bool { return on }, Set: func(v bool) { on = v }},
-		{Title: "Where", Why: "w", Pick: "Pick it", Folder: func() string { return folder }, SetFolder: func(p string) { folder = p }}}}
+		{Title: "Where", Why: "w", Pick: "Pick it", Folder: func() string { return folder }, SetFolder: func(p string) { folder = p }},
+		{Title: "Try", Text: func() string { return "a\nb" }, Button: "Try it", Run: func() { tried++ }}}}
 	w.s.AddSettings(page)
 	w.s.AddSettings(page)
 	if len(w.s.pages) != 1 {
@@ -495,6 +496,10 @@ func TestSettings(t *testing.T) {
 	w.press("Show them")
 	if !on {
 		t.Fatal("the switch does nothing")
+	}
+	w.frame()
+	if w.press("Try it"); tried != 1 || w.s.dialog == nil {
+		t.Fatalf("the button ran %d times, and the settings are there: %v", tried, w.s.dialog != nil)
 	}
 	w.frame()
 	w.press("Choose a folder...")

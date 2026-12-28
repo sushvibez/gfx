@@ -23,19 +23,21 @@ type topMenu struct {
 type menuBar struct {
 	menus []topMenu
 	at    int
+	field *ui.InputState // that had the keyboard before
 }
 
 const barPad = 10 // beside a title
 
 func (s *Workbench) topMenus() []topMenu {
-	return []topMenu{{"File", s.fileMenu}, {"Window", s.windowMenu}, {"Help", s.helpMenu}}
+	return []topMenu{{"File", s.fileMenu}, {"Edit", s.editMenu}, {"Window", s.windowMenu}, {"Help", s.helpMenu}}
 }
 
-// openBar shows the main menu, with the first of its menus open or not.
-func (s *Workbench) openBar(open bool) {
+// openBar shows the main menu. Its button was pressed, and the first of its
+// menus opens too, or else it was Alt.
+func (s *Workbench) openBar(pressed bool) {
 	s.palette = nil
-	s.bar = &menuBar{menus: s.topMenus()}
-	s.barTo(0, open)
+	s.bar = &menuBar{menus: s.topMenus(), field: s.typingIn(pressed)}
+	s.barTo(0, pressed)
 }
 
 // barTo goes to a menu, round from the last to the first.

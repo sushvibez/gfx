@@ -33,9 +33,10 @@ func (s *Workbench) searchCommands() []Command {
 		return func() { s.findInFiles(replacing) }
 	}
 	in := func() bool { return s.project != "" }
+	why := func() string { return "Open a folder first" }
 	return []Command{ // not reserved: a terminal finds in itself with these keys
-		{ID: "search.find", Title: "Find in files...", Icon: "search", Keys: "Ctrl+Shift+F", Enabled: in, Run: begin(false)},
-		{ID: "search.replace", Title: "Replace in files...", Icon: "search", Keys: "Ctrl+Shift+H", Enabled: in, Run: begin(true)},
+		{ID: "search.find", Title: "Find in files...", Icon: "search", Keys: "Ctrl+Shift+F", Enabled: in, Why: why, Run: begin(false)},
+		{ID: "search.replace", Title: "Replace in files...", Icon: "search", Keys: "Ctrl+Shift+H", Enabled: in, Why: why, Run: begin(true)},
 	}
 }
 
@@ -179,6 +180,18 @@ func (s *Workbench) edited() map[string]*filePane {
 	return out
 }
 
+// notSealed is the beginning of a filter that leaves out the files which only
+// another program shows (see Options.NoViewer), though many are text.
+func (s *Workbench) notSealed() string {
+	out := ""
+	for _, ext := range s.opts.NoViewer {
+		if s.sealed(ext) {
+			out += "!*" + ext + " "
+		}
+	}
+	return out
+}
+
 func (f *finder) find() {
 	if f.writing {
 		return
@@ -195,7 +208,7 @@ func (f *finder) find() {
 		f.says = err.Error()
 		return
 	}
-	filter, err := folder.ParseFilter(f.which.Text.Get())
+	filter, err := folder.ParseFilter(f.s.notSealed() + f.which.Text.Get())
 	if err != nil {
 		f.says = err.Error()
 		return

@@ -18,6 +18,7 @@ type Row struct {
 	LabelColor ui.RGBA // zero: the text colour
 	Detail     string  // after the label, dim
 	Chip       string  // at the end, in a box
+	Sign       Sign    // before the Chip, which says what it stands for
 	Expandable bool
 	Expanded   bool
 	Heading    bool // a section title: not selectable
@@ -113,6 +114,9 @@ func (l *RowList) width(r Row) float32 {
 	}
 	if r.Chip != "" {
 		w += l.s.textWidth(r.Chip) + 2*chipPad + rowGap
+	}
+	if r.Sign != NoSign {
+		w += signSize + rowGap
 	}
 	return w + 1 // for rounding
 }
@@ -277,6 +281,9 @@ func (l *RowList) View(dbl bool) ui.Element {
 		}
 		// The dim text takes the rest of the line and is shortened to it.
 		box.Children(s.text(r.Label, col), s.text(r.Detail, c.Faint).Grow().Truncate())
+		if r.Sign != NoSign {
+			box.Children(s.Sign(r.Sign))
+		}
 		if r.Chip != "" {
 			box.Children(ui.Div().Row().H(20).PadXY(chipPad, 0).Rounded(4).Bg(c.Chip).ItemsCenter().Children(s.text(r.Chip, c.ChipText)))
 		}
