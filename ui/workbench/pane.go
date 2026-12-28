@@ -72,6 +72,8 @@ type (
 	Animator interface{ Animating() bool }
 	// Actioner puts buttons in the pane's header.
 	Actioner interface{ Actions() []Action }
+	// Optioner puts entries of its own at the top of the pane's options menu.
+	Optioner interface{ Options() []MenuItem }
 	// Header puts something of the pane's own, such as its tabs, beside the
 	// title in the header of a docked tool window, in at most that width; nil
 	// for nothing. It is asked just before View, and not at all where the

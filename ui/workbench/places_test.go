@@ -66,7 +66,53 @@ func TestOffer(t *testing.T) {
 	}
 }
 
-// TestLayoutRevision: a saved layout is upgraded once; what the user does
+type optioned struct {
+	Pane
+	items []MenuItem
+}
+
+func (o *optioned) Options() []MenuItem { return o.items }
+
+// TestPaneOptions: a pane's own entries stand first in its menu.
+func TestPaneOptions(t *testing.T) {
+	w := open(t, Options{})
+	w.s.hide(chatID)
+	w.s.Open(FilesID)
+	w.frame()
+	plain := len(w.s.paneMenu(FilesID))
+	ran, h := false, w.s.panes[FilesID]
+	o := &optioned{Pane: h.pane}
+	h.pane = o
+	if n := len(w.s.paneMenu(FilesID)); n != plain {
+		t.Errorf("%d entries without one of its own, want %d", n, plain)
+	}
+	o.items = []MenuItem{{Label: "Own", Run: func() { ran = true }}}
+	w.frame()
+	w.press("Options")
+	if got := w.items(); len(got) != plain+2 || got[0] != "Own" || got[1] != "" {
+		t.Errorf("the menu has %q", got)
+	}
+	w.press("Own")
+	if !ran {
+		t.Error("its entry does nothing")
+	}
+}
+
+// TestNotesDocked: the notes can have their place at a side.
+func TestNotesDocked(t *testing.T) {
+	w := open(t, Options{})
+	w.register(NotesTool(NotesOptions{Slot: dock.Right, Docked: true}))
+	w.place(ToolNotes, "")
+	w.frame()
+	w.press("Notes")
+	w.place(ToolNotes, dock.Right)
+	w.typed("a point")
+	if got := w.text(); got != "a point" {
+		t.Errorf("typed %q", got)
+	}
+}
+
+// TestLayoutRevision:a saved layout is upgraded once; what the user does
 // after that stays.
 func TestLayoutRevision(t *testing.T) {
 	cfg, dir := t.TempDir(), t.TempDir()

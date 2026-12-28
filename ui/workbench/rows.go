@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sushvibez/gfx/app"
@@ -19,6 +20,9 @@ type Row struct {
 	Detail     string  // after the label, dim
 	Chip       string  // at the end, in a box
 	Sign       Sign    // before the Chip, which says what it stands for
+	// More are dim lines below the label, each shortened to the width. The
+	// row is as much higher. They are for a list with Fit.
+	More       []string
 	Expandable bool
 	Expanded   bool
 	Heading    bool // a section title: not selectable
@@ -42,6 +46,9 @@ type RowList struct {
 	Build func() []Row
 	// Selected is the Key of the selected row, nil for none.
 	Selected any
+	// Fit shortens the labels to the width. Without it the list scrolls
+	// sideways to the end of the longest.
+	Fit bool
 
 	s    *Workbench
 	pane string // the pane it is in: decides the selection's colour
@@ -56,6 +63,20 @@ type RowList struct {
 	// says that the rows are others now.
 	widest float32
 	of     [2]int
+}
+
+// height is a row's own.
+func (l *RowList) height(r Row) float32 { return l.h + float32(len(r.More))*moreH }
+
+// heights are those of all rows, nil if they are all the same.
+func (l *RowList) heights() (out []float32) {
+	if !slices.ContainsFunc(l.rows, func(r Row) bool { return len(r.More) > 0 }) {
+		return nil
+	}
+	for _, r := range l.rows {
+		out = append(out, l.height(r))
+	}
+	return out
 }
 
 // take gives this list of several the keyboard.
@@ -94,6 +115,7 @@ const (
 	rowEnd   = 8  // free at a row's right end
 	barRoom  = 10 // of a scrollbar
 	paneSide = 6  // free at a list's sides
+	moreH    = 16 // a line below a label
 )
 
 // indent is where a row's first part begins.
@@ -125,6 +147,9 @@ func (l *RowList) width(r Row) float32 {
 // the row that looks widest by its number of letters is measured, and those
 // that are drawn; the width grows if one of them needs more.
 func (l *RowList) contentWidth() float32 {
+	if l.Fit {
+		return 0
+	}
 	at, most := -1, 0
 	for i := range l.rows {
 		r := &l.rows[i]
@@ -218,7 +243,7 @@ func (l *RowList) View(dbl bool) ui.Element {
 		if r.Heading {
 			return ui.Div().Row().H(l.h).PadXY(8, 0).ItemsCenter().Children(ui.Text(r.Label, c.Faint).SizePx(12))
 		}
-		if w := l.width(r); w > l.widest {
+		if w := l.width(r); !l.Fit && w > l.widest {
 			l.widest = w
 			s.Redraw()
 		}
@@ -226,8 +251,8 @@ func (l *RowList) View(dbl bool) ui.Element {
 		// list is scrolled to: the dim text and the chip stay there.
 		sc := l.list.Scroll()
 		hidden := max(sc.MaxX()-sc.X, 0)
-		box := ui.Div().Key(r.Key).Row().H(l.h).Padding(0, rowEnd+hidden, 0, indent(r)).Gap(rowGap).Rounded(5).ItemsCenter().Clip().
-			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Description: strings.Trim(r.Detail+", "+r.Chip, ", "), Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
+		box := ui.Div().Key(r.Key).Row().H(l.height(r)).Padding(0, rowEnd+hidden, 0, indent(r)).Gap(rowGap).Rounded(5).ItemsCenter().Clip().
+			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Description: described(r), Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
 		switch {
 		case r.Key == l.Selected && focused:
 			box.Bg(c.RowFocus)
@@ -279,8 +304,22 @@ func (l *RowList) View(dbl bool) ui.Element {
 		if col.A == 0 {
 			col = c.Text
 		}
-		// The dim text takes the rest of the line and is shortened to it.
-		box.Children(s.text(r.Label, col), s.text(r.Detail, c.Faint).Grow().Truncate())
+		// The dim text takes the rest of the line and is shortened to it; in a
+		// list that fits, the label does.
+		switch {
+		case !l.Fit && len(r.More) == 0:
+			box.Children(s.text(r.Label, col), s.text(r.Detail, c.Faint).Grow().Truncate())
+		default:
+			first := ui.Div().Row().CrossFill().H(18).Gap(rowGap).ItemsCenter().Children(s.text(r.Label, col).Grow().Truncate())
+			if r.Detail != "" {
+				first.Children(s.text(r.Detail, c.Faint))
+			}
+			lines := ui.Div().Col().Grow().Children(first)
+			for _, m := range r.More {
+				lines.Children(ui.Div().Row().CrossFill().H(moreH).ItemsCenter().Children(ui.Text(m, c.Muted).SizePx(12).Grow().Truncate()))
+			}
+			box.Children(lines)
+		}
 		if r.Sign != NoSign {
 			box.Children(s.Sign(r.Sign))
 		}
@@ -288,7 +327,18 @@ func (l *RowList) View(dbl bool) ui.Element {
 			box.Children(ui.Div().Row().H(20).PadXY(chipPad, 0).Rounded(4).Bg(c.Chip).ItemsCenter().Children(s.text(r.Chip, c.ChipText)))
 		}
 		return box
-	}).Grow().Bars(barRoom, paneSide).ContentWidth(l.contentWidth()).BarColor(barColor))
+	}).Grow().Heights(l.heights()).Bars(barRoom, paneSide).ContentWidth(l.contentWidth()).BarColor(barColor))
+}
+
+// described is what a row says beside its label.
+func described(r Row) string {
+	var parts []string
+	for _, p := range append([]string{r.Detail, r.Chip}, r.More...) {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 // count is "1 problem", "3 problems".

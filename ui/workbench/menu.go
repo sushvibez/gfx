@@ -442,8 +442,19 @@ func (s *Workbench) toolsMenu() []MenuItem {
 	return items
 }
 
-// paneMenu is what can be done with a pane's place.
+// paneMenu has a pane's own entries, and what can be done with its place.
 func (s *Workbench) paneMenu(id string) []MenuItem {
+	if h := s.panes[id]; h != nil {
+		if o, ok := h.pane.(Optioner); ok {
+			if own := o.Options(); len(own) > 0 {
+				return append(append(slices.Clone(own), MenuItem{}), s.placeMenu(id)...)
+			}
+		}
+	}
+	return s.placeMenu(id)
+}
+
+func (s *Workbench) placeMenu(id string) []MenuItem {
 	place := s.layout.PlaceOf(id)
 	move := func(label string, slot dock.Slot) MenuItem {
 		return MenuItem{Label: label, Checked: place == slot, Run: func() { s.MovePane(id, slot) }}
