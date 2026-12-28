@@ -76,8 +76,13 @@ func TestRenameProject(t *testing.T) {
 	}
 	s.recent = append(s.recent, filepath.Join(one, "sub"))
 
-	ran := false
+	ran, posted := false, 0
+	x.win.Post(func() { posted++ })
 	x.win.CloseProjectThen(one, "Rename", func() { ran = true })
+	x.send(nil)
+	if x.send(nil); posted != 1 {
+		t.Errorf("what was posted ran %d times", posted)
+	}
 	if !ran || slices.Contains(x.win.Projects(), one) {
 		t.Fatal("not closed")
 	}

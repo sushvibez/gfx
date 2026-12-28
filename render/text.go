@@ -875,9 +875,13 @@ func (r *Renderer2D) WrapText(f *Font, s string, maxWidth float32) []string {
 					lineW = cw - spaceW - ww
 				}
 			}
-			// Hard-break a single word wider than the line.
-			if line == "" && ww > maxWidth {
+			// Hard-break a single word wider than the line, over as many
+			// lines as it takes.
+			for line == "" && ww > maxWidth {
 				broken, rest := r.breakWord(f, word, maxWidth)
+				if rest == "" {
+					break // one letter, and even that is too wide
+				}
 				lines = append(lines, broken)
 				word = rest
 				ww, _ = r.MeasureText(f, word)

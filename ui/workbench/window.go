@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sushvibez/gfx/app"
@@ -83,6 +84,36 @@ type Window struct {
 	inFront bool // the window has the keyboard
 	away    bool // see Hide
 	button  *TitleButton
+
+	jobMu sync.Mutex // guards what follows
+	jobs  []func()
+	wake  func()
+}
+
+// Post runs f on the UI goroutine, soon. It may be called from any goroutine.
+// Unlike what is posted to a Workbench, f also runs when the project that
+// showed is closed by then.
+func (w *Window) Post(f func()) {
+	w.jobMu.Lock()
+	w.jobs = append(w.jobs, f)
+	wake := w.wake
+	w.jobMu.Unlock()
+	if wake != nil {
+		wake()
+	}
+}
+
+func (w *Window) runPosted() {
+	w.jobMu.Lock()
+	jobs := w.jobs
+	w.jobs = nil
+	w.jobMu.Unlock()
+	for _, f := range jobs {
+		f()
+	}
+	if len(jobs) > 0 {
+		w.cur.wb.Redraw()
+	}
 }
 
 // InFront reports whether the user works with the window: it is there and
@@ -559,6 +590,7 @@ func (w *Window) Run() error { return uishell.Run(w.cur.wb.WindowOptions(), w.Ho
 func (w *Window) View() ui.Element { return w.cur.wb.View() }
 
 func (w *Window) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) {
+	w.runPosted()
 	for _, p := range slices.Clone(w.list) {
 		if (p != w.cur || w.away) && p.wb != nil {
 			p.wb.runPosted()
@@ -587,6 +619,9 @@ func (w *Window) attach(a *uishell.App) {
 		wb.join(a)
 	}
 	if a.Win != nil {
+		w.jobMu.Lock()
+		w.wake = a.Win.Wake
+		w.jobMu.Unlock()
 		a.Win.OnCloseRequest = w.mayClose
 		w.cur.wb.setIcon(a.Win)
 	}
@@ -594,6 +629,9 @@ func (w *Window) attach(a *uishell.App) {
 
 func (w *Window) detach() {
 	w.app = nil
+	w.jobMu.Lock()
+	w.wake = nil
+	w.jobMu.Unlock()
 	for _, wb := range w.Workbenches() {
 		wb.app = nil
 	}
