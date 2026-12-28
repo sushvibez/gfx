@@ -19,6 +19,7 @@ var iconBodies = map[string]string{
 	"search":   `<circle cx="8.700" cy="8.700" r="5.400"/><path d="M12.700 12.700L17 17"/>`,
 	"settings": `<path d="M3 6H8.500M12.500 6H17M3 14H6.500M10.500 14H17"/><circle cx="10.500" cy="6" r="2"/><circle cx="8.500" cy="14" r="2"/>`,
 	"play":     `<path d="M6 3.800L15.500 10L6 16.200Z"/>`,
+	"stop":     `<path d="M5.500 5.500H14.500V14.500H5.500Z"/>`,
 	"more":     `<path d="M10 4.500V4.700M10 9.900V10.100M10 15.300V15.500" stroke-width="2"/>`,
 	"moreH":    `<path d="M4.500 10H4.700M9.900 10H10.100M15.300 10H15.500" stroke-width="2"/>`,
 	"hide":     `<path d="M4 10H16"/>`,

@@ -21,7 +21,7 @@ type Activity struct {
 const (
 	needsUser = iota
 	atWork
-	runs
+	somethingRuns
 	nothingRuns
 )
 
@@ -44,7 +44,7 @@ func (w *Window) group(p *openProject) int {
 	case a.Works:
 		return atWork
 	case a.Runs:
-		return runs
+		return somethingRuns
 	}
 	return nothingRuns
 }

@@ -33,6 +33,9 @@ func (s *Workbench) topMenus() []Menu {
 	if s.tools[GitID] != nil {
 		after = append([]Menu{{"Git", s.gitMenu}}, after...)
 	}
+	if s.runs != nil {
+		after = append([]Menu{{runTitle, s.runTopMenu}}, after...)
+	}
 	h := s.panes[s.frontTab()]
 	if h == nil {
 		return append(before, after...)
@@ -48,8 +51,11 @@ func (s *Workbench) topMenus() []Menu {
 		need += s.barWidth(m)
 	}
 	free := s.w - barFree
-	if r := s.commands[s.runner]; r != nil && s.w >= barWide {
-		free -= s.textWidth(r.Title) + 60
+	if title, _, _, ok := s.toStart(); ok && s.w >= barWide {
+		free -= min(s.textWidth(title), 200) + 60
+	}
+	if s.runs != nil && s.toStop() != "" {
+		free -= railBtn + 4
 	}
 	if len(own) > 1 && need > free {
 		all = slices.Concat(before, []Menu{{group, func() []MenuItem {
@@ -83,6 +89,10 @@ func (s *Workbench) barTo(i int, open bool) {
 			x += s.barWidth(m)
 		}
 		s.menu = &menu{items: b.menus[b.at].Items(), x: x, y: titleH - 2, hl: -1}
+		if s.runs != nil && b.menus[b.at].Title == runTitle {
+			s.menu.again = s.runTopMenu
+			s.lookForRuns()
+		}
 	}
 	s.Redraw()
 }

@@ -170,7 +170,9 @@ type Workbench struct {
 	keymap   keys.Map
 	userKeys map[string][]string
 	router   keys.Router
-	runner   string // the title bar's chosen command
+	runner   string   // the title bar's chosen command
+	runs     *runBook // nil without SetRuns
+	runPill  *ui.DivEl
 
 	problems Problems
 	git      gitState

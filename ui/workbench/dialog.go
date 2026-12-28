@@ -36,6 +36,9 @@ type dialog struct {
 	key      func(app.Key) bool             // of view, before anything else
 	line     *ui.InputState                 // of Prompt
 	settings *settingsView
+	wide     bool       // view has much in it
+	runs     *runEditor // that view shows
+	ask      []askPart  // that view shows
 }
 
 // listed begins a line of a dialog's text that is one of a list.
@@ -163,6 +166,9 @@ func (s *Workbench) dialogView() ui.Element {
 	}
 	if d.folder != nil || d.view != nil || len(d.others) > 1 {
 		w = min(560, s.w-24)
+	}
+	if d.wide {
+		w = min(820, s.w-24)
 	}
 	// All buttons are in sight: in a wider box, or else below each other.
 	need := 28 + s.textWidth(d.yes) + 8 + 28 + s.textWidth("Cancel")

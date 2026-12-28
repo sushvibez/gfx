@@ -65,6 +65,20 @@ func addDemo(t *testing.T, s *Workbench, tool Tool) map[string]*demoPane {
 	return made
 }
 
+// runScene opens a project with something to run, of which one runs.
+func runScene(t *testing.T, s *Workbench) {
+	dir := t.TempDir()
+	for name, text := range runTexts {
+		write(t, dir, map[string]string{name: text})
+	}
+	s.openProject(dir)
+	if err := s.SetRuns(Runs{File: runFile, Start: func(Run) {}, Stop: func(string) {}, Running: func(id string) bool { return id == "=Server" }, Latest: func() string { return "=Server" }}); err != nil {
+		t.Fatal(err)
+	}
+	s.chooseRun("=Server")
+	s.lookForRuns()
+}
+
 // TestScreens draws the window in several layouts, sizes and both themes.
 // It always checks that each one draws; with WORKBENCH_SHOTS set to a folder
 // it writes the pictures there, to be looked at.
@@ -199,6 +213,20 @@ func TestScreens(t *testing.T) {
 			s.View()
 			s.export()
 		}},
+		{"runedit", []size{std, narrow, tiny}, func(s *Workbench) {
+			runScene(t, s)
+			s.editRuns("Server", "KEY has no value on this PC.")
+		}},
+		{"runask", []size{std, tiny}, func(s *Workbench) {
+			runScene(t, s)
+			s.StartRun("=Web")
+		}},
+		{"runmenu", []size{std}, func(s *Workbench) {
+			runScene(t, s)
+			s.openBar(true)
+			s.barTo(2, true)
+			s.menu.open(4)
+		}},
 		{"keys", []size{std}, func(s *Workbench) { s.showKeys() }},
 		{"about", []size{std}, func(s *Workbench) { s.showAbout() }},
 		{"folder", []size{std}, func(s *Workbench) { s.pickFolder() }},
@@ -213,7 +241,7 @@ func TestScreens(t *testing.T) {
 		{"noproject", []size{std}, func(s *Workbench) { s.openProject("") }},
 	} {
 		for _, theme := range []string{"dark", "light"} {
-			if theme == "light" && sc.name != "first" && sc.name != "full" && sc.name != "notes" && sc.name != "tabs" && sc.name != "tabsbar" && sc.name != "filemenu" && sc.name != "export" && sc.name != "newfile" && sc.name != "settings" && sc.name != "editmenu" {
+			if theme == "light" && sc.name != "first" && sc.name != "full" && sc.name != "notes" && sc.name != "tabs" && sc.name != "tabsbar" && sc.name != "filemenu" && sc.name != "export" && sc.name != "newfile" && sc.name != "settings" && sc.name != "editmenu" && sc.name != "runedit" {
 				continue // the same shapes in the same colours as those
 			}
 			for _, z := range sc.sizes {

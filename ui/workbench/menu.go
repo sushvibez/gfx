@@ -31,6 +31,8 @@ type menu struct {
 	right bool  // x is the menu's right edge
 	hl    int   // the item the arrow keys are on, -1 none
 	sub   *menu // that the item hl has opened
+	// again is the items anew, when what they are about has been read.
+	again func() []MenuItem
 
 	scroll ui.ScrollState // of a menu taller than the window
 	follow bool           // bring the item hl into view
@@ -406,17 +408,6 @@ func (s *Workbench) recentItems() (out []MenuItem) {
 		}
 	}
 	return out
-}
-
-func (s *Workbench) runMenu(x, y float32) {
-	items := []MenuItem{{Label: "Run"}}
-	for _, id := range s.cmdOrder {
-		if c := s.commands[id]; c.Runner {
-			items = append(items, MenuItem{Label: c.Title, Icon: c.Icon, Checked: id == s.runner,
-				Run: func() { s.runner = id; s.Redraw() }})
-		}
-	}
-	s.OpenMenu(x, y, items)
 }
 
 // toolsMenu lists every tool window: also those a short rail leaves out.

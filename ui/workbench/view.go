@@ -228,15 +228,27 @@ func (s *Workbench) titleBar() ui.Element {
 	if s.win != nil && s.win.button != nil {
 		right.Children(s.programButton(*s.win.button), ui.Div().Size(10, 1))
 	}
-	if r := s.commands[s.runner]; r != nil && s.w >= 600 {
-		run := ui.Div().Row().Gap(4).ItemsCenter()
+	if title, icon, again, ok := s.toStart(); ok && s.w >= 600 {
+		run := ui.Div().Row().Gap(4).Padding(0, 9, 0, 0).ItemsCenter()
+		s.runPill = nil
 		if s.w >= 760 && (s.bar == nil || s.w >= barWide) {
-			run.Children(pill("Choose what to run", s.runMenu, Icon(r.Icon, 16, c.Icon), s.text(r.Title, c.Text), chev()))
+			s.runPill = pill("Choose what to run", s.runMenu, Icon(icon, 16, c.Icon), s.text(s.elide(title, 200), c.Text), chev())
+			run.Children(s.runPill)
 		}
-		play := s.button("play", r.Title, railBtn, c.Green, func() { s.RunCommand(r.ID) })
-		run.Children(play)
+		start, id := "play", s.runner
+		if again {
+			start = "refresh"
+		}
+		if s.runs != nil && s.book().notes.Chosen != "" {
+			id = "run.start"
+		}
+		if cmd := s.commands[id]; cmd != nil {
+			run.Children(s.button(start, s.tipKeys(cmd.name(), id), railBtn, c.Green, func() { s.RunCommand(id) }))
+		}
+		if s.runs != nil && s.toStop() != "" {
+			run.Children(s.button("stop", s.tipKeys(s.commands["run.stop"].name(), "run.stop"), railBtn, c.Red, func() { s.RunCommand("run.stop") }))
+		}
 		right.Children(run, ui.Div().Size(1, 20).Bg(c.RailLine), ui.Div().Size(9, 1))
-		run.Padding(0, 9, 0, 0)
 	}
 	gear := s.button("settings", "Settings", railBtn, c.Icon, func() { s.OpenSettings("") })
 	right.Children(ui.Div().Row().Gap(10).ItemsCenter().Children(

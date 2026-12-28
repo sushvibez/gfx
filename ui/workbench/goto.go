@@ -61,6 +61,9 @@ func (s *Workbench) dropNames() {
 
 // namesChanged passes on what the watcher has told.
 func (s *Workbench) namesChanged(c watch.Change) {
+	if s.runs != nil {
+		s.runs.stale = true
+	}
 	if s.names.list != nil {
 		s.names.list.Update(c)
 	}
