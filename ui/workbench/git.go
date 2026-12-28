@@ -25,6 +25,10 @@ type gitState struct {
 	none          bool   // not in a repository
 	err           string // what git said
 
+	// programs are those of the repository's own settings because of which
+	// Git is not asked anything (gitask.go).
+	programs []git.Program
+
 	ignored []string
 	slow    bool   // finding what is ignored takes long
 	prefix  string // the project's path in its repository
@@ -84,9 +88,11 @@ func parseStatus(out []byte) gitState {
 
 // runGit asks git for the folder's status. It takes no locks and writes
 // nothing, not even a refreshed index. A folder with nothing but new or
-// ignored files is one entry, whatever the user's settings say.
+// ignored files is one entry, whatever the user's settings say. What changed
+// inside a submodule is left out: git would go by the submodule's settings to
+// find out, and the tree looks at it by itself.
 var runGit = func(dir string, ignored bool) ([]byte, error) {
-	args := []string{"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"}
+	args := []string{"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal", "--ignore-submodules=dirty"}
 	if ignored {
 		args = append(args, "--ignored=traditional")
 	}
@@ -117,6 +123,7 @@ func (s *Workbench) readGit() {
 	old := s.git
 	s.background(func() func() {
 		began := time.Now()
+		s.allowGit(dir)
 		out, all, err := askStatus(dir, full || !old.slow)
 		took := time.Since(began)
 		var found gitState
@@ -136,7 +143,11 @@ func (s *Workbench) readGit() {
 			}
 			again := s.git.again
 			g := gitState{}
+			own := new(git.ProgramsError)
 			switch {
+			case errors.As(err, &own):
+				g.programs, g.err = own.Programs, err.Error()
+				s.askGit(own.Programs, false)
 			case errors.Is(err, exec.ErrNotFound):
 				g.err = "Git is not installed, or is not on the PATH."
 			case errors.Is(err, git.ErrNone):

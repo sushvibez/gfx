@@ -268,6 +268,7 @@ func (s *Workbench) readInner() {
 	r.busy, x.want = true, false
 	s.background(func() func() {
 		began := time.Now()
+		s.allowGit(x.root) // what was said when it was opened by itself
 		out, _, err := askStatus(x.root, true)
 		took := time.Since(began)
 		var m *marks
@@ -439,7 +440,7 @@ const slowIgnored = 3 * time.Second
 // can be had; with says whether it was.
 func askStatus(dir string, ignored bool) (out []byte, with bool, err error) {
 	out, err = runGit(dir, ignored)
-	if err != nil && ignored && !errors.Is(err, git.ErrNone) && !errors.Is(err, exec.ErrNotFound) {
+	if own := new(git.ProgramsError); err != nil && ignored && !errors.As(err, &own) && !errors.Is(err, git.ErrNone) && !errors.Is(err, exec.ErrNotFound) {
 		out, err = runGit(dir, false) // the list may have been too long
 		return out, false, err
 	}

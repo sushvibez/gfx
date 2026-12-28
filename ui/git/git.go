@@ -2,7 +2,8 @@
 // its graph, commits, differences, worktrees. It asks the user's git
 // program and only reads. No command here changes the repository, takes a
 // lock, asks for a password, fetches, or runs what the repository's own
-// settings name (a pager, a difference tool, a text converter).
+// settings name (a pager, a difference tool, a text converter), unless Allow
+// was called for it.
 package git
 
 import (
@@ -42,15 +43,24 @@ func environ() []string {
 		}
 		return false
 	})
-	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 }
 
-// Run asks git and returns its answer. args must only read.
+// Run asks git and returns its answer. args must only read. It is a
+// *ProgramsError if git would start a program that the repository itself names
+// and that is not allowed.
 func (r Repo) Run(stdin string, args ...string) ([]byte, error) {
+	if err := r.check(); err != nil {
+		return nil, err
+	}
+	return r.run(stdin, args...)
+}
+
+func (r Repo) run(stdin string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	c := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false",
-		"-c", "log.showSignature=false", "-c", "core.quotePath=false"}, args...)...)
+		"-c", "log.showSignature=false", "-c", "core.quotePath=false", "-c", "core.hooksPath=/dev/null"}, args...)...)
 	c.Dir, c.Env = r.Dir, environ()
 	hide(c)
 	if stdin != "" {
@@ -375,7 +385,7 @@ func (r Repo) Diff(s Spec) (string, error) {
 		args = append(append([]string{"diff", "--cached"}, opt...), paths...)
 	case Changed:
 		// A file in conflict is compared with this branch's side.
-		args = append(append([]string{"diff", "--ours"}, opt...), paths...)
+		args = append(append([]string{"diff", "--ours", "--ignore-submodules=dirty"}, opt...), paths...)
 	default:
 		b, err := r.Run("", "log", "-z", "-1", "--no-walk", logFormat, "--end-of-options", s.Hash, "--")
 		if err != nil {

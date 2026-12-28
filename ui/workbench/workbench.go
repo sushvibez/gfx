@@ -17,6 +17,7 @@ import (
 	uishell "github.com/sushvibez/gfx/ui/shell"
 
 	"github.com/sushvibez/gfx/ui/dock"
+	"github.com/sushvibez/gfx/ui/git"
 	"github.com/sushvibez/gfx/ui/keys"
 	"github.com/sushvibez/gfx/ui/theme"
 )
@@ -129,6 +130,8 @@ type Workbench struct {
 
 	problems Problems
 	git      gitState
+	gitAsk   []git.Program // of the project's Git settings: to be asked about
+	gitAsked []git.Program // were asked about since the project was opened
 	inner    innerRepos
 	marksNew int // counts the changes of git's and inner's marks
 	gone     goneFiles
@@ -295,6 +298,7 @@ func (s *Workbench) runPosted() {
 	if len(jobs) > 0 {
 		s.Redraw()
 	}
+	s.askGitNow()
 }
 
 // ---- projects -----------------------------------------------------------
@@ -339,6 +343,7 @@ func (s *Workbench) openProject(path string) {
 	s.unwatch()
 	s.dropInner()
 	s.project, s.focus, s.git, s.names = path, "", gitState{}, fileNames{} // unwatch has ended the old list
+	s.gitAsk, s.gitAsked = nil, nil
 	s.firstLayout()
 	if s.cfg.dir != "" {
 		l, err := s.cfg.layouts().Load(path)

@@ -339,6 +339,8 @@ func (p *gitPane) View() ui.Element {
 		return s.Empty("This folder is synced to a cloud drive.", "Reading its status can download files.", "Read status", s.refreshGit)
 	case g.none:
 		return s.Empty("This folder is not in a Git repository.", "", "", nil)
+	case g.programs != nil:
+		return s.Empty("Git is not used in this folder.", "Its own Git settings start programs, and that was not allowed.", "Show them...", func() { s.askGit(g.programs, true) })
 	case g.err != "":
 		return s.Empty("Git could not read the status.", g.err, "Try again", s.refreshGit)
 	}

@@ -79,7 +79,10 @@ func gitSays(project, path string, dir bool) string {
 	if err != nil {
 		return ""
 	}
-	out, err := git.Repo{Dir: project}.Run("", "--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--", filepath.ToSlash(rel))
+	out, err := git.Repo{Dir: project}.Run("", "--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=dirty", "--", filepath.ToSlash(rel))
+	if x := new(git.ProgramsError); errors.As(err, &x) {
+		return "Git was not asked about it: Git is not used in this folder."
+	}
 	if err != nil {
 		return "" // no repository, or no git
 	}
