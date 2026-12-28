@@ -131,6 +131,7 @@ func (f *filePane) checked(l loaded, other bool, found func() (codeview.Disk, er
 		f.again = false
 		f.load()
 	}
+	f.wasRead()
 	f.s.Redraw()
 }
 

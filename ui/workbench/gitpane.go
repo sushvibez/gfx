@@ -31,6 +31,7 @@ type gitTab uint8
 const (
 	tabLog gitTab = iota
 	tabChanges
+	tabCompare
 	tabWorktrees
 )
 
@@ -67,6 +68,7 @@ type gitPane struct {
 	side, files RowList
 	message     ui.ScrollState
 	trees       RowList
+	cmp         gitCompare
 	leftW       float32
 	rightW      float32
 	dragged     float32
@@ -77,6 +79,7 @@ func newGit(c Context) (Pane, error) {
 		text: ui.NewInput(""), names: ui.NewInput("")}
 	p.Rows.Build = p.changes
 	p.trees = RowList{Build: p.treeRows, s: c.Shell, pane: c.ID, h: 24}
+	p.cmp.rows = RowList{Build: p.compareRows, s: c.Shell, pane: c.ID, h: 24}
 	p.side = RowList{Build: p.branchRows, s: c.Shell, pane: c.ID, h: 24, keys: &p.part, part: branches}
 	p.files = RowList{Build: p.fileRows, s: c.Shell, pane: c.ID, h: 24, keys: &p.part, part: fileList}
 	p.text.OnSubmit(func(s string) { p.query.Text = strings.TrimSpace(s); p.reload() })
@@ -293,6 +296,8 @@ func (p *gitPane) HandleKey(ev app.KeyEvent) bool {
 		return p.Rows.HandleKey(ev)
 	case p.tab == tabWorktrees:
 		return p.trees.HandleKey(ev)
+	case p.tab == tabCompare:
+		return p.cmp.rows.HandleKey(ev)
 	case p.part == branches:
 		return p.side.HandleKey(ev)
 	case p.part == fileList:
@@ -328,6 +333,14 @@ func (p *gitPane) HandleKey(ev app.KeyEvent) bool {
 
 // ---- the window -----------------------------------------------------------
 
+func (p *gitPane) show(t gitTab) {
+	p.tab = t
+	if t == tabCompare { // it is not kept up while another tab shows
+		p.cmp.read(p)
+	}
+	p.Shell.Redraw()
+}
+
 func (p *gitPane) View() ui.Element {
 	s, g := p.Shell, p.Shell.git
 	switch {
@@ -349,7 +362,7 @@ func (p *gitPane) View() ui.Element {
 	tab := func(t gitTab, label string) {
 		b := ui.Div().Row().H(24).PadXY(10, 0).Rounded(5).ItemsCenter().
 			Access(ui.Access{Role: ui.RoleTab, Name: label, Selected: p.tab == t, Checked: -1, Expanded: -1}).
-			OnClick(func() { p.tab = t; s.Redraw() })
+			OnClick(func() { p.show(t) })
 		fg := c.Muted
 		if p.tab == t {
 			b.Bg(c.TabIdle)
@@ -365,6 +378,7 @@ func (p *gitPane) View() ui.Element {
 		n += "  " + strconv.Itoa(len(g.files))
 	}
 	tab(tabChanges, n)
+	tab(tabCompare, "Compare")
 	tab(tabWorktrees, "Worktrees")
 	body := ui.Element(nil)
 	switch p.tab {
@@ -372,6 +386,8 @@ func (p *gitPane) View() ui.Element {
 		body = p.Rows.View(true)
 	case tabWorktrees:
 		body = p.trees.View(true)
+	case tabCompare:
+		body = p.compareView()
 	default:
 		body = p.logView()
 	}
@@ -434,6 +450,14 @@ func (p *gitPane) logView() ui.Element {
 	return row
 }
 
+// dropDown is a button with a menu under it.
+func (p *gitPane) dropDown(label, name string, w float32, fg ui.RGBA, items func() []MenuItem) ui.Element {
+	s, c := p.Shell, p.Shell.colors
+	b := ui.Div().Row().H(24).Padding(0, 3, 0, 7).Gap(2).Rounded(5).ItemsCenter().HoverBg(c.Hover).Role(ui.RoleButton, name)
+	b.OnClick(func() { r := b.Rect(); s.OpenMenu(r.X, r.Y+r.H+4, items()) })
+	return b.Children(s.text(s.elide(label, w), fg), Icon("down", 14, c.Muted))
+}
+
 // filters is the bar above the log.
 func (p *gitPane) filters(w float32) ui.Element {
 	s, c := p.Shell, p.Shell.colors
@@ -444,9 +468,7 @@ func (p *gitPane) filters(w float32) ui.Element {
 		if value != "" {
 			label, fg = value, c.Blue
 		}
-		b := ui.Div().Row().H(24).Padding(0, 3, 0, 7).Gap(2).Rounded(5).ItemsCenter().HoverBg(c.Hover).Role(ui.RoleButton, "Filter: "+label)
-		b.OnClick(func() { r := b.Rect(); s.OpenMenu(r.X, r.Y+r.H+4, items()) })
-		bar.Children(b.Children(s.text(s.elide(label, 110), fg), Icon("down", 14, c.Muted)))
+		bar.Children(p.dropDown(label, "Filter: "+label, 110, fg, items))
 	}
 	set := func(change func()) func() { return func() { change(); p.reload() } }
 	drop("Branch", p.branch, func() []MenuItem {
@@ -537,8 +559,7 @@ func (p *gitPane) logRows(w float32) ui.Element {
 			p.part = logList
 			p.pick(k.Hash)
 			b := box.Rect()
-			s.OpenMenu(b.X+40, b.Y+b.H, []MenuItem{{Label: "Copy the hash", Run: func() { app.SetClipboardText(k.Hash) }},
-				{Label: "Copy the subject", Run: func() { app.SetClipboardText(k.Subject) }}})
+			s.OpenMenu(b.X+40, b.Y+b.H, p.commitMenu(k))
 		})
 		if p.nodes != nil {
 			lanes := min(p.nodes[i].Width(), maxLanes)
@@ -576,6 +597,13 @@ func (p *gitPane) logRows(w float32) ui.Element {
 		}
 		return box.Children(ui.Div().Row().W(112).ItemsCenter().Children(s.text(ago(k.Time, now), dim(fg, c)).Grow().Truncate()))
 	}).Grow().AutoHideBar())
+}
+
+func (p *gitPane) commitMenu(k git.Commit) []MenuItem {
+	about := "the commit " + k.Hash[:min(8, len(k.Hash))] + ", \"" + oneLine(k.Subject, 80) + "\""
+	return []MenuItem{{Label: "Copy the hash", Run: func() { app.SetClipboardText(k.Hash) }},
+		{Label: "Copy the subject", Run: func() { app.SetClipboardText(k.Subject) }}, {},
+		p.Shell.gitLine("newBranch", "New branch here...", func() { p.Shell.gitNewBranch(k.Hash, about) })}
 }
 
 func dim(fg ui.RGBA, c Colors) ui.RGBA {
@@ -683,13 +711,35 @@ func (p *gitPane) branchRows() []Row {
 				if r.Worktree != "" && !SamePath(r.Worktree, p.top) {
 					m = append(m, MenuItem{Label: "Open its worktree", Icon: "projects", Run: func() { p.Shell.OpenProject(filepath.FromSlash(r.Worktree)) }})
 				}
-				return m
+				return append(m, p.refMenu(r)...)
 			}
 			rows = append(rows, x)
 		}
 		if len(rows) > 0 {
 			out = append(append(out, Row{Heading: true, Label: k.title}), rows...)
 		}
+	}
+	return out
+}
+
+// refMenu is what can be done with a branch or a tag.
+func (p *gitPane) refMenu(r git.Ref) []MenuItem {
+	s := p.Shell
+	branch := s.gitLine("newBranch", "New branch here...", func() { s.gitNewBranch(r.Hash, r.Name) })
+	switch {
+	case r.Kind == git.Tag:
+		return []MenuItem{{}, branch}
+	case r.Head:
+		return []MenuItem{{}, s.commandItem("git.push"), s.commandItem("git.pull"), branch}
+	}
+	out := []MenuItem{{Label: "Compare this folder with it", Run: func() {
+		p.cmp.with, p.cmp.at, p.cmp.have = r.Name, GitMoment{}, false
+		p.show(tabCompare)
+	}}, {},
+		s.gitLine("switch", "Switch to it...", func() { s.gitSwitch(r) }),
+		s.gitLine("merge", "Merge it into "+s.git.branch+"...", func() { s.gitMerge(r) }), branch}
+	if r.Kind == git.Local {
+		out = append(out, s.gitLine("delete", "Delete it...", func() { s.gitDelete(r) }))
 	}
 	return out
 }
@@ -821,7 +871,10 @@ func (p *gitPane) detailView(w float32) ui.Element {
 // changes are the changed files of the folder.
 func (p *gitPane) changes() []Row {
 	g := p.Shell.git
-	head := Row{Key: "branch", Icon: "git", Label: g.branch}
+	s := p.Shell
+	head := Row{Key: "branch", Icon: "git", Label: g.branch, Menu: func() []MenuItem {
+		return []MenuItem{s.commandItem("git.commit"), s.commandItem("git.push"), s.commandItem("git.pull"), {}, s.commandItem("git.switch"), s.commandItem("git.newBranch")}
+	}}
 	switch {
 	case g.upstream == "":
 		head.Detail = "no upstream"

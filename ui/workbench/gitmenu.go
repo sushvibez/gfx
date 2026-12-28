@@ -1,8 +1,3 @@
-//go:build ignore
-
-// A draft: it lacks Options.GitInUse, Workbench.gitJob, chosen, pickOne,
-// gitState.tracked, filePane.after, tabCompare, and its place in the menu.
-
 package workbench
 
 import (
@@ -89,7 +84,10 @@ func (s *Workbench) gitCommands() []Command {
 	show := func(tab gitTab, part string) func() {
 		return func() {
 			if p := s.openGit(); p != nil {
-				p.tab, p.part = tab, part
+				if part != "" {
+					p.part = part
+				}
+				p.show(tab)
 			}
 		}
 	}
@@ -168,6 +166,8 @@ func (s *Workbench) gitMenu() []MenuItem {
 // nobody has looked yet.
 func (s *Workbench) noGit() string {
 	switch g := &s.git; {
+	case web || s.tools[GitID] == nil:
+		return "Needs the desktop program"
 	case s.project == "":
 		return "Open a folder first"
 	case g.none:
@@ -184,7 +184,7 @@ func (s *Workbench) noGit() string {
 // when that has the keyboard, else that of the tab in front; "" with why there
 // is none.
 func (s *Workbench) gitFile() (file, why string) {
-	_, file, _ = s.chosen()
+	file = s.chosenFile()
 	if file == "" {
 		return "", "No file is open or chosen"
 	}
@@ -227,12 +227,45 @@ func (s *Workbench) openGit() *gitPane {
 	return p
 }
 
+// chosenFile is the file chosen in the file tree when that has the keyboard,
+// else that of the tab in front, "" for none.
+func (s *Workbench) chosenFile() string {
+	if h := s.panes[FilesID]; h != nil && s.focus == FilesID {
+		if f, ok := h.pane.(*files); ok {
+			path, _ := f.Rows.Selected.(string)
+			if n := f.node(path); path != "" && n != nil && !n.dir {
+				return n.path
+			}
+		}
+	}
+	for _, id := range []string{s.focus, s.frontTab()} {
+		if p := s.fileOf(id); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
 // ---- asking and doing ------------------------------------------------------------
 
-// tell shows something that needs no answer.
-func (s *Workbench) tell(title, text string) {
-	s.Ask(title, text, "Close", func() {})
-	s.dialog.single = true
+// gitLine is a command of the menu for something else than the menu is about:
+// grey when that is, for the same reasons.
+func (s *Workbench) gitLine(id, label string, run func()) MenuItem {
+	it := s.line("git."+id, label)
+	it.Keys, it.Run = "", run
+	return it
+}
+
+// askGitJob is a click on what Git is doing.
+func (s *Workbench) askGitJob() {
+	j := s.gitJob
+	switch {
+	case j == nil:
+	case j.stop == nil:
+		s.tell(j.doing, "This is not broken off, so that nothing is left half done. It ends by itself.")
+	default:
+		s.Ask(j.doing, "It goes on until it is done, or for ten minutes at most.", "Stop it", j.stop)
+	}
 }
 
 // gitWork is something for Git to do beside the window. then, if there is one,
@@ -241,7 +274,9 @@ type gitWork struct {
 	title, doing string // doing is shown meanwhile
 	stops        bool   // the user may end it
 	changes      bool   // it changes the repository
-	do           func(ctx context.Context, repo git.Repo) (then func(), err error)
+	// failed takes the reason in place of a dialog that only says it.
+	failed func(why string)
+	do     func(ctx context.Context, repo git.Repo) (then func(), err error)
 }
 
 // gitRun does it. A repository that would start programs of its own is asked
@@ -280,6 +315,8 @@ func (s *Workbench) gitRun(w gitWork) {
 				s.Say(w.title + ": " + oneLine(gitTrouble(err), 200))
 			case errors.As(err, &own):
 				s.askChange(own.Programs, func() { s.gitRun(w) })
+			case err != nil && w.failed != nil:
+				w.failed(gitTrouble(err))
 			case err != nil:
 				s.tell(w.title, gitTrouble(err))
 			case then != nil && !w.changes && (s.hidden || s.popup()):
@@ -336,7 +373,7 @@ func (s *Workbench) askChange(programs []git.Program, again func()) {
 	})
 }
 
-// programList has a line for each program; gitask.go has the same loop.
+// programList has a line for each program.
 func programList(programs []git.Program) string {
 	const most = 6
 	text := ""
@@ -452,10 +489,14 @@ func (s *Workbench) gitFetch() {
 			}
 		}
 		return func() {
-			if n == 0 {
-				s.Say("Nothing new at " + strings.Join(list, ", ") + ".")
-			} else {
-				s.Say(strconv.Itoa(n) + " with new commits at " + strings.Join(list, ", ") + ". Nothing here has changed.")
+			where := strings.Join(list, ", ")
+			switch n {
+			case 0:
+				s.Say("Nothing new at " + where + ".")
+			case 1:
+				s.Say("1 branch has new commits at " + where + ". Nothing here has changed.")
+			default:
+				s.Say(strconv.Itoa(n) + " branches have new commits at " + where + ". Nothing here has changed.")
 			}
 		}, nil
 	}})
@@ -763,7 +804,15 @@ func (f *filePane) whenRead(do func()) {
 		do()
 		return
 	}
-	f.after = do // got calls it
+	f.after = do
+}
+
+// wasRead goes on with what waited for the file.
+func (f *filePane) wasRead() {
+	if do := f.after; do != nil && f.read && !f.reading {
+		f.after = nil
+		do()
+	}
 }
 
 // replaceAll makes the document's text another one, in one step for Undo. The

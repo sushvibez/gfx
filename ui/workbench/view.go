@@ -613,7 +613,9 @@ func (s *Workbench) statusBar() ui.Element {
 		ic, col := s.severityLook(sev)
 		item(ic, count(e+w, "problem"), col, func() { s.Open(ProblemsID) })
 	}
-	if s.git.branch != "" && s.w >= 560 {
+	if s.gitJob != nil {
+		item("git", s.elide(s.gitJob.doing, 300)+"...", c.Blue, s.askGitJob)
+	} else if s.git.branch != "" && s.w >= 560 {
 		item("git", s.elide(s.git.branch, 180), c.Muted, func() { s.Open(GitID) })
 	}
 	return bar

@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
@@ -117,15 +116,7 @@ func (s *Workbench) askGitNow() {
 			}
 		}
 	}
-	text := "The Git settings in this folder name programs of their own. Git would start them to see what has changed:\n"
-	const most = 6
-	for i, p := range programs {
-		if i == most {
-			text += "and " + strconv.Itoa(len(programs)-most) + " more.\n"
-			break
-		}
-		text += oneLine(p.Setting, 80) + ": " + oneLine(p.Command, 200) + "\n"
-	}
+	text := "The Git settings in this folder name programs of their own. Git would start them to see what has changed:\n" + programList(programs)
 	text += "Git LFS is set up like this in some folders. If the folder was copied or downloaded and you don't know these programs, don't let them run. " +
 		"Without them there are no Git marks and no Git window here."
 	s.Choose("May Git start programs of this folder?", text, Choice{Label: "Don't use Git here", Run: answer(false)}, Choice{Label: "Let them run", Run: answer(true)})

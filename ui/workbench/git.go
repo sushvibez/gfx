@@ -19,6 +19,7 @@ type gitState struct {
 	branch        string
 	upstream      string
 	ahead, behind int
+	tracked       bool // ahead and behind are known: the upstream is there
 	files         []gitFile
 	read, reading bool
 	again         bool   // asked for while reading
@@ -58,6 +59,7 @@ func parseStatus(out []byte) gitState {
 			g.upstream = strings.TrimPrefix(f, "# branch.upstream ")
 		case strings.HasPrefix(f, "# branch.ab "):
 			if p := strings.Fields(f); len(p) == 4 {
+				g.tracked = true
 				g.ahead, _ = strconv.Atoi(strings.TrimPrefix(p[2], "+"))
 				g.behind, _ = strconv.Atoi(strings.TrimPrefix(p[3], "-"))
 			}
@@ -177,15 +179,21 @@ func (s *Workbench) readGit() {
 					p.refresh()
 				}
 			}
+			if h := s.panes[GitID]; h != nil && (marked || full) {
+				if p, ok := h.pane.(*gitPane); ok && p.tab == tabCompare {
+					p.cmp.read(p)
+				}
+			}
 		}
 	})
 	s.Redraw()
 }
 
 // GitTool shows the log with its graph, the branches, commits and what they
-// changed, the changed files of the open folder, and the worktrees. It only
-// reads. The branch also shows in the title bar and the status bar. DiffTool
-// shows the differences that it opens.
+// changed, the changed files of the open folder, what sets the folder apart
+// from another branch, and the worktrees. What changes the repository is in the
+// Git menu, after a question. The branch also shows in the title bar and the
+// status bar. DiffTool shows the differences that it opens.
 func GitTool() Tool {
 	t := Tool{ID: GitID, Title: "Git", Icon: "git", Slot: dock.Bottom, Share: 0.45, New: newGit}
 	if web {

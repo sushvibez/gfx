@@ -71,6 +71,12 @@ type Options struct {
 	// shows, even where they are written as text: their content is not read,
 	// nor offered as text. A Viewer or an opener for one of them wins.
 	NoViewer []string
+	// GitInUse says who else is at work in the project's folder, in a
+	// sentence, before its branch or its files are changed; "" for nobody.
+	GitInUse func(*Workbench) string
+	// GitSince are moments that the folder can be compared with, such as
+	// the start of each thing that works in it.
+	GitSince func(*Workbench) []GitMoment
 
 	// ConfigDir keeps settings, recent projects, the user's shortcuts and
 	// layouts. "" keeps nothing (see ConfigDir).
@@ -165,6 +171,10 @@ type Workbench struct {
 	git      gitState
 	gitAsk   []git.Program // of the project's Git settings: to be asked about
 	gitAsked []git.Program // were asked about since the project was opened
+	gitJob   *gitJob       // what Git is doing for the user, nil for nothing
+	// commitText is the message of a commit that was not made yet.
+	commitText *ui.InputState
+
 	inner    innerRepos
 	marksNew int // counts the changes of git's and inner's marks
 	gone     goneFiles
@@ -389,7 +399,7 @@ func (s *Workbench) openProject(path string) {
 	s.unwatch()
 	s.dropInner()
 	s.project, s.focus, s.git, s.names = path, "", gitState{}, fileNames{} // unwatch has ended the old list
-	s.gitAsk, s.gitAsked, s.lent = nil, nil, nil
+	s.gitAsk, s.gitAsked, s.lent, s.commitText = nil, nil, nil, nil
 	s.firstLayout()
 	if s.cfg.dir != "" {
 		l, err := s.cfg.layouts().Load(path)
@@ -959,7 +969,7 @@ func (s *Workbench) addBuiltinCommands() {
 		}
 		return "Open a folder first"
 	}
-	for _, c := range []Command{
+	for _, c := range append([]Command{
 		{ID: "palette", Title: "Search commands", Icon: "search", Keys: "Ctrl+Shift+P", Reserved: true, Run: s.openPalette},
 		{ID: "file.new", Title: "New file...", Icon: "plus", Keys: "Ctrl+N", Enabled: func() bool { return inProject() && !web }, Why: noFolder, Run: s.newFile},
 		{ID: "file.open", Title: "Open file...", Icon: "file", Keys: "Ctrl+O", Enabled: func() bool { return inProject() && !web }, Why: noFolder, Run: s.chooseFile},
@@ -1004,7 +1014,7 @@ func (s *Workbench) addBuiltinCommands() {
 		{ID: "help.keys", Title: "Keys...", Run: s.showKeys},
 		{ID: "help.about", Title: strings.TrimSpace("About " + s.opts.Name), Icon: "info", Run: s.showAbout},
 		{ID: "app.quit", Title: "Exit", Icon: "close", Keys: "Ctrl+Q", Run: s.quit},
-	} {
+	}, s.gitCommands()...) {
 		if err := s.AddCommand(c); err != nil {
 			panic(err) // two built-in shortcuts clash
 		}

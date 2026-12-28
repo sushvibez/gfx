@@ -46,6 +46,9 @@ func diffID(x git.Spec) string {
 		v.Set("w", "staged")
 	case git.Changed:
 		v.Set("w", "changed")
+	case git.Since:
+		v.Set("w", "since")
+		v.Set("h", x.Hash)
 	default:
 		v.Set("h", x.Hash)
 	}
@@ -80,6 +83,8 @@ func newDiff(c Context) (Pane, error) {
 		d.spec.Which = git.Staged
 	case "changed":
 		d.spec.Which = git.Changed
+	case "since":
+		d.spec.Which = git.Since
 	}
 	if d.spec.Which == git.OfCommit || d.s.diffTab == c.ID || !cloudSynced(c.Project, cloudRoots()) {
 		d.load()
@@ -107,6 +112,10 @@ func (d *diffPane) Title() string {
 		what = "staged"
 	case git.Changed:
 		what = "changed"
+	case git.Since:
+		if what = "since " + what; d.spec.Hash == "HEAD" {
+			what = "since the last commit"
+		}
 	}
 	return path.Base(d.spec.Path) + " (" + what + ")"
 }

@@ -30,6 +30,9 @@ const (
 func (s *Workbench) topMenus() []Menu {
 	before := []Menu{{"File", s.fileMenu}, {"Edit", s.editMenu}}
 	after := []Menu{{"Window", s.windowMenu}, {"Help", s.helpMenu}}
+	if s.tools[GitID] != nil {
+		after = append([]Menu{{"Git", s.gitMenu}}, after...)
+	}
 	h := s.panes[s.frontTab()]
 	if h == nil {
 		return append(before, after...)

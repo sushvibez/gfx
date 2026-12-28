@@ -246,7 +246,8 @@ type filePane struct {
 	column int    // the letter in it
 	build  uint64
 	pace   pace
-	twice  bool // see settling
+	twice  bool   // see settling
+	after  func() // once the file is read, see whenRead
 }
 
 type fileInfo struct {
@@ -487,6 +488,7 @@ func (f *filePane) got(l loaded) {
 		f.again = false
 		f.load()
 	}
+	f.wasRead()
 	f.s.Redraw()
 }
 

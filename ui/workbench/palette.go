@@ -17,6 +17,10 @@ type palette struct {
 	sel   int
 	files bool   // it finds files (goto.go)
 	empty string // what it says without hits
+	// items is all that it offers, and hint what it is for, when it was
+	// opened to choose one of them.
+	items []paletteItem
+	hint  string
 }
 
 type paletteItem struct {
@@ -30,6 +34,13 @@ func (s *Workbench) openPalette() {
 	p := &palette{input: ui.NewInput("")}
 	p.input.OnEdit(func(string) { s.filterPalette() })
 	s.palette = p
+	s.filterPalette()
+}
+
+// pickOne lets the user choose one of these, by typing a part of it.
+func (s *Workbench) pickOne(hint string, items []paletteItem) {
+	s.openPalette()
+	s.palette.hint, s.palette.items = hint, items
 	s.filterPalette()
 }
 
@@ -82,7 +93,11 @@ func (s *Workbench) filterPalette() {
 	}
 	var hits []hit
 	q := p.input.Text.Get()
-	for _, it := range s.paletteItems() {
+	items := p.items
+	if items == nil {
+		items = s.paletteItems()
+	}
+	for _, it := range items {
 		if n, ok := match(q, it.title); ok {
 			hits = append(hits, hit{it, n})
 		}
@@ -174,8 +189,11 @@ func (s *Workbench) paletteView() ui.Element {
 	w := min(620, s.w-24)
 	h := min(float32(max(len(p.hits), 1))*paletteRow, 12*paletteRow, s.h-140)
 	hint := "Search commands, tabs and projects"
-	if p.files {
+	switch {
+	case p.files:
 		hint = "Part of a file's name, or name:line"
+	case p.hint != "":
+		hint = p.hint
 	}
 	box := ui.Div().Col().W(w).Rounded(10).Bg(c.Popup).Border(1, c.PopupLine).Shadow(28, 0, 10, ui.RGBA{A: 0.45})
 	box.Children(ui.Div().Row().H(44).PadXY(12, 0).Gap(4).ItemsCenter().Children(

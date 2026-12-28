@@ -401,6 +401,9 @@ func (s *Workbench) keepers(id string) (list []Keeper, text string) {
 // busy lists what closing the panes would stop (id "": all of them).
 func (s *Workbench) busy(id string) string {
 	var out []string
+	if id == "" && s.gitJob != nil {
+		out = append(out, "Git is at work: "+s.gitJob.doing+".")
+	}
 	for pid, h := range s.panes {
 		if id != "" && id != pid || h.pane == nil {
 			continue
