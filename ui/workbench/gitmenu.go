@@ -212,10 +212,17 @@ func (s *Workbench) repoPath(file string) (string, bool) {
 }
 
 // CompareLast shows what is in a file and not in the last commit.
-func (s *Workbench) CompareLast(file string) {
-	if rel, ok := s.repoPath(file); ok {
-		s.ShowDiff(git.Spec{Which: git.Since, Hash: "HEAD", Path: rel})
+func (s *Workbench) CompareLast(file string) { s.CompareWith(file, "HEAD") }
+
+// CompareWith shows what has changed in a file since a commit, which may be
+// named as Git's commands take it. It reports false for a file that is not in
+// the project's own repository.
+func (s *Workbench) CompareWith(file, commit string) bool {
+	rel, ok := s.repoPath(file)
+	if ok {
+		s.ShowDiff(git.Spec{Which: git.Since, Hash: commit, Path: rel})
 	}
+	return ok
 }
 
 // openGit shows the Git window.

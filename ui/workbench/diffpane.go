@@ -244,7 +244,11 @@ func (d *diffPane) View() ui.Element {
 	bar.Children(s.button("file", "Open the file", 24, c.Icon, d.open))
 	col := ui.Div().Col().Grow().CrossFill().Shrink().Children(bar)
 	if d.text.Rows() == 0 {
-		return col.Children(s.Empty("There are no changed lines.", d.text.Note, "", nil))
+		note := d.text.Note
+		if note == "" && d.spec.Which == git.Since {
+			note = "A new file shows here once it is added to Git."
+		}
+		return col.Children(s.Empty("There are no changed lines.", note, "", nil))
 	}
 	d.view.SetStyle(s.CodeStyle())
 	return col.Children(d.view.View())

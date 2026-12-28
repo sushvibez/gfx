@@ -131,6 +131,17 @@ func TestGitMenu(t *testing.T) {
 	if !ok || d.text == nil || d.text.Added != 2 || d.Title() != "go.mod (since the last commit)" {
 		t.Errorf("the last commit: %+v", d)
 	}
+	hash := strings.TrimSpace(run("rev-parse", "HEAD"))
+	if !w.s.CompareWith(filepath.Join(w.s.project, "go.mod"), hash) {
+		t.Error("a file of the repository is not compared")
+	}
+	w.frame()
+	if d, ok = w.s.panes[w.s.diffTab].pane.(*diffPane); !ok || d.text == nil || d.text.Added != 2 || d.Title() != "go.mod (since "+hash[:8]+")" {
+		t.Errorf("a commit by its name: %+v", d)
+	}
+	if w.s.CompareWith(filepath.Join(filepath.Dir(w.s.project), "x"), hash) {
+		t.Error("a file of another folder is compared")
+	}
 	p := w.gitPane()
 	for id, tab := range map[string]gitTab{"changes": tabChanges, "log": tabLog, "compare": tabCompare, "branches": tabLog, "worktrees": tabWorktrees} {
 		w.s.RunCommand("git." + id)
