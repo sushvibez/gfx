@@ -97,6 +97,15 @@ func (s *Workbench) showSelected() {
 	}
 }
 
+// Branch is the branch that the project is on, as last read for the file tree
+// or the Git window; "" when there is none or it has not been read.
+func (s *Workbench) Branch() string {
+	if s.git.branch == "detached" {
+		return ""
+	}
+	return s.git.branch
+}
+
 func (s *Workbench) projectProperties() {
 	d := s.showProperties("Project", filepath.Base(s.project), s.project, nil)
 	if g := s.git; g.branch != "" {

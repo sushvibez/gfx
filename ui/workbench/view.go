@@ -88,7 +88,15 @@ type tipState struct {
 
 func (s *Workbench) tip(b *ui.DivEl, text string) *ui.DivEl { return s.tipMore(b, text, "") }
 
-// tipMore is a tip with a second, dim line, such as where a file is.
+// Tip gives an element of a pane a tip as the window's own have: text, and
+// below it more, dim, in lines of its own; "" for none.
+func (s *Workbench) Tip(b *ui.DivEl, text, more string) *ui.DivEl { return s.tipMore(b, text, more) }
+
+// TextWidth is how wide a label is in the interface font of 13 pixels.
+func (s *Workbench) TextWidth(t string) float32 { return s.textWidth(t) }
+
+// tipMore is a tip with a second, dim line, such as where a file is, or more
+// of them.
 func (s *Workbench) tipMore(b *ui.DivEl, text, more string) *ui.DivEl {
 	if text == "" || s.drag.on || s.popup() {
 		return b
@@ -108,8 +116,12 @@ func (s *Workbench) tipMore(b *ui.DivEl, text, more string) *ui.DivEl {
 		tm := ui.CurrentTheme()
 		dim := tm.ToolTipText
 		dim.A *= 0.75
-		ui.AttachTip(b, ui.Div().Col().Gap(2).Padding(6, 12, 6, 12).Rounded(6).Bg(tm.ToolTip).Role(ui.RoleToolTip, text+", "+more).Children(
-			ui.Text(s.elide(text, s.w-60), tm.ToolTipText).SizePx(12), ui.Text(s.elide(more, s.w-60), dim).SizePx(12)))
+		panel := ui.Div().Col().Gap(2).Padding(6, 12, 6, 12).Rounded(6).Bg(tm.ToolTip).Role(ui.RoleToolTip, text+", "+more).Children(
+			ui.Text(s.elide(text, s.w-60), tm.ToolTipText).SizePx(12))
+		for line := range strings.Lines(more) {
+			panel.Children(ui.Text(s.elide(strings.TrimSpace(line), s.w-60), dim).SizePx(12))
+		}
+		ui.AttachTip(b, panel)
 	}
 	return b
 }
