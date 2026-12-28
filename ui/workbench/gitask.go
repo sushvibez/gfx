@@ -44,6 +44,34 @@ func (c config) keepGitAnswer(a gitAnswer) error {
 	return c.write(gitAnswers, append(list, a))
 }
 
+// moveGitAnswers has the answers follow a folder that has moved. An answer that
+// is there for the new path was for another folder, which is gone.
+func (c config) moveGitAnswers(from, to string) error {
+	var list, moved, rest []gitAnswer
+	if err := c.read(gitAnswers, &list); err != nil {
+		return err
+	}
+	for _, a := range list {
+		now, ok := Moved(a.Folder, from, to)
+		if !ok {
+			rest = append(rest, a)
+			continue
+		}
+		a.Folder = now
+		moved = append(moved, a)
+		if a.Allowed {
+			git.Allow(now, a.Programs)
+		}
+	}
+	if len(moved) == 0 {
+		return nil
+	}
+	rest = slices.DeleteFunc(rest, func(a gitAnswer) bool {
+		return slices.ContainsFunc(moved, func(b gitAnswer) bool { return SamePath(a.Folder, b.Folder) })
+	})
+	return c.write(gitAnswers, append(rest, moved...))
+}
+
 // allowGit tells the git package what the user has allowed in a folder. Any
 // goroutine may call it.
 func (s *Workbench) allowGit(dir string) {

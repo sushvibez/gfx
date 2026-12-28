@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/ui/git"
 )
 
 // TestGitAsks: a folder whose own Git settings start a program is asked about
@@ -78,6 +79,48 @@ func TestGitAsks(t *testing.T) {
 	w.send(nil)
 	if !asks(w) || ran() {
 		t.Error("another program is not asked about, or runs")
+	}
+}
+
+// TestGitAnswerMoves: a renamed project is not asked about again, nor is one
+// inside it, and an answer for a folder that had the new name before is gone.
+func TestGitAnswerMoves(t *testing.T) {
+	at := t.TempDir()
+	one, two, cfg := filepath.Join(at, "one"), filepath.Join(at, "two"), filepath.Join(at, "cfg")
+	newRepo(t, one, map[string]string{"a.txt": "one\n", ".gitattributes": "*.txt filter=own\n"})
+	mustGit(t, one, "config", "filter.own.clean", "cat")
+	list := []git.Program{{Setting: "filter.own.clean", Command: "cat"}}
+	c := config{dir: cfg}
+	for _, a := range []gitAnswer{{one, list, true}, {filepath.Join(one, "sub"), list, false}, {two, list, false}, {at, list, false}} {
+		if err := c.keepGitAnswer(a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(one, two); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := MoveProject(cfg, one, two); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := (git.Repo{Dir: two}).Repair(nil); err != nil {
+		t.Errorf("not allowed at once: %v", err)
+	}
+	var all []gitAnswer
+	if err := c.read(gitAnswers, &all); err != nil || len(all) != 3 {
+		t.Errorf("%+v, %v", all, err)
+	}
+	for dir, want := range map[string]bool{two: true, filepath.Join(two, "sub"): false, at: false} {
+		if a, ok := c.gitAnswer(dir); !ok || a.Allowed != want {
+			t.Errorf("%s: %+v, %v", dir, a, ok)
+		}
+	}
+	w := open(t, Options{Project: two, ConfigDir: cfg})
+	w.gitPane()
+	w.send(nil)
+	if w.s.dialog != nil || w.s.git.branch != "main" {
+		t.Errorf("asked again, or no marks: %q", w.s.git.branch)
 	}
 }
 

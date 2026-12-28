@@ -475,6 +475,7 @@ type Window struct {
 	highSurrogate  rune                // pending WM_CHAR UTF-16 high half (emoji etc.)
 	pressed        pressRunes[uintptr] // the rune each held virtual key typed (WM_CHAR)
 	held           heldButtons         // mouse buttons down in this window
+	alt            altTap
 
 	fullscreen bool    // borderless fullscreen (Options.Fullscreen/SetFullscreen)
 	savedStyle uintptr // windowed WS_* style, restored by SetFullscreen(false)
@@ -722,7 +723,7 @@ var wndProc = sync.OnceValue(func() uintptr {
 			}
 		case wmKillFocus:
 			if w != nil {
-				w.focused = false
+				w.focused, w.alt = false, false
 				// Releases from here on go to another window: end every
 				// held key now, in the event stream (see pressRunes.cancel).
 				w.keys = append(w.keys, w.pressed.cancel()...)
@@ -741,6 +742,20 @@ var wndProc = sync.OnceValue(func() uintptr {
 			if w != nil {
 				down := msg == wmKeyDown || msg == wmSysKeyDown
 				shift, ctrl, alt := modifiers()
+				if wparam == 0x12 { // VK_MENU
+					if down {
+						// Held, it comes again (bit 30). With Ctrl it is
+						// AltGr and no WM_SYSKEYDOWN.
+						if lparam&(1<<30) == 0 {
+							w.alt = altTap(msg == wmSysKeyDown && !ctrl && !shift)
+						}
+					} else if w.alt {
+						w.keys = w.alt.up(w.keys)
+						return 0 // DefWindowProc would go into the system menu
+					}
+				} else {
+					w.alt = false
+				}
 				if k, ok := vkKeys[wparam]; ok {
 					if down {
 						w.pressed.pressKey(k)
@@ -881,6 +896,9 @@ var wndProc = sync.OnceValue(func() uintptr {
 					return 0
 				}
 				w.lastX, w.lastY = float32(x)/s, float32(y)/s
+				if kind != MouseMove {
+					w.alt = false
+				}
 				// wparam carries MK_SHIFT (0x4) and MK_CONTROL (0x8) for
 				// mouse messages.
 				ev := MouseEvent{Kind: kind, X: w.lastX, Y: w.lastY,
@@ -915,6 +933,7 @@ var wndProc = sync.OnceValue(func() uintptr {
 				// event, and a pinch as Ctrl+wheel: the modifiers ride
 				// along so a zoom can tell.
 				delta := float32(int16(wparam>>16)) / 120
+				w.alt = false
 				shift, ctrl, _ := modifiers()
 				e := MouseEvent{Kind: MouseScroll, X: w.lastX, Y: w.lastY, Shift: shift, Ctrl: ctrl}
 				if shift {

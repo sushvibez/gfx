@@ -182,6 +182,13 @@ func (d *diffPane) jump(step int) {
 	}
 }
 
+func (d *diffPane) EditAction(a ui.EditAction) func() {
+	if d.text == nil {
+		return nil
+	}
+	return d.view.EditAction(a)
+}
+
 func (d *diffPane) HandleKey(ev app.KeyEvent) bool {
 	if ev.Down && ev.Key == app.KeyF7 && !ev.Ctrl && !ev.Alt {
 		if ev.Shift {

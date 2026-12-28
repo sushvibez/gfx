@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
@@ -17,12 +18,16 @@ type Row struct {
 	LabelColor ui.RGBA // zero: the text colour
 	Detail     string  // after the label, dim
 	Chip       string  // at the end, in a box
+	Sign       Sign    // before the Chip, which says what it stands for
 	Mark       string  // a letter at the very end, in the label's colour
 	Dot        ui.RGBA // or a dot there, zero for none
 	State      string  // what Mark or Dot say, for a screen reader
 	Expandable bool
 	Expanded   bool
 	Heading    bool // a section title: not selectable
+	// Button is for a line that does something, among others that are
+	// things: a click is enough, also where those take two to open.
+	Button bool
 	// Key stays with the line when others come and go, and no two lines
 	// share one: the selected line is found by it.
 	Key any
@@ -30,6 +35,17 @@ type Row struct {
 	// its context menu. Each may be nil.
 	Open, Toggle func()
 	Menu         func() []MenuItem
+}
+
+// describe is what a screen reader says after the label.
+func (r *Row) describe() string {
+	var parts []string
+	for _, p := range []string{r.Detail, r.Chip, r.State} {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 // RowList draws rows and moves through them with the keyboard. A ListPane
@@ -113,6 +129,9 @@ func (l *RowList) width(r Row) float32 {
 	}
 	if r.Chip != "" {
 		w += l.s.textWidth(r.Chip) + 2*chipPad + rowGap
+	}
+	if r.Sign != NoSign {
+		w += signSize + rowGap
 	}
 	if r.Mark != "" || r.Dot.A > 0 {
 		w += markW + rowGap
@@ -209,10 +228,11 @@ func (l *RowList) activate(r Row) {
 func (l *RowList) View(dbl bool) ui.Element {
 	s, c := l.s, l.s.colors
 	l.rows = l.Build()
-	rows := l.rows
+	rows, all := l.rows, dbl
 	focused := s.focus == l.pane && (l.keys == nil || *l.keys == l.part)
 	return ui.Div().Col().Grow().Padding(0, 0, 0, paneSide).Children(ui.List(&l.list, l.h, len(rows), func(i int) ui.Element {
 		r := rows[i]
+		dbl := all && !r.Button
 		if r.Heading {
 			return ui.Div().Row().H(l.h).PadXY(8, 0).ItemsCenter().Children(ui.Text(r.Label, c.Faint).SizePx(12))
 		}
@@ -225,7 +245,7 @@ func (l *RowList) View(dbl bool) ui.Element {
 		sc := l.list.Scroll()
 		hidden := max(sc.MaxX()-sc.X, 0)
 		box := ui.Div().Key(r.Key).Row().H(l.h).Padding(0, rowEnd+hidden, 0, indent(r)).Gap(rowGap).Rounded(5).ItemsCenter().Clip().
-			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Description: r.State, Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
+			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Description: r.describe(), Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
 		switch {
 		case r.Key == l.Selected && focused:
 			box.Bg(c.RowFocus)
@@ -279,6 +299,9 @@ func (l *RowList) View(dbl bool) ui.Element {
 		}
 		// The dim text takes the rest of the line and is shortened to it.
 		box.Children(s.text(r.Label, col), s.text(r.Detail, c.Faint).Grow().Truncate())
+		if r.Sign != NoSign {
+			box.Children(s.Sign(r.Sign))
+		}
 		if r.Chip != "" {
 			box.Children(ui.Div().Row().H(20).PadXY(chipPad, 0).Rounded(4).Bg(c.Chip).ItemsCenter().Children(s.text(r.Chip, c.ChipText)))
 		}

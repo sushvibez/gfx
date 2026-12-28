@@ -135,6 +135,34 @@ func TestOwnPrograms(t *testing.T) {
 	}
 }
 
+// TestOwnProgramsWriting: what writes to a repository goes by them too.
+func TestOwnProgramsWriting(t *testing.T) {
+	dir, marker, touch := trap(t)
+	asks(t, dir, "config", "filter.own.clean", touch+" && cat")
+	r, own := Repo{Dir: dir}, new(ProgramsError)
+	if err := r.Repair(nil); !errors.As(err, &own) {
+		t.Errorf("Repair: %v", err)
+	}
+	if err := r.Init(); !errors.As(err, &own) {
+		t.Errorf("Init in the repository: %v", err)
+	}
+	// A new one inside has no such settings.
+	in := filepath.Join(dir, "in")
+	if err := os.Mkdir(in, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := (Repo{Dir: in}).Init(); err != nil {
+		t.Errorf("Init inside it: %v", err)
+	}
+	if ran(marker) {
+		t.Error("the program ran")
+	}
+	Allow(dir, own.Programs)
+	if err := errors.Join(r.Repair(nil), r.Init()); err != nil {
+		t.Errorf("allowed: %v", err)
+	}
+}
+
 // TestOwnProgramsElsewhere: settings that lie in other files than .git/config.
 func TestOwnProgramsElsewhere(t *testing.T) {
 	var own *ProgramsError

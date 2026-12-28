@@ -1,0 +1,293 @@
+package workbench
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/ui"
+)
+
+// The main menu has the place of the project's name in the title bar while it
+// is open: the button at the left opens it, or Alt.
+
+type topMenu struct {
+	title string
+	items func() []MenuItem
+}
+
+// menuBar is the open main menu. Its titles can show without a menu under
+// them: after Alt.
+type menuBar struct {
+	menus []topMenu
+	at    int
+	field *ui.InputState // that had the keyboard before
+}
+
+const barPad = 10 // beside a title
+
+func (s *Workbench) topMenus() []topMenu {
+	return []topMenu{{"File", s.fileMenu}, {"Edit", s.editMenu}, {"Window", s.windowMenu}, {"Help", s.helpMenu}}
+}
+
+// openBar shows the main menu. Its button was pressed, and the first of its
+// menus opens too, or else it was Alt.
+func (s *Workbench) openBar(pressed bool) {
+	s.palette = nil
+	s.bar = &menuBar{menus: s.topMenus(), field: s.typingIn(pressed)}
+	s.barTo(0, pressed)
+}
+
+// barTo goes to a menu, round from the last to the first.
+func (s *Workbench) barTo(i int, open bool) {
+	b := s.bar
+	n := len(b.menus)
+	b.at = (i + n) % n
+	s.menu = nil
+	if open {
+		x := s.barX()
+		for _, m := range b.menus[:b.at] {
+			x += s.barWidth(m)
+		}
+		s.menu = &menu{items: b.menus[b.at].items(), x: x, y: titleH - 2, hl: -1}
+	}
+	s.Redraw()
+}
+
+// barKey is a key while no menu is open under the titles.
+func (s *Workbench) barKey(ev app.KeyEvent) {
+	b := s.bar
+	switch ev.Key {
+	case app.KeyLeft:
+		s.barTo(b.at-1, false)
+	case app.KeyRight:
+		s.barTo(b.at+1, false)
+	case app.KeyDown, app.KeyEnter:
+		s.barTo(b.at, true)
+		s.menu.step(1)
+	case app.KeyEscape:
+		s.closeMenu()
+	}
+	for i, m := range b.menus {
+		if first := []rune(m.title)[0]; ev.Rune != 0 && unicode.ToLower(ev.Rune) == unicode.ToLower(first) {
+			s.barTo(i, true)
+			s.menu.step(1)
+			return
+		}
+	}
+}
+
+// menuButton is a press of Alt by itself.
+func (s *Workbench) menuButton() {
+	switch {
+	case s.menu != nil || s.bar != nil:
+		s.closeMenu()
+	case !s.popup():
+		s.openBar(false)
+	}
+}
+
+// barX is where the titles begin: after the button.
+func (s *Workbench) barX() float32 {
+	x := float32(10 + railBtn + 8)
+	if s.opts.Logo != nil || s.opts.Mark != nil {
+		x += 20 + 10
+	}
+	return x
+}
+
+func (s *Workbench) barWidth(m topMenu) float32 { return s.textWidth(m.title) + 2*barPad }
+
+// barView is the titles. They are above the menus' own layer, so that the
+// pointer can go from one to the next.
+func (s *Workbench) barView() ui.Element {
+	c, b := s.colors, s.bar
+	row := ui.Div().Row().H(titleH).ItemsCenter()
+	for i, m := range b.menus {
+		el := ui.Div().Row().Size(s.barWidth(m), railBtn).Rounded(6).JustifyCenter().ItemsCenter().HoverBg(c.Hover).
+			Access(ui.Access{Role: ui.RoleMenuItem, Name: m.title, Checked: -1, Expanded: -1, Selected: i == b.at}).
+			Children(s.text(m.title, c.Text)).
+			OnClick(func() {
+				if s.menu != nil && i == b.at {
+					s.closeMenu()
+					return
+				}
+				s.barTo(i, true)
+			}).
+			OnHoverMove(func(float32, float32) {
+				if s.pointing && i != b.at {
+					s.barTo(i, s.menu != nil)
+				}
+			})
+		if i == b.at {
+			el.Bg(c.Press)
+		}
+		row.Children(el)
+	}
+	var dismiss func()
+	if s.menu == nil {
+		dismiss = s.closeMenu
+	}
+	return ui.PositionedModal(row, s.barX(), 0, ui.RGBA{}, dismiss)
+}
+
+// ---- what is in it ----------------------------------------------------------------
+
+// line is a command in a menu under another name.
+func (s *Workbench) line(id, label string) MenuItem {
+	it := s.commandItem(id)
+	it.Label = label
+	return it
+}
+
+func (s *Workbench) fileMenu() []MenuItem {
+	recent := MenuItem{Label: "Recent projects", Icon: "projects"}
+	if recent.Items = s.recentItems(); len(recent.Items) == 0 {
+		recent.Disabled, recent.Why = true, "None yet"
+	} else {
+		recent.Items = append(recent.Items, MenuItem{}, MenuItem{Label: "Clear the list", Run: s.clearRecent})
+	}
+	name, _ := s.subject()
+	it := s.line("properties", "Of the selected...")
+	if name != "" {
+		it.Label = "Of " + name + "..."
+	}
+	project := []MenuItem{s.commandItem("project.close")}
+	if s.commands["project.rename"] != nil {
+		project = append(project, s.commandItem("project.rename"))
+	}
+	return slices.Concat([]MenuItem{
+		{Label: "New", Icon: "plus", Items: []MenuItem{s.line("file.new", "File..."), s.line("project.new", "Project...")}},
+		{Label: "Open", Icon: "files", Items: []MenuItem{s.line("file.open", "File..."), s.line("project.open", "Project...")}},
+		recent, {},
+	}, project, []MenuItem{{},
+		s.commandItem("file.save"), s.commandItem("file.saveAll"), {},
+		s.commandItem("settings"),
+		{Label: "Properties", Icon: "info", Items: []MenuItem{s.line("project.properties", "Of the project..."), it}}, {},
+		s.commandItem("export"), s.commandItem("print"), {},
+		s.commandItem("app.quit"),
+	})
+}
+
+// clearRecent forgets the projects that are not open.
+func (s *Workbench) clearRecent() {
+	s.recent = slices.DeleteFunc(slices.Clone(s.recent), func(p string) bool { return !s.isOpen(p) })
+	s.saveRecent()
+	s.Redraw()
+}
+
+func (s *Workbench) windowMenu() []MenuItem {
+	return []MenuItem{
+		{Label: "Tool windows", Icon: "splitR", Items: s.toolsMenu()[1:]},
+		s.commandItem("layout.hideTools"), {},
+		s.commandItem("tab.next"), s.commandItem("tab.previous"), {},
+		s.commandItem("tab.expand"), s.commandItem("tab.splitRight"), s.commandItem("tab.splitDown"),
+		s.commandItem("tab.close"), s.commandItem("tab.closeAll"), {},
+		s.commandItem("project.next"), s.commandItem("project.previous"), {},
+		s.commandItem("themes"), s.commandItem("layout.reset"),
+	}
+}
+
+func (s *Workbench) helpMenu() []MenuItem {
+	items := []MenuItem{s.commandItem("palette"), s.commandItem("help.keys"), {}}
+	for _, id := range s.opts.Menu {
+		if s.commands[id] != nil {
+			items = append(items, s.commandItem(id))
+		}
+	}
+	return append(items, s.commandItem("help.about"))
+}
+
+// ---- saving -------------------------------------------------------------------------
+
+// frontTab is the pane that a command of the menu is about: the one with the
+// keyboard when it is a tab, else the tab that shows.
+func (s *Workbench) frontTab() string {
+	if s.layout.GroupOf(s.focus) != nil {
+		return s.focus
+	}
+	return s.layout.Current().Active
+}
+
+// toSave is what Save does now: for the pane with the keyboard if it has
+// something unsaved, else for the tab that shows. nil when there is nothing.
+func (s *Workbench) toSave() func() {
+	for _, id := range []string{s.focus, s.frontTab()} {
+		if id == "" {
+			continue
+		}
+		if h := s.panes[id]; h != nil {
+			if f, ok := h.pane.(*filePane); ok { // it saves beside the window, and may ask
+				if f.toSave() {
+					return f.save
+				}
+				continue
+			}
+		}
+		if keep, _ := s.keepers(id); len(keep) > 0 {
+			return func() { s.saveKeepers(keep) }
+		}
+	}
+	return nil
+}
+
+func (s *Workbench) allKeepers() (keep []Keeper) {
+	list := []*Workbench{s}
+	if s.win != nil {
+		list = s.win.Workbenches()
+	}
+	for _, wb := range list {
+		k, _ := wb.keepers("")
+		keep = append(keep, k...)
+	}
+	return keep
+}
+
+// saveKeepers saves what it can and names the rest.
+func (s *Workbench) saveKeepers(keep []Keeper) {
+	var failed []string
+	for _, k := range keep {
+		if err := k.Save(); err != nil {
+			failed = append(failed, err.Error())
+		}
+	}
+	if len(failed) > 0 {
+		s.Say("Not saved: " + strings.Join(failed, " "))
+	}
+	s.Redraw()
+}
+
+// ---- opening ------------------------------------------------------------------------
+
+// pickFile is the system's file chooser; tests put their own here.
+var pickFile = func(w *app.Window, o app.FileDialogOptions) (string, bool, error) {
+	if w == nil {
+		return "", false, app.ErrNoFileDialog
+	}
+	return w.OpenFile(o)
+}
+
+// chooseFile asks for a file and opens it. Where the system has no chooser,
+// its path is typed.
+func (s *Workbench) chooseFile() {
+	var win *app.Window
+	if s.app != nil {
+		win = s.app.Win
+	}
+	path, ok, err := pickFile(win, app.FileDialogOptions{Title: "Open file", Dir: s.newIn()})
+	switch {
+	case err != nil:
+		s.Prompt("Open file", "The whole path of the file, or its path in the project.", "", "Open", func(p string) {
+			if p != "" {
+				if !filepath.IsAbs(p) {
+					p = filepath.Join(s.project, p)
+				}
+				s.openNamed(p)
+			}
+		})
+	case ok:
+		s.openNamed(path)
+	}
+}

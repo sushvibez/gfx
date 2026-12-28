@@ -179,6 +179,53 @@ func (v *View) history(step func(*textbuf.Buffer) ([]textbuf.Range, bool)) bool 
 	return ok
 }
 
+// EditAction is what an action of an Edit menu does now, in the search box
+// while the keyboard is there; nil while it can't be done.
+func (v *View) EditAction(a ui.EditAction) func() {
+	switch a {
+	case ui.EditFind:
+		return v.OpenFind
+	case ui.EditGoToLine:
+		if _, ok := v.src.(lined); ok {
+			return v.OpenGoTo
+		}
+		return nil
+	case ui.EditReplace:
+		if v.doc != nil && !v.ReadOnly {
+			return v.OpenReplace
+		}
+		return nil
+	}
+	if v.in != inText {
+		if v.field().EditAction(a) == nil {
+			return nil
+		}
+		return func() { v.HandleKey(a.Key()) }
+	}
+	edits := v.doc != nil && !v.ReadOnly
+	on := false
+	switch a {
+	case ui.EditUndo:
+		on = edits && v.doc.buf.CanUndo()
+	case ui.EditRedo:
+		on = edits && v.doc.buf.CanRedo()
+	case ui.EditCut:
+		on = edits && v.hasSelection()
+	case ui.EditCopy:
+		on = v.hasSelection()
+	case ui.EditPaste:
+		on = edits
+	case ui.EditSelectAll:
+		on = true
+	}
+	if !on {
+		return nil
+	}
+	return func() { v.HandleKey(a.Key()) }
+}
+
+func (v *View) hasSelection() bool { from, to := v.selection(); return from != to }
+
 // Cut copies the selection, or the whole line without one, and deletes it.
 func (v *View) Cut() {
 	if v.doc == nil || v.ReadOnly {

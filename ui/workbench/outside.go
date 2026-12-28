@@ -49,11 +49,12 @@ func (s *Workbench) outsideItems(path string) []MenuItem {
 	if app.RunsCode(path) {
 		return []MenuItem{show}
 	}
-	return []MenuItem{{Label: "Open in the default program", Icon: "play", Run: func() { s.OpenOutside(path) }}, show}
+	return []MenuItem{{Label: "Open in another program", Icon: "play", Run: func() { s.OpenOutside(path) }}, show}
 }
 
-// choices is Empty with several buttons, the first of them the one to take.
-func (s *Workbench) choices(title, hint string, items ...MenuItem) ui.Element {
+// Choices is Empty with several buttons, the first of them the one to take:
+// a pane's page for a file that could not be shown.
+func (s *Workbench) Choices(title, hint string, items ...MenuItem) ui.Element {
 	c := s.colors
 	w := float32(320)
 	if s.partW > 0 {
@@ -82,7 +83,8 @@ var kinds = []struct{ name, exts string }{
 	{"Spreadsheet", ".xls .xlsx .xlsm .ods .numbers"},
 	{"Presentation", ".ppt .pptx .odp .key"},
 	{"Font", ".ttf .otf .ttc .woff .woff2"},
-	{"3D model", ".stl .3mf .obj .fbx .glb .blend .step .stp .iges .igs .ply"},
+	{"3D model", ".stl .3mf .obj .fbx .glb .blend .step .stp .iges .igs .ply .gltf .amf .wrl"},
+	{"Drawing", ".dxf .dwg"},
 	{"Database", ".db .sqlite .sqlite3 .mdb .accdb"},
 	{"Shortcut", ".lnk"},
 }
@@ -91,7 +93,7 @@ var kinds = []struct{ name, exts string }{
 func namedBinary(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
-	case "", ".obj", ".step", ".stp", ".iges", ".igs", ".rtf": // of the kinds above, but text
+	case "", ".obj", ".step", ".stp", ".iges", ".igs", ".gltf", ".amf", ".wrl", ".dxf", ".rtf": // of the kinds above, but text
 		return false
 	case ".png", ".jpg", ".jpeg", ".gif", ".pdf":
 		return true

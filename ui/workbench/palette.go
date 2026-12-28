@@ -26,7 +26,7 @@ type paletteItem struct {
 }
 
 func (s *Workbench) openPalette() {
-	s.menu = nil
+	s.menu, s.bar = nil, nil
 	p := &palette{input: ui.NewInput("")}
 	p.input.OnEdit(func(string) { s.filterPalette() })
 	s.palette = p

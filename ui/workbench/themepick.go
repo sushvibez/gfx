@@ -23,7 +23,9 @@ type themePick struct {
 	switches []*core.Property[bool]
 }
 
-func (s *Workbench) openThemes() {
+func (s *Workbench) openThemes() { s.OpenSettings(themesPage) }
+
+func (s *Workbench) newThemePick() *themePick {
 	p := &themePick{}
 	p.follow.Set(s.set.Theme == System)
 	for _, x := range s.opts.ThemeSwitches {
@@ -31,9 +33,7 @@ func (s *Workbench) openThemes() {
 		on.Set(x.On())
 		p.switches = append(p.switches, on)
 	}
-	s.menu, s.palette = nil, nil
-	s.dialog = &dialog{title: "Themes", yes: "Done", run: func() {}, undo: s.themesUndo(), themes: p}
-	s.Redraw()
+	return p
 }
 
 // themesUndo goes back to the themes and switches of now: a theme is applied
@@ -117,14 +117,9 @@ func (s *Workbench) themesView(p *themePick, w float32) ui.Element {
 	n := max(int((w+gap)/(170+gap)), 1)
 	cw := (w - 10 - float32(n-1)*gap) / float32(n)
 	page := ui.Div().Col().W(w - 10).Gap(10)
-	row := func(on *core.Property[bool], title, why string, set func(bool)) ui.Element {
-		return ui.Div().Col().W(w-10).Gap(2).Children(
-			ui.Switch(on, title, func(v bool) { set(v); s.Redraw() }),
-			ui.Div().Padding(0, 0, 0, 48).Children(ui.Wrapped(why, c.Muted, w-60).SizePx(12)))
-	}
-	page.Children(row(&p.follow, "Follow the system", "Dark or light as the system is. Choose one theme for each.", s.followSystem))
+	page.Children(s.switchRow(&p.follow, "Follow the system", "Dark or light as the system is. Choose one theme for each.", w-10, s.followSystem))
 	for i, x := range s.opts.ThemeSwitches {
-		page.Children(row(p.switches[i], x.Title, x.Why, x.Set))
+		page.Children(s.switchRow(p.switches[i], x.Title, x.Why, w-10, x.Set))
 	}
 	for _, dark := range []bool{true, false} {
 		title := "Light"
