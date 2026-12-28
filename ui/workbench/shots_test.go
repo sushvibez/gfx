@@ -221,6 +221,12 @@ func TestScreens(t *testing.T) {
 			runScene(t, s)
 			s.StartRun("=Web")
 		}},
+		{"runasklong", []size{std, narrow, tiny}, func(s *Workbench) {
+			runScene(t, s)
+			write(t, s.Project(), map[string]string{"package.json": `{"scripts": {"dev": "` +
+				strings.Repeat("vite build --mode production --outDir dist && ", 12) + strings.Repeat("x", 300) + `"}}`})
+			s.StartRun("=Web")
+		}},
 		{"runmenu", []size{std}, func(s *Workbench) {
 			runScene(t, s)
 			s.openBar(true)
@@ -263,6 +269,14 @@ func TestScreens(t *testing.T) {
 					colors := map[uint32]bool{}
 					for i := 0; i+3 < len(img.Pix); i += 4 * 7 {
 						colors[uint32(img.Pix[i])<<16|uint32(img.Pix[i+1])<<8|uint32(img.Pix[i+2])] = true
+					}
+					if d := s.dialog; d != nil && d.ask != nil {
+						if z == std && d.scroll.MaxY() > 0 {
+							t.Errorf("the question is cut by %v", d.scroll.MaxY())
+						}
+						if high := d.scroll.ViewH(); high < 100 || high+112 > float32(z.h) {
+							t.Errorf("%v of the question leave no room for the buttons", high)
+						}
 					}
 					if len(colors) < 40 {
 						t.Errorf("only %d colours: nothing drawn", len(colors))

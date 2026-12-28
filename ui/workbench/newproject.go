@@ -246,7 +246,7 @@ func (s *Workbench) newProjectView(f *newForm, w float32) ui.Element {
 		}
 	}
 	// In a low window it scrolls, so that the buttons stay in it.
-	return ui.Scroll(&f.scroll).W(w).FitWindow(170).BarColor(barColor).Children(col)
+	return ui.Scroll(&f.scroll).W(w).FitWindow(85).BarColor(barColor).Children(col)
 }
 
 // newLine reports whether Enter belongs to the field with the keyboard: one of

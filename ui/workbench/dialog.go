@@ -36,9 +36,10 @@ type dialog struct {
 	key      func(app.Key) bool             // of view, before anything else
 	line     *ui.InputState                 // of Prompt
 	settings *settingsView
-	wide     bool       // view has much in it
-	runs     *runEditor // that view shows
-	ask      []askPart  // that view shows
+	wide     bool           // view has much in it
+	runs     *runEditor     // that view shows
+	ask      []askPart      // that view shows
+	scroll   ui.ScrollState // of ask
 }
 
 // listed begins a line of a dialog's text that is one of a list.

@@ -459,10 +459,9 @@ func (s *Workbench) askRun(r Run, c runs.Config) {
 	d := s.dialog
 	d.both = true
 	d.ask = runQuestion(r, c)
-	var scroll ui.ScrollState
 	d.view = func(w float32) ui.Element {
 		const bar = 12
-		col := ui.Div().Col().W(w - bar).Gap(10)
+		col := ui.Div().Col().W(w-bar).Gap(10).Padding(0, 0, 4, 0) // below, for the tails of the last line
 		for _, p := range d.ask {
 			col.Children(ui.Wrapped(p.say, s.colors.Muted, w-bar).SizePx(fontPx))
 			if len(p.lines) > 0 {
@@ -473,7 +472,8 @@ func (s *Workbench) askRun(r Run, c runs.Config) {
 				col.Children(box)
 			}
 		}
-		return ui.Scroll(&scroll).W(w).FitWindow(170).BarColor(barColor).Children(col)
+		// Around it are the title, the buttons and the edges of the box: 112.
+		return ui.Scroll(&d.scroll).W(w).FitWindow(70).BarColor(barColor).Children(col)
 	}
 }
 
