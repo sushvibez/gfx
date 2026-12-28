@@ -167,7 +167,7 @@ func TestGitHeight(t *testing.T) {
 }
 
 func TestMenuCommands(t *testing.T) {
-	w := open(t, Options{Menu: []string{"help.more", "not there"}})
+	w := open(t, Options{Menu: []string{"not there", "", "help.more", "", "not there", ""}})
 	if err := w.s.AddCommand(Command{ID: "help.more", Title: "More", Run: func() {}}); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,8 @@ func TestMenuCommands(t *testing.T) {
 	for _, x := range w.s.helpMenu() {
 		labels = append(labels, x.Label)
 	}
-	if n := len(labels); labels[n-2] != "More" || !strings.HasPrefix(labels[n-1], "About") {
+	// "" is a line, and there are never two of them.
+	if n := len(labels); n != 6 || labels[2] != "" || labels[3] != "More" || labels[4] != "" || !strings.HasPrefix(labels[5], "About") {
 		t.Errorf("%q", labels)
 	}
 }
