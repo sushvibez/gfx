@@ -54,6 +54,9 @@ type Options struct {
 	// NewFile makes new files of a kind, by the extension (".note"), where
 	// an empty file is not one. The path is free when it is called.
 	NewFile map[string]func(path string) error
+	// NewProjects is what "New project" offers beside a name and a folder;
+	// nil: nothing.
+	NewProjects *NewProjects
 	// NoExport is what the menu says beside Export while nothing in front
 	// can be exported ("Only drawings").
 	NoExport string

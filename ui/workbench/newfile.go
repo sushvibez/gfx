@@ -123,6 +123,10 @@ func (s *Workbench) newProject() {
 	if in == "" {
 		in, _ = os.UserHomeDir()
 	}
+	if s.opts.NewProjects != nil {
+		s.newProjectForm(in)
+		return
+	}
 	s.newProjectIn(in, "")
 }
 

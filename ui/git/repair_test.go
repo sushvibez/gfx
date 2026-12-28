@@ -27,7 +27,9 @@ func TestRepair(t *testing.T) {
 	if l, self := Linked(main); l != nil || self {
 		t.Error("a folder without a repository has worktrees")
 	}
-	run(main, "init", "-q")
+	if err := (Repo{Dir: main}).Init(); err != nil {
+		t.Fatal(err)
+	}
 	run(main, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "one")
 	run(main, "worktree", "add", "-q", beside)
 	run(main, "worktree", "add", "-q", filepath.Join(main, "in", "it"))

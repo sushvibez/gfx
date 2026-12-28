@@ -129,6 +129,9 @@ func (s *Workbench) dialogKey(ev app.KeyEvent) bool {
 	case app.KeyEscape:
 		s.cancelDialog()
 	case app.KeyEnter:
+		if d.typing && s.newLine(ev) {
+			return false
+		}
 		if d.careful && !d.chosen {
 			s.cancelDialog()
 			break

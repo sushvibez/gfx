@@ -40,9 +40,15 @@ func Linked(dir string) (worktrees []string, self bool) {
 }
 
 // Repair has git write the paths of a repository and its linked worktrees
-// anew, after one or the other was moved: worktrees are where they are now. It
-// is the only thing in this package that writes to a repository.
+// anew, after one or the other was moved: worktrees are where they are now.
+// This and Init are all in this package that writes to a repository.
 func (r Repo) Repair(worktrees []string) error {
 	_, err := r.Run("", append([]string{"worktree", "repair"}, worktrees...)...)
+	return err
+}
+
+// Init has git make a repository in the folder. Nothing is committed.
+func (r Repo) Init() error {
+	_, err := r.Run("", "init", "--quiet")
 	return err
 }

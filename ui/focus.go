@@ -313,6 +313,10 @@ func (s *InputState) RequestFocus() { s.focusReq = true }
 // it.
 func (u *UI) TextFocused() bool { return u.ctx.focus != nil }
 
+// MultilineFocused reports whether that field has several lines: Enter is a
+// new line there, where elsewhere a host may take it for "OK".
+func (u *UI) MultilineFocused() bool { return u.ctx.focus != nil && u.ctx.focus.multiline }
+
 // focusRange is a run of focusable indices [start, end).
 type focusRange struct{ start, end int }
 
