@@ -149,11 +149,6 @@ func (s *Workbench) fileMenu() []MenuItem {
 	} else {
 		recent.Items = append(recent.Items, MenuItem{}, MenuItem{Label: "Clear the list", Run: s.clearRecent})
 	}
-	name, _ := s.subject()
-	it := s.line("properties", "Of the selected...")
-	if name != "" {
-		it.Label = "Of " + name + "..."
-	}
 	project := []MenuItem{s.commandItem("project.close")}
 	if s.commands["project.rename"] != nil {
 		project = append(project, s.commandItem("project.rename"))
@@ -165,7 +160,7 @@ func (s *Workbench) fileMenu() []MenuItem {
 	}, project, []MenuItem{{},
 		s.commandItem("file.save"), s.commandItem("file.saveAll"), {},
 		s.commandItem("settings"),
-		{Label: "Properties", Icon: "info", Items: []MenuItem{s.line("project.properties", "Of the project..."), it}}, {},
+		{Label: "Properties", Icon: "info", Items: []MenuItem{s.commandItem("project.properties"), s.commandItem("properties")}}, {},
 		s.commandItem("export"), s.commandItem("print"), {},
 		s.commandItem("app.quit"),
 	})

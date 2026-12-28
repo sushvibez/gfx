@@ -34,6 +34,7 @@ func (d *drawing) HandleKey(app.KeyEvent) bool { return false }
 func (d *drawing) Close() error                { return nil }
 func (d *drawing) File() string                { return d.file }
 func (d *drawing) FileGone()                   {}
+func (d *drawing) Kind() string                { return "Drawing" }
 func (d *drawing) Properties(show func([]Property)) {
 	d.more = show
 	show([]Property{{"Layers", "2"}})
@@ -382,16 +383,36 @@ func TestProperties(t *testing.T) {
 			}
 		}
 	}
-	want(w.s.showProperties("it", dir, nil), "Content=2 files in 1 folder", "Size=2.9 KB (3 008 bytes)")
+	// The entry in the menu, the command in the palette and the window have
+	// one name.
+	named := func(id, name string) {
+		t.Helper()
+		if it := w.item(name + "..."); it.Disabled {
+			t.Errorf("%q can't be chosen: %s", it.Label, it.Why)
+		}
+		if !slices.ContainsFunc(w.s.paletteItems(), func(p paletteItem) bool { return p.title == name+"..." }) {
+			t.Errorf("no %q in the palette", name)
+		}
+		w.s.RunCommand(id)
+		w.frame()
+		if w.s.dialog == nil || w.s.dialog.title != name {
+			t.Fatalf("not the window %q: %+v", name, w.s.dialog)
+		}
+		w.key(0, app.KeyEscape, "")
+		w.frame()
+	}
+	if it := w.item("File properties..."); !it.Disabled || it.Why != "Nothing is selected" {
+		t.Errorf("without anything: %+v", it)
+	}
+	named("project.properties", "Project properties")
+	want(w.s.showProperties("Project", "it", dir, nil), "Name=it", "Content=2 files in 1 folder", "Size=2.9 KB (3 008 bytes)")
 	w.key(0, app.KeyEscape, "")
 
 	w.s.OpenFile(filepath.Join(dir, "a.txt"))
 	w.frame()
-	if name, _ := w.s.subject(); name != "a.txt" {
-		t.Errorf("the tab in front: %q", name)
-	}
+	named("properties", "File properties")
 	f := w.document("file:a.txt")
-	want(w.s.showProperties("a.txt", f.File(), f), "Size=8 bytes", "Encoding=UTF-8", "Lines=")
+	want(w.s.showProperties("File", "a.txt", f.File(), f), "Name=a.txt", "Size=8 bytes", "Encoding=UTF-8", "Lines=")
 	w.find("Close")
 	w.key(0, app.KeyEnter, "")
 	if w.s.dialog != nil {
@@ -399,11 +420,10 @@ func TestProperties(t *testing.T) {
 	}
 	w.selectFile(filepath.Join(dir, "sub"))
 	w.s.setFocus(FilesID)
-	if name, _ := w.s.subject(); name != "sub" {
-		t.Errorf("the row in the tree: %q", name)
-	}
+	named("properties", "Folder properties")
 	w.s.Open("drawing")
 	w.frame()
+	named("properties", "Drawing properties")
 	w.key(0, app.KeyEnter, "a")
 	w.frame()
 	w.find("Layers: 2")
@@ -483,7 +503,12 @@ func TestExport(t *testing.T) {
 func TestByExtension(t *testing.T) {
 	dir := t.TempDir()
 	write(t, dir, map[string]string{"a.plan": "a", "b.txt": "b"})
-	w := open(t, Options{Project: dir})
+	w := open(t, Options{Project: dir, FileKind: func(name string) string {
+		if filepath.Ext(name) == ".plan" {
+			return "Plan"
+		}
+		return ""
+	}})
 	w.register(FileTool())
 	var out []string
 	w.s.SetExporter(".plan", func(path string) ([]Export, string) {
@@ -508,6 +533,9 @@ func TestByExtension(t *testing.T) {
 	w.s.RunCommand("properties")
 	w.frame()
 	w.find("Rooms: 3")
+	if s := w.s.dialog.title; s != "Plan properties" {
+		t.Error(s)
+	}
 }
 
 func TestSettings(t *testing.T) {

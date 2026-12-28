@@ -356,7 +356,7 @@ func (s *Workbench) menuBox(m *menu, w float32) (ui.Element, float32) {
 // commandItem is a command as a menu line.
 func (s *Workbench) commandItem(id string) MenuItem {
 	c := s.commands[id]
-	it := MenuItem{Label: c.Title, Icon: c.Icon, Keys: s.keymap.Text(id), Disabled: c.Enabled != nil && !c.Enabled(), Run: c.Run}
+	it := MenuItem{Label: c.name(), Icon: c.Icon, Keys: s.keymap.Text(id), Disabled: c.Enabled != nil && !c.Enabled(), Run: c.Run}
 	if it.Disabled && c.Why != nil {
 		it.Why = c.Why()
 	}

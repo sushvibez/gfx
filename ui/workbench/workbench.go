@@ -63,6 +63,9 @@ type Options struct {
 	// FileIcon names the icon of a file in the Files window by its name,
 	// "" for the usual one.
 	FileIcon func(name string) string
+	// FileKind is the word for a file by its name ("Drawing"), which names
+	// its properties; "" for "File".
+	FileKind func(name string) string
 	// NoViewer are the endings (".stl") of files that only another program
 	// shows, even where they are written as text: their content is not read,
 	// nor offered as text. A Viewer or an opener for one of them wins.
@@ -110,6 +113,15 @@ type Command struct {
 	Run func()
 	// Runner offers it in the title bar's run list.
 	Runner bool
+
+	title func() string // in place of Title, where it depends on what is in front
+}
+
+func (c *Command) name() string {
+	if c.title != nil {
+		return c.title()
+	}
+	return c.Title
 }
 
 // Workbench is the window's state. It belongs to the UI goroutine, except
@@ -904,8 +916,8 @@ func (s *Workbench) addBuiltinCommands() {
 		{ID: "file.saveAll", Title: "Save all", Icon: "save", Keys: "Ctrl+Shift+S", Enabled: func() bool { return len(s.allKeepers()) > 0 }, Why: say("Nothing to save"),
 			Run: func() { s.saveKeepers(s.allKeepers()) }},
 		{ID: "settings", Title: "Settings...", Icon: "settings", Keys: "Ctrl+Alt+S", Run: func() { s.OpenSettings("") }},
-		{ID: "properties", Title: "Properties...", Icon: "info", Keys: "Alt+Enter", Enabled: func() bool { name, _ := s.subject(); return name != "" },
-			Why: say("Nothing is selected"), Run: s.showSelected},
+		{ID: "properties", Title: "File properties...", title: func() string { return s.propertiesTitle() + "..." }, Icon: "info", Keys: "Alt+Enter",
+			Enabled: func() bool { what, _ := s.subject(); return what != "" }, Why: say("Nothing is selected"), Run: s.showSelected},
 		{ID: "export", Title: "Export...", Icon: "up", Keys: "Ctrl+E", Enabled: func() bool { _, list, _ := s.exports(); return len(list) > 0 },
 			Why: func() string { _, _, why := s.exports(); return why }, Run: s.export},
 		{ID: "print", Title: "Print...", Enabled: func() bool { _, p, _ := s.prints(); return p != nil && !web },
@@ -913,7 +925,7 @@ func (s *Workbench) addBuiltinCommands() {
 		{ID: "project.new", Title: "New project...", Icon: "plus", Enabled: func() bool { return !web }, Why: noFolder, Run: s.newProject},
 		{ID: "project.open", Title: "Open project...", Icon: "files", Keys: "Ctrl+Shift+O", Enabled: s.canPickFolder, Why: noFolder, Run: s.pickFolder},
 		{ID: "project.close", Title: "Close project", Icon: "close", Enabled: inProject, Why: say("No project is open"), Run: func() { s.OpenProject("") }},
-		{ID: "project.properties", Title: "Properties of the project...", Icon: "projects", Enabled: inProject, Why: say("No project is open"), Run: s.projectProperties},
+		{ID: "project.properties", Title: "Project properties...", Icon: "projects", Enabled: inProject, Why: say("No project is open"), Run: s.projectProperties},
 		{ID: "project.next", Title: "Next project", Icon: "right", Keys: "Ctrl+Alt+PgDown", Reserved: true, Enabled: several, Why: say("No other is open"), Run: func() { s.win.step(1) }},
 		{ID: "project.previous", Title: "Previous project", Icon: "right", Keys: "Ctrl+Alt+PgUp", Reserved: true, Enabled: several, Why: say("No other is open"), Run: func() { s.win.step(-1) }},
 		{ID: "tab.next", Title: "Next tab", Icon: "right", Keys: "Ctrl+Tab", Reserved: true, Run: func() { s.stepTab(1) }},
