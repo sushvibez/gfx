@@ -632,7 +632,7 @@ func (s *Workbench) join(a *uishell.App) {
 
 // leave stops drawing and input. Everything else goes on.
 func (s *Workbench) leave() {
-	s.menu, s.palette = nil, nil
+	s.menu, s.bar, s.palette = nil, nil, nil
 	s.cancelDrag()
 	s.resizing = false
 	for _, id := range s.framed {

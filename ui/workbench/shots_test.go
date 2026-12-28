@@ -158,7 +158,38 @@ func TestScreens(t *testing.T) {
 		}},
 		{"palette", []size{std, narrow}, func(s *Workbench) { s.openPalette() }},
 		{"menu", []size{std}, func(s *Workbench) { s.OpenMenuRight(1390, 90, s.paneMenu(chatID)) }},
-		{"mainmenu", []size{std}, func(s *Workbench) { s.OpenMenu(40, 40, s.mainMenu()) }},
+		{"menubar", []size{std}, func(s *Workbench) { s.openBar(false) }},
+		{"filemenu", []size{std, narrow}, func(s *Workbench) {
+			s.recent = []string{filepath.Join(repo, "one"), filepath.Join(repo, "two")}
+			s.openBar(true)
+			s.menu.open(2)
+		}},
+		{"windowmenu", []size{std}, func(s *Workbench) { s.openBar(true); s.barTo(1, true) }},
+		{"helpmenu", []size{std}, func(s *Workbench) { s.openBar(true); s.barTo(2, true) }},
+		{"settings", []size{std, tiny}, func(s *Workbench) {
+			on := true
+			s.AddSettings(SettingsPage{"Notices", []Setting{
+				{Title: "Show notices", Why: "One when something waits, while the window is behind another.", On: func() bool { return on }, Set: func(v bool) { on = v }},
+				{Title: "The folder to look in", Why: "New versions are looked for there.", Folder: func() string { return filepath.Join(repo, "new") }, SetFolder: func(string) {}}}})
+			s.OpenSettings("Notices")
+		}},
+		{"newfile", []size{std}, func(s *Workbench) {
+			s.newFile()
+			s.dialog.line.SetText("a/b")
+			s.acceptDialog()
+		}},
+		{"properties", []size{std, tiny}, func(s *Workbench) { s.projectProperties() }},
+		{"export", []size{std}, func(s *Workbench) {
+			if err := s.Register(Tool{ID: "drawing", Title: "Drawing", New: func(Context) (Pane, error) { return &drawing{}, nil }}); err != nil {
+				t.Fatal(err)
+			}
+			s.Open("drawing")
+			s.w, s.h = 1437, 851
+			s.View()
+			s.export()
+		}},
+		{"keys", []size{std}, func(s *Workbench) { s.showKeys() }},
+		{"about", []size{std}, func(s *Workbench) { s.showAbout() }},
 		{"folder", []size{std}, func(s *Workbench) { s.pickFolder() }},
 		{"ask", []size{std}, func(s *Workbench) { s.Ask("Close Canvas?", "Work in it is not saved.", "Close", func() {}) }},
 		{"drag", []size{std}, func(s *Workbench) {
@@ -171,7 +202,7 @@ func TestScreens(t *testing.T) {
 		{"noproject", []size{std}, func(s *Workbench) { s.openProject("") }},
 	} {
 		for _, theme := range []string{"dark", "light"} {
-			if theme == "light" && sc.name != "first" && sc.name != "full" && sc.name != "notes" && sc.name != "tabs" && sc.name != "tabsbar" {
+			if theme == "light" && sc.name != "first" && sc.name != "full" && sc.name != "notes" && sc.name != "tabs" && sc.name != "tabsbar" && sc.name != "filemenu" && sc.name != "export" && sc.name != "newfile" {
 				continue // the same shapes in the same colours as those
 			}
 			for _, z := range sc.sizes {

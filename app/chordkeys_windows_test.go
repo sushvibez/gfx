@@ -119,6 +119,44 @@ func TestWin32ChordRunes(t *testing.T) {
 	if passed != 2 {
 		t.Error("Alt+F4 no longer reaches the system")
 	}
+
+	// Alt by itself is KeyMenu, and the system menu does not open; as a part
+	// of anything else it is not.
+	w.KeyEvents()
+	clear(held)
+	held[alt] = true
+	passed = 0
+	tap := func(between func()) int {
+		send(wmSysKeyDown, alt)
+		between()
+		send(wmSysKeyUp, alt)
+		n := 0
+		for _, k := range w.KeyEvents() {
+			if k.Key == KeyMenu {
+				n++
+			}
+		}
+		return n
+	}
+	if n := tap(func() {}); n != 2 || passed != 1 {
+		t.Errorf("Alt by itself: %d events of KeyMenu, want its press and release; %d messages went on, want its press", n, passed)
+	}
+	for what, between := range map[string]func(){
+		"Alt+F4":          func() { send(wmSysKeyDown, 0x73); send(wmSysKeyUp, 0x73) },
+		"Alt+Space":       func() { send(wmSysKeyDown, ' ') },
+		"Alt with a drag": func() { send(wmLButtonDown, 1); send(wmLButtonUp, 0) },
+		"Alt+Tab":         func() { send(wmKillFocus, 0) },
+	} {
+		if n := tap(between); n != 0 {
+			t.Errorf("%s is KeyMenu too", what)
+		}
+	}
+	held[ctrl] = true
+	send(wmKeyDown, alt)
+	send(wmKeyUp, alt)
+	if got := w.KeyEvents(); len(got) != 0 {
+		t.Errorf("AltGr by itself: %+v", got)
+	}
 }
 
 // The layout of this machine, through the real ToUnicode: some symbol key

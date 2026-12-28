@@ -11,30 +11,44 @@ import (
 )
 
 // MenuItem is a line of a popup menu. An empty Label is a separator; a
-// line without Run is a heading.
+// line without Run and Items is a heading.
 type MenuItem struct {
 	Label, Keys, Icon string
 	Avatar            string // a name, drawn as its coloured initial in place of Icon
 	Detail            string // after the label, dim
 	Note              string // at the end, with a yellow dot: it wants attention
+	Why               string // beside it while it is Disabled: the reason
 	Checked, Disabled bool
 	Run               func()
-	Close             func() // an x at the end does this; the menu stays
+	Close             func()     // an x at the end does this; the menu stays
+	Items             []MenuItem // the menu that it opens beside it, in place of Run
 }
 
 type menu struct {
 	items []MenuItem
 	x, y  float32
-	right bool // x is the menu's right edge
-	hl    int  // the item the arrow keys are on, -1 none
+	right bool  // x is the menu's right edge
+	hl    int   // the item the arrow keys are on, -1 none
+	sub   *menu // that the item hl has opened
 
 	scroll ui.ScrollState // of a menu taller than the window
 	follow bool           // bring the item hl into view
+
+	at  dock.Rect // where it is drawn
+	hlY float32   // of the item hl in it
+}
+
+// last is the menu that was opened last, which has the keys.
+func (m *menu) last() *menu {
+	for m.sub != nil {
+		m = m.sub
+	}
+	return m
 }
 
 // OpenMenu opens a menu with its top left corner at a window position.
 func (s *Workbench) OpenMenu(x, y float32, items []MenuItem) {
-	s.menu = &menu{items: items, x: x, y: y, hl: -1}
+	s.menu, s.bar = &menu{items: items, x: x, y: y, hl: -1}, nil
 	s.Redraw()
 }
 
@@ -44,54 +58,150 @@ func (s *Workbench) OpenMenuRight(x, y float32, items []MenuItem) {
 	s.menu.right = true
 }
 
-func (s *Workbench) closeMenu() { s.menu = nil; s.Redraw() }
+func (s *Workbench) closeMenu() { s.menu, s.bar = nil, nil; s.Redraw() }
 
-func (it MenuItem) can() bool { return it.Run != nil && !it.Disabled }
+func (it MenuItem) can() bool { return (it.Run != nil || len(it.Items) > 0) && !it.Disabled }
 
-func (s *Workbench) pickMenu(i int) {
-	it := s.menu.items[i]
-	if !it.can() {
-		return
+func (s *Workbench) pickMenu(m *menu, i int) {
+	it := m.items[i]
+	switch {
+	case !it.can():
+	case len(it.Items) > 0:
+		m.open(i)
+		s.Redraw()
+	default:
+		s.closeMenu()
+		it.Run()
 	}
-	s.closeMenu()
-	it.Run()
 }
 
-// menuKey moves through the open menu.
-func (s *Workbench) menuKey(ev app.KeyEvent) bool {
-	m := s.menu
-	step := func(d int) {
-		for n, i := 0, m.hl; n < len(m.items); n++ {
-			if i += d; i < 0 {
-				i = len(m.items) - 1
-			} else if i >= len(m.items) {
-				i = 0
-			}
-			if m.items[i].can() {
-				m.hl, m.follow = i, true
-				break
-			}
+// open opens the menu of an item that has one.
+func (m *menu) open(i int) {
+	m.hl, m.sub = i, &menu{items: m.items[i].Items, hl: -1}
+}
+
+// step moves the arrow keys' item.
+func (m *menu) step(d int) {
+	for n, i := 0, m.hl; n < len(m.items); n++ {
+		if i += d; i < 0 {
+			i = len(m.items) - 1
+		} else if i >= len(m.items) {
+			i = 0
 		}
-		s.Redraw()
+		if m.items[i].can() {
+			m.hl, m.follow = i, true
+			return
+		}
 	}
+}
+
+// menuOver follows the pointer, once it moves: an item under one that rests
+// does not take the keys' place.
+func (s *Workbench) menuOver(m *menu, i int) {
+	if !s.pointing || m.hl == i && (m.sub != nil) == (len(m.items[i].Items) > 0) {
+		return
+	}
+	m.hl, m.sub = i, nil
+	if it := m.items[i]; !it.can() {
+		m.hl = -1
+	} else if len(it.Items) > 0 {
+		m.open(i)
+	}
+	s.Redraw()
+}
+
+// menuKey moves through the open menus.
+func (s *Workbench) menuKey(ev app.KeyEvent) bool {
+	if !ev.Down {
+		return true
+	}
+	if s.menu == nil {
+		s.barKey(ev)
+		return true
+	}
+	m := s.menu.last()
+	defer s.Redraw()
 	switch ev.Key {
 	case app.KeyDown:
-		step(1)
+		m.step(1)
 	case app.KeyUp:
-		step(-1)
+		m.step(-1)
+	case app.KeyRight:
+		if m.hl >= 0 && len(m.items[m.hl].Items) > 0 {
+			m.open(m.hl)
+			m.sub.step(1)
+		} else if s.bar != nil {
+			s.barTo(s.bar.at+1, true)
+			s.menu.step(1)
+		}
+	case app.KeyLeft:
+		if m != s.menu {
+			s.closeLast()
+		} else if s.bar != nil {
+			s.barTo(s.bar.at-1, true)
+			s.menu.step(1)
+		}
 	case app.KeyEnter:
 		if m.hl >= 0 {
-			s.pickMenu(m.hl)
+			if s.pickMenu(m, m.hl); m.sub != nil {
+				m.sub.step(1)
+			}
 		}
 	case app.KeyEscape:
-		s.closeMenu()
+		if m == s.menu {
+			s.closeMenu()
+		} else {
+			s.closeLast()
+		}
 	}
 	return true
 }
 
-func (s *Workbench) menuView() ui.Element {
-	c, m := s.colors, s.menu
-	w := float32(170)
+// closeLast closes the menu that was opened last, beside another.
+func (s *Workbench) closeLast() {
+	for m := s.menu; m.sub != nil; m = m.sub {
+		if m.sub.sub == nil {
+			m.sub = nil
+			return
+		}
+	}
+}
+
+// menuViews are the open menus. The first closes them all at a click beside
+// them.
+func (s *Workbench) menuViews() []ui.Element {
+	if s.menu == nil {
+		return nil
+	}
+	dismiss := s.closeMenu
+	var out []ui.Element
+	var up *menu
+	for m := s.menu; m != nil; up, m = m, m.sub {
+		w := s.menuWidth(m)
+		box, h := s.menuBox(m, w)
+		x, y := m.x, m.y
+		if m.right {
+			x -= w
+		}
+		if up != nil {
+			x, y = up.at.X+up.at.W-4, up.at.Y+up.hlY-up.scroll.Y
+			if x+w > s.w {
+				x = up.at.X - w + 4
+			}
+		}
+		m.at = dock.Rect{X: max(min(x, s.w-w), 4), Y: max(min(y, s.h-h), 0), W: w, H: h}
+		out = append(out, ui.PositionedModal(box, m.at.X, m.at.Y, ui.RGBA{}, dismiss))
+		dismiss = nil
+	}
+	return out
+}
+
+const whyPx = 11 // the size of the reasons in a menu
+
+func (s *Workbench) whyWidth(t string) float32 { return s.textWidth(t) * whyPx / fontPx }
+
+func (s *Workbench) menuWidth(m *menu) float32 {
+	w, most := float32(170), float32(420)
 	for _, it := range m.items {
 		need := 12 + 24 + s.textWidth(it.Label) + 16
 		if it.Keys != "" {
@@ -109,9 +219,21 @@ func (s *Workbench) menuView() ui.Element {
 		if it.Close != nil {
 			need += 34
 		}
+		if len(it.Items) > 0 {
+			need += 24
+		}
+		if it.Disabled && it.Why != "" {
+			need += 8 + s.whyWidth(it.Why)
+			most = 520
+		}
 		w = max(w, need+12)
 	}
-	w = min(w, 420, s.w-8)
+	return min(w, most, s.w-8)
+}
+
+// menuBox is a menu w wide, and its height.
+func (s *Workbench) menuBox(m *menu, w float32) (ui.Element, float32) {
+	c := s.colors
 	box := ui.Div().Col().W(w).P(6).Rounded(8).Bg(c.Popup).Border(1, c.PopupLine).Shadow(20, 0, 8, ui.RGBA{A: 0.4}).Role(ui.RoleMenu, "")
 	rows := ui.Div().Col().W(w - 12)
 	var h, at float32 // of the rows so far, and where the item hl is
@@ -124,7 +246,7 @@ func (s *Workbench) menuView() ui.Element {
 			rows.Children(ui.Div().H(9).PadXY(6, 4).Children(ui.Div().H(1).Bg(c.PopupLine)))
 			continue
 		}
-		if it.Run == nil {
+		if it.Run == nil && len(it.Items) == 0 && !it.Disabled {
 			h += 24
 			rows.Children(ui.Div().Row().H(24).PadXY(8, 0).ItemsCenter().Children(ui.Text(it.Label, c.Faint).SizePx(12)))
 			continue
@@ -135,12 +257,24 @@ func (s *Workbench) menuView() ui.Element {
 		if it.Disabled {
 			fg, ic = c.Faint, c.Faint
 		} else {
-			row.HoverBg(c.PopupRow).OnClick(func() { s.pickMenu(i) })
+			row.HoverBg(c.PopupRow).OnClick(func() { s.pickMenu(m, i) })
 		}
+		row.OnHoverMove(func(float32, float32) { s.menuOver(m, i) })
 		if m.hl == i {
 			row.Bg(c.PopupRow)
 		}
-		row.Access(ui.Access{Role: ui.RoleMenuItem, Name: it.Label, Disabled: it.Disabled, Checked: -1, Expanded: -1})
+		expanded := int8(-1)
+		if len(it.Items) > 0 {
+			expanded = 0
+			if m.sub != nil && m.hl == i {
+				expanded = 1
+			}
+		}
+		why := ""
+		if it.Disabled {
+			why = it.Why
+		}
+		row.Access(ui.Access{Role: ui.RoleMenuItem, Name: it.Label, Description: why, Disabled: it.Disabled, Checked: -1, Expanded: expanded})
 		switch {
 		case it.Avatar != "":
 			row.Children(s.avatar(it.Avatar, 16))
@@ -165,8 +299,14 @@ func (s *Workbench) menuView() ui.Element {
 		if it.Close != nil {
 			room -= 34
 		}
+		if len(it.Items) > 0 {
+			room -= 24
+		}
 		label := s.elide(it.Label, room)
 		row.Children(s.text(label, fg))
+		if why != "" {
+			row.Children(ui.Text(why, c.Faint).SizePx(whyPx).Truncate())
+		}
 		if left := room - s.textWidth(label) - 8; it.Detail != "" && left > 30 {
 			row.Children(s.text(s.elide(it.Detail, left), c.Faint))
 		}
@@ -184,9 +324,14 @@ func (s *Workbench) menuView() ui.Element {
 			row.Children(ui.Div().Size(18, 18).Rounded(4).JustifyCenter().ItemsCenter().HoverBg(c.Press).OnClick(it.Close).
 				Role(ui.RoleButton, "Close "+it.Label).Children(Icon("close", 14, c.Muted)))
 		}
+		if len(it.Items) > 0 {
+			row.Children(Icon("right", 14, c.Muted))
+		}
 		rows.Children(row)
 	}
-	if room := s.h - 8 - 12; h > room {
+	m.hlY = at
+	room := s.h - 8 - 12
+	if h > room {
 		if m.follow {
 			m.scroll.Y = max(min(m.scroll.Y, at), at+28-room)
 		}
@@ -195,36 +340,17 @@ func (s *Workbench) menuView() ui.Element {
 		box.Children(rows)
 	}
 	m.follow = false
-	x := m.x
-	if m.right {
-		x -= w
-	}
-	return ui.PositionedModal(box, max(x, 4), m.y, ui.RGBA{}, s.closeMenu)
+	return box, min(h, room) + 12
 }
 
 // commandItem is a command as a menu line.
 func (s *Workbench) commandItem(id string) MenuItem {
 	c := s.commands[id]
-	return MenuItem{Label: c.Title, Icon: c.Icon, Keys: s.keymap.Text(id), Disabled: c.Enabled != nil && !c.Enabled(), Run: c.Run}
-}
-
-func (s *Workbench) mainMenu() []MenuItem {
-	items := []MenuItem{
-		s.commandItem("project.open"), s.commandItem("project.close"), {},
-		s.commandItem("palette"), {},
-		s.commandItem("tab.close"), s.commandItem("tab.splitRight"), s.commandItem("tab.splitDown"), {},
-		s.commandItem("layout.hideTools"), s.commandItem("layout.reset"), {},
+	it := MenuItem{Label: c.Title, Icon: c.Icon, Keys: s.keymap.Text(id), Disabled: c.Enabled != nil && !c.Enabled(), Run: c.Run}
+	if it.Disabled && c.Why != nil {
+		it.Why = c.Why()
 	}
-	for _, id := range s.opts.Menu {
-		if s.commands[id] != nil {
-			items = append(items, s.commandItem(id))
-		}
-	}
-	return append(items, s.commandItem("app.quit"))
-}
-
-func (s *Workbench) settingsMenu() []MenuItem {
-	return []MenuItem{s.commandItem("themes"), {}, s.commandItem("layout.reset"), s.commandItem("palette")}
+	return it
 }
 
 func (s *Workbench) projectMenu(x, y float32) {
@@ -232,9 +358,7 @@ func (s *Workbench) projectMenu(x, y float32) {
 	if s.project != "" {
 		items = append(items, s.commandItem("project.close"))
 	}
-	open := func(string) bool { return false }
 	if w := s.win; w != nil {
-		open = func(p string) bool { return w.find(p) != nil }
 		items = append(items, MenuItem{}, MenuItem{Label: "Open projects"})
 		for _, p := range w.list {
 			it := MenuItem{Label: nameOf(p.path), Avatar: nameOf(p.path), Checked: p == w.cur, Run: func() {
@@ -249,20 +373,28 @@ func (s *Workbench) projectMenu(x, y float32) {
 			items = append(items, it)
 		}
 	}
-	var recent []MenuItem
-	for _, p := range s.recent {
-		if len(recent) == 8 {
-			break
-		}
-		if !open(p) {
-			recent = append(recent, MenuItem{Label: filepath.Base(p), Avatar: filepath.Base(p), Detail: filepath.Dir(p),
-				Disabled: s.project != "" && SamePath(p, s.project), Run: func() { s.OpenProject(p) }})
-		}
-	}
-	if len(recent) > 0 {
+	if recent := s.recentItems(); len(recent) > 0 {
 		items = append(append(items, MenuItem{}, MenuItem{Label: "Recent projects"}), recent...)
 	}
 	s.OpenMenu(x, y, items)
+}
+
+// isOpen: the project is one of those that are open.
+func (s *Workbench) isOpen(p string) bool {
+	return s.project != "" && SamePath(p, s.project) || s.win != nil && s.win.find(p) != nil
+}
+
+// recentItems are the last projects that are not open.
+func (s *Workbench) recentItems() (out []MenuItem) {
+	for _, p := range s.recent {
+		if len(out) == 8 {
+			break
+		}
+		if !s.isOpen(p) {
+			out = append(out, MenuItem{Label: filepath.Base(p), Avatar: filepath.Base(p), Detail: filepath.Dir(p), Run: func() { s.OpenProject(p) }})
+		}
+	}
+	return out
 }
 
 // waitDot marks what waits for the user.

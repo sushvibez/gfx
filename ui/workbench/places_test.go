@@ -121,15 +121,15 @@ func TestGitHeight(t *testing.T) {
 }
 
 func TestMenuCommands(t *testing.T) {
-	w := open(t, Options{Menu: []string{"help.about", "not there"}})
-	if err := w.s.AddCommand(Command{ID: "help.about", Title: "About", Run: func() {}}); err != nil {
+	w := open(t, Options{Menu: []string{"help.more", "not there"}})
+	if err := w.s.AddCommand(Command{ID: "help.more", Title: "More", Run: func() {}}); err != nil {
 		t.Fatal(err)
 	}
 	var labels []string
-	for _, x := range w.s.mainMenu() {
+	for _, x := range w.s.helpMenu() {
 		labels = append(labels, x.Label)
 	}
-	if n := len(labels); labels[n-2] != "About" || !strings.HasPrefix(labels[n-1], "Exit") {
+	if n := len(labels); labels[n-2] != "More" || !strings.HasPrefix(labels[n-1], "About") {
 		t.Errorf("%q", labels)
 	}
 }

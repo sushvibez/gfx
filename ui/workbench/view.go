@@ -166,8 +166,11 @@ func (s *Workbench) View() ui.Element {
 	switch {
 	case s.dialog != nil:
 		root.Children(s.dialogView())
-	case s.menu != nil:
-		root.Children(s.menuView())
+	case s.menu != nil || s.bar != nil:
+		root.Children(s.menuViews()...)
+		if s.bar != nil {
+			root.Children(s.barView())
+		}
 	case s.palette != nil:
 		root.Children(s.paletteView())
 	}
@@ -189,12 +192,7 @@ func (s *Workbench) titleBar() ui.Element {
 	if logo := s.logo(); logo != nil {
 		left.Children(logo)
 	}
-	var mainBtn *ui.DivEl
-	mainBtn = s.button("menu", "Main menu", railBtn, c.Icon, func() {
-		r := mainBtn.Rect()
-		s.OpenMenu(r.X, r.Y+r.H+4, s.mainMenu())
-	})
-	left.Children(mainBtn)
+	left.Children(s.button("menu", "Main menu", railBtn, c.Icon, func() { s.openBar(true) }))
 	name, nameW := "No folder open", float32(220)
 	if s.w < 700 {
 		nameW = 90
@@ -210,8 +208,10 @@ func (s *Workbench) titleBar() ui.Element {
 		tip = "Switch project: another one waits for you"
 		els = append(els, s.waitDot())
 	}
-	left.Children(pill(tip, s.projectMenu, append(els, chev())...))
-	if s.git.branch != "" && s.w >= 860 {
+	if s.bar == nil { // else its titles are here
+		left.Children(pill(tip, s.projectMenu, append(els, chev())...))
+	}
+	if s.git.branch != "" && s.w >= 860 && s.bar == nil {
 		left.Children(pill("Git", func(x, y float32) { s.Open(GitID) },
 			Icon("git", 16, c.Muted), s.text(s.elide(s.git.branch, 200), c.Text)))
 	}
@@ -230,11 +230,7 @@ func (s *Workbench) titleBar() ui.Element {
 		right.Children(run, ui.Div().Size(1, 20).Bg(c.RailLine), ui.Div().Size(9, 1))
 		run.Padding(0, 9, 0, 0)
 	}
-	var gear *ui.DivEl
-	gear = s.button("settings", "Settings", railBtn, c.Icon, func() {
-		r := gear.Rect()
-		s.OpenMenuRight(r.X+r.W, r.Y+r.H+4, s.settingsMenu())
-	})
+	gear := s.button("settings", "Settings", railBtn, c.Icon, func() { s.OpenSettings("") })
 	right.Children(ui.Div().Row().Gap(10).ItemsCenter().Children(
 		s.button("search", s.tipKeys("Search commands", "palette"), railBtn, c.Icon, s.openPalette), gear), ui.Div().Size(10, 1))
 	win := func(name, tip string, hover ui.RGBA, run func()) ui.Element {
