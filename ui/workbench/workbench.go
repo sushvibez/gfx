@@ -149,6 +149,7 @@ type Workbench struct {
 	watch    fileWatch
 	openers  map[string]func(path string)
 	// by extension, see SetExporter and SetDescriber
+	printers   map[string]func(path string) (*Print, string)
 	exporters  map[string]func(path string) ([]Export, string)
 	describers map[string]func(path string, show func([]Property))
 
@@ -204,7 +205,7 @@ func New(o Options) *Workbench {
 	s := &Workbench{shared: &shared{}, opts: o, cfg: config{dir: o.ConfigDir}, tools: map[string]*Tool{}, panes: map[string]*held{},
 		commands: map[string]*Command{}, layout: dock.New(), freshLayout: true, w: 1280, h: 800,
 		tips: map[tipKey]*tipState{}, openers: map[string]func(string){}, tabRects: map[int][]dock.Rect{}, strips: map[int]*tabStrip{},
-		exporters: map[string]func(string) ([]Export, string){}, describers: map[string]func(string, func([]Property)){}}
+		printers: map[string]func(string) (*Print, string){}, exporters: map[string]func(string) ([]Export, string){}, describers: map[string]func(string, func([]Property)){}}
 	s.router.Map = &s.keymap
 	s.problems.s = s
 
@@ -894,6 +895,8 @@ func (s *Workbench) addBuiltinCommands() {
 			Why: say("Nothing is selected"), Run: s.showSelected},
 		{ID: "export", Title: "Export...", Icon: "up", Keys: "Ctrl+E", Enabled: func() bool { _, list, _ := s.exports(); return len(list) > 0 },
 			Why: func() string { _, _, why := s.exports(); return why }, Run: s.export},
+		{ID: "print", Title: "Print...", Enabled: func() bool { _, p, _ := s.prints(); return p != nil && !web },
+			Why: func() string { _, _, why := s.prints(); return why }, Run: s.print},
 		{ID: "project.new", Title: "New project...", Icon: "plus", Enabled: func() bool { return !web }, Why: noFolder, Run: s.newProject},
 		{ID: "project.open", Title: "Open project...", Icon: "files", Keys: "Ctrl+Shift+O", Enabled: s.canPickFolder, Why: noFolder, Run: s.pickFolder},
 		{ID: "project.close", Title: "Close project", Icon: "close", Enabled: inProject, Why: say("No project is open"), Run: func() { s.OpenProject("") }},

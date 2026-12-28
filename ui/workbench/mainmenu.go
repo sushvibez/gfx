@@ -164,7 +164,7 @@ func (s *Workbench) fileMenu() []MenuItem {
 		s.commandItem("file.save"), s.commandItem("file.saveAll"), {},
 		s.commandItem("settings"),
 		{Label: "Properties", Icon: "info", Items: []MenuItem{s.line("project.properties", "Of the project..."), it}}, {},
-		s.commandItem("export"), {},
+		s.commandItem("export"), s.commandItem("print"), {},
 		s.commandItem("app.quit"),
 	})
 }
