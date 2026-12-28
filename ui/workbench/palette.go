@@ -49,7 +49,7 @@ func (s *Workbench) paletteItems() []paletteItem {
 		if id == "palette" || c.Enabled != nil && !c.Enabled() {
 			continue
 		}
-		out = append(out, paletteItem{title: c.Title, icon: c.Icon, keys: s.keymap.Text(id), run: c.Run})
+		out = append(out, paletteItem{title: c.name(), icon: c.Icon, keys: s.keymap.Text(id), run: c.Run})
 	}
 	for _, g := range s.layout.Groups() {
 		for _, id := range g.Tabs {

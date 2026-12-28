@@ -64,6 +64,9 @@ type Options struct {
 	// FileIcon names the icon of a file in the Files window by its name,
 	// "" for the usual one.
 	FileIcon func(name string) string
+	// FileKind is the word for a file by its name ("Drawing"), which names
+	// its properties; "" for "File".
+	FileKind func(name string) string
 	// NoViewer are the endings (".stl") of files that only another program
 	// shows, even where they are written as text: their content is not read,
 	// nor offered as text. A Viewer or an opener for one of them wins.
@@ -111,6 +114,15 @@ type Command struct {
 	Run func()
 	// Runner offers it in the title bar's run list.
 	Runner bool
+
+	title func() string // in place of Title, where it depends on what is in front
+}
+
+func (c *Command) name() string {
+	if c.title != nil {
+		return c.title()
+	}
+	return c.Title
 }
 
 // Workbench is the window's state. It belongs to the UI goroutine, except
@@ -156,6 +168,7 @@ type Workbench struct {
 	inner    innerRepos
 	marksNew int // counts the changes of git's and inner's marks
 	gone     goneFiles
+	lent     map[string]string // by tool window (Lend): the one whose place it has
 	watch    fileWatch
 	names    fileNames
 	openers  map[string]func(path string)
@@ -202,6 +215,7 @@ type Workbench struct {
 	notes    *pad    // nil until they are asked for
 	naming   *nameEdit
 
+	choosing  bool   // the system's file dialog is open, or on its way
 	message   string // the status bar's transient text
 	messageAt time.Time
 	closing   bool // the window may close without asking
@@ -375,7 +389,7 @@ func (s *Workbench) openProject(path string) {
 	s.unwatch()
 	s.dropInner()
 	s.project, s.focus, s.git, s.names = path, "", gitState{}, fileNames{} // unwatch has ended the old list
-	s.gitAsk, s.gitAsked = nil, nil
+	s.gitAsk, s.gitAsked, s.lent = nil, nil, nil
 	s.firstLayout()
 	if s.cfg.dir != "" {
 		l, err := s.cfg.layouts().Load(path)
@@ -481,6 +495,7 @@ func (s *Workbench) Open(id string) {
 		s.Say("Nothing can show " + id)
 		return
 	}
+	delete(s.lent, id) // it was asked for: it stays
 	s.layout.Show(id)
 	if g := s.layout.GroupOf(id); g != nil && s.strips[g.ID] != nil {
 		s.strips[g.ID].active = "" // bring its tab into view
@@ -521,6 +536,36 @@ func (s *Workbench) Show(id string) {
 	s.layout.Show(id)
 	s.layoutChanged()
 	s.focusShown() // it may have taken the place of the pane with the keyboard
+}
+
+// Lend is Show for a while: GiveBack brings back the tool window whose place
+// it took. It is for one that has the fields of what the user is doing.
+func (s *Workbench) Lend(id string) {
+	side := s.layout.HomeOf(id)
+	was := s.layout.Open[side]
+	if side == "" || s.Showing(id) {
+		return
+	}
+	s.Show(id)
+	if delete(s.lent, id); was != "" && s.layout.Open[side] == id {
+		if s.lent == nil {
+			s.lent = map[string]string{}
+		}
+		s.lent[id] = was
+	}
+}
+
+// GiveBack ends Lend. It does nothing when the user has asked for the tool
+// window meanwhile, has closed it, or has put something else there.
+func (s *Workbench) GiveBack(id string) {
+	was, side := s.lent[id], s.layout.HomeOf(id)
+	delete(s.lent, id)
+	if was == "" || s.layout.Open[side] != id || s.layout.HomeOf(was) != side || s.layout.PlaceOf(was) != "" || !s.known(was) {
+		return
+	}
+	s.layout.Open[side] = was
+	s.layoutChanged()
+	s.focusShown()
 }
 
 // Showing reports whether a pane has its place in the window now: a tool
@@ -927,8 +972,8 @@ func (s *Workbench) addBuiltinCommands() {
 		{ID: "file.saveAll", Title: "Save all", Icon: "save", Keys: "Ctrl+Shift+S", Enabled: func() bool { return len(s.allKeepers()) > 0 }, Why: say("Nothing to save"),
 			Run: func() { s.saveKeepers(s.allKeepers()) }},
 		{ID: "settings", Title: "Settings...", Icon: "settings", Keys: "Ctrl+Alt+S", Run: func() { s.OpenSettings("") }},
-		{ID: "properties", Title: "Properties...", Icon: "info", Keys: "Alt+Enter", Enabled: func() bool { name, _ := s.subject(); return name != "" },
-			Why: say("Nothing is selected"), Run: s.showSelected},
+		{ID: "properties", Title: "File properties...", title: func() string { return s.propertiesTitle() + "..." }, Icon: "info", Keys: "Alt+Enter",
+			Enabled: func() bool { what, _ := s.subject(); return what != "" }, Why: say("Nothing is selected"), Run: s.showSelected},
 		{ID: "export", Title: "Export...", Icon: "up", Keys: "Ctrl+E", Enabled: func() bool { _, list, _ := s.exports(); return len(list) > 0 },
 			Why: func() string { _, _, why := s.exports(); return why }, Run: s.export},
 		{ID: "print", Title: "Print...", Enabled: func() bool { _, p, _ := s.prints(); return p != nil && !web },
@@ -936,7 +981,7 @@ func (s *Workbench) addBuiltinCommands() {
 		{ID: "project.new", Title: "New project...", Icon: "plus", Enabled: func() bool { return !web }, Why: noFolder, Run: s.newProject},
 		{ID: "project.open", Title: "Open project...", Icon: "files", Keys: "Ctrl+Shift+O", Enabled: s.canPickFolder, Why: noFolder, Run: s.pickFolder},
 		{ID: "project.close", Title: "Close project", Icon: "close", Enabled: inProject, Why: say("No project is open"), Run: func() { s.OpenProject("") }},
-		{ID: "project.properties", Title: "Properties of the project...", Icon: "projects", Enabled: inProject, Why: say("No project is open"), Run: s.projectProperties},
+		{ID: "project.properties", Title: "Project properties...", Icon: "projects", Enabled: inProject, Why: say("No project is open"), Run: s.projectProperties},
 		{ID: "project.next", Title: "Next project", Icon: "right", Keys: "Ctrl+Alt+PgDown", Reserved: true, Enabled: several, Why: say("No other is open"), Run: func() { s.win.step(1) }},
 		{ID: "project.previous", Title: "Previous project", Icon: "right", Keys: "Ctrl+Alt+PgUp", Reserved: true, Enabled: several, Why: say("No other is open"), Run: func() { s.win.step(-1) }},
 		{ID: "tab.next", Title: "Next tab", Icon: "right", Keys: "Ctrl+Tab", Reserved: true, Run: func() { s.stepTab(1) }},

@@ -356,7 +356,7 @@ func (s *Workbench) menuBox(m *menu, w float32) (ui.Element, float32) {
 // commandItem is a command as a menu line.
 func (s *Workbench) commandItem(id string) MenuItem {
 	c := s.commands[id]
-	it := MenuItem{Label: c.Title, Icon: c.Icon, Keys: s.keymap.Text(id), Disabled: c.Enabled != nil && !c.Enabled(), Run: c.Run}
+	it := MenuItem{Label: c.name(), Icon: c.Icon, Keys: s.keymap.Text(id), Disabled: c.Enabled != nil && !c.Enabled(), Run: c.Run}
 	if it.Disabled && c.Why != nil {
 		it.Why = c.Why()
 	}
@@ -442,8 +442,19 @@ func (s *Workbench) toolsMenu() []MenuItem {
 	return items
 }
 
-// paneMenu is what can be done with a pane's place.
+// paneMenu has a pane's own entries, and what can be done with its place.
 func (s *Workbench) paneMenu(id string) []MenuItem {
+	if h := s.panes[id]; h != nil {
+		if o, ok := h.pane.(Optioner); ok {
+			if own := o.Options(); len(own) > 0 {
+				return append(append(slices.Clone(own), MenuItem{}), s.placeMenu(id)...)
+			}
+		}
+	}
+	return s.placeMenu(id)
+}
+
+func (s *Workbench) placeMenu(id string) []MenuItem {
 	place := s.layout.PlaceOf(id)
 	move := func(label string, slot dock.Slot) MenuItem {
 		return MenuItem{Label: label, Checked: place == slot, Run: func() { s.MovePane(id, slot) }}

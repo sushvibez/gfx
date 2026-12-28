@@ -48,8 +48,13 @@ var (
 )
 
 // OpenFile shows the standard Windows open dialog, modal to the window,
-// and returns the chosen path. ok is false when the user cancelled.
+// and returns the chosen path. ok is false when the user cancelled. Call it
+// on another goroutine than the window's: until the dialog is there, which
+// can take many seconds when the shell has to load what other programs add to
+// it, nothing answers for the window otherwise, and no frame is drawn until it
+// is closed.
 func (w *Window) OpenFile(o FileDialogOptions) (path string, ok bool, err error) {
+	defer shellThread()()
 	// Filter: "Label\0*.a;*.b\0Label\0...\0\0".
 	var filter []uint16
 	for _, f := range o.Filters {
