@@ -44,7 +44,7 @@ func parseRules(text string) (out []rule) {
 		if line == "" {
 			continue
 		}
-		g, err := compile(line, foldCase, true, !r.name)
+		g, err := compile(line, foldCase, true)
 		if err != nil {
 			continue // it matches nothing, for Git too
 		}

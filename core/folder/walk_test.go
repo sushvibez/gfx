@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -60,7 +61,7 @@ func TestGlob(t *testing.T) {
 		{"[!a]", "/", false}, {`\*`, "*", true}, {`\*`, "a", false}, {`[\]]`, "]", true}, {`a\\b`, `a\b`, true},
 		{"?", "é", true}, {strings.Repeat("a*", 60) + "b", strings.Repeat("a", 3000), false},
 	} {
-		g, err := compile(c.pattern, false, false, false)
+		g, err := compile(c.pattern, false, false)
 		if err != nil {
 			t.Errorf("%s: %v", c.pattern, err)
 		} else if g.match(c.path) != c.want {
@@ -68,7 +69,7 @@ func TestGlob(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"[a", `a\`, "[[:no:]]", "["} {
-		if _, err := compile(bad, false, false, false); err == nil {
+		if _, err := compile(bad, false, false); err == nil {
 			t.Errorf("%s is a pattern", bad)
 		}
 	}
@@ -168,6 +169,43 @@ func TestLinks(t *testing.T) {
 	}
 }
 
+// looseStars finds the lines about which Git's versions differ: two stars
+// with something else than a "/" before them, and no sign before that.
+var looseStars = regexp.MustCompile(`(?m)^!?[^*?\[\\\n]*[^*?\[\\\n/!]\*\*`)
+
+// TestLooseStars: they are one star, as in Git 2.53 and its documentation.
+func TestLooseStars(t *testing.T) {
+	dir := t.TempDir()
+	tree(t, dir, "bar.txt", "b/f", "bx/f", "bx/y/x", "c")
+	all := []string{"b/f", "bar.txt", "bx/f", "bx/y/x", "c"}
+	for _, c := range []struct {
+		rule string
+		want []string
+	}{
+		{"/b**/*\n", []string{"bar.txt", "c"}},
+		{"/b**/*\r\n", []string{"bar.txt", "c"}},
+		{"b**/*\n", []string{"bar.txt", "c"}},
+		{"/b**/x\n", all}, // and not bx/y/x
+		{"/b**/f\n", []string{"bar.txt", "bx/y/x", "c"}},
+		{"/b**\n", []string{"c"}},
+	} {
+		if !looseStars.MatchString(c.rule) {
+			t.Errorf("%q would be asked of Git", c.rule)
+		}
+		tree(t, dir, ".gitignore="+c.rule)
+		got, _ := walked(t, dir, Options{})
+		got = slices.DeleteFunc(got, func(p string) bool { return p == ".gitignore" })
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%q leaves %q, not %q", c.rule, got, c.want)
+		}
+	}
+	for _, rule := range []string{"**/a\n", "!**/a\n", "/a/**\n", "a/**/b\n", "?**/a\n", "a*b\n"} {
+		if looseStars.MatchString(rule) {
+			t.Errorf("%q would not be asked of Git", rule)
+		}
+	}
+}
+
 // TestAgainstGit asks Git about random rules and files.
 func TestAgainstGit(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
@@ -210,7 +248,13 @@ func TestAgainstGit(t *testing.T) {
 			}
 			b.WriteString([]string{"\n", "\r\n", " \n", "/\n"}[r.IntN(4)])
 		}
-		return b.String()
+		var keep []string
+		for line := range strings.Lines(b.String()) {
+			if !looseStars.MatchString(line) {
+				keep = append(keep, line)
+			}
+		}
+		return strings.Join(keep, "")
 	}
 	rounds := 60
 	if testing.Short() {
@@ -259,7 +303,7 @@ func FuzzGlob(f *testing.F) {
 	f.Add("a/**/[!b]*", "a/x/y")
 	f.Add(`**/*?\*[]-a]`, "é/*")
 	f.Fuzz(func(t *testing.T, p, s string) {
-		if g, err := compile(p, true, len(p)%2 == 0, true); err == nil {
+		if g, err := compile(p, true, len(p)%2 == 0); err == nil {
 			g.match(s)
 		}
 		parseRules(p)

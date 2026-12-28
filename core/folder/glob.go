@@ -48,18 +48,15 @@ type set struct {
 
 var errGlob = errors.New("no end of [ or \\")
 
-// compile reads a pattern. git is for one from an ignore file, and whole for
-// one that is for whole paths there and not for names.
-func compile(s string, fold, git, whole bool) (*glob, error) {
+// compile reads a pattern. git is for one from an ignore file.
+func compile(s string, fold, git bool) (*glob, error) {
 	g := &glob{fold: fold, bytes: git}
 	signs := 0
-	first := -1
-	if git && whole {
-		first = strings.IndexAny(s, `*?[\`)
-	}
 	for i := 0; i < len(s); {
-		// Git compares what is before the first sign by itself and begins there.
-		start := i == 0 || s[i-1] == '/' || i == first
+		// Two stars that have no "/" before them are one, as Git's
+		// documentation has it. Its older versions (2.45) took those of "/b**/x"
+		// for any folders, newer ones (2.53) don't.
+		start := i == 0 || s[i-1] == '/'
 		q, n := g.next(s[i:])
 		p := part{q: q}
 		switch q {
@@ -341,7 +338,7 @@ func ParseFilter(s string) (*Filter, error) {
 			if p == "" {
 				continue
 			}
-			g, err := compile(p, true, false, false)
+			g, err := compile(p, true, false)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", w, err)
 			}
