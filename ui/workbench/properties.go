@@ -18,7 +18,9 @@ type Property struct{ Name, Value string }
 
 // Describer is a Pane that knows more about what it shows than its file's
 // size and dates. show may be called at once, and again when there is more,
-// on the UI goroutine: each time with all of it.
+// on the UI goroutine: each time with all of it. With a method Kind() string
+// it also says what it shows in a word ("Drawing", for "Drawing properties"),
+// which Options.FileKind does for files.
 type Describer interface {
 	Properties(show func([]Property))
 }
@@ -37,14 +39,38 @@ type properties struct {
 	scroll     ui.ScrollState
 }
 
-// subject is what the command Properties is about: its name, "" for nothing,
-// and what shows them.
-func (s *Workbench) subject() (name string, show func()) {
+// fileKind is the word for a file before "properties".
+func (s *Workbench) fileKind(path string) string {
+	if of := s.opts.FileKind; of != nil && path != "" {
+		if k := of(filepath.Base(path)); k != "" {
+			return k
+		}
+	}
+	return "File"
+}
+
+// propertiesTitle is the name of the command Properties for what it is about
+// now.
+func (s *Workbench) propertiesTitle() string {
+	what, _ := s.subject()
+	if what == "" {
+		what = "File"
+	}
+	return what + " properties"
+}
+
+// subject is what the command Properties is about: what it is ("File"), ""
+// for nothing, and what shows them.
+func (s *Workbench) subject() (what string, show func()) {
 	if h := s.panes[FilesID]; h != nil && s.focus == FilesID {
 		if f, ok := h.pane.(*files); ok {
 			path, _ := f.Rows.Selected.(string)
 			if n := f.node(path); path != "" && n != nil {
-				return n.name, func() { s.showProperties(n.name, n.path, nil) }
+				what := "Folder"
+				if !n.dir {
+					what = s.fileKind(n.path)
+				}
+				return what, func() { s.showProperties(what, n.name, n.path, nil) }
 			}
 		}
 	}
@@ -55,7 +81,11 @@ func (s *Workbench) subject() (name string, show func()) {
 		}
 		d, _ := h.pane.(Describer)
 		if path := s.fileOf(id); d != nil || path != "" {
-			return s.title(id), func() { s.showProperties(s.title(id), path, d) }
+			what := s.fileKind(path)
+			if k, ok := h.pane.(interface{ Kind() string }); ok {
+				what = k.Kind()
+			}
+			return what, func() { s.showProperties(what, s.title(id), path, d) }
 		}
 	}
 	return "", nil
@@ -68,7 +98,7 @@ func (s *Workbench) showSelected() {
 }
 
 func (s *Workbench) projectProperties() {
-	d := s.showProperties(filepath.Base(s.project), s.project, nil)
+	d := s.showProperties("Project", filepath.Base(s.project), s.project, nil)
 	if g := s.git; g.branch != "" {
 		branch := g.branch
 		if g.upstream != "" {
@@ -79,14 +109,14 @@ func (s *Workbench) projectProperties() {
 }
 
 // showProperties opens the window for a file or a folder ("" for neither),
-// and what a pane adds to it.
-func (s *Workbench) showProperties(name, path string, d Describer) *properties {
-	p := &properties{}
-	s.Ask("Properties of "+name, "", "Close", func() { p.left.Store(true) })
+// and what a pane adds to it. what is the word for it: "File".
+func (s *Workbench) showProperties(what, name, path string, d Describer) *properties {
+	p := &properties{file: []Property{{"Name", name}}}
+	s.Ask(what+" properties", "", "Close", func() { p.left.Store(true) })
 	s.dialog.view = func(w float32) ui.Element { return s.propertyRows(p, w) }
 	s.dialog.undo = func() { p.left.Store(true) }
 	if path != "" {
-		p.file = []Property{{"Path", path}}
+		p.file = append(p.file, Property{"Path", path})
 		s.background(func() func() {
 			st, err := os.Stat(path)
 			return func() {

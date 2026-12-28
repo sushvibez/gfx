@@ -30,6 +30,47 @@ func (w *window) titles() (list []string) {
 	return list
 }
 
+// TestLend: a tool window that is lent its side leaves it to the one before,
+// unless the user has had a say meanwhile.
+func TestLend(t *testing.T) {
+	w := open(t, Options{Project: t.TempDir()})
+	for _, id := range []string{"notices", "layers", "colours"} {
+		w.register(Tool{ID: id, Title: id, Slot: dock.Right, New: func(Context) (Pane, error) { return &drawing{}, nil }})
+	}
+	s := w.s
+	for name, x := range map[string]struct {
+		before, between func()
+		want            string
+	}{
+		"given back":        {func() { s.Open("notices") }, func() {}, "notices"},
+		"nothing was there": {func() { s.hide("chat") }, func() {}, "layers"},
+		"lent twice":        {func() { s.Open("notices") }, func() { s.Lend("layers") }, "notices"},
+		"asked for":         {func() { s.Open("notices") }, func() { s.Open("layers") }, "layers"},
+		"open before":       {func() { s.Open("layers") }, func() {}, "layers"},
+		"closed":            {func() { s.Open("notices") }, func() { s.hide("layers") }, ""},
+		"another":           {func() { s.Open("notices") }, func() { s.Open("colours") }, "colours"},
+		"moved away":        {func() { s.Open("notices") }, func() { s.MovePane("notices", dock.Left); s.Lend("layers") }, "layers"},
+		"at another side":   {func() { s.MovePane("notices", dock.Left); s.Open("notices") }, func() {}, "chat"}, // which is there at first
+	} {
+		s.ResetLayout()
+		x.before()
+		s.Lend("layers")
+		w.frame()
+		if !s.Showing("layers") {
+			t.Fatalf("%s: it does not show", name)
+		}
+		x.between()
+		s.GiveBack("layers")
+		w.frame()
+		if got := s.layout.Open[dock.Right]; got != x.want {
+			t.Errorf("%s: %q is at the right, not %q", name, got, x.want)
+		}
+		if !slices.Contains(s.shownNow(), s.Focused()) && s.Focused() != "" {
+			t.Errorf("%s: the keyboard is in %q, which does not show", name, s.Focused())
+		}
+	}
+}
+
 // A tab's own menus are in the main menu while it is in front, also when the
 // keyboard is in a tool window.
 func TestPaneMenus(t *testing.T) {

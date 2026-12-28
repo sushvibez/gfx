@@ -18,6 +18,8 @@ import (
 type NotesOptions struct {
 	Keys string    // the shortcut that opens it
 	Slot dock.Slot // the rail its icon is on; Left if empty
+	// Docked opens it at that side. Without it, it opens as a tab.
+	Docked bool
 
 	// Send is the button's label ("Send to the chat"). Without it nothing
 	// can be sent.
@@ -46,12 +48,12 @@ type NoteTarget struct {
 // ToolNotes is the id of the tool that NotesTool makes.
 const ToolNotes = "notes"
 
-// NotesTool is the notes pad. It opens as a tab, from an icon on a rail.
+// NotesTool is the notes pad. It opens from an icon on a rail.
 func NotesTool(o NotesOptions) Tool {
 	if o.Slot == "" {
 		o.Slot = dock.Left
 	}
-	return Tool{ID: ToolNotes, Title: "Notes", Icon: "notes", Slot: o.Slot, Tab: true, Keys: o.Keys, notes: &o,
+	return Tool{ID: ToolNotes, Title: "Notes", Icon: "notes", Slot: o.Slot, Tab: !o.Docked, Keys: o.Keys, notes: &o,
 		New: func(c Context) (Pane, error) { return &notesPane{s: c.Shell, n: c.Shell.pad()}, nil }}
 }
 
@@ -428,7 +430,7 @@ func (p *notesPane) View() ui.Element {
 		room -= s.textWidth(label) + 60
 		bar.Children(b)
 		if room > 60 {
-			bar.Children(s.text(s.elide(hint, room), c.Muted))
+			bar.Children(s.tip(ui.Div().Children(s.text(s.elide(hint, room), c.Muted)), hint))
 		}
 	}
 	h -= 42

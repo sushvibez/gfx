@@ -494,7 +494,12 @@ var (
 	frameFn    func() bool
 	frameOwner *Window // EachFrame's receiver; a false return closes it
 	inFrame    bool
+	menuLoop   func(on bool) // see OnMenuLoop
 )
+
+// OnMenuLoop has f told when the system's own menu (Alt+Space) takes the
+// events over, which stops the frames, and when it gives them back.
+func (w *Window) OnMenuLoop(f func(on bool)) { menuLoop = f }
 
 // frameNow runs one frame from inside the WndProc (modal size/move loop).
 // Reentrancy guard: a frame itself pumps no messages, but WM_SIZE can
@@ -624,6 +629,10 @@ var wndProc = sync.OnceValue(func() uintptr {
 			if w != nil && wparam == sizeMoveTimerID {
 				w.frameNow()
 				return 0
+			}
+		case 0x0211, 0x0212: // WM_ENTERMENULOOP, WM_EXITMENULOOP
+			if menuLoop != nil {
+				menuLoop(msg == 0x0211)
 			}
 		case 0x0112: // WM_SYSCOMMAND
 			// Unmovable windows refuse the Move command (covers titlebar

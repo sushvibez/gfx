@@ -32,7 +32,37 @@ func manyFiles(t *testing.T, n int, wide bool) (dir, long string) {
 	return dir, long
 }
 
-// TestTreeBars: the file tree shows a scrollbar for as long as it overflows,
+// TestRowLines: rows with lines below their label are as much higher, and with
+// Fit the longest label does not make the list scroll sideways.
+func TestRowLines(t *testing.T) {
+	w := open(t, Options{Project: t.TempDir()})
+	w.frame()
+	l := &w.s.panes[FilesID].pane.(*files).Rows
+	long := strings.Repeat("a long label ", 20)
+	rows := []Row{{Key: "a", Label: "first"}, {Key: "b", Label: long, Detail: "today", More: []string{"one", long}}, {Key: "c", Label: "third"}}
+	l.Fit, l.Build = true, func() []Row { return rows }
+	w.frame()
+	w.frame()
+	if sc := l.list.Scroll(); sc.MaxX() != 0 {
+		t.Errorf("it scrolls %v sideways", sc.MaxX())
+	}
+	a, _, _ := l.list.RowTop(0)
+	b, bh, _ := l.list.RowTop(1)
+	c, _, _ := l.list.RowTop(2)
+	if b-a != l.h || bh != l.h+2*moreH || c-b != bh {
+		t.Errorf("rows at %v, %v, %v, the second %v high", a, b, c, bh)
+	}
+	_, y := w.find("third")
+	w.click(w.s.arrange().Panels[0].Rect.X+60, y)
+	if l.Selected != "c" {
+		t.Errorf("the row below the high one is %v", l.Selected)
+	}
+	if d := rows[1].describe(); d != "today, one, "+long {
+		t.Errorf("it says %q", d)
+	}
+}
+
+// TestTreeBars:the file tree shows a scrollbar for as long as it overflows,
 // each way by itself and both.
 func TestTreeBars(t *testing.T) {
 	for _, c := range []struct {

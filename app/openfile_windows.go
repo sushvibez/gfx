@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -39,7 +40,13 @@ func openFile(path string) error {
 	return nil
 }
 
-// shellExecute is ShellExecuteW, whose result is above 32 on success.
+// shellPatience is how long a caller waits for the shell to say how a start
+// went. It may load what other programs have added to it, or ask a server or
+// a sync client for the file; a window would hang for as long.
+const shellPatience = 2 * time.Second
+
+// shellExecute is ShellExecuteW, whose result is above 32 on success, or
+// when it is not known in time.
 func shellExecute(verb, what string) (uintptr, error) {
 	v, err := syscall.UTF16PtrFromString(verb)
 	if err != nil {
@@ -49,8 +56,30 @@ func shellExecute(verb, what string) (uintptr, error) {
 	if err != nil {
 		return 0, err
 	}
-	r, _, e := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(v)), uintptr(unsafe.Pointer(w)), 0, 0, 1 /*SW_SHOWNORMAL*/)
-	return r, e
+	return inTime(shellPatience, func() (uintptr, error) {
+		defer shellThread()()
+		r, _, e := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(v)), uintptr(unsafe.Pointer(w)), 0, 0, 1 /*SW_SHOWNORMAL*/)
+		return r, e
+	})
+}
+
+// inTime is what start gives, or 33, a success, if that takes longer.
+func inTime(limit time.Duration, start func() (uintptr, error)) (uintptr, error) {
+	type result struct {
+		r   uintptr
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		r, err := start()
+		done <- result{r, err}
+	}()
+	select {
+	case x := <-done:
+		return x.r, x.err
+	case <-time.After(limit):
+		return 33, nil
+	}
 }
 
 func showFile(path string) error {
