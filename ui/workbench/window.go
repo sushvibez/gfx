@@ -63,6 +63,9 @@ type WindowConfig struct {
 	// the front again: the time to look at what other programs may have
 	// changed, on another goroutine. Nil: nobody wants to know.
 	Front func()
+	// Stalled is told, on another goroutine, when the window hangs and why:
+	// shell.Options.Stalled. Nil: nobody wants to know.
+	Stalled func(uishell.Stall)
 }
 
 // TitleButton is a button of the program's own in the title bar, for
@@ -613,7 +616,11 @@ func (w *Window) look() {
 // ---- running ----------------------------------------------------------------
 
 // Run opens the window and returns when it is closed.
-func (w *Window) Run() error { return uishell.Run(w.cur.wb.WindowOptions(), w.Hooks()) }
+func (w *Window) Run() error {
+	o := w.cur.wb.WindowOptions()
+	o.Stalled = w.o.Stalled
+	return uishell.Run(o, w.Hooks())
+}
 
 // View builds the project that shows.
 func (w *Window) View() ui.Element { return w.cur.wb.View() }

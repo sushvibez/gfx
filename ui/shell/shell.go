@@ -101,6 +101,11 @@ type Options struct {
 	// AcceptFiles lets the user drop files from other programs on the
 	// window: a ui.DropZone that accepts ui.Files gets them (Windows).
 	AcceptFiles bool
+	// Stalled, when set, is told on another goroutine when the window has not
+	// come round for 3 seconds, with the stacks of all goroutines; once more
+	// after 10; and when it goes on. It is there to find out afterwards why a
+	// window hung. Not in the browser.
+	Stalled func(Stall)
 
 	// Splash puts something on the window while Hooks.Init runs (making
 	// the 3D renderer, its pipelines and the app's first assets can take
@@ -460,6 +465,23 @@ func Run(o Options, hooks Hooks) error {
 	}
 	var lastFrame time.Time
 
+	watch := newStallWatch(o.Stalled)
+	defer watch.rest()
+	waitEvent := func(d time.Duration) {
+		watch.rest()
+		win.WaitEvent(d)
+		watch.begin()
+	}
+	if m, ok := any(win).(interface{ OnMenuLoop(func(on bool)) }); ok && watch != nil {
+		m.OnMenuLoop(func(on bool) { // the system's own menu has the events
+			if on {
+				watch.rest()
+			} else {
+				watch.begin()
+			}
+		})
+	}
+
 	// GFX_FPS=1 reports presented frames and loop passes per second — the
 	// two differ when the rate cap or the damage skip is doing its job.
 	fpsEvery := 0
@@ -479,6 +501,7 @@ func Run(o Options, hooks Hooks) error {
 		}()
 	}
 	win.EachFrame(func() bool {
+		watch.begin()
 		now := time.Now()
 		dt := float32(now.Sub(last).Seconds())
 		core.TickAnimations(now.Sub(last))
@@ -632,7 +655,7 @@ func Run(o Options, hooks Hooks) error {
 		if rendered > 0 && o.MaxFrames == 0 && hooks.Paused != nil && hooks.Paused(a) {
 			// The damage stays noted for when it goes on.
 			if runtime.GOOS != "js" {
-				win.WaitEvent(250 * time.Millisecond)
+				waitEvent(250 * time.Millisecond)
 			}
 			return true
 		}
@@ -669,7 +692,7 @@ func Run(o Options, hooks Hooks) error {
 			TimeDriven: u.WantsFrame() && win.Focused(), LastRevision: lastRev,
 		}) {
 			if runtime.GOOS != "js" {
-				win.WaitEvent(250 * time.Millisecond)
+				waitEvent(250 * time.Millisecond)
 			}
 			return true
 		}
@@ -687,7 +710,7 @@ func Run(o Options, hooks Hooks) error {
 			if wait := frameCap - now.Sub(lastFrame); wait > 0 {
 				if runtime.GOOS != "js" {
 					t0 := time.Now()
-					win.WaitEvent(wait)
+					waitEvent(wait)
 					tWait += time.Since(t0)
 				}
 				return true
