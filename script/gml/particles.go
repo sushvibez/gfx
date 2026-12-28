@@ -387,9 +387,11 @@ func buildParticleSystem(n *node, env *Env, doc *docState) (ui.Element, error) {
 	// sits in; otherwise an emitter written that way emitted into a
 	// zero-size rect and the page showed nothing.
 	if w == 0 || h == 0 {
-		if po, ok := env.vars["parent"].(*elemObject); ok && po != nil && po.el != nil {
-			if b := ui.Bounds(po.el); b.W > 0 && b.H > 0 {
-				w, h = b.W, b.H
+		if po, ok := env.vars["parent"].(*elemObject); ok && po != nil {
+			if el := po.element(); el != nil {
+				if b := ui.Bounds(el); b.W > 0 && b.H > 0 {
+					w, h = b.W, b.H
+				}
 			}
 		}
 	}
