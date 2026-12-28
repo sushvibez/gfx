@@ -28,6 +28,15 @@ func TestMoved(t *testing.T) {
 	}
 }
 
+// TestTitleBeforeShown: a file's tab has its name before it is first shown.
+func TestTitleBeforeShown(t *testing.T) {
+	w := open(t, Options{})
+	w.register(FileTool())
+	if s := w.s.title("file:docs/a.md"); s != "a.md" {
+		t.Errorf("%q", s)
+	}
+}
+
 // TestRenameProject: the command, and the layout, the notes and the lists of a
 // project whose folder is renamed.
 func TestRenameProject(t *testing.T) {
