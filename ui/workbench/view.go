@@ -230,7 +230,7 @@ func (s *Workbench) titleBar() ui.Element {
 	}
 	if r := s.commands[s.runner]; r != nil && s.w >= 600 {
 		run := ui.Div().Row().Gap(4).ItemsCenter()
-		if s.w >= 760 {
+		if s.w >= 760 && (s.bar == nil || s.w >= barWide) {
 			run.Children(pill("Choose what to run", s.runMenu, Icon(r.Icon, 16, c.Icon), s.text(r.Title, c.Text), chev()))
 		}
 		play := s.button("play", r.Title, railBtn, c.Green, func() { s.RunCommand(r.ID) })

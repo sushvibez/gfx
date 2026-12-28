@@ -22,8 +22,9 @@ type menuBar struct {
 }
 
 const (
-	barPad  = 10  // beside a title
-	barFree = 250 // at the right of the title bar: search, settings, the window's buttons
+	barPad  = 10   // beside a title
+	barFree = 285  // at the right of the title bar: run, search, settings, the window's buttons
+	barWide = 1000 // a window under this shows no name of what to run beside the titles
 )
 
 func (s *Workbench) topMenus() []Menu {
@@ -43,7 +44,11 @@ func (s *Workbench) topMenus() []Menu {
 	for _, m := range all {
 		need += s.barWidth(m)
 	}
-	if len(own) > 1 && need > s.w-barFree {
+	free := s.w - barFree
+	if r := s.commands[s.runner]; r != nil && s.w >= barWide {
+		free -= s.textWidth(r.Title) + 60
+	}
+	if len(own) > 1 && need > free {
 		all = slices.Concat(before, []Menu{{group, func() []MenuItem {
 			var items []MenuItem
 			for _, m := range own {
