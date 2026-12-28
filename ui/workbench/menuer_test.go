@@ -1,0 +1,82 @@
+//go:build linux || windows
+
+package workbench
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/ui/dock"
+)
+
+// sheet is a drawing with menus of its own.
+type sheet struct {
+	drawing
+	ran string
+}
+
+func (p *sheet) Menus() (string, []Menu) {
+	one := func(name string) func() []MenuItem {
+		return func() []MenuItem { return []MenuItem{{Label: "Do " + name, Run: func() { p.ran = name }}} }
+	}
+	return "Page", []Menu{{"Shapes", one("shapes")}, {"Styles", one("styles")}}
+}
+
+func (w *window) titles() (list []string) {
+	for _, m := range w.s.topMenus() {
+		list = append(list, m.Title)
+	}
+	return list
+}
+
+// A tab's own menus are in the main menu while it is in front, also when the
+// keyboard is in a tool window.
+func TestPaneMenus(t *testing.T) {
+	p := &sheet{}
+	w := open(t, Options{})
+	w.register(Tool{ID: "drawing", Title: "Drawing", New: func(Context) (Pane, error) { return p, nil }},
+		Tool{ID: "layers", Title: "Layers", Slot: dock.Right, New: func(Context) (Pane, error) { return &drawing{}, nil }})
+	plain := []string{"File", "Edit", "Window", "Help"}
+	if got := w.titles(); !slices.Equal(got, plain) {
+		t.Fatalf("without the tab: %q", got)
+	}
+	w.s.Open("drawing")
+	w.frame()
+	all := []string{"File", "Edit", "Shapes", "Styles", "Window", "Help"}
+	if got := w.titles(); !slices.Equal(got, all) {
+		t.Fatalf("with the tab: %q", got)
+	}
+
+	// Show leaves the keyboard in the tab, Open takes it away.
+	w.s.Show("layers")
+	if w.frame(); w.s.Focused() != "drawing" || !w.s.Showing("layers") {
+		t.Errorf("after Show the keyboard is in %q", w.s.Focused())
+	}
+	w.s.Open("layers")
+	if got := w.titles(); !slices.Equal(got, all) {
+		t.Errorf("with the keyboard in a tool window: %q", got)
+	}
+
+	// Two begin with S: the letter goes from one to the other.
+	w.altTap()
+	for _, at := range []int{2, 3, 2} {
+		if w.key('s', 0, ""); w.s.bar.at != at || w.s.menu != nil {
+			t.Fatalf("S goes to %d", w.s.bar.at)
+		}
+	}
+	w.key(0, app.KeyDown, "")
+	w.key(0, app.KeyEnter, "")
+	if p.ran != "shapes" {
+		t.Errorf("ran %q", p.ran)
+	}
+
+	// In a narrow window they are one menu.
+	w.s.w = 480
+	if got := w.titles(); !slices.Equal(got, []string{"File", "Edit", "Page", "Window", "Help"}) {
+		t.Errorf("narrow: %q", got)
+	}
+	if it := w.s.topMenus()[2].Items(); len(it) != 2 || it[1].Label != "Styles" || len(it[1].Items) != 1 {
+		t.Errorf("narrow: %+v", it)
+	}
+}

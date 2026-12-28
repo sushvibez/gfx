@@ -512,6 +512,21 @@ func (s *Workbench) Offer(id string) {
 	}
 }
 
+// Show opens a pane as Open does, but leaves the keyboard where it is: for a
+// tool window that goes with what the user does in another pane.
+func (s *Workbench) Show(id string) {
+	if !s.known(id) || s.Showing(id) {
+		return
+	}
+	s.layout.Show(id)
+	s.layoutChanged()
+	s.focusShown() // it may have taken the place of the pane with the keyboard
+}
+
+// Showing reports whether a pane has its place in the window now: a tool
+// window that is open, or the tab in front of its group.
+func (s *Workbench) Showing(id string) bool { return slices.Contains(s.shownNow(), id) }
+
 // ToggleTool opens a tool window and focuses it, or hides it when it has
 // focus already.
 func (s *Workbench) ToggleTool(id string) {

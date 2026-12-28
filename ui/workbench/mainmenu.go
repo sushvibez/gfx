@@ -13,23 +13,46 @@ import (
 // The main menu has the place of the project's name in the title bar while it
 // is open: the button at the left opens it, or Alt.
 
-type topMenu struct {
-	title string
-	items func() []MenuItem
-}
-
 // menuBar is the open main menu. Its titles can show without a menu under
 // them: after Alt.
 type menuBar struct {
-	menus []topMenu
+	menus []Menu
 	at    int
 	field *ui.InputState // that had the keyboard before
 }
 
-const barPad = 10 // beside a title
+const (
+	barPad  = 10  // beside a title
+	barFree = 250 // at the right of the title bar: search, settings, the window's buttons
+)
 
-func (s *Workbench) topMenus() []topMenu {
-	return []topMenu{{"File", s.fileMenu}, {"Edit", s.editMenu}, {"Window", s.windowMenu}, {"Help", s.helpMenu}}
+func (s *Workbench) topMenus() []Menu {
+	before := []Menu{{"File", s.fileMenu}, {"Edit", s.editMenu}}
+	after := []Menu{{"Window", s.windowMenu}, {"Help", s.helpMenu}}
+	h := s.panes[s.frontTab()]
+	if h == nil {
+		return append(before, after...)
+	}
+	m, ok := h.pane.(Menuer)
+	if !ok {
+		return append(before, after...)
+	}
+	group, own := m.Menus()
+	all := slices.Concat(before, own, after)
+	need := s.barX()
+	for _, m := range all {
+		need += s.barWidth(m)
+	}
+	if len(own) > 1 && need > s.w-barFree {
+		all = slices.Concat(before, []Menu{{group, func() []MenuItem {
+			var items []MenuItem
+			for _, m := range own {
+				items = append(items, MenuItem{Label: m.Title, Items: m.Items()})
+			}
+			return items
+		}}}, after)
+	}
+	return all
 }
 
 // openBar shows the main menu. Its button was pressed, and the first of its
@@ -51,7 +74,7 @@ func (s *Workbench) barTo(i int, open bool) {
 		for _, m := range b.menus[:b.at] {
 			x += s.barWidth(m)
 		}
-		s.menu = &menu{items: b.menus[b.at].items(), x: x, y: titleH - 2, hl: -1}
+		s.menu = &menu{items: b.menus[b.at].Items(), x: x, y: titleH - 2, hl: -1}
 	}
 	s.Redraw()
 }
@@ -70,12 +93,22 @@ func (s *Workbench) barKey(ev app.KeyEvent) {
 	case app.KeyEscape:
 		s.closeMenu()
 	}
-	for i, m := range b.menus {
-		if first := []rune(m.title)[0]; ev.Rune != 0 && unicode.ToLower(ev.Rune) == unicode.ToLower(first) {
-			s.barTo(i, true)
-			s.menu.step(1)
-			return
+	// A letter opens the menu that begins with it; where several do, it goes to
+	// the next of them, for Down or Enter to open.
+	var with []int
+	for j := range b.menus {
+		i := (b.at + 1 + j) % len(b.menus)
+		if first := []rune(b.menus[i].Title)[0]; ev.Rune != 0 && unicode.ToLower(ev.Rune) == unicode.ToLower(first) {
+			with = append(with, i)
 		}
+	}
+	switch len(with) {
+	case 0:
+	case 1:
+		s.barTo(with[0], true)
+		s.menu.step(1)
+	default:
+		s.barTo(with[0], false)
 	}
 }
 
@@ -98,7 +131,7 @@ func (s *Workbench) barX() float32 {
 	return x
 }
 
-func (s *Workbench) barWidth(m topMenu) float32 { return s.textWidth(m.title) + 2*barPad }
+func (s *Workbench) barWidth(m Menu) float32 { return s.textWidth(m.Title) + 2*barPad }
 
 // barView is the titles. They are above the menus' own layer, so that the
 // pointer can go from one to the next.
@@ -107,8 +140,8 @@ func (s *Workbench) barView() ui.Element {
 	row := ui.Div().Row().H(titleH).ItemsCenter()
 	for i, m := range b.menus {
 		el := ui.Div().Row().Size(s.barWidth(m), railBtn).Rounded(6).JustifyCenter().ItemsCenter().HoverBg(c.Hover).
-			Access(ui.Access{Role: ui.RoleMenuItem, Name: m.title, Checked: -1, Expanded: -1, Selected: i == b.at}).
-			Children(s.text(m.title, c.Text)).
+			Access(ui.Access{Role: ui.RoleMenuItem, Name: m.Title, Checked: -1, Expanded: -1, Selected: i == b.at}).
+			Children(s.text(m.Title, c.Text)).
 			OnClick(func() {
 				if s.menu != nil && i == b.at {
 					s.closeMenu()

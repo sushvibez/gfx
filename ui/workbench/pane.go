@@ -87,6 +87,12 @@ type (
 	Editor interface {
 		EditAction(ui.EditAction) func()
 	}
+	// Menuer has menus of its own in the main menu, between Edit and Window,
+	// while it is the tab in front. Where the window is too narrow for all the
+	// titles they are together in one menu, called group.
+	Menuer interface {
+		Menus() (group string, menus []Menu)
+	}
 	// Busier names work that closing the pane would stop ("an export is
 	// running"), or "". The workbench asks before it closes such a pane, or the
 	// window.
@@ -122,6 +128,12 @@ type Keeper interface {
 type Action struct {
 	Icon, Tip string
 	Run       func()
+}
+
+// Menu is a menu of the main menu. Items is asked each time it opens.
+type Menu struct {
+	Title string
+	Items func() []MenuItem
 }
 
 // Context is what a pane is made with.

@@ -70,7 +70,7 @@ func (w *window) items() (labels []string) {
 func (w *window) item(label string) MenuItem {
 	w.t.Helper()
 	for _, m := range w.s.topMenus() {
-		for _, it := range m.items() {
+		for _, it := range m.Items() {
 			for _, x := range append([]MenuItem{it}, it.Items...) {
 				if x.Label == label {
 					return x
@@ -193,12 +193,12 @@ func TestMenuReasons(t *testing.T) {
 			w.frame()
 		}
 		for _, m := range w.s.topMenus() {
-			for _, it := range m.items() {
+			for _, it := range m.Items() {
 				for _, x := range append([]MenuItem{it}, it.Items...) {
 					if x.Disabled && x.Why == "" {
-						t.Errorf("%s, %s: no reason", m.title, x.Label)
+						t.Errorf("%s, %s: no reason", m.Title, x.Label)
 					}
-					if x.Label != "" && !x.Disabled && x.Run == nil && len(x.Items) == 0 && m.title == "File" {
+					if x.Label != "" && !x.Disabled && x.Run == nil && len(x.Items) == 0 && m.Title == "File" {
 						t.Errorf("%s does nothing", x.Label)
 					}
 				}
