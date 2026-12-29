@@ -236,6 +236,7 @@ const alongB = vec2f(0.5, 0.25);
 const alongC = vec2f(-0.25, 0.5);
 const cellMiddle = vec2f(0.5);
 const reach = 0.75;
+const own = 4; // of a cell's depths are the pixel's
 fn tap(cell: vec2i, i: i32) -> f32 { return textureLoad(depths, cell, i); }
 `
 	oneSample = `
@@ -246,6 +247,7 @@ const alongB = vec2f(1.0, 0.0);
 const alongC = vec2f(0.0, 1.0);
 const cellMiddle = vec2f(1.0);
 const reach = 1.2;
+const own = 1;
 fn tap(cell: vec2i, i: i32) -> f32 { return textureLoad(depths, cell + vec2i(i & 1, i >> 1), 0); }
 `
 )
@@ -292,6 +294,7 @@ type painter struct {
 	r2   *render.Renderer2D
 	tri  *gpu.RenderPipeline
 	line *gpu.RenderPipeline
+	grid groundPaint
 
 	batches []gpuBatch
 	lines   []*gpu.Buffer
@@ -371,6 +374,11 @@ func (r *painter) sample(n int) error {
 		tri.Release()
 		return fmt.Errorf("model: pipeline: %w", err)
 	}
+	if err := r.grid.pipeline(r.dev, depths); err != nil {
+		tri.Release()
+		line.Release()
+		return err
+	}
 	if r.tri != nil {
 		r.tri.Release()
 		r.line.Release()
@@ -409,6 +417,7 @@ func (r *painter) targets() {
 	for i := range r.binds {
 		r.binds[i] = r.dev.CreateBindGroup(l, gpu.BindGroupEntry{Binding: 0, Buffer: r.views[i]}, gpu.BindGroupEntry{Binding: 1, TextureView: r.depV})
 	}
+	r.grid.bindTo(r.dev, r.views[viewBody], r.depV)
 }
 
 // rest gives back what only drawing needs. The picture stays.
@@ -418,6 +427,7 @@ func (r *painter) rest() {
 			r.binds[i].Release()
 			r.binds[i] = nil
 		}
+		r.grid.unbind()
 		r.depV.Release()
 		r.depth.Release()
 	}
@@ -604,6 +614,7 @@ func (r *painter) release() {
 	}
 	r.tri.Release()
 	r.line.Release()
+	r.grid.release()
 	*r = painter{}
 }
 
@@ -611,6 +622,7 @@ func (r *painter) release() {
 type look struct {
 	ground, body, ink, accent ui.RGBA
 	edges, wire               bool
+	grid                      *render.Grid3D // nil for none
 }
 
 func (r *painter) put(b *gpu.Buffer, v ...float32) {
@@ -708,12 +720,18 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 		}
 	}
 	pass.End()
-	if !l.edges && r.sel.nLines+r.hover.nLines == 0 {
+	if !l.edges && l.grid == nil && r.sel.nLines+r.hover.nLines == 0 {
 		return
 	}
-	// The edges are smooth by themselves, and look at the depths.
+	// The ground and the edges are smooth by themselves, and look at the depths.
 	pass = enc.BeginRenderPassLoad(r.texV)
 	defer pass.End()
+	if l.grid != nil {
+		r.q.WriteBuffer(r.grid.buf, 0, l.grid.Bytes())
+		pass.SetPipeline(r.grid.pl)
+		pass.SetBindGroup(0, r.grid.bind)
+		pass.Draw(6, 1, 0, 0)
+	}
 	pass.SetPipeline(r.line)
 	if l.edges {
 		pass.SetBindGroup(0, r.binds[viewEdges])

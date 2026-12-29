@@ -115,35 +115,33 @@ func (g *Grid3D) record() gridRec {
 	}
 }
 
-const gridWGSL = frameWGSL + `
+// Bytes are the grid as Grid3DShader reads it, for a renderer of its own.
+func (g Grid3D) Bytes() []byte {
+	r := g.record()
+	return append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(&r)), unsafe.Sizeof(r))...)
+}
+
+// Grid3DSize is the length of Grid3D.Bytes.
+const Grid3DSize = int(unsafe.Sizeof(gridRec{}))
+
+// Grid3DShader is WGSL without bindings: the struct Grid (Grid3D.Bytes, in a
+// uniform or a storage buffer) and what draws one. The six corners of its two
+// triangles are grid_corner, on the plane; grid_place is where a point of the
+// plane is in the world, and grid_color what a pixel of it shows.
+const Grid3DShader = `
 struct Grid {
     origin : vec4f, u : vec4f, v : vec4f, center : vec4f,
     steps : vec4f, misc : vec4f, quad : vec4f,
     line : vec4f, strong : vec4f, axis_u : vec4f, axis_v : vec4f,
 }
-@group(0) @binding(0) var<storage, read> frame : Frame;
-@group(0) @binding(1) var<storage, read> grids : array<Grid>;
 
-struct GOut {
-    @builtin(position) pos : vec4f,
-    @location(0) p : vec2f,
-    @location(1) from_center : vec3f,
-    @location(2) @interpolate(flat) id : u32,
+fn grid_corner(g : Grid, vi : u32) -> vec2f {
+    let corner = vec2f(f32((vi == 1u) || (vi == 2u) || (vi == 4u)), f32((vi == 2u) || (vi == 4u) || (vi == 5u))) * 2.0 - 1.0;
+    return g.quad.xy + corner * g.quad.z;
 }
 
-@vertex
-fn vs(@builtin(vertex_index) vi : u32, @builtin(instance_index) ii : u32) -> GOut {
-    let g = grids[ii];
-    let corner = vec2f(f32((vi == 1u) || (vi == 2u) || (vi == 4u)), f32((vi == 2u) || (vi == 4u) || (vi == 5u))) * 2.0 - 1.0;
-    var o : GOut;
-    o.p = g.quad.xy + corner * g.quad.z;
-    let world = g.origin.xyz + g.u.xyz * o.p.x + g.v.xyz * o.p.y;
-    o.pos = frame.view_proj * vec4f(world, 1.0);
-    // A little behind its place: a face that lies in the plane covers it.
-    o.pos.z += 4e-6 * o.pos.w;
-    o.from_center = world - g.center.xyz;
-    o.id = ii;
-    return o;
+fn grid_place(g : Grid, p : vec2f) -> vec3f {
+    return g.origin.xyz + g.u.xyz * p.x + g.v.xyz * p.y;
 }
 
 // The lines at whole steps, where a pixel is px wide: how much of the pixel
@@ -161,25 +159,57 @@ fn over(a : vec4f, b : vec4f) -> vec4f {
     return vec4f((a.rgb * a.a + b.rgb * b.a * (1.0 - a.a)) / max(alpha, 1e-5), alpha);
 }
 
-@fragment
-fn fs(in : GOut) -> @location(0) vec4f {
-    let dx = dpdx(in.p);
-    let dy = dpdy(in.p);
-    let g = grids[in.id];
+// The grid's colour at p, where dx and dy lead to the pixels beside it, away
+// from the centre; not multiplied with its alpha.
+fn grid_color(g : Grid, p : vec2f, dx : vec2f, dy : vec2f, away : vec3f) -> vec4f {
     let px = max(vec2f(length(vec2f(dx.x, dy.x)), length(vec2f(dx.y, dy.y))), vec2f(1e-12));
     let width = g.misc.y;
-    let fine = mix(ruled(in.p, g.steps.x, px, width), ruled(in.p, g.steps.z, px, width), g.misc.x);
-    let strong = mix(ruled(in.p, g.steps.y, px, width), ruled(in.p, g.steps.w, px, width), g.misc.x);
+    let fine = mix(ruled(p, g.steps.x, px, width), ruled(p, g.steps.z, px, width), g.misc.x);
+    let strong = mix(ruled(p, g.steps.y, px, width), ruled(p, g.steps.w, px, width), g.misc.x);
     var c = over(vec4f(g.strong.rgb, g.strong.a * strong), vec4f(g.line.rgb, g.line.a * fine));
     // The axis along u is where v is 0, and the other way round.
-    let off = abs(in.p - g.misc.zw) / px;
+    let off = abs(p - g.misc.zw) / px;
     // A pixel's shorter side on the plane grows with the distance alone, not
     // with the angle: the axes fade by it.
     let across = abs(dx.x * dy.y - dx.y * dy.x) / max(length(vec4f(dx, dy)), 1e-12);
     let axis = clamp(vec2f(width * 0.6 + 0.5) - off, vec2f(0.0), vec2f(1.0)) * (1.0 - smoothstep(1.2, 16.0, across / g.quad.w));
     c = over(vec4f(g.axis_v.rgb, g.axis_v.a * axis.x), c);
     c = over(vec4f(g.axis_u.rgb, g.axis_u.a * axis.y), c);
-    c.a *= 1.0 - smoothstep(0.3, 1.0, length(in.from_center) / g.center.w);
+    c.a *= 1.0 - smoothstep(0.3, 1.0, length(away) / g.center.w);
+    return c;
+}
+`
+
+const gridWGSL = frameWGSL + Grid3DShader + `
+@group(0) @binding(0) var<storage, read> frame : Frame;
+@group(0) @binding(1) var<storage, read> grids : array<Grid>;
+
+struct GOut {
+    @builtin(position) pos : vec4f,
+    @location(0) p : vec2f,
+    @location(1) from_center : vec3f,
+    @location(2) @interpolate(flat) id : u32,
+}
+
+@vertex
+fn vs(@builtin(vertex_index) vi : u32, @builtin(instance_index) ii : u32) -> GOut {
+    let g = grids[ii];
+    var o : GOut;
+    o.p = grid_corner(g, vi);
+    let world = grid_place(g, o.p);
+    o.pos = frame.view_proj * vec4f(world, 1.0);
+    // A little behind its place: a face that lies in the plane covers it.
+    o.pos.z += 4e-6 * o.pos.w;
+    o.from_center = world - g.center.xyz;
+    o.id = ii;
+    return o;
+}
+
+@fragment
+fn fs(in : GOut) -> @location(0) vec4f {
+    let dx = dpdx(in.p);
+    let dy = dpdy(in.p);
+    var c = grid_color(grids[in.id], in.p, dx, dy, in.from_center);
     if (c.a < 0.002) { discard; }
     if (u32(frame.misc.x) == 3u) {
         c = vec4f(pow(c.rgb, vec3f(2.2)), c.a); // the picture is linear here

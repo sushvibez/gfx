@@ -334,6 +334,7 @@ func TestView(t *testing.T) {
 	w.save("model-top-dark")
 
 	// Parts.
+	w.press("Grid") // the pixels below are those of the bare surface
 	w.press("Hide block")
 	w.shows("Show block", "Shown 68 x 58 x 25 mm")
 	if c := w.pixel(Point{20, 12, 20}); c != ground {

@@ -152,6 +152,8 @@ type Workbench struct {
 	onClose []func() // see OnClose
 	onShow  []func(bool)
 
+	switches map[string]bool // what the user has turned on or off (Switch)
+
 	opts    Options
 	cfg     config
 	app     *uishell.App
@@ -280,6 +282,7 @@ func New(o Options) *Workbench {
 		}
 	}
 	note("settings.json", s.cfg.read("settings.json", &set))
+	note(switchesFile, s.cfg.read(switchesFile, &s.switches))
 	note("projects.json", s.cfg.read("projects.json", &s.recent))
 	user := map[string][]string{}
 	note("keymap.json", s.cfg.read("keymap.json", &user))

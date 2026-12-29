@@ -43,6 +43,7 @@ func init() {
 		"model-fit":     `<path d="M3.500 7V3.500H7M13 3.500H16.500V7M16.500 13V16.500H13M7 16.500H3.500V13M10 6.500L13.500 8.500V12L10 14L6.500 12V8.500Z"/>`,
 		"model-views":   `<path d="M10 3L16.500 6.500V13.500L10 17L3.500 13.500V6.500ZM3.500 6.500L10 10L16.500 6.500M10 10V17"/>`,
 		"model-edges":   `<path d="M10 3L16.500 6.500V13.500L10 17L3.500 13.500V6.500Z"/>`,
+		"model-grid":    `<path d="M6 5H14L17.500 15.500H2.500ZM8.700 5L7.500 15.500M11.300 5L12.500 15.500M5 8H15M3.900 11.500H16.100"/>`,
 		"model-wire":    `<path d="M3 4L17 4L10 16ZM6.500 10L13.500 10L10 4Z"/>`,
 		"model-measure": `<path d="M2.500 7H17.500V13H2.500ZM5.500 7V9.500M8.500 7V10.500M11.500 7V9.500M14.500 7V10.500"/>`,
 		"model-panel":   `<path d="M3 4H17V16H3ZM12 4V16"/>`,
@@ -116,6 +117,7 @@ type view struct {
 	what    string // that the pointer is on
 
 	edges, wire bool
+	grid        bool // the picture has the ground
 	panel       bool
 	scroll      ui.ScrollState
 }
@@ -462,6 +464,9 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 	if c != v.colors {
 		v.colors, v.dirty = c, true
 	}
+	if on := v.s.Switch(gridSwitch, true); on != v.grid { // perhaps in another tab
+		v.grid, v.dirty = on, true
+	}
 	if !v.dirty {
 		return nil
 	}
@@ -475,7 +480,7 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 		}
 		v.paint.mark(&v.paint.hover, v.scene, viewHover, over)
 	}
-	v.paint.draw(enc, v.scene, v.cam, k, v.shows, look{ground: c.Panel, body: bodyColor, ink: ink(c), accent: c.Accent, edges: v.edges, wire: v.wire})
+	v.paint.draw(enc, v.scene, v.cam, k, v.shows, look{ground: c.Panel, body: bodyColor, ink: ink(c), accent: c.Accent, edges: v.edges, wire: v.wire, grid: v.ground(k)})
 	v.rests()
 	return nil
 }
@@ -504,6 +509,7 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 	r.PushClip(rect.X, rect.Y, rect.W, rect.H)
 	defer r.PopClip()
 	v.drawAxes(r, f, rect)
+	v.drawGroundText(r, f, rect)
 	switch {
 	case v.stage > 0:
 		what := v.what
@@ -739,7 +745,7 @@ func (v *view) viewItems() (out []workbench.MenuItem) {
 
 func (v *view) menu() {
 	items := []workbench.MenuItem{{Label: "Fit", Keys: "F", Run: v.fitAll}, {Label: "Edges", Keys: "E", Checked: v.edges, Run: v.toggleEdges},
-		{Label: "Triangles", Keys: "W", Checked: v.wire, Run: v.toggleWire}, {Label: "Measure", Keys: "M", Checked: v.measure, Run: v.toggleMeasure}, {}}
+		{Label: "Triangles", Keys: "W", Checked: v.wire, Run: v.toggleWire}, {Label: "Grid", Keys: "G", Checked: v.s.Switch(gridSwitch, true), Run: v.toggleGrid}, {Label: "Measure", Keys: "M", Checked: v.measure, Run: v.toggleMeasure}, {}}
 	items = append(items, v.viewItems()...)
 	r, near := v.under()
 	if v.apart() {
@@ -761,8 +767,8 @@ func (v *view) menu() {
 	v.s.OpenMenu(v.x, v.y, items)
 }
 
-// HandleKey: F to fit, the digits to look from a side, M to measure, E and W
-// for edges and triangles, + and -, the arrows to turn, Escape.
+// HandleKey: F to fit, the digits to look from a side, M to measure, E, W and G
+// for edges, triangles and the grid, + and -, the arrows to turn, Escape.
 func (v *view) HandleKey(ev app.KeyEvent) bool {
 	if !ev.Down || ev.Ctrl || ev.Alt || v.scene == nil {
 		return false
@@ -818,6 +824,8 @@ func (v *view) HandleKey(ev app.KeyEvent) bool {
 			v.toggleEdges()
 		case 'w', 'W':
 			v.toggleWire()
+		case 'g', 'G':
+			v.toggleGrid()
 		case '+', '=':
 			v.zoom(1.4, v.w/2, v.h/2)
 		case '-', '_':
@@ -1121,6 +1129,7 @@ func (v *view) bar(c workbench.Colors) ui.Element {
 		v.button("model-views", "Look from", "0 to 6\nDrag to turn the model, with Shift or the middle button to move it", false, func() { v.s.OpenMenu(v.rect.X+30, v.rect.Y, v.viewItems()) }),
 		v.button("model-edges", "Edges", "E", v.edges, v.toggleEdges),
 		v.button("model-wire", "Triangles", "W: what the picture is made of", v.wire, v.toggleWire),
+		v.button("model-grid", "Grid", "G: on the ground, under the lowest point of the model", v.s.Switch(gridSwitch, true), v.toggleGrid),
 		v.button("model-measure", "Measure", "M: from place to place\nWithout it: click a face or edge for its size, and a second one with Ctrl for the distance or angle", v.measure, v.toggleMeasure),
 		ui.Div().Grow(),
 		v.button("model-panel", "Side panel", "", v.panel, func() { v.panel = !v.panel; v.s.Redraw() }))
