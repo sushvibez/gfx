@@ -365,9 +365,11 @@ func (ip *inlineParser) closeBracket() {
 		if r, found := ip.p.refs[normLabel(key)]; found {
 			dest, title, ok = r.dest, r.title, true
 			ip.i = end
+			ip.p.refer(key)
 		}
 	} else if r, found := ip.p.refs[normLabel(label)]; found {
 		dest, title, ok = r.dest, r.title, true
+		ip.p.refer(label)
 	}
 	if !ok {
 		ip.text("]")

@@ -427,13 +427,23 @@ func (d *Device) CreateRenderPipeline(rp *RenderPipelineDesc) (*RenderPipeline, 
 // CreateMSAATexture allocates a multisampled render attachment for use with
 // BeginRenderPassResolve. samples must match the pipelines drawn into it.
 func (d *Device) CreateMSAATexture(width, height int, format TextureFormat, samples int) *Texture {
+	return d.multisampled(width, height, format, samples, 0x10) // RENDER_ATTACHMENT
+}
+
+// CreateMSAADepthTexture allocates a multisampled Depth32Float attachment
+// that shaders can read. See the native backend.
+func (d *Device) CreateMSAADepthTexture(width, height, samples int) *Texture {
+	return d.multisampled(width, height, FormatDepth32Float, samples, 0x10|0x04) // RENDER_ATTACHMENT | TEXTURE_BINDING
+}
+
+func (d *Device) multisampled(width, height int, format TextureFormat, samples, usage int) *Texture {
 	if samples < 1 {
 		samples = 1
 	}
 	v := d.v.Call("createTexture", map[string]any{
 		"size":        []any{width, height},
 		"format":      string(format),
-		"usage":       0x10, // RENDER_ATTACHMENT
+		"usage":       usage,
 		"sampleCount": samples,
 	})
 	return d.newTexture(v, width, height, 1, 1, samples, format)

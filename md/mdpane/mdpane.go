@@ -73,15 +73,21 @@ func (p *page) Update(data []byte) error {
 	return nil
 }
 
-func (p *page) make() {
-	p.theme = p.d.Shell.Theme()
-	c, o := p.theme.Colors, mdui.Light(14.5)
+// Look is how a Markdown page looks in a theme, at a size of its text.
+func Look(t theme.Theme, size float32) mdui.Options {
+	c, o := t.Colors, mdui.Light(size)
 	if c.Dark {
-		o = mdui.Dark(14.5)
+		o = mdui.Dark(size)
 	}
 	o.Style.Text, o.Style.Muted, o.Style.Link, o.Style.Check = c.Text, c.Muted, c.Blue, c.Green
-	o.Style.Code, o.Style.CodeBg = p.theme.Kinds[syntax.Plain], p.theme.Diff.Hunk
-	o.Style.Rule, o.Style.HeaderBg = c.Outline, p.theme.Diff.Hunk
+	o.Style.Code, o.Style.CodeBg = t.Kinds[syntax.Plain], t.Diff.Hunk
+	o.Style.Rule, o.Style.HeaderBg = c.Outline, t.Diff.Hunk
+	return o
+}
+
+func (p *page) make() {
+	p.theme = p.d.Shell.Theme()
+	o := Look(p.theme, 14.5)
 	o.Images, o.OnLink = p.images, p.follow
 	p.view = mdui.NewView(p.src, o)
 	p.view.OnScroll = func(y float32) { p.scroll.Y = max(y-8, 0); p.d.Redraw() }

@@ -114,6 +114,13 @@ func (l *layouter) spans(ns []*md.Node, f Face, col render.RGBA, link string, st
 			out = append(out, span{text: strconv.Itoa(n.Start), face: g, color: st.Link,
 				link: "#fn-" + n.Label, rise: 0.38, anchor: anchor})
 		case md.HTMLInline:
+			if st.RawHTML {
+				g := f
+				g.Mono, g.Bold, g.Italic = true, false, false
+				g.Size = f.Size * 0.9
+				out = append(out, span{text: strings.Join(strings.Fields(n.Text), " "), face: g, color: st.Muted, link: link, code: true})
+				continue
+			}
 			cur, open, out = l.htmlTag(n.Text, cur, open, out)
 		}
 	}

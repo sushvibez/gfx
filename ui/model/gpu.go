@@ -47,24 +47,28 @@ func (c *camera) ray(x, y, w, h float32, b box) ray {
 	return ray{at.add(back.mul(out)), back.mul(-1)}
 }
 
-const shader = `
+const viewShader = `
 struct View {
   right: vec4f, up: vec4f, back: vec4f, // each with its share of the centre
   body: vec4f, ink: vec4f, mark: vec4f,
   size: vec2f, nearer: f32, wire: f32,
-  half: f32, facing: f32, p0: f32, p1: f32,
+  half: f32, facing: f32, pixel: f32, scale: f32,
 }
 @group(0) @binding(0) var<uniform> view: View;
-@group(0) @binding(1) var<storage, read> verts: array<u32>;
-@group(0) @binding(2) var<storage, read> tris: array<u32>;
 
 fn place(p: vec3f) -> vec4f {
   return vec4f(dot(view.right.xyz, p) + view.right.w, dot(view.up.xyz, p) + view.up.w, dot(view.back.xyz, p) + view.back.w, 1.0);
 }
+`
+
+const surfaceShader = `
+@group(0) @binding(1) var<storage, read> verts: array<u32>;
+@group(0) @binding(2) var<storage, read> tris: array<u32>;
 
 struct Out {
   @builtin(position) pos: vec4f,
-  @location(0) normal: vec3f,
+  // Not from beside the triangle, where a pixel is covered in part.
+  @location(0) @interpolate(perspective, centroid) normal: vec3f,
   @location(1) at: vec3f,
   @location(2) color: vec4f,
   @location(3) corner: vec3f,
@@ -110,13 +114,22 @@ struct Out {
   }
   return vec4f(c, 1.0);
 }
+`
 
-struct LineOut { @builtin(position) pos: vec4f, @location(0) q: vec2f, @location(1) @interpolate(flat) n: f32 }
+const lineShader = `
+struct LineOut {
+  @builtin(position) pos: vec4f,
+  @location(0) q: vec2f,
+  @location(1) @interpolate(flat) n: f32,
+  @location(2) @interpolate(flat) ink: f32,
+  @location(3) @interpolate(flat) a: vec3f, // the ends: pixels, and the depth
+  @location(4) @interpolate(flat) b: vec3f,
+}
 
-@vertex fn lineVs(@builtin(vertex_index) i: u32, @location(0) a: vec3f, @location(1) b: vec3f) -> LineOut {
+@vertex fn lineVs(@builtin(vertex_index) i: u32, @location(0) a: vec3f, @location(1) bRoom: vec4f) -> LineOut {
   let c = vec2f(f32((0x1Au >> i) & 1u), f32((0x34u >> i) & 1u));
   let p = place(a);
-  let q = place(b);
+  let q = place(bRoom.xyz);
   let d = (q.xy - p.xy) * view.size * 0.5;
   let n = length(d);
   var u = vec2f(1.0, 0.0);
@@ -126,23 +139,127 @@ struct LineOut { @builtin(position) pos: vec4f, @location(0) q: vec2f, @location
   o.q = vec2f(mix(-w, n + w, c.x), mix(-w, w, c.y));
   let at = p.xy * view.size * 0.5 + u * o.q.x + vec2f(-u.y, u.x) * o.q.y;
   o.n = n;
-  o.pos = vec4f(at / (view.size * 0.5), mix(p.z, q.z, c.x) - view.nearer, 1.0);
+  o.a = vec3f((p.xy * vec2f(0.5, -0.5) + 0.5) * view.size, p.z);
+  o.b = vec3f((q.xy * vec2f(0.5, -0.5) + 0.5) * view.size, q.z);
+  // Where edges are closer together than a few pixels they would cover the
+  // surface, so they fade.
+  o.ink = view.ink.a;
+  if (view.scale > 0.0) { o.ink *= smoothstep(4.0, 16.0, bRoom.w * view.scale); }
+  o.pos = vec4f(at / (view.size * 0.5), 0.5, 1.0);
+  if (o.ink < 0.01) { o.pos = vec4f(2.0, 2.0, 0.5, 1.0); }
   return o;
 }
 
+// The depths are read in cells of four: a, b beside it, c across, and d. What
+// lies on one flat surface tells how that goes on.
+struct Cell {
+  first: vec2i,
+  depths: vec4f,
+  slope: vec2f,
+  surface: f32, // where the line's middle is
+  off: f32,     // what that may be wrong by
+  whole: bool,  // no border goes through it
+}
+
+fn shows(at: vec2f, z: f32) -> f32 {
+  var cells: array<Cell, 4>;
+  let size = vec2i(view.size);
+  for (var j = 0; j < 4; j++) {
+    var c: Cell;
+    c.first = vec2i(floor(at - 0.5)) + cellFirst + cellStep * vec2i(j & 1, j >> 1);
+    if (all(c.first >= vec2i(0)) && all(c.first + cellStep <= size)) {
+      let d = vec4f(tap(c.first, 0), tap(c.first, 1), tap(c.first, 2), tap(c.first, 3));
+      c.depths = d;
+      c.slope = (d.y - d.x) * alongB / dot(alongB, alongB) + (d.z - d.x) * alongC / dot(alongC, alongC);
+      c.surface = dot(d, vec4f(0.25)) + dot(c.slope, at - vec2f(c.first) - cellMiddle);
+      let bent = abs(d.x + d.w - d.y - d.z);
+      c.whole = bent < 0.25 * view.pixel;
+      // A corner of a triangle may be 1/256 of a pixel off, and a round
+      // surface falls away from its tangent.
+      c.off = view.nearer + length(c.slope) / 128.0 + 4.0 * bent;
+    } else {
+      c.first = vec2i(-9);
+    }
+    cells[j] = c;
+  }
+  // The edge shows if some of the surface around its middle does not lie in
+  // front of it there. On its own faces' border that is half and more, so less
+  // than a third is the rim of something in front, and fades.
+  var seen = 0.0;
+  var near = 0.0;
+  for (var j = 0; j < 4; j++) {
+    if (cells[j].first.x < 0) { continue; }
+    for (var i = 0; i < 4; i++) {
+      let away = vec2f(cells[j].first) + cellMiddle + (f32(i & 1) - 0.5) * alongB + (f32(i >> 1) - 0.5) * alongC - at;
+      if (dot(away, away) > reach * reach) { continue; }
+      near += 1.0;
+      let d = cells[j].depths[i];
+      var surface = d + view.nearer;
+      if (cells[j].whole) {
+        surface = cells[j].surface + cells[j].off;
+      } else { // it may belong to a surface beside
+        for (var k = 0; k < 4; k++) {
+          if (cells[k].whole && abs(cells[k].surface + dot(cells[k].slope, away) - d) <= cells[k].off) {
+            surface = cells[k].surface + cells[k].off;
+            break;
+          }
+        }
+      }
+      if (surface >= z) { seen += 1.0; }
+    }
+  }
+  if (near == 0.0) { return 1.0; } // outside the picture
+  return min(3.0 * seen / near, 1.0);
+}
+
+// An edge is seen or hidden as a whole across its width: what counts is the
+// surface at its middle, for beside it a steep one is far nearer or farther.
 @fragment fn lineFs(o: LineOut) -> @location(0) vec4f {
-  let d = length(o.q - vec2f(clamp(o.q.x, 0.0, o.n), 0.0));
-  let cover = clamp(0.5 + view.half - d, 0.0, 1.0) * view.ink.a;
+  let x = clamp(o.q.x, 0.0, o.n);
+  var cover = clamp(0.5 + view.half - length(o.q - vec2f(x, 0.0)), 0.0, 1.0) * o.ink;
+  if (cover <= 0.0) { discard; }
+  let at = mix(o.a, o.b, x / max(o.n, 1e-6));
+  cover *= shows(at.xy, at.z);
   if (cover <= 0.0) { discard; }
   return vec4f(view.ink.rgb * cover, cover);
 }
 `
+
+// The lines' shader reads the depths of a picture with four samples to a pixel,
+// whose places WebGPU lays down, or of one with one: then a cell is four pixels.
+const (
+	fourSamples = `
+@group(0) @binding(1) var depths: texture_depth_multisampled_2d;
+const cellFirst = vec2i(0);
+const cellStep = vec2i(1);
+const alongB = vec2f(0.5, 0.25);
+const alongC = vec2f(-0.25, 0.5);
+const cellMiddle = vec2f(0.5);
+const reach = 0.75;
+fn tap(cell: vec2i, i: i32) -> f32 { return textureLoad(depths, cell, i); }
+`
+	oneSample = `
+@group(0) @binding(1) var depths: texture_depth_2d;
+const cellFirst = vec2i(-1);
+const cellStep = vec2i(2);
+const alongB = vec2f(1.0, 0.0);
+const alongC = vec2f(0.0, 1.0);
+const cellMiddle = vec2f(1.0);
+const reach = 1.2;
+fn tap(cell: vec2i, i: i32) -> f32 { return textureLoad(depths, cell + vec2i(i & 1, i >> 1), 0); }
+`
+)
 
 const (
 	texFormat = gpu.FormatRGBA8Unorm
 	viewSize  = 128
 	bufLines  = 1 << 20 // of one buffer
 )
+
+// smoothPixels is how large a picture may be to have four samples to a pixel,
+// which take 32 bytes for each while it is drawn, 160 MB at the most, and time.
+// One larger than that, as on a whole 4K screen, has one sample.
+var smoothPixels = 5 << 20
 
 type gpuBatch struct {
 	verts, tris *gpu.Buffer
@@ -185,15 +302,20 @@ type painter struct {
 	// The view for the model, its edges, and what is selected and hovered:
 	// faces and edges.
 	views [6]*gpu.Buffer
-	binds [6]*gpu.BindGroup // of the lines' pipeline
+	binds [6]*gpu.BindGroup // of the lines' pipeline, while there is a depth
 
 	w, h  int
 	tex   *gpu.Texture
 	texV  *gpu.TextureView
-	depth *gpu.Texture
-	depV  *gpu.TextureView
 	img   *render.Image
 	draws int // pictures drawn, for tests
+
+	// What a picture is made in, given back by rest.
+	samples int // to a pixel: 4 or 1
+	many    *gpu.Texture
+	manyV   *gpu.TextureView
+	depth   *gpu.Texture
+	depV    *gpu.TextureView
 }
 
 const (
@@ -206,32 +328,104 @@ const (
 )
 
 func newPainter(dev *gpu.Device, r2 *render.Renderer2D) (*painter, error) {
-	m, err := dev.CreateShaderModuleWGSL("model", shader)
-	if err != nil {
-		return nil, fmt.Errorf("model: shader: %w", err)
-	}
-	defer m.Release()
 	r := &painter{dev: dev, q: r2.Queue(), r2: r2}
-	r.tri, err = dev.CreateRenderPipeline(&gpu.RenderPipelineDesc{Shader: m, VertexEntry: "vs", FragmentEntry: "fs", Format: texFormat, DepthTest: true})
-	if err != nil {
-		return nil, fmt.Errorf("model: pipeline: %w", err)
+	if err := r.sample(4); err != nil {
+		return nil, err
 	}
-	one := gpu.BlendComponent{Op: gpu.BlendAdd, Src: gpu.BlendOne, Dst: gpu.BlendOneMinusSrcAlpha}
-	r.line, err = dev.CreateRenderPipeline(&gpu.RenderPipelineDesc{Shader: m, VertexEntry: "lineVs", FragmentEntry: "lineFs", Format: texFormat, DepthTest: true, DepthNoWrite: true,
-		Blend: &gpu.BlendDesc{Color: one, Alpha: one},
-		VertexLayouts: []gpu.VertexLayout{{Stride: 4 * lineWords, StepMode: gpu.StepInstance, Attrs: []gpu.VertexAttr{
-			{Format: gpu.VertexFloat32x3, Offset: 0, Location: 0}, {Format: gpu.VertexFloat32x3, Offset: 12, Location: 1}}}}})
-	if err != nil {
-		r.tri.Release()
-		return nil, fmt.Errorf("model: pipeline: %w", err)
-	}
-	l := r.line.BindGroupLayout(0)
-	defer l.Release()
 	for i := range r.views {
 		r.views[i] = dev.CreateBuffer(gpu.BufferUniform|gpu.BufferCopyDst, viewSize)
-		r.binds[i] = dev.CreateBindGroup(l, gpu.BindGroupEntry{Binding: 0, Buffer: r.views[i]})
 	}
 	return r, nil
+}
+
+// sample makes the pipelines for so many samples to a pixel.
+func (r *painter) sample(n int) error {
+	if r.samples == n {
+		return nil
+	}
+	r.rest()
+	m, err := r.dev.CreateShaderModuleWGSL("model", viewShader+surfaceShader)
+	if err != nil {
+		return fmt.Errorf("model: shader: %w", err)
+	}
+	defer m.Release()
+	depths := oneSample
+	if n > 1 {
+		depths = fourSamples
+	}
+	lm, err := r.dev.CreateShaderModuleWGSL("model edges", viewShader+depths+lineShader)
+	if err != nil {
+		return fmt.Errorf("model: shader: %w", err)
+	}
+	defer lm.Release()
+	tri, err := r.dev.CreateRenderPipeline(&gpu.RenderPipelineDesc{Shader: m, VertexEntry: "vs", FragmentEntry: "fs", Format: texFormat, DepthTest: true, Samples: n})
+	if err != nil {
+		return fmt.Errorf("model: pipeline: %w", err)
+	}
+	one := gpu.BlendComponent{Op: gpu.BlendAdd, Src: gpu.BlendOne, Dst: gpu.BlendOneMinusSrcAlpha}
+	line, err := r.dev.CreateRenderPipeline(&gpu.RenderPipelineDesc{Shader: lm, VertexEntry: "lineVs", FragmentEntry: "lineFs", Format: texFormat,
+		Blend: &gpu.BlendDesc{Color: one, Alpha: one},
+		VertexLayouts: []gpu.VertexLayout{{Stride: 4 * lineWords, StepMode: gpu.StepInstance, Attrs: []gpu.VertexAttr{
+			{Format: gpu.VertexFloat32x3, Offset: 0, Location: 0}, {Format: gpu.VertexFloat32x4, Offset: 12, Location: 1}}}}})
+	if err != nil {
+		tri.Release()
+		return fmt.Errorf("model: pipeline: %w", err)
+	}
+	if r.tri != nil {
+		r.tri.Release()
+		r.line.Release()
+	}
+	r.tri, r.line, r.samples = tri, line, n
+	// Each pipeline wants bind groups of its own.
+	again := func(b *gpuBatch, view int) {
+		if b.bind != nil {
+			b.bind.Release()
+			b.bind = r.bindTo(b, view)
+		}
+	}
+	for i := range r.batches {
+		again(&r.batches[i], viewBody)
+	}
+	again(&r.sel.mesh, viewSel)
+	again(&r.hover.mesh, viewHover)
+	return nil
+}
+
+// targets makes what a picture is drawn in, if it is not there.
+func (r *painter) targets() {
+	if r.depth != nil {
+		return
+	}
+	if r.samples > 1 {
+		r.many = r.dev.CreateMSAATexture(r.w, r.h, texFormat, r.samples)
+		r.manyV = r.many.CreateView()
+		r.depth = r.dev.CreateMSAADepthTexture(r.w, r.h, r.samples)
+	} else {
+		r.depth = r.dev.CreateTexture2D(r.w, r.h, gpu.FormatDepth32Float, gpu.TextureRenderAttachment|gpu.TextureBinding)
+	}
+	r.depV = r.depth.CreateView()
+	l := r.line.BindGroupLayout(0)
+	defer l.Release()
+	for i := range r.binds {
+		r.binds[i] = r.dev.CreateBindGroup(l, gpu.BindGroupEntry{Binding: 0, Buffer: r.views[i]}, gpu.BindGroupEntry{Binding: 1, TextureView: r.depV})
+	}
+}
+
+// rest gives back what only drawing needs. The picture stays.
+func (r *painter) rest() {
+	if r.depth != nil {
+		for i := range r.binds {
+			r.binds[i].Release()
+			r.binds[i] = nil
+		}
+		r.depV.Release()
+		r.depth.Release()
+	}
+	if r.many != nil {
+		r.manyV.Release()
+		r.many.Release()
+	}
+	r.many, r.manyV, r.depth, r.depV = nil, nil, nil, nil
 }
 
 func (r *painter) upload(usage gpu.BufferUsage, p unsafe.Pointer, words int) *gpu.Buffer {
@@ -327,7 +521,7 @@ func (r *painter) mark(m *marks, s *scene, view int, refs []ref) {
 		if x.edge >= 0 {
 			pts := p.Edges[x.edge].Points
 			for k := 1; k < len(pts); k++ {
-				lines = appendLine(lines, pts[k-1], pts[k])
+				lines = appendLine(lines, pts[k-1], pts[k], 0)
 			}
 			continue
 		}
@@ -369,40 +563,43 @@ func (r *painter) mark(m *marks, s *scene, view int, refs []ref) {
 }
 
 // resize reports whether the picture is a new one.
-func (r *painter) resize(w, h int) bool {
+func (r *painter) resize(w, h int) (bool, error) {
 	w, h = min(max(w, 1), 8192), min(max(h, 1), 8192)
 	if w == r.w && h == r.h {
-		return false
+		return false, nil
 	}
 	if r.tex != nil {
 		r.dropTexture()
 		r.dev.WaitIdle() // the old ones go before the new ones come
 	}
+	samples := 4
+	if w*h > smoothPixels {
+		samples = 1
+	}
+	if err := r.sample(samples); err != nil {
+		return false, err
+	}
 	r.w, r.h = w, h
 	r.tex = r.dev.CreateTexture2D(w, h, texFormat, gpu.TextureRenderAttachment|gpu.TextureBinding|gpu.TextureCopySrc)
 	r.texV = r.tex.CreateView()
-	r.depth = r.dev.CreateDepthTexture(w, h)
-	r.depV = r.depth.CreateView()
 	r.img = r.r2.ImageFromView(r.texV, w, h)
-	return true
+	return true, nil
 }
 
 func (r *painter) dropTexture() {
+	r.rest()
 	if r.img != nil {
 		r.img.Release()
 		r.texV.Release()
 		r.tex.Release()
-		r.depV.Release()
-		r.depth.Release()
 	}
-	r.img, r.texV, r.tex, r.depV, r.depth, r.w, r.h = nil, nil, nil, nil, nil, 0, 0
+	r.img, r.texV, r.tex, r.w, r.h = nil, nil, nil, 0, 0
 }
 
 func (r *painter) release() {
 	r.dropScene()
 	r.dropTexture()
 	for i := range r.views {
-		r.binds[i].Release()
 		r.views[i].Release()
 	}
 	r.tri.Release()
@@ -427,6 +624,7 @@ func (r *painter) put(b *gpu.Buffer, v ...float32) {
 // draw draws the parts that show. k is physical pixels to a logical one.
 func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, shows []bool, l look) {
 	r.draws++
+	r.targets()
 	right, up, back := c.axes()
 	x, y := 2*c.scale*k/float64(r.w), 2*c.scale*k/float64(r.h)
 	// The depth is measured from the model's middle, so that it is as fine as
@@ -438,9 +636,9 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 	head := append(append(row(right, x, -c.center.dot(right)*x), row(up, y, -c.center.dot(up)*y)...), row(back, -1/deep, 0.5+s.box.center().dot(back)/deep)...)
 	color := func(c ui.RGBA) []float32 { return []float32{c.R, c.G, c.B, c.A} }
 	pixel := 1 / (c.scale * k * deep) // in depth
-	set := func(view int, ink, mark ui.RGBA, nearer, wire, half float64) {
+	set := func(view int, ink, mark ui.RGBA, nearer, wire, half, scale float64) {
 		v := append(append(append(append([]float32{}, head...), color(l.body)...), color(ink)...), color(mark)...)
-		r.put(r.views[view], append(v, float32(r.w), float32(r.h), float32(nearer), float32(wire), float32(half*k), -1, 0, 0)...)
+		r.put(r.views[view], append(v, float32(r.w), float32(r.h), float32(nearer), float32(wire), float32(half*k), -1, float32(pixel), float32(scale))...)
 	}
 	none := ui.RGBA{}
 	wire := 0.0
@@ -448,15 +646,25 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 		wire = 0.75
 	}
 	mark := func(a float32) ui.RGBA { return ui.RGBA{R: l.accent.R, G: l.accent.G, B: l.accent.B, A: a} }
-	set(viewBody, l.ink, none, 0, wire, 0)
-	set(viewEdges, l.ink, none, 1.5*pixel, 0, 0.55)
-	set(viewSel, l.ink, mark(0.62), 0.5*pixel, wire, 0)
-	set(viewSelEdges, mark(1), none, 3*pixel, 0, 1.6)
-	set(viewHover, l.ink, mark(0.28), 0.6*pixel, wire, 0)
-	set(viewHoverEdges, mark(1), none, 3*pixel, 0, 1.2)
+	// What is marked lies on the same triangles, so a few of the smallest
+	// steps in depth put it in front, and nothing thin is passed through.
+	const step = 2e-6
+	// An edge may lie this far behind its surface, for its places are rounded
+	// and a file's edges are not quite on its faces: a pixel, or 0.05 mm in a
+	// metre, for behind a plate it has to be hidden however far away that is.
+	off := max(min(pixel, 2.5e-5), 3*step)
+	set(viewBody, l.ink, none, 0, wire, 0, 0)
+	set(viewEdges, l.ink, none, off, 0, 0.55, c.scale)
+	set(viewSel, l.ink, mark(0.62), step, wire, 0, 0)
+	set(viewSelEdges, mark(1), none, off, 0, 1.6, 0)
+	set(viewHover, l.ink, mark(0.28), 2*step, wire, 0, 0)
+	set(viewHoverEdges, mark(1), none, off, 0, 1.2, 0)
 
-	pass := enc.BeginRenderPassDepth(r.texV, r.depV, gpu.Color{R: float64(l.ground.R), G: float64(l.ground.G), B: float64(l.ground.B), A: 1})
-	defer pass.End()
+	target := gpu.PassColor{View: r.texV, Clear: gpu.Color{R: float64(l.ground.R), G: float64(l.ground.G), B: float64(l.ground.B), A: 1}}
+	if r.samples > 1 {
+		target.View, target.Resolve = r.manyV, r.texV
+	}
+	pass := enc.BeginRenderPassTargets([]gpu.PassColor{target}, &gpu.PassDepth{View: r.depV, Store: true})
 	pass.SetPipeline(r.tri)
 	at := -1
 	// Parts beside each other are drawn at once.
@@ -499,6 +707,13 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 			pass.Draw(m.n, 1, 0, 0)
 		}
 	}
+	pass.End()
+	if !l.edges && r.sel.nLines+r.hover.nLines == 0 {
+		return
+	}
+	// The edges are smooth by themselves, and look at the depths.
+	pass = enc.BeginRenderPassLoad(r.texV)
+	defer pass.End()
 	pass.SetPipeline(r.line)
 	if l.edges {
 		pass.SetBindGroup(0, r.binds[viewEdges])
