@@ -93,24 +93,85 @@ func (d *MeshData) Bytes() int {
 
 // Upload makes the mesh, nil of nil.
 func (r *Renderer3D) Upload(d *MeshData) *Mesh {
+	u := r.UploadInParts(d)
+	if u == nil {
+		return nil
+	}
+	u.Step(d.Bytes())
+	return u.Mesh()
+}
+
+// MeshUpload is a mesh that goes to the graphics card in portions, so that no
+// frame is held up by a large one.
+type MeshUpload struct {
+	r    *Renderer3D
+	m    *Mesh
+	left []meshPart
+}
+
+type meshPart struct {
+	buf  *gpu.Buffer
+	at   int
+	data []byte
+}
+
+// UploadInParts begins an Upload that Step goes on with, nil of nil.
+func (r *Renderer3D) UploadInParts(d *MeshData) *MeshUpload {
 	if d == nil {
 		return nil
 	}
-	vb := r.device.CreateBuffer(gpu.BufferVertex|gpu.BufferCopyDst, len(d.verts)*int(unsafe.Sizeof(Vertex3D{})))
-	r.queue.WriteBuffer(vb, 0, unsafe.Slice((*byte)(unsafe.Pointer(&d.verts[0])), len(d.verts)*int(unsafe.Sizeof(Vertex3D{}))))
-	m := &Mesh{vbuf: vb, ibuf: r.indexBuffer(d.idx), indices: len(d.idx), verts: d.verts, idx: d.idx,
+	u := &MeshUpload{r: r}
+	buffer := func(usage gpu.BufferUsage, data []byte) *gpu.Buffer {
+		b := r.device.CreateBuffer(usage|gpu.BufferCopyDst, len(data))
+		u.left = append(u.left, meshPart{buf: b, data: data})
+		return b
+	}
+	indices := func(idx []uint32) *gpu.Buffer {
+		return buffer(gpu.BufferIndex, unsafe.Slice((*byte)(unsafe.Pointer(&idx[0])), len(idx)*4))
+	}
+	u.m = &Mesh{vbuf: buffer(gpu.BufferVertex, unsafe.Slice((*byte)(unsafe.Pointer(&d.verts[0])), len(d.verts)*int(unsafe.Sizeof(Vertex3D{})))),
+		ibuf: indices(d.idx), indices: len(d.idx), verts: d.verts, idx: d.idx,
 		joints: d.joints, weights: d.weights, bmin: d.bmin, bmax: d.bmax, lines: d.lines}
 	if d.lines {
-		m.indices &^= 1
+		u.m.indices &^= 1
 	}
 	if d.shadow != nil {
-		m.sbuf = r.indexBuffer(d.shadow)
+		u.m.sbuf = indices(d.shadow)
 	}
-	return m
+	return u
 }
 
-func (r *Renderer3D) indexBuffer(idx []uint32) *gpu.Buffer {
-	b := r.device.CreateBuffer(gpu.BufferIndex|gpu.BufferCopyDst, len(idx)*4)
-	r.queue.WriteBuffer(b, 0, unsafe.Slice((*byte)(unsafe.Pointer(&idx[0])), len(idx)*4))
-	return b
+// Step uploads at most that many bytes more and gives how many it were. With a
+// portion of up to UploadRoom it does not wait for the graphics card.
+func (u *MeshUpload) Step(most int) (n int) {
+	for len(u.left) > 0 && most-n >= 4 {
+		p := &u.left[0]
+		k := min(len(p.data), (most-n)&^3) // a write is of whole words
+		u.r.queue.WriteBuffer(p.buf, p.at, p.data[:k])
+		n, p.at, p.data = n+k, p.at+k, p.data[k:]
+		if len(p.data) == 0 {
+			u.left = u.left[1:]
+		}
+	}
+	return n
 }
+
+// Mesh is the mesh once all of it is uploaded, and nil before.
+func (u *MeshUpload) Mesh() *Mesh {
+	if u == nil || len(u.left) > 0 {
+		return nil
+	}
+	return u.m
+}
+
+// Release gives up the upload, and the mesh if there is one.
+func (u *MeshUpload) Release() {
+	if u != nil {
+		u.m.Release()
+		u.left = nil
+	}
+}
+
+// UploadRoom is how many bytes can be uploaded now without a wait for the
+// graphics card, 0 if that has to be in a later frame.
+func (r *Renderer3D) UploadRoom() int { return r.queue.Room() }

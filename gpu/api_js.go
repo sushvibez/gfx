@@ -183,6 +183,10 @@ func (d *Device) Queue() *Queue { return &Queue{d.v.Get("queue")} }
 // Flush is a no-op on web: the browser submits queued writes itself.
 func (q *Queue) Flush() {}
 
+// Room is how many bytes can be written now without a wait: here a write never
+// waits, and it is a fair portion for a frame.
+func (q *Queue) Room() int { return 32 << 20 }
+
 func (d *Device) CreateShaderModuleWGSL(label, src string) (*ShaderModule, error) {
 	m := d.v.Call("createShaderModule", map[string]any{"label": label, "code": src})
 	return &ShaderModule{m}, nil

@@ -603,7 +603,8 @@ type Device struct {
 	// staging counts bytes written through the queue since its last
 	// submit (shared by every Queue wrapper of this device).
 	staging *atomic.Int64
-	mem     *memAccount // live buffers' and textures' bytes (AllocatedBytes)
+	sent    *sentStaging // shared like staging
+	mem     *memAccount  // live buffers' and textures' bytes (AllocatedBytes)
 	// onRelease runs, last added first, when the device is released.
 	onRelease []func()
 }
@@ -623,9 +624,9 @@ func (d *Device) Release() {
 
 func (d *Device) Queue() *Queue {
 	if d.staging == nil {
-		d.staging = new(atomic.Int64)
+		d.staging, d.sent = new(atomic.Int64), new(sentStaging)
 	}
-	return &Queue{h: wgpuDeviceGetQueue(d.h), pending: d.staging, dev: d.h}
+	return &Queue{h: wgpuDeviceGetQueue(d.h), pending: d.staging, sent: d.sent, dev: d.h}
 }
 
 // CreateShaderModuleWGSL compiles a WGSL source string.
@@ -1268,6 +1269,7 @@ func (e *CommandEncoder) NoteSubmit(dst *uint64, v uint64) { e.note, e.noteVal =
 type Queue struct {
 	h       uintptr
 	pending *atomic.Int64 // bytes staged since the last submit (may be nil)
+	sent    *sentStaging  // nil with pending
 	dev     uintptr       // the device's handle, with pending
 }
 
@@ -1298,10 +1300,8 @@ func (q *Queue) Submit(bufs ...*CommandBuffer) {
 		}
 		handles = append(handles, b.h)
 	}
-	if q.pending != nil {
-		q.pending.Store(0)
-	}
 	if len(handles) > 0 {
+		q.noteSubmitted()
 		wgpuQueueSubmit(q.h, uintptr(len(handles)), &handles[0])
 	}
 	runtime.KeepAlive(handles)

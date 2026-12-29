@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `gpu`: a burst of uploads waits for the GPU only where more than 32 MB could be on their way otherwise, and `Queue.Room` says how much can be written without a wait. `render`: `UploadInParts` uploads a mesh in portions over several frames, `UploadRoom` is for how much.
+- `render`: `StrokePathAA` puts round joins only where a line has a corner: a curve of many points takes a seventh of the vertices, and its soft edge no longer gets darker where the points are close.
 - `app`: **fixed** on Windows: a click in the taskbar minimises a window without a system frame, too.
 - `render`: `Renderer3D.DrawGrid` draws a ruled plane without an edge (`Grid3D`): the spacing follows the zoom in steps of 1, 2 and 5 that fade into each other, the lines are smooth, one pixel wide and fade before they get too close, and there are two axes. It works from both sides and in both projections, is hidden by what stands in front of it, and `Grid3D.Step` tells the spacing. `Grid3DShader` and `Grid3D.Bytes` are for renderers of their own.
 - `ui/model`: models stand on such a grid, at their lowest point, with its spacing at the lower right where the file's unit is known. A button and G turn it off and on, for every file and the next start. The model's surfaces hide it.

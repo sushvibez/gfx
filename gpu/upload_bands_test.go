@@ -201,6 +201,50 @@ func TestWriteTextureMipAccountsStaging(t *testing.T) {
 	}
 }
 
+// TestQueueRoom: what is written and submitted takes room until it is copied,
+// and never more than there is.
+func TestQueueRoom(t *testing.T) {
+	device, queue := bandDevice(t)
+	defer device.Release()
+	b := device.CreateBuffer(BufferVertex|BufferCopyDst, 16<<20)
+	defer b.Release()
+	data := make([]byte, 16<<20)
+	if got := queue.Room(); got != stagingMost {
+		t.Fatalf("room for %d bytes at first", got)
+	}
+	queue.WriteBuffer(b, 0, data[:4<<20])
+	if got := queue.Room(); got != stagingMost-4<<20 {
+		t.Errorf("room for %d bytes after 4 MB", got)
+	}
+	device.WaitIdle() // copies nothing: it is not submitted
+	if got := queue.Room(); got != stagingMost-4<<20 {
+		t.Errorf("room for %d bytes after a wait", got)
+	}
+	queue.Flush()
+	device.WaitIdle()
+	if got := queue.Room(); got != stagingMost {
+		t.Errorf("room for %d bytes once all is copied", got)
+	}
+	for range 12 {
+		queue.WriteBuffer(b, 0, data)
+		if had := queue.sent.bytes.Load() + queue.pending.Load(); had > stagingMost {
+			t.Fatalf("%d MB are alive at once", had>>20)
+		}
+	}
+	// A GPU that never says it is done: no room, but not for good.
+	device.WaitIdle()
+	queue.Room()
+	queue.pending.Store(stagingMost)
+	if queue.Room() != 0 || queue.Room() != 0 {
+		t.Error("there is room beyond the bound")
+	}
+	queue.sent.full.Store(time.Now().Add(-2 * time.Second).UnixNano())
+	if got := queue.Room(); got != stagingFlush {
+		t.Errorf("room for %d bytes after two seconds without", got)
+	}
+	queue.pending.Store(0)
+}
+
 func firstDiff(a, b []byte) int {
 	for i := range min(len(a), len(b)) {
 		if a[i] != b[i] {

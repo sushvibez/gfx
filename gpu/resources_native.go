@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -324,27 +325,72 @@ const writeChunk = 1 << 20
 // wgpu recycle its staging chunks instead of growing the belt.
 const stagingFlush = 16 << 20
 
-// noteStaging accounts a staging write and flushes the queue when the
-// pending volume is large (load-time texture bursts).
+// stagingMost is how much staging data may be alive at once: past 64 MB the
+// library takes a second block of memory for it, 128 MB, and keeps that. The
+// block has gaps and other things in it, too, so with 48 MB it sometimes did.
+const stagingMost = 32 << 20
+
+// noteStaging accounts a staging write, flushes the queue when the pending
+// volume is large (load-time texture bursts), and waits for the GPU when it has
+// not copied what the bound allows. Who may not wait asks Room first.
 func (q *Queue) noteStaging(n int) {
-	if q.pending == nil {
+	if q.pending == nil || q.pending.Add(int64(n)) < stagingFlush {
 		return
 	}
-	if q.pending.Add(int64(n)) >= stagingFlush {
-		q.Flush()
-		// What is staged lives until the GPU has copied it. Without the wait
-		// a longer burst has it all alive at once, and past 64 MB the library
-		// takes a second block of memory for it, 128 MB, and keeps that.
+	q.Flush()
+	had := q.sent.bytes.Load()
+	if had > stagingMost-stagingFlush && wgpuDevicePoll(q.dev, 1, nil) != 0 {
+		q.sent.bytes.Add(-had)
+	}
+}
+
+// Room is how many bytes can be written now without a wait for the GPU: what is
+// staged lives until the GPU has copied it, and there is a bound for that. It
+// does not wait itself. 0 means: in a later frame.
+//
+// What is copied shows by the queue being empty. A GPU that is never done with
+// all frames would leave no room for good, so after a second without any there
+// is some again, and that write may wait.
+func (q *Queue) Room() int {
+	if q.pending == nil {
+		return stagingMost
+	}
+	if had := q.sent.bytes.Load(); had > 0 && wgpuDevicePoll(q.dev, 0, nil) != 0 {
+		// The queue is empty, but the memory is not always free yet: that it
+		// is after a poll that waits, for which nothing is left to wait for.
 		wgpuDevicePoll(q.dev, 1, nil)
+		q.sent.bytes.Add(-had)
+	}
+	room := max(0, stagingMost-q.sent.bytes.Load()-q.pending.Load())
+	if room > 0 {
+		q.sent.full.Store(0)
+		return int(room)
+	}
+	now := time.Now().UnixNano()
+	if q.sent.full.CompareAndSwap(0, now) || now-q.sent.full.Load() < int64(time.Second) {
+		return 0
+	}
+	q.sent.full.Store(0)
+	return stagingFlush
+}
+
+// sentStaging is what has been submitted.
+type sentStaging struct {
+	bytes atomic.Int64 // that perhaps are not copied yet
+	full  atomic.Int64 // since when there is no room, 0 while there is
+}
+
+// noteSubmitted counts what is staged as on its way.
+func (q *Queue) noteSubmitted() {
+	if q.pending != nil {
+		q.sent.bytes.Add(q.pending.Swap(0))
 	}
 }
 
 // Flush submits an empty command buffer so pending writes are handed to the
-// GPU now. Submit resets the pending-staging count too.
+// GPU now. Submit does that for the pending-staging count too.
 func (q *Queue) Flush() {
-	if q.pending != nil {
-		q.pending.Store(0)
-	}
+	q.noteSubmitted()
 	wgpuQueueSubmit(q.h, 0, nil)
 }
 

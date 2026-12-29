@@ -1190,13 +1190,31 @@ func (r *Renderer2D) StrokePathAA(p *Path, width float32, c RGBA) {
 			quad(left[i], left[i+1], lo[i+1], lo[i], c, fade)    // feather L
 			quad(right[i], right[i+1], ro[i+1], ro[i], c, fade)  // feather R
 		}
-		// Round joins everywhere; round caps on open ends.
+		// Round caps on open ends, and round joins where the line has a
+		// corner. Where it bends by a few degrees, as at every point of a
+		// curve, the sides above meet by themselves.
 		for i, pt := range pts {
-			if !p.closed[si] || i < len(pts)-1 {
+			switch {
+			case i > 0 && i < len(pts)-1:
+				if !gentle(pts[i-1], pt, pts[i+1]) {
+					disc(pt)
+				}
+			case !p.closed[si]:
+				disc(pt)
+			case i == 0: // where a closed line begins, its sides do not meet
 				disc(pt)
 			}
 		}
 	}
+}
+
+// gentle reports whether a line through a, b and c bends at b by less than 15
+// degrees: a round join there would add less than a hundredth of its width.
+func gentle(a, b, c core.Vec2) bool {
+	const cos2 = 0.933 // of the angle, squared
+	ux, uy, vx, vy := b.X-a.X, b.Y-a.Y, c.X-b.X, c.Y-b.Y
+	dot := ux*vx + uy*vy
+	return dot > 0 && dot*dot > cos2*(ux*ux+uy*uy)*(vx*vx+vy*vy)
 }
 
 // strokeOffsets returns the inner/outer offset points for each vertex of a
