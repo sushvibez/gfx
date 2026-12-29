@@ -178,6 +178,7 @@ type painter struct {
 
 	batches []gpuBatch
 	lines   []*gpu.Buffer
+	sending *scene // of which they are a part so far
 	sel     marks
 	hover   marks
 
@@ -259,27 +260,41 @@ func (r *painter) bindTo(b *gpuBatch, view int) *gpu.BindGroup {
 	return r.dev.CreateBindGroup(l, gpu.BindGroupEntry{Binding: 0, Buffer: r.views[view]}, gpu.BindGroupEntry{Binding: 1, Buffer: b.verts}, gpu.BindGroupEntry{Binding: 2, Buffer: b.tris})
 }
 
-// setScene uploads a scene's forms and forgets them there.
-func (r *painter) setScene(s *scene) error {
-	r.dropScene()
-	if s.sent {
-		s.build()
+// send uploads a portion of a scene's forms, for all of a large one would hold
+// the window up. With the last it reports true and the scene forgets them. Until
+// then nothing can be drawn.
+func (r *painter) send(s *scene) (done bool, err error) {
+	if r.sending != s {
+		r.dropScene()
+		r.sending = s
 	}
-	s.sent = true
-	for _, b := range s.batches {
+	const portion = 16 << 20 // bytes
+	sent := 0
+	full := func(words int) bool {
+		sent += 4 * words
+		return sent > portion && sent > 4*words
+	}
+	for _, b := range s.batches[len(r.batches):] {
+		if full(len(b.verts) + len(b.tris)) {
+			return false, nil
+		}
 		g, err := r.batch(b, viewBody)
 		if err != nil {
-			return err
+			return false, err
 		}
 		r.batches = append(r.batches, g)
 	}
-	for l := s.lines; len(l) > 0; {
-		n := min(len(l), bufLines*lineWords)
-		r.lines = append(r.lines, r.upload(gpu.BufferVertex, unsafe.Pointer(&l[0]), n))
-		l = l[n:]
+	for at := len(r.lines) * bufLines * lineWords; at < len(s.lines); {
+		n := min(len(s.lines)-at, bufLines*lineWords)
+		if full(n) {
+			return false, nil
+		}
+		r.lines = append(r.lines, r.upload(gpu.BufferVertex, unsafe.Pointer(&s.lines[at]), n))
+		at += n
 	}
-	s.batches, s.lines = nil, nil
-	return nil
+	r.sending = nil
+	s.batches, s.lines, s.sent = nil, nil, true
+	return true, nil
 }
 
 func (m *marks) release() {
@@ -297,7 +312,7 @@ func (r *painter) dropScene() {
 	for _, b := range r.lines {
 		b.Release()
 	}
-	r.batches, r.lines = nil, nil
+	r.batches, r.lines, r.sending = nil, nil, nil
 	r.sel.release()
 	r.hover.release()
 }
