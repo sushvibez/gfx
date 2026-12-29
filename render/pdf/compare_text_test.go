@@ -25,7 +25,19 @@ func TestCompareText(t *testing.T) {
 		t.Fatal(err)
 	}
 	pages, chars := 0, 0
-	for _, l := range strings.Fields(string(b)) {
+	var list2 []string // each page of "path|from-to/step"
+	for l := range strings.Lines(string(b)) {
+		path, no, _ := strings.Cut(strings.TrimSpace(l), "|")
+		var from, to, step int
+		if n, _ := fmt.Sscanf(no, "%d-%d/%d", &from, &to, &step); n == 3 && step > 0 {
+			for i := from; i <= to; i += step {
+				list2 = append(list2, fmt.Sprintf("%s|%d", path, i))
+			}
+		} else if path != "" {
+			list2 = append(list2, path+"|"+no)
+		}
+	}
+	for _, l := range list2 {
 		path, no, _ := strings.Cut(l, "|")
 		out, err := exec.Command("pdftotext", "-enc", "UTF-8", "-f", no, "-l", no, path, "-").Output()
 		if err != nil {

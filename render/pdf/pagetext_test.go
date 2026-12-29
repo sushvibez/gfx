@@ -75,6 +75,34 @@ func TestTextOfAPage(t *testing.T) {
 		}
 	}
 
+	// Text that draws nothing is there and hidden: transparent, clipped away,
+	// or of a font whose glyphs are empty.
+	empty := func(draws string) []string {
+		return []string{"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [.001 0 0 .001 0 0] /CharProcs << /one 6 0 R >> " +
+			"/Encoding << /Differences [49 /one] >> /FirstChar 49 /LastChar 49 /Widths [600] >>", stream("", "600 0 0 0 500 700 d1 "+draws)}
+	}
+	for name, c := range map[string]struct {
+		file []byte
+		want bool
+	}{
+		"an empty glyph":   {written("10 50 Td (1) Tj", empty("")...), true},
+		"a drawn glyph":    {written("10 50 Td (1) Tj", empty("0 0 500 700 re f")...), false},
+		"transparent":      {sheet("/Font << /F 5 0 R >> /ExtGState << /G << /ca 0 >> >>", "/G gs BT /F 10 Tf 10 50 Td (1) Tj ET", even("")...), true},
+		"half transparent": {sheet("/Font << /F 5 0 R >> /ExtGState << /G << /ca .5 >> >>", "/G gs BT /F 10 Tf 10 50 Td (1) Tj ET", even("")...), false},
+		"clipped away":     {sheet("/Font << /F 5 0 R >>", "0 0 0 0 re W n BT /F 10 Tf 10 50 Td (1) Tj ET", even("")...), true},
+		"with a space":     {written("10 50 Td (1 1) Tj"), false},
+	} {
+		chars := textOf(t, c.file)
+		if len(chars) == 0 {
+			t.Errorf("%s: no text", name)
+		}
+		for _, x := range chars {
+			if x.Hidden != c.want {
+				t.Errorf("%s: %q hidden is %v", name, x.Text, x.Hidden)
+			}
+		}
+	}
+
 	// Places: from the top left, y down.
 	chars := textOf(t, written("10 50 Td (ab) Tj"))
 	b := chars[1]

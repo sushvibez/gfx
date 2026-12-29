@@ -930,7 +930,7 @@ func (p *Painter) show(s String, st *look, t *text, res Dict, depth int) {
 			t.advance((w*st.size+gap)*st.hscale, 0)
 		}
 		if st.size != 0 && p.hidden == 0 && p.read != nil {
-			p.read.add(f.says(c), m, w, st.ctm.mul(t.m).at(0, st.rise), st.mode == 3)
+			p.read.add(f.says(c), m, w, st.ctm.mul(t.m).at(0, st.rise), !p.seen(f, c, st))
 		}
 	}
 }

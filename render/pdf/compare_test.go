@@ -35,7 +35,8 @@ func TestCompare(t *testing.T) {
 		lacks      []Lack
 	}
 	var scores []score
-	for _, l := range strings.Fields(string(b)) {
+	for l := range strings.Lines(string(b)) {
+		l = strings.TrimSpace(l)
 		path, no, _ := strings.Cut(l, "|")
 		page, _ := strconv.Atoi(no)
 		name := strings.TrimSuffix(filepath.Base(path), ".pdf") + "-" + no

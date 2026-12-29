@@ -399,7 +399,7 @@ func (v *view) copied(c *copying) {
 		say = append(say, "The text of "+pagesOf(c.unread)+" can't be read and is missing.")
 	}
 	if c.hidden {
-		say = append(say, "Some of it lies unseen behind the page, as a program read it from a scan, and can have mistakes.")
+		say = append(say, "Some of it is text that the page does not show, as behind a scan, and can differ from what you see.")
 	}
 	if c.too {
 		say = append(say, fmt.Sprintf("It ends at page %d: more is too much for the clipboard.", c.next+1))

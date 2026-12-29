@@ -22,7 +22,7 @@ type Char struct {
 	X, Y   float32 // on the base line, where it begins
 	DX, DY float32 // from there to its end
 	UX, UY float32 // from there up, as long as the font is high
-	Hidden bool    // it is there and not seen, as behind a scan
+	Hidden bool    // it is there and draws nothing, as behind a scan; never a space
 	Break  byte    // what is between it and the one before: 0, ' ' or '\n'
 }
 
@@ -87,6 +87,7 @@ func (r *reader) add(s string, m matrix, w float64, end point, hidden bool) {
 	end = point{end.x * k, end.y * k}
 	size := c.size()
 	blank := strings.TrimSpace(s) == ""
+	c.Hidden = hidden && !blank
 	x, y := c.X+c.DX/2+c.UX/3, c.Y+c.DY/2+c.UY/3
 	if !(size > 0 && size < maxNumber && x >= 0 && y >= 0 && x <= r.w && y <= r.h) {
 		return // not on the page
@@ -248,6 +249,73 @@ func Find(chars []Char, query string) (out [][2]int) {
 		out = append(out, [2]int{int(at[i]), int(at[i+len(query)-1]) + 1})
 		from = i + len(query)
 	}
+}
+
+// seen reports that a character leaves something on the page. Some files have
+// the page as outlines or as a picture and text that draws nothing over it,
+// which may say something else. Text under other things counts as seen.
+func (p *Painter) seen(f *textFont, c char, st *look) bool {
+	switch st.mode & 3 {
+	case 0:
+		if st.fa <= 0 {
+			return false
+		}
+	case 1:
+		if st.la <= 0 {
+			return false
+		}
+	case 2:
+		if st.fa <= 0 && st.la <= 0 {
+			return false
+		}
+	case 3:
+		return false
+	}
+	if st.clip.box.Empty() {
+		return false
+	}
+	empty, known := f.empty[c.code]
+	if !known {
+		empty = p.empty(f, c)
+		if f.empty == nil {
+			f.empty = map[int]bool{}
+		}
+		f.empty[c.code] = empty
+	}
+	return !empty
+}
+
+// empty reports that the glyph of a character has nothing to draw.
+func (p *Painter) empty(f *textFont, c char) bool {
+	if f.procs != nil {
+		s, ok := p.doc.Resolve(f.procs[f.names[c.code]]).(*Stream)
+		if !ok {
+			return false // a box stands for it
+		}
+		data, err := s.Decode()
+		if err != nil {
+			return false
+		}
+		for scan := newScanner(data, p.doc); ; {
+			o, ok := scan.next()
+			if !ok {
+				return true
+			}
+			switch o.name {
+			case "f", "F", "f*", "B", "B*", "b", "b*", "S", "s", "sh", "Do", "INLINE_IMAGE", "Tj", "TJ", "'", "\"":
+				return false
+			}
+		}
+	}
+	if f.file == nil || f.pick == nil {
+		return false
+	}
+	gid := f.pick(c)
+	if gid <= 0 || gid >= f.file.n {
+		return false // another font or a box stands for it
+	}
+	steps, ok := f.file.glyph(gid)
+	return ok && len(steps) == 0
 }
 
 // says is what a code of the font means, Unknown if that isn't certain.

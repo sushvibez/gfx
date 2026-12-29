@@ -36,6 +36,7 @@ type textFont struct {
 	names map[int]Name
 	m     matrix
 	res   Dict
+	empty map[int]bool // the codes looked at, whether they draw nothing
 
 	down, up float64 // vertical writing: the step, and the origin above the baseline
 }

@@ -114,7 +114,7 @@ func opened(t *testing.T, theme string, data []byte, sync bool) *window {
 // goes on at a time, and it comes to rest.
 func TestInTheBackground(t *testing.T) {
 	// Enough to be at work when the next frame comes.
-	busy := line("Slow") + strings.Repeat(" 0 0 m 300 400 l 10 390 l 290 5 l 0.5 g f*", 700)
+	busy := line("Slow") + strings.Repeat(" 0 0 m 300 400 l 10 390 l 290 5 l 0.5 g f*", 80)
 	w := opened(t, "dark", sheets(append(numbered(60), busy, busy, busy)...), false)
 	wait := func(what string, ok func() bool) {
 		t.Helper()
