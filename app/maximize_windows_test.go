@@ -124,3 +124,43 @@ func TestMaximizeLeavesTheTaskbar(t *testing.T) {
 		is("maximised again", m.X, m.Y+48, m.Width, m.Height-48)
 	})
 }
+
+// TestTaskbarMinimises: a click in the taskbar minimises a window without a
+// frame too, for which it must have the style of a minimise box, and brings it
+// back. One that must not be minimised stays.
+func TestTaskbarMinimises(t *testing.T) {
+	iconic := syscall.NewLazyDLL("user32.dll").NewProc("IsIconic")
+	send := syscall.NewLazyDLL("user32.dll").NewProc("SendMessageW")
+	elsewhere(t, func() {
+		for _, fixed := range []bool{false, true} {
+			w, err := NewWindow(Options{Title: "gfx test", Width: 400, Height: 300, Undecorated: true, Unminimizable: fixed})
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if err := loadMonitorAPI(); err != nil {
+				t.Error(err)
+				return
+			}
+			style := func() bool { return getWindowLongPtrW(w.hwnd, gwlStyle)&wsMinimizeBox != 0 }
+			minimised := func() bool { r, _, _ := iconic.Call(w.hwnd); return r != 0 }
+			if style() == fixed {
+				t.Errorf("unminimizable %v: has a minimise box: %v", fixed, style())
+			}
+			send.Call(w.hwnd, 0x0112 /*WM_SYSCOMMAND*/, 0xF020 /*SC_MINIMIZE*/, 0)
+			if minimised() == fixed {
+				t.Errorf("unminimizable %v: minimised: %v", fixed, minimised())
+			}
+			send.Call(w.hwnd, 0x0112, 0xF120 /*SC_RESTORE*/, 0)
+			if minimised() {
+				t.Error("it does not come back")
+			}
+			w.SetFullscreen(true)
+			w.SetFullscreen(false)
+			if style() == fixed {
+				t.Errorf("unminimizable %v: after full screen it has a minimise box: %v", fixed, style())
+			}
+			w.Destroy()
+		}
+	})
+}
