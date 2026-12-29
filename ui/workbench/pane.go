@@ -201,6 +201,7 @@ type Tool struct {
 	notes    *NotesOptions
 	commands func(*Workbench) []Command // that come with it
 	exts     []string                   // FileTool's: those of its viewers
+	own      []string                   // and those that only a viewer shows
 }
 
 // kindOf splits a pane id into its tool and argument.

@@ -180,12 +180,18 @@ func (s *Workbench) edited() map[string]*filePane {
 	return out
 }
 
-// notSealed is the beginning of a filter that leaves out the files which only
-// another program shows (see Options.NoViewer), though many are text.
-func (s *Workbench) notSealed() string {
+// withText is the beginning of a filter that leaves out the files which only
+// another program shows (see Options.NoViewer) or a viewer of its Own, though
+// many are text.
+func (s *Workbench) withText() string {
 	out := ""
-	for _, ext := range s.opts.NoViewer {
-		if s.sealed(ext) {
+	exts := slices.Clone(s.opts.NoViewer)
+	if t := s.tools[FileID]; t != nil {
+		exts = append(exts, t.own...)
+	}
+	slices.Sort(exts)
+	for _, ext := range slices.Compact(exts) {
+		if s.textless(ext) {
 			out += "!*" + ext + " "
 		}
 	}
@@ -208,7 +214,7 @@ func (f *finder) find() {
 		f.says = err.Error()
 		return
 	}
-	filter, err := folder.ParseFilter(f.s.notSealed() + f.which.Text.Get())
+	filter, err := folder.ParseFilter(f.s.withText() + f.which.Text.Get())
 	if err != nil {
 		f.says = err.Error()
 		return

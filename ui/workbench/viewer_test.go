@@ -56,6 +56,9 @@ func TestOwnViewer(t *testing.T) {
 			}
 		}
 	}
+	if got := w.s.withText(); got != "!*.part " {
+		t.Errorf("a search leaves out %q", got)
+	}
 
 	w.s.OpenFile(filepath.Join(dir, "a.part"))
 	w.frame()

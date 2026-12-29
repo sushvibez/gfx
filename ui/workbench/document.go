@@ -70,13 +70,16 @@ type Statuser interface{ Status() string }
 // what the viewers show. It opens every file that no opener is set for.
 func FileTool(viewers ...Viewer) Tool {
 	viewers = append(viewers, imageViewer())
-	var exts []string
+	var exts, own []string
 	scene := false
 	for _, v := range viewers {
 		exts = append(exts, v.Exts...)
+		if v.Own {
+			own = append(own, v.Exts...)
+		}
 		scene = scene || v.Scene3D
 	}
-	return Tool{ID: FileID, Title: "File", Icon: "file", Hidden: true, Scene3D: scene, exts: exts, New: func(c Context) (Pane, error) { return newFile(c, viewers) }}
+	return Tool{ID: FileID, Title: "File", Icon: "file", Hidden: true, Scene3D: scene, exts: exts, own: own, New: func(c Context) (Pane, error) { return newFile(c, viewers) }}
 }
 
 // sealed reports whether a file is for another program, whatever is in it:
@@ -84,6 +87,12 @@ func FileTool(viewers ...Viewer) Tool {
 func (s *Workbench) sealed(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	return slices.Contains(s.opts.NoViewer, ext) && (s.tools[FileID] == nil || !slices.Contains(s.tools[FileID].exts, ext))
+}
+
+// textless reports whether a file's text is of no use to the user, whatever is
+// in it: it is for another program, or for a viewer of its Own.
+func (s *Workbench) textless(path string) bool {
+	return s.sealed(path) || s.tools[FileID] != nil && slices.Contains(s.tools[FileID].own, strings.ToLower(filepath.Ext(path)))
 }
 
 // fileID is the id of the pane for a file: by its place in the project, so

@@ -828,7 +828,7 @@ func (s *Workbench) gitUndo(file string) {
 	if !ok {
 		return
 	}
-	if s.sealed(file) || s.openers[strings.ToLower(filepath.Ext(file))] != nil || s.tools[FileID] == nil || !hasText(file) {
+	if s.textless(file) || s.openers[strings.ToLower(filepath.Ext(file))] != nil || s.tools[FileID] == nil || !hasText(file) {
 		s.tell(title, "This is only for text, which can be put into the editor.")
 		return
 	}

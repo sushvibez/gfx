@@ -258,7 +258,7 @@ func (f *files) list() []Row {
 			r.Open = func() { f.Shell.OpenFile(n.path) }
 			r.Menu = func() []MenuItem {
 				items := []MenuItem{{Label: "Open", Run: r.Open}}
-				if f.Shell.tools[FileID] != nil && !f.Shell.sealed(n.path) && hasText(n.path) {
+				if f.Shell.tools[FileID] != nil && !f.Shell.textless(n.path) && hasText(n.path) {
 					items = append(items, MenuItem{Label: "Open as text", Icon: "code", Run: func() { f.Shell.OpenAsText(n.path) }})
 				}
 				items = append(items, MenuItem{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, MenuItem{})
