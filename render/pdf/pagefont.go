@@ -268,8 +268,10 @@ func (f *fontFile) forRune(r rune) int {
 	if g, ok := f.byRune[r]; ok {
 		return g
 	}
-	if g, ok := f.byRune[alike[r]]; ok {
-		return g
+	if a := alike[r]; a != 0 {
+		if g, ok := f.byRune[a]; ok {
+			return g
+		}
 	}
 	return -1
 }

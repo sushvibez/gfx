@@ -27,6 +27,7 @@ type Document struct {
 	work, unpacked int
 	kept           int // the work that went into what cache holds, about
 	nodes          int // of the page tree, so far
+	damaged        bool
 	deep           int // objects read because another one needs them
 	large, stop    bool
 }
@@ -68,7 +69,8 @@ func Load(b []byte) (*Document, error) { return Read(context.Background(), b) }
 //
 // A Document fills itself while its pages are drawn: use it from one
 // goroutine at a time.
-func Read(ctx context.Context, b []byte) (*Document, error) {
+func Read(ctx context.Context, b []byte) (doc *Document, err error) {
+	defer caught(&err)
 	if !bytes.HasPrefix(b, []byte("%PDF-")) {
 		// Some files carry junk before the header; find it within the first
 		// kilobyte, as readers are expected to.
@@ -91,13 +93,15 @@ func Read(ctx context.Context, b []byte) (*Document, error) {
 		// A broken or missing xref is common in the wild; scanning for
 		// "N G obj" recovers the file's objects directly.
 		d.scanObjects()
+		d.harm()
 		scanned = true
 	}
 	if _, ok := d.trailer["Encrypt"]; ok {
 		return nil, ErrEncrypted
 	}
-	err := d.readPages()
+	err = d.readPages()
 	if err != nil && !scanned && !d.large && !d.stopped() {
+		d.harm()
 		// The table reads, but points at the wrong places.
 		clear(d.cache)
 		clear(d.strms)
@@ -665,6 +669,7 @@ var inheritable = []Name{"Resources", "MediaBox", "CropBox", "Rotate"}
 func (d *Document) walkPages(node Dict, inherited Dict, depth int) {
 	d.nodes++
 	if depth > 64 || node == nil || d.nodes > maxNodes || !d.spend(200) { // a cyclic tree must not hang the reader
+		d.harm()
 		return
 	}
 	// This node's own values override what it inherited.
@@ -686,6 +691,8 @@ func (d *Document) walkPages(node Dict, inherited Dict, depth int) {
 	for _, kid := range kids {
 		if kd, ok := d.Resolve(kid).(Dict); ok {
 			d.walkPages(kd, own, depth+1)
+		} else {
+			d.harm()
 		}
 	}
 }
@@ -781,20 +788,33 @@ func (p *Page) Size() (float32, float32) {
 // (a page may split its operators across several streams).
 func (p *Page) Content() []byte {
 	var out []byte
+	add := func(o Object) {
+		s, ok := p.doc.Resolve(o).(*Stream)
+		if !ok {
+			p.doc.harm()
+			return
+		}
+		b, err := s.Decode()
+		if err != nil {
+			p.doc.harm()
+			return
+		}
+		out = append(out, b...)
+		out = append(out, '\n')
+	}
 	switch c := p.doc.Resolve(p.dict["Contents"]).(type) {
 	case *Stream:
-		b, err := c.Decode()
-		if err == nil {
-			out = b
+		if b, err := c.Decode(); err == nil {
+			return b
 		}
+		p.doc.harm()
 	case Array:
 		for _, o := range c {
-			if s, ok := p.doc.Resolve(o).(*Stream); ok {
-				if b, err := s.Decode(); err == nil {
-					out = append(out, b...)
-					out = append(out, '\n')
-				}
-			}
+			add(o)
+		}
+	default:
+		if p.dict["Contents"] != nil {
+			p.doc.harm()
 		}
 	}
 	return out

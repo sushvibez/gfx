@@ -58,6 +58,7 @@ func (s *scanner) next() (op, bool) {
 			o, err := l.object()
 			if err != nil {
 				l.pos++ // skip the offending byte rather than stopping the page
+				doc.harm()
 				continue
 			}
 			args = append(args, o)
@@ -65,6 +66,7 @@ func (s *scanner) next() (op, bool) {
 		}
 		if c == ']' || c == ')' || c == '>' || c == '}' || c == '{' {
 			l.pos++ // stray delimiter
+			doc.harm()
 			continue
 		}
 		t := l.token()
@@ -84,6 +86,7 @@ func (s *scanner) next() (op, bool) {
 			if s := scanInlineImage(l, doc); s != nil {
 				return op{name: "INLINE_IMAGE", inline: s}, true
 			}
+			doc.harm()
 			args = args[:0]
 			continue
 		}
@@ -124,7 +127,9 @@ func scanInlineImage(l *lexer, doc *Document) *Stream {
 	start := l.pos
 	// The data ends at "EI" delimited by whitespace — the only reliable
 	// marker, since an inline image carries no length.
-	for i := start; i+1 < len(l.b); i++ {
+	// That can be in the samples too, but where they end is known if they are
+	// not packed.
+	for i := start + rawInline(d, doc); i+1 < len(l.b); i++ {
 		if l.b[i] == 'E' && l.b[i+1] == 'I' &&
 			(i == 0 || isWhite(l.b[i-1])) &&
 			(i+2 >= len(l.b) || isWhite(l.b[i+2]) || isDelim(l.b[i+2])) {
@@ -138,6 +143,26 @@ func scanInlineImage(l *lexer, doc *Document) *Stream {
 	}
 	l.pos = len(l.b)
 	return nil
+}
+
+// rawInline is how many bytes of samples an inline image has at least.
+func rawInline(d Dict, doc *Document) int {
+	w, h, bits := intOr(doc, d["Width"], 0), intOr(doc, d["Height"], 0), intOr(doc, d["BitsPerComponent"], 8)
+	if d["Filter"] != nil || w <= 0 || h <= 0 || w > maxSide || h > maxSide || bits < 1 || bits > 16 {
+		return 0
+	}
+	n := 1
+	if mask, _ := d["ImageMask"].(bool); mask {
+		bits = 1
+	} else {
+		switch cs, _ := d["ColorSpace"].(Name); cs {
+		case "RGB", "DeviceRGB":
+			n = 3
+		case "CMYK", "DeviceCMYK":
+			n = 4
+		}
+	}
+	return (w*n*bits + 7) / 8 * h
 }
 
 // expandInlineKey maps an inline image's abbreviated keys to the names the

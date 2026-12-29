@@ -27,6 +27,7 @@ const (
 	LackCodec    Lack = "A picture is of a kind that cannot be read here. It is grey or missing."
 	LackGradient Lack = "A colour gradient is shown as one colour or is missing."
 	LackForm     Lack = "A part of the page is damaged and is missing."
+	LackDamaged  Lack = "The file is damaged. Text and lines can be wrong or missing."
 	LackRest     Lack = "The page asks for too much, and the rest of it is missing."
 )
 
@@ -58,9 +59,11 @@ type Painter struct {
 	groups  int
 	off     map[int]bool // layers that are switched off, by object number
 	hidden  int          // how many of those the drawing is in
+
+	trace func(r rune, ok bool) // for tests: a character drawn, or its box
 }
 
-const maxArea = 4 << 30
+const maxArea = 3 << 29
 
 // NewPainter returns a Painter for d.
 func NewPainter(d *Document, o Options) *Painter {
@@ -72,7 +75,8 @@ func NewPainter(d *Document, o Options) *Painter {
 // Paint draws the part of a page that is given in pixels, at a scale in
 // pixels a point, on white. It is an error if the page does not exist, part
 // is too large or ctx is done.
-func (p *Painter) Paint(ctx context.Context, page int, scale float64, part image.Rectangle) (*image.RGBA, []Lack, error) {
+func (p *Painter) Paint(ctx context.Context, page int, scale float64, part image.Rectangle) (img *image.RGBA, lacks []Lack, err error) {
+	defer caught(&err)
 	pg := p.doc.Page(page)
 	switch {
 	case pg == nil:
@@ -107,6 +111,9 @@ func (p *Painter) Paint(ctx context.Context, page int, scale float64, part image
 	}
 	if p.stopped() {
 		p.lack(LackRest)
+	}
+	if p.doc.damaged {
+		p.lack(LackDamaged)
 	}
 	p.bitmaps, p.masks, p.cells = nil, nil, nil
 	out := &image.RGBA{Pix: p.lay.pix, Stride: 4 * part.Dx(), Rect: part}
@@ -280,6 +287,7 @@ func (p *Painter) run(content []byte, res Dict, st look, depth int, plain bool) 
 	var cur, start point // in the units of the content
 	pending := 0         // a clip to come: 1 non-zero, 2 even-odd
 	t := text{m: unit, line: unit}
+	unsure := 0 // in how many parts whose operators may be unknown
 
 	move := func(x, y float64) {
 		path = append(path, line{pts: []point{st.ctm.at(x, y)}})
@@ -321,6 +329,9 @@ func (p *Painter) run(content []byte, res Dict, st look, depth int, plain bool) 
 		}
 		var v [6]float64
 		num := func(n int) { // the last n operands
+			if len(o.args) < n {
+				p.doc.harm()
+			}
 			for i := range n {
 				if j := len(o.args) - n + i; j >= 0 {
 					v[i], _ = numOf(o.args[j])
@@ -509,6 +520,16 @@ func (p *Painter) run(content []byte, res Dict, st look, depth int, plain bool) 
 					}
 				}
 			}
+
+		case "BX":
+			unsure++
+		case "EX":
+			unsure--
+		case "d0", "d1", "ri", "i", "MP", "DP": // nothing to draw
+		default: // no operator of any PDF
+			if unsure <= 0 {
+				p.doc.harm()
+			}
 		}
 	}
 }
@@ -679,7 +700,10 @@ func (p *Painter) fontOf(o Object) *textFont {
 // extra applies an ExtGState.
 func (p *Painter) extra(st *look, res Dict, name Name, depth int) {
 	doc := p.doc
-	d, _ := doc.Resolve(dictGet(doc, res, "ExtGState", name)).(Dict)
+	d, ok := doc.Resolve(dictGet(doc, res, "ExtGState", name)).(Dict)
+	if !ok {
+		doc.harm()
+	}
 	num := func(k Name, to *float64) {
 		if v, ok := numOf(doc.Resolve(d[k])); ok {
 			*to = v
@@ -951,6 +975,12 @@ func (p *Painter) glyph(f *textFont, c char, m matrix, w float64, st *look, t *t
 		}
 		return
 	}
+	if p.trace != nil {
+		if r == 0 {
+			r = f.said[c.code]
+		}
+		p.trace(r, true)
+	}
 	if len(steps) == 0 || st.mode == 3 {
 		return
 	}
@@ -979,6 +1009,9 @@ func (p *Painter) glyph(f *textFont, c char, m matrix, w float64, st *look, t *t
 // missing draws a box for a character that cannot be shown.
 func (p *Painter) missing(m matrix, w float64, st *look) {
 	p.lack(LackText)
+	if p.trace != nil {
+		p.trace(0, false)
+	}
 	if w < 0.1 {
 		w = 0.5
 	}

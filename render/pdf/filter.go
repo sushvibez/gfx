@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/zlib"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -46,9 +47,12 @@ func (s *Stream) decode() ([]byte, string, error) {
 		room := s.doc.room()
 		switch f {
 		case "FlateDecode", "Fl":
-			out, err := inflate(data, room)
+			out, whole, err := inflate(data, room)
 			if err != nil {
 				return nil, "", err
+			}
+			if !whole {
+				s.doc.harm()
 			}
 			data = applyPredictor(out, parms[i], s.doc)
 		case "CCITTFaxDecode", "CCF":
@@ -125,8 +129,9 @@ func (s *Stream) decodeParms(n int) []Dict {
 // flate inflates zlib data, tolerating the missing header some producers
 // emit and returning whatever was decoded before a truncation error (a
 // clipped stream still draws most of its page). More than limit bytes are
-// ErrLarge.
-func inflate(b []byte, limit int) ([]byte, error) {
+// ErrLarge. whole is false if the data ends early or its checksum is another
+// one; a missing checksum is common and says nothing.
+func inflate(b []byte, limit int) (out []byte, whole bool, err error) {
 	for _, body := range [][]byte{b, skipToZlib(b)} {
 		if len(body) == 0 {
 			continue
@@ -138,23 +143,30 @@ func inflate(b []byte, limit int) ([]byte, error) {
 		out, err := io.ReadAll(io.LimitReader(zr, int64(limit)+1))
 		zr.Close()
 		if len(out) > limit {
-			return nil, ErrLarge
+			return nil, false, ErrLarge
+		}
+		if errors.Is(err, io.ErrUnexpectedEOF) && len(body) > 2 {
+			fr := flate.NewReader(bytes.NewReader(body[2:]))
+			if _, e := io.Copy(io.Discard, io.LimitReader(fr, int64(limit)+1)); e == nil {
+				err = nil
+			}
+			fr.Close()
 		}
 		if len(out) > 0 || err == nil {
-			return out, nil
+			return out, err == nil, nil
 		}
 	}
 	// No zlib header at all: try a bare deflate stream.
 	fr := flate.NewReader(bytes.NewReader(b))
 	defer fr.Close()
-	out, err := io.ReadAll(io.LimitReader(fr, int64(limit)+1))
+	out, err = io.ReadAll(io.LimitReader(fr, int64(limit)+1))
 	if len(out) > limit {
-		return nil, ErrLarge
+		return nil, false, ErrLarge
 	}
 	if err == nil || len(out) > 0 {
-		return out, nil
+		return out, err == nil, nil
 	}
-	return nil, fmt.Errorf("pdf: FlateDecode: not a zlib stream")
+	return nil, false, fmt.Errorf("pdf: FlateDecode: not a zlib stream")
 }
 
 // skipToZlib finds a zlib header a few bytes in — some writers leave

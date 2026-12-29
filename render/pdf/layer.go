@@ -42,9 +42,22 @@ func (l *layer) put(m *mask, c clip, src source, alpha uint8, blend Name) {
 		return
 	}
 	one, flat := src.(col)
+	plain := flat && one.a == 255 && alpha == 255 && blend == "" && c.path == nil && c.soft == nil
 	for y := r.Min.Y; y < r.Max.Y; y++ {
 		dst := l.row(r.Min.X, y, r.Max.X)
 		cov := m.row(y)[r.Min.X-m.r.Min.X:]
+		if plain { // most of what there is
+			for i := range r.Dx() {
+				switch d := dst[4*i : 4*i+4 : 4*i+4]; cov[i] {
+				case 0:
+				case 255:
+					d[0], d[1], d[2], d[3] = one.r, one.g, one.b, 255
+				default:
+					over(d, one, cov[i], blend)
+				}
+			}
+			continue
+		}
 		var path, soft []uint8
 		if c.path != nil {
 			path = c.path.row(y)[r.Min.X-c.path.r.Min.X:]

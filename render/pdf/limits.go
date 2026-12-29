@@ -8,6 +8,7 @@ package pdf
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 )
 
@@ -30,6 +31,31 @@ const (
 	maxNodes    = 200_000 // of the page tree
 	maxNumber   = 1e9     // larger numbers count as this
 )
+
+// Damaged reports whether anything read so far was damaged: objects that are
+// not there, streams that end early or fail their checksum. What was read
+// around it is used, and can be wrong.
+func (d *Document) Damaged() bool { return d.damaged }
+
+func (d *Document) harm() {
+	if d != nil {
+		d.damaged = true
+	}
+}
+
+// catching is off in tests, which want to see a panic.
+var catching = true
+
+// caught turns a panic over a file into an error: whoever shows files from
+// anywhere should lose the file and not the program.
+func caught(err *error) {
+	if !catching {
+		return
+	}
+	if r := recover(); r != nil {
+		*err = fmt.Errorf("%w (%v)", ErrDamaged, r)
+	}
+}
 
 // spend counts work in about bytes of memory or of input, and reports
 // whether there is some left. It is false once the reading is cancelled.
