@@ -60,8 +60,10 @@ func (s *Workbench) Choices(title, hint string, items ...MenuItem) ui.Element {
 	if s.partW > 0 {
 		w = max(min(w, s.partW-24), 40)
 	}
-	col := ui.Div().Col().Grow().Padding(24, 12, 24, 12).Gap(8).JustifyCenter().ItemsCenter().Children(
-		ui.Wrapped(title, c.Text, w).SizePx(fontPx).Center(), ui.Wrapped(hint, c.Muted, w).SizePx(fontPx).Center(), ui.Div().H(4))
+	says := func(text string, color ui.RGBA) ui.Element { // screen readers read it too
+		return ui.Div().Access(ui.Access{Role: ui.RoleStaticText, Name: text, Checked: -1, Expanded: -1}).Children(ui.Wrapped(text, color, w).SizePx(fontPx).Center())
+	}
+	col := ui.Div().Col().Grow().Padding(24, 12, 24, 12).Gap(8).JustifyCenter().ItemsCenter().Children(says(title, c.Text), says(hint, c.Muted), ui.Div().H(4))
 	for i, it := range items {
 		if i > 0 {
 			col.Children(s.outlineButton("", it.Label, it.Run))
