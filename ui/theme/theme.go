@@ -161,6 +161,13 @@ func readable(c, text ui.RGBA, need float64, grounds []ui.RGBA) ui.RGBA {
 	return text
 }
 
+// Readable is a colour that anybody may have chosen, moved towards the text's
+// as far as it takes to have that contrast on all these grounds: 4.5 is right
+// for small text.
+func Readable(c, text ui.RGBA, contrast float64, grounds ...ui.RGBA) ui.RGBA {
+	return readable(c, text, contrast, grounds)
+}
+
 // Theme works the palette out.
 func (p Palette) Theme() Theme {
 	ink := uint32(0x000000)

@@ -101,6 +101,9 @@ type Style struct {
 	Check      render.RGBA // a done task's box
 	BlockGap   float32     // between blocks, as a fraction of Size
 	LineSpread float32     // line height over the font's, for body text
+	// RawHTML shows HTML as it is written, comments too, and acts on none of
+	// it: for a text by somebody else, where the reader must see all of it.
+	RawHTML bool
 }
 
 // DarkStyle is light text on a dark page.
@@ -231,6 +234,9 @@ func (l *layouter) block(n *md.Node, x, y, w float32, depth int, tight bool) flo
 	case md.CodeBlock:
 		return l.codeBlock(n.Text, x, y, w)
 	case md.HTMLBlock:
+		if st.RawHTML {
+			return l.codeBlock(n.Text, x, y, w)
+		}
 		return l.htmlBlock(n.Text, x, y, w)
 	case md.DefList:
 		for i, c := range n.Children {

@@ -141,3 +141,16 @@ func TestSelection(t *testing.T) {
 	}
 	_ = md.Parse
 }
+
+// With RawHTML a page shows HTML as it is written, comments too.
+func TestRawHTML(t *testing.T) {
+	st := *DarkStyle(10)
+	st.RawHTML = true
+	p := Layout(md.Parse("a <b>x</b> <!-- in line -->\n\n<!--\nin a block\n-->"), 400, &st, charMetrics{})
+	s := textOf(p)
+	for _, want := range []string{"<b>", "<!--", "line", "in a block"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("%q is not in %q", want, s)
+		}
+	}
+}

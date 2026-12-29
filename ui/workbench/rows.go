@@ -27,6 +27,8 @@ type Row struct {
 	// More are dim lines below the label, each shortened to the width. The
 	// row is as much higher. They are for a list with Fit.
 	More []string
+	// Tags stand after the last of More, as many as there is room for.
+	Tags []Tag
 	// Cells are figures in the list's Columns.
 	Cells      []string
 	Expandable bool
@@ -55,6 +57,9 @@ func (r *Row) describe() string {
 		if p != "" {
 			parts = append(parts, p)
 		}
+	}
+	for _, t := range r.Tags {
+		parts = append(parts, t.Name)
 	}
 	return strings.Join(parts, ", ")
 }
@@ -423,7 +428,11 @@ func (l *RowList) View(dbl bool) ui.Element {
 				first.Children(s.text(r.Detail, c.Faint))
 			}
 			lines := ui.Div().Col().Grow().Children(first)
-			for _, m := range r.More {
+			for i, m := range r.More {
+				if i == len(r.More)-1 && len(r.Tags) > 0 {
+					lines.Children(s.tagLine(m, r.Tags, l.labelRoom(r)))
+					break
+				}
 				lines.Children(ui.Div().Row().CrossFill().H(moreH).ItemsCenter().Children(ui.Text(m, c.Muted).SizePx(12).Grow().Truncate()))
 			}
 			box.Children(lines)
