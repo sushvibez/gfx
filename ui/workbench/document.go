@@ -41,6 +41,10 @@ type Viewer struct {
 	// Limit is how large such a file of its Own may be; 0 is 64 MB. A larger
 	// one is not read, and the pane says so.
 	Limit int64
+	// Raw is for a viewer that reads the file's bytes itself. It gets them as
+	// they are on disk, or would be after saving. Others get UTF-8, whatever
+	// a file of text is written in.
+	Raw bool
 	// Scene3D says that its views are Renderer3Ds.
 	Scene3D bool
 }
@@ -718,6 +722,9 @@ func (f *filePane) View() ui.Element {
 		}
 		if f.pageE != "" {
 			why, items := f.pageE, s.outsideItems(f.path)
+			if x := f.cut(); x != "" { // which is why, most likely
+				why = x
+			}
 			if !f.binary {
 				why += " Its content is text."
 				items = append([]MenuItem{{Label: "Show the text", Run: func() { f.setMode(asText) }}}, items...)
