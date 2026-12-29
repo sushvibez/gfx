@@ -16,7 +16,8 @@ import (
 var (
 	ErrNot       = errors.New("pdf: not a PDF file")
 	ErrDamaged   = errors.New("pdf: no pages can be found")
-	ErrEncrypted = errors.New("pdf: encrypted documents are not supported")
+	ErrEncrypted = errors.New("pdf: encrypted in a way that is not known here")
+	ErrPassword  = errors.New("pdf: it needs a password")
 	ErrLarge     = errors.New("pdf: too large")
 )
 

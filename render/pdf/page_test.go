@@ -367,7 +367,7 @@ func TestWrongTableIsSaid(t *testing.T) {
 	}
 }
 
-func TestEncryptedIsRefused(t *testing.T) {
+func TestUnknownEncryptionIsRefused(t *testing.T) {
 	b := bytes.Replace(buildPDF("0 0 1 1 re f"), []byte("/Root 1 0 R"), []byte("/Root 1 0 R /Encrypt << /Filter /Standard >>"), 1)
 	if _, err := Load(b); !errors.Is(err, ErrEncrypted) {
 		t.Error(err)

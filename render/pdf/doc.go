@@ -5,6 +5,7 @@ package pdf
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -29,6 +30,8 @@ type Document struct {
 	nodes          int // of the page tree, so far
 	damaged        bool
 	rebuilt        bool // the table of the objects was no use
+	crypt          *crypt
+	lockNum        int // the object that says how it is encrypted
 	deep           int  // objects read because another one needs them
 	large, stop    bool
 }
@@ -96,8 +99,8 @@ func Read(ctx context.Context, b []byte) (doc *Document, err error) {
 		d.scanObjects()
 		scanned, d.rebuilt = true, true
 	}
-	if _, ok := d.trailer["Encrypt"]; ok {
-		return nil, ErrEncrypted
+	if err := d.unlock(); err != nil {
+		return nil, err
 	}
 	err = d.readPages()
 	if err != nil && !scanned && !d.large && !d.stopped() {
@@ -105,10 +108,10 @@ func Read(ctx context.Context, b []byte) (doc *Document, err error) {
 		// The table reads, but points at the wrong places.
 		clear(d.cache)
 		clear(d.strms)
-		d.trailer = nil
+		d.trailer, d.crypt = nil, nil
 		d.scanObjects()
-		if _, ok := d.trailer["Encrypt"]; ok {
-			return nil, ErrEncrypted
+		if err := d.unlock(); err != nil {
+			return nil, err
 		}
 		err = d.readPages()
 	}
@@ -194,7 +197,7 @@ func (d *Document) objectAt(off int64, want int) Object {
 	if err != nil {
 		return nil
 	}
-	l.token() // generation
+	gen, _ := strconv.Atoi(l.token())
 	if l.token() != "obj" {
 		return nil
 	}
@@ -206,6 +209,10 @@ func (d *Document) objectAt(off int64, want int) Object {
 	obj, err := l.object()
 	if err != nil {
 		return nil
+	}
+	locked := d.crypt != nil && num != d.lockNum
+	if locked {
+		obj = d.openAll(obj, num, gen)
 	}
 	// A stream follows its dictionary.
 	if dict, ok := obj.(Dict); ok && l.peekToken() == "stream" {
@@ -228,7 +235,11 @@ func (d *Document) objectAt(off int64, want int) Object {
 			end = d.findEndstream(start)
 			d.spend((end - start) / 4)
 		}
-		return &Stream{Dict: dict, Raw: d.buf[start:end], doc: d}
+		s := &Stream{Dict: dict, Raw: d.buf[start:end], doc: d}
+		if locked {
+			d.openStream(s, num, gen)
+		}
+		return s
 	}
 	return obj
 }
@@ -559,22 +570,33 @@ func (d *Document) scanObjects() {
 	if d.trailer == nil {
 		d.trailer = d.findTrailer()
 	}
-	// Object streams hold objects the scan cannot see; register their contents.
+	// Object streams hold objects the scan cannot see; register their
+	// contents, those of the later streams over those of the earlier ones.
+	var packs []int
 	for num := range d.offsets {
 		if s, ok := d.Resolve(Ref{Num: num}).(*Stream); ok {
 			switch n, _ := d.Resolve(s.Dict["Type"]).(Name); n {
 			case "ObjStm":
-				d.registerObjStm(num, s)
+				packs = append(packs, num)
 			case "XRef": // its dictionary is a trailer too
 				if d.trailer == nil {
 					d.trailer = Dict{}
 				}
-				for _, k := range []Name{"Root", "Info", "Encrypt"} {
+				for _, k := range []Name{"Root", "Info", "Encrypt", "ID"} {
 					if v := s.Dict[k]; v != nil && d.trailer[k] == nil {
 						d.trailer[k] = v
 					}
 				}
 			}
+		}
+	}
+	if d.unlock() != nil {
+		return // Read says why
+	}
+	slices.SortFunc(packs, func(a, b int) int { return cmp.Compare(d.offsets[a], d.offsets[b]) })
+	for _, num := range packs {
+		if s, ok := d.Resolve(Ref{Num: num}).(*Stream); ok {
+			d.registerObjStm(num, s)
 		}
 	}
 }
