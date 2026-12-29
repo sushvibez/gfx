@@ -196,6 +196,49 @@ func (p *Painter) paintLine(s shape, st *look) {
 	p.put(p.fill.fill(out, false, st.clip.box), st, st.line.source(), st.la)
 }
 
+// paintBoth fills and strokes. The stroke lies on what was there before the
+// fill and not on the fill, which shows if it is not opaque.
+func (p *Painter) paintBoth(s shape, st *look, evenOdd bool) {
+	if p.hidden > 0 {
+		return
+	}
+	if st.la >= 1 && st.blend == "" && st.line.pat == nil {
+		p.paintFill(s, st, evenOdd)
+		p.paintLine(s, st)
+		return
+	}
+	n := st.pen
+	n.m = st.ctm
+	out := n.outline(s, 2_000_000)
+	p.area += 64 * len(out)
+	m := p.fill.fill(out, false, st.clip.box)
+	if m == nil {
+		p.paintFill(s, st, evenOdd)
+		return
+	}
+	before := newLayer(m.r)
+	for y := m.r.Min.Y; y < m.r.Max.Y; y++ {
+		copy(before.row(m.r.Min.X, y, m.r.Max.X), p.lay.row(m.r.Min.X, y, m.r.Max.X))
+	}
+	p.area += 3 * m.r.Dx() * m.r.Dy()
+	before.put(fullMask(m.r), clip{box: m.r}, st.line.source(), uint8(max(0, min(st.la, 1))*255+0.5), st.blend)
+	p.paintFill(s, st, evenOdd)
+	if st.clip.path != nil {
+		m = both(m, st.clip.path, m.r)
+	}
+	if st.clip.soft != nil {
+		m = both(m, st.clip.soft, m.r)
+	}
+	for y := m.r.Min.Y; y < m.r.Max.Y; y++ {
+		from, to := before.row(m.r.Min.X, y, m.r.Max.X), p.lay.row(m.r.Min.X, y, m.r.Max.X)
+		for i, a := range m.row(y) {
+			for k := 4 * i; a > 0 && k < 4*i+4; k++ {
+				to[k] = uint8((int(to[k])*(255-int(a)) + int(from[k])*int(a) + 127) / 255)
+			}
+		}
+	}
+}
+
 // narrow adds a shape to the clip.
 func (p *Painter) narrow(c clip, s shape, evenOdd bool) clip {
 	if r, ok := s.upright(); ok {
@@ -361,8 +404,7 @@ func (p *Painter) run(content []byte, res Dict, st look, depth int, plain bool) 
 			if o.name[0] == 'b' {
 				shut()
 			}
-			p.paintFill(path, &st, len(o.name) == 2)
-			p.paintLine(path, &st)
+			p.paintBoth(path, &st, len(o.name) == 2)
 			done()
 		case "W":
 			pending = 1
@@ -927,8 +969,7 @@ func (p *Painter) glyph(f *textFont, c char, m matrix, w float64, st *look, t *t
 	case 1:
 		p.paintLine(s, st)
 	case 2:
-		p.paintFill(s, st, false)
-		p.paintLine(s, st)
+		p.paintBoth(s, st, false)
 	}
 	if st.mode >= 4 && st.mode <= 7 && len(t.clip) < 1_000_000 {
 		t.clip = append(t.clip, s...)
