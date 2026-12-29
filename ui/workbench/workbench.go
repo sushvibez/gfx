@@ -329,8 +329,11 @@ func (s *Workbench) Post(f func()) {
 	}
 }
 
-// background runs work on its own goroutine, and what it returns on the UI
-// goroutine.
+// Background runs work on a goroutine of its own, and then what it returns on
+// the UI goroutine, with a redraw. With Options.Sync all of it is done before
+// Background returns.
+func (s *Workbench) Background(work func() func()) { s.background(work) }
+
 func (s *Workbench) background(work func() func()) {
 	if s.opts.Sync {
 		if f := work(); f != nil {

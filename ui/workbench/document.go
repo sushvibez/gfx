@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sushvibez/gfx/app"
 	corefiles "github.com/sushvibez/gfx/core/files"
+	"github.com/sushvibez/gfx/gpu"
 	"github.com/sushvibez/gfx/ui"
 	"github.com/sushvibez/gfx/ui/codeview"
 	"github.com/sushvibez/gfx/ui/git"
@@ -33,6 +35,14 @@ type Viewer struct {
 	// New makes the view of a document. An error is shown in its place,
 	// and the text can still be had.
 	New func(Document) (DocumentView, error)
+	// Own is for files that only a viewer can make sense of, though they may
+	// be written as text (drawings, models): their text is never offered.
+	Own bool
+	// Limit is how large such a file of its Own may be; 0 is 64 MB. A larger
+	// one is not read, and the pane says so.
+	Limit int64
+	// Scene3D says that its views are Renderer3Ds.
+	Scene3D bool
 }
 
 // Document is an open file.
@@ -42,7 +52,8 @@ type Document struct {
 	Data []byte
 }
 
-// DocumentView is a Viewer's view of a file.
+// DocumentView is a Viewer's view of a file. It can be a FrameHandler, a
+// Renderer3D and an Animator as well, as a Pane can.
 type DocumentView interface {
 	View() ui.Element
 	HandleKey(app.KeyEvent) bool
@@ -60,10 +71,12 @@ type Statuser interface{ Status() string }
 func FileTool(viewers ...Viewer) Tool {
 	viewers = append(viewers, imageViewer())
 	var exts []string
+	scene := false
 	for _, v := range viewers {
 		exts = append(exts, v.Exts...)
+		scene = scene || v.Scene3D
 	}
-	return Tool{ID: FileID, Title: "File", Icon: "file", Hidden: true, exts: exts, New: func(c Context) (Pane, error) { return newFile(c, viewers) }}
+	return Tool{ID: FileID, Title: "File", Icon: "file", Hidden: true, Scene3D: scene, exts: exts, New: func(c Context) (Pane, error) { return newFile(c, viewers) }}
 }
 
 // sealed reports whether a file is for another program, whatever is in it:
@@ -353,8 +366,10 @@ type loaded struct {
 //
 // Without a viewer (plain) the rest of a file whose start is not text stays
 // unread: a film is not taken into memory to say that it can't be shown. Of a
-// sealed one nothing is read.
-func readFile(path string, old *fileInfo, plain, sealed bool) (l loaded) {
+// sealed one nothing is read. What a viewer shows as its Own is read whole,
+// if it is no larger than own, and is never a document of text; own is 0 for
+// other files.
+func readFile(path string, old *fileInfo, plain, sealed bool, own int64) (l loaded) {
 	st, err := os.Stat(path)
 	switch {
 	case err != nil:
@@ -371,6 +386,23 @@ func readFile(path string, old *fileInfo, plain, sealed bool) (l loaded) {
 	}
 	if sealed {
 		l.binary = true
+		return l
+	}
+	if own > 0 {
+		if l.binary = true; st.Size() > own {
+			return loaded{err: fmt.Errorf("It is too large to be shown here: %s, and the limit is %s.", sizeText(st.Size()), sizeText(own))}
+		}
+		h, err := corefiles.Open(path)
+		if err != nil {
+			return loaded{err: err}
+		}
+		defer h.Close()
+		if l.data, err = io.ReadAll(io.LimitReader(h, own+1)); err == nil && int64(len(l.data)) > own {
+			err = errors.New("It grew too large while it was read.")
+		}
+		if err != nil {
+			return loaded{err: err}
+		}
 		return l
 	}
 	head, err := headOf(path)
@@ -422,10 +454,13 @@ func (f *filePane) load() {
 	if f.read && f.err == "" {
 		old = &f.info
 	}
-	path, plain, sealed := f.path, f.viewer == nil, f.sealed
+	path, plain, sealed, own := f.path, f.viewer == nil, f.sealed, int64(0)
+	if f.viewer != nil && f.viewer.Own {
+		own = cmp.Or(f.viewer.Limit, maxText)
+	}
 	f.s.background(func() func() {
 		began := time.Now()
-		l := readFile(path, old, plain, sealed)
+		l := readFile(path, old, plain, sealed, own)
 		took := time.Since(began)
 		return func() {
 			f.pace.rest(4 * took)
@@ -476,10 +511,13 @@ func (f *filePane) got(l loaded) {
 				f.text.Replace(l.text)
 			}
 		}
-		if f.page != nil && f.doc == nil {
-			f.pageE = ""
-			if err := f.page.Update(f.data); err != nil {
-				f.pageE = reason(err)
+		if f.doc == nil {
+			f.pageE = "" // a file that could not be shown may be whole now
+			if f.page != nil {
+				if err := f.page.Update(f.data); err != nil {
+					f.pageE = reason(err)
+				}
+				f.letGo()
 			}
 		}
 		f.setMode(f.mode)
@@ -553,6 +591,41 @@ func (f *filePane) HandleKey(ev app.KeyEvent) bool {
 	return false
 }
 
+// letGo forgets what a viewer of its Own was given: it may be large, and the
+// viewer has made of it what it needs.
+func (f *filePane) letGo() {
+	if f.viewer != nil && f.viewer.Own {
+		f.data = nil
+	}
+}
+
+// shownPage is the viewer's view while it shows.
+func (f *filePane) shownPage() DocumentView {
+	if !f.read || f.err != "" || f.mode != asPage || f.pageE != "" {
+		return nil
+	}
+	return f.page
+}
+
+// Frame, Encode3D and Animating are the viewer's, if it has them.
+func (f *filePane) Frame(dt float32, mouse []app.MouseEvent) {
+	if p, ok := f.shownPage().(FrameHandler); ok {
+		p.Frame(dt, mouse)
+	}
+}
+
+func (f *filePane) Encode3D(enc *gpu.CommandEncoder) error {
+	if p, ok := f.shownPage().(Renderer3D); ok {
+		return p.Encode3D(enc)
+	}
+	return nil
+}
+
+func (f *filePane) Animating() bool {
+	p, ok := f.shownPage().(Animator)
+	return ok && p.Animating()
+}
+
 func (f *filePane) View() ui.Element {
 	s := f.s
 	if f.build != 0 && f.build+1 < s.build && f.read {
@@ -585,6 +658,7 @@ func (f *filePane) View() ui.Element {
 			if f.page, err = f.viewer.New(Document{Context: f.c, Path: f.path, Data: f.contents()}); err != nil {
 				f.page, f.pageE = nil, reason(err)
 			}
+			f.letGo()
 		}
 		if f.pageE != "" {
 			why, items := f.pageE, s.outsideItems(f.path)
