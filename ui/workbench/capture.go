@@ -26,6 +26,10 @@ type Capture struct {
 	W, H  int     // pixels of the picture
 	Scale float32 // pixels to a logical pixel; 0 is 1
 
+	// Longest is the longest time that one frame took, with the input before
+	// it: how long the window would have stood still. A test sets it back to 0.
+	Longest time.Duration
+
 	device  *gpu.Device
 	queue   *gpu.Queue
 	r       *render.Renderer2D
@@ -195,11 +199,13 @@ func (c *Capture) UI() *ui.UI { return c.app.UI }
 
 // Send delivers input the way the window's frame loop does, then draws.
 func (c *Capture) Send(mouse []app.MouseEvent, ks []app.KeyEvent) error {
+	began := time.Now()
 	c.s.frame(1.0/60, mouse, ks)
 	c.app.UI.Mouse(mouse)
 	for _, k := range ks {
 		c.app.UI.Key(k)
 	}
+	c.Longest = max(c.Longest, time.Since(began))
 	return c.Frame()
 }
 
@@ -207,11 +213,13 @@ func (c *Capture) Send(mouse []app.MouseEvent, ks []app.KeyEvent) error {
 func (c *Capture) Frame() error {
 	last := ^uint64(0)
 	for range 120 {
+		began := time.Now()
 		core.TickAnimations(time.Second / 60)
 		c.s.frame(1.0/60, nil, nil)
 		if err := c.draw(); err != nil {
 			return err
 		}
+		c.Longest = max(c.Longest, time.Since(began))
 		if core.Revision() == last && !core.AnimationsRunning() && !core.ExternalAnimating() {
 			break
 		}
