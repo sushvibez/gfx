@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `app`: **fixed** on Windows: a click in the taskbar minimises a window without a system frame, too.
 - `render`: `Renderer3D.DrawGrid` draws a ruled plane without an edge (`Grid3D`): the spacing follows the zoom in steps of 1, 2 and 5 that fade into each other, the lines are smooth, one pixel wide and fade before they get too close, and there are two axes. It works from both sides and in both projections, is hidden by what stands in front of it, and `Grid3D.Step` tells the spacing.
 - `render`: **fixed** a leak that ended in a lost device: a `Material` made for one draw and never released kept a bind group. Materials without textures share one now.
 - `gpu`: `BindGroups` counts the bind groups that are not released, to find such leaks in tests.

@@ -61,6 +61,7 @@ const (
 
 	wsOverlappedWindow = 0x00CF0000
 	wsPopup            = 0x80000000
+	wsMinimizeBox      = 0x00020000
 	wsVisible          = 0x10000000
 	wsClipChildren     = 0x02000000
 	wsExNoRedirBitmap  = 0x00200000 // WS_EX_NOREDIRECTIONBITMAP
@@ -1016,13 +1017,14 @@ func newWindow(o Options, owner uintptr) (*Window, error) {
 	useDefault := int32(-2147483648) // CW_USEDEFAULT (0x80000000 as signed)
 	style := uint32(wsOverlappedWindow)
 	if o.Undecorated || o.Fullscreen {
-		style = wsPopup
+		// The taskbar minimises a window on a click only if it says that it can be.
+		style = wsPopup | wsMinimizeBox
 	}
 	if o.Unresizable {
 		style &^= 0x00040000 | 0x00010000 // WS_THICKFRAME | WS_MAXIMIZEBOX
 	}
 	if o.Unminimizable {
-		style &^= 0x00020000 // WS_MINIMIZEBOX
+		style &^= wsMinimizeBox
 	}
 	if !o.Hidden {
 		style |= wsVisible
