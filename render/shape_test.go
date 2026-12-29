@@ -3,7 +3,9 @@
 package render
 
 import (
+	"strings"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/image/font/gofont/goregular"
 
@@ -21,6 +23,9 @@ func TestShapeCache(t *testing.T) {
 	})
 	t.Run("forgets unused runs", func(t *testing.T) {
 		shapeCacheForgets(t, device, queue)
+	})
+	t.Run("keeps no long text", func(t *testing.T) {
+		shapeCacheKeepsNoText(t, device, queue)
 	})
 	t.Run("measuring matches drawing", func(t *testing.T) {
 		shapeMeasureMatchesDraw(t, device, queue)
@@ -89,6 +94,25 @@ func shapeCacheForgets(t *testing.T, device *gpu.Device, queue *gpu.Queue) {
 	}
 	if n := len(r.shapes); n != 1 {
 		t.Errorf("after %d frames drawing one run, %d runs are still cached", 2*shapeSweep, n)
+	}
+}
+
+// A run is often a piece of a long text. The cache must not keep all of that
+// in memory by its key.
+func shapeCacheKeepsNoText(t *testing.T, device *gpu.Device, queue *gpu.Queue) {
+	r, f := shapeTestRenderer(t, device, queue)
+	r.Begin(800, 600)
+	long := strings.Repeat("a line of a file\n", 100)
+	line := long[17:33]
+	r.DrawText(f, 10, 10, line, RGBA{R: 1, A: 1})
+	r.MeasureText(f, line)
+	if len(r.shapes) == 0 {
+		t.Error("nothing is cached")
+	}
+	for k := range r.shapes {
+		if k.s != line || unsafe.StringData(k.s) == unsafe.StringData(line) {
+			t.Error("the key is a piece of the text")
+		}
 	}
 }
 

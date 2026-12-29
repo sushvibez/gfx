@@ -165,10 +165,25 @@ func headOf(path string) ([]byte, error) {
 // contents is what the pane's viewer shows: the text as it is here, saved
 // or not.
 func (f *filePane) contents() []byte {
-	if f.doc != nil {
-		return []byte(f.doc.String())
+	if f.doc == nil {
+		return f.data
 	}
-	return f.data
+	if f.viewer != nil && f.viewer.Raw {
+		// A letter that the encoding does not have is asked about when saving.
+		if b, err := f.doc.Format().Encode(f.doc.Buffer().Text()); err == nil {
+			return b
+		}
+	}
+	return []byte(f.doc.String())
+}
+
+// cut says how much of a file its viewer has got if that is not all, "" if
+// it is.
+func (f *filePane) cut() string {
+	if f.doc != nil || f.viewer == nil || f.viewer.Own || f.info.size <= maxText {
+		return ""
+	}
+	return fmt.Sprintf("This file has %s, and only the first %s are read: its end is missing here.", sizeText(f.info.size), sizeText(maxText))
 }
 
 // ---- saving -----------------------------------------------------------------
@@ -308,6 +323,9 @@ func (f *filePane) notes(col *ui.DivEl) {
 	}
 	if f.locked != "" && f.mode == asText {
 		line("info", c.Muted, f.locked)
+	}
+	if x := f.cut(); x != "" && f.mode == asPage {
+		line("warning", c.Yellow, x)
 	}
 	if f.mode == asText && f.doc != nil {
 		f.changeNotes(line)
