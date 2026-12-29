@@ -84,7 +84,7 @@ type gridRec struct {
 	origin, u, v, center       core.Vec4 // origin: near the centre, on whole lines; center: w is Reach
 	steps                      core.Vec4 // fine, strong, and those of the next step
 	misc                       core.Vec4 // the next step's share, the lines' width, where the axes are
-	quad                       core.Vec4 // the drawn part's middle and half its side
+	quad                       core.Vec4 // the drawn part's middle, half its side, and a pixel's size where the camera looks
 	line, strong, axisU, axisV RGBA
 }
 
@@ -110,7 +110,7 @@ func (g *Grid3D) record() gridRec {
 		origin: v4(at, 0), u: v4(g.U, 0), v: v4(g.V, 0), center: v4(g.Center, g.Reach),
 		steps: core.V4(float32(now.fine), float32(now.strong), float32(next.fine), float32(next.strong)),
 		misc:  core.V4(float32(share), width, float32(-a), float32(-b)),
-		quad:  core.V4(middle.Dot(g.U), middle.Dot(g.V), g.Reach, 0),
+		quad:  core.V4(middle.Dot(g.U), middle.Dot(g.V), g.Reach, g.Pixel/width),
 		line:  g.Line, strong: g.Strong, axisU: g.AxisU, axisV: g.AxisV,
 	}
 }
@@ -173,7 +173,10 @@ fn fs(in : GOut) -> @location(0) vec4f {
     var c = over(vec4f(g.strong.rgb, g.strong.a * strong), vec4f(g.line.rgb, g.line.a * fine));
     // The axis along u is where v is 0, and the other way round.
     let off = abs(in.p - g.misc.zw) / px;
-    let axis = clamp(vec2f(width * 0.7 + 0.5) - off, vec2f(0.0), vec2f(1.0));
+    // A pixel's shorter side on the plane grows with the distance alone, not
+    // with the angle: the axes fade by it.
+    let across = abs(dx.x * dy.y - dx.y * dy.x) / max(length(vec4f(dx, dy)), 1e-12);
+    let axis = clamp(vec2f(width * 0.6 + 0.5) - off, vec2f(0.0), vec2f(1.0)) * (1.0 - smoothstep(1.2, 16.0, across / g.quad.w));
     c = over(vec4f(g.axis_v.rgb, g.axis_v.a * axis.x), c);
     c = over(vec4f(g.axis_u.rgb, g.axis_u.a * axis.y), c);
     c.a *= 1.0 - smoothstep(0.3, 1.0, length(in.from_center) / g.center.w);
