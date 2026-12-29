@@ -439,16 +439,21 @@ func (p *notesPane) View() ui.Element {
 			hint = "Only the selected text."
 		}
 		var b *ui.DivEl
-		b = s.outlineButton("up", label, func() { n.send(nil) })
+		// The other buttons need the width of an icon at least.
+		short, tip := s.elide(label, max(room-46-38*float32(len(acts)), 30)), n.o.SendHint
+		b = s.outlineButton("up", short, func() { n.send(nil) }).Role(ui.RoleButton, label)
+		if short != label {
+			tip = label + ". " + tip
+		}
 		n.menuAt = [2]float32{12, 100}
 		if r := p.button; r != nil {
 			n.menuAt = [2]float32{r.Rect().X, r.Rect().Y + r.Rect().H + 4}
 		}
 		p.button = b
-		room -= s.textWidth(label) + 60
+		room -= s.textWidth(short) + 60
 		after = hint
 		if len(acts) > 0 { // beside another button it would seem to be about that one
-			s.tip(b, n.o.SendHint)
+			s.tip(b, tip)
 			if after == n.o.SendHint {
 				after = ""
 			}

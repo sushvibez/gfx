@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/ui"
+	"github.com/sushvibez/gfx/ui/dock"
 )
 
 // maker makes tasks from the notes.
@@ -155,6 +157,52 @@ func TestNoteLinksTwoWindows(t *testing.T) {
 	a.s.pad().refresh()
 	if a.links() != "#2 #1" || b.links() != "#2 #1" {
 		t.Errorf("a has %q, b %q", a.links(), b.links())
+	}
+}
+
+// TestNoteActionNarrow: at every width of the panel both buttons are whole
+// inside it and work; the second becomes an icon with the same name.
+func TestNoteActionNarrow(t *testing.T) {
+	w, got := open(t, Options{}), 0
+	w.register(NotesTool(NotesOptions{Slot: dock.Right, Docked: true, Send: "Send to somebody", SendHint: "Ctrl+Enter.",
+		Actions: func(*Workbench) []NoteAction {
+			return []NoteAction{{Label: "New task", Icon: "plus", Run: func(string, func(NoteLink)) { got++ }}}
+		}}))
+	w.s.Open(ToolNotes)
+	w.frame()
+	w.typed("a point")
+	bounds := func(name string) (out ui.AccessNode) {
+		var walk func(*ui.AccessNode)
+		walk = func(n *ui.AccessNode) {
+			if n.Name == name && n.Role == ui.RoleButton {
+				out = *n
+			}
+			for _, c := range n.Children {
+				walk(c)
+			}
+		}
+		walk(w.u.AccessTree())
+		return out
+	}
+	icons, labels := 0, 0
+	for i, width := range []float32{100, 200, 230, 260, 290, 420} {
+		w.s.layout.RightW = width
+		w.frame()
+		send, task := bounds("Send to somebody").Bounds, bounds("New task").Bounds
+		if left, right := w.s.w-railW-max(width, 170), w.s.w-railW; send.X < left || task.X < send.X+send.W || task.X+task.W > right || task.W < 20 {
+			t.Errorf("at %v: sending has %v, the task %v, between %v and %v", width, send, task, left, right)
+		}
+		if task.W < 40 {
+			icons++
+		} else {
+			labels++
+		}
+		if w.press("New task"); got != i+1 {
+			t.Errorf("at %v the button does nothing", width)
+		}
+	}
+	if icons == 0 || labels == 0 {
+		t.Errorf("%d times an icon, %d times a label", icons, labels)
 	}
 }
 
