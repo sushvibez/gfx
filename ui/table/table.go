@@ -1,6 +1,6 @@
 // Package table shows CSV and TSV files in a workbench:
 //
-//	workbench.FileTool(table.Viewer())
+//	workbench.FileTool(table.Viewer(nil))
 //
 // Rows can be sorted and filtered, and cells copied. That changes what is
 // seen and never the file. Cells show the file's own text.
@@ -29,16 +29,17 @@ const (
 	most    = 2000 // letters of a cell that are looked at for drawing
 )
 
-// Viewer is what to give to workbench.FileTool. readers, which may be nil, is
-// asked for each file that is opened what may see more in it than cells; the
-// first that fits is taken.
-func Viewer(readers func() []Reader) workbench.Viewer {
+// Viewer is what to give to workbench.FileTool. kinds, which may be nil, is
+// asked for each file that is opened what it may be beside a table.
+func Viewer(kinds func() Kinds) workbench.Viewer {
 	return workbench.Viewer{Name: "table", Exts: []string{".csv", ".tsv", ".tab"}, Raw: true,
 		New: func(d workbench.Document) (workbench.DocumentView, error) {
 			v := &view{s: d.Shell, ctx: d.Context, path: d.Path, by: -1, q: ui.NewInput(""), pointer: pointer{edge: -1, hit: -1},
 				how: Options{Tabs: !strings.EqualFold(filepath.Ext(d.Path), ".csv")}}
-			if readers != nil {
-				v.readers = readers()
+			if kinds != nil {
+				if v.kinds = kinds(); v.kinds.Choice != nil {
+					v.choice = v.kinds.Choice(v.path)
+				}
 			}
 			v.q.OnEdit(func(s string) { v.find = s; v.sort() })
 			v.q.OnSubmit(func(string) { v.leave() })
@@ -79,11 +80,13 @@ type view struct {
 	widths []float32
 	wide   map[int]float32 // those that the user has set
 
-	readers []Reader
-	reader  *Reader // that fits the file, nil for none
-	list    List    // what it makes of it, nil in the plain table
-	plain   bool    // the user wants that
-	want    int     // the row to choose, and one, once it is in order again
+	kinds  Kinds
+	choice string  // the user's, for this file
+	kind   *Kind   // what it shows as, nil for a plain table
+	fits   []*Kind // what it could
+	lacks  string  // why it is not what it is said to be
+	list   List    // what kind makes of it
+	want   int     // the row to choose, and one, once it is in order again
 
 	x, y float64 // what is scrolled away
 	w, h float32 // the space for the cells
@@ -240,7 +243,7 @@ func (v *view) keep(order []int32) {
 func (v *view) Close() error {
 	v.turn++
 	v.closeList()
-	v.reader = nil
+	v.kind, v.fits = nil, nil
 	v.data, v.order, v.done = nil, nil, asked{}
 	return nil
 }
@@ -561,7 +564,11 @@ func (v *view) View() ui.Element {
 			col.Children(head)
 		}
 	}
-	for _, n := range v.data.notes() {
+	notes := v.data.notes()
+	if v.lacks != "" {
+		notes = append([]string{v.lacks}, notes...)
+	}
+	for _, n := range notes {
 		col.Children(ui.Div().Row().CrossFill().H(24).PadXY(10, 0).Gap(6).ItemsCenter().BorderBottom(1, c.Line).
 			Children(workbench.Icon("warning", 14, c.Yellow), v.small(n, c.Text).Truncate()))
 	}
@@ -615,12 +622,9 @@ func (v *view) button(label string, on bool, tip string, run func()) ui.Element 
 
 func (v *view) bar(c workbench.Colors) ui.Element {
 	field := float32(200)
+	kind, wide := v.kindButton()
 	if w := v.s.PaneWidth(); w > 0 {
-		room := w - 340
-		if v.reader != nil {
-			room -= v.s.TextWidth(v.reader.Name) + 26
-		}
-		field = max(min(field, room), 80)
+		field = max(min(field, w-340-wide), 80)
 	}
 	row := ui.Div().Row().CrossFill().H(36).PadXY(6, 0).Gap(6).ItemsCenter().BorderBottom(1, c.Line).Children(
 		ui.Input(v.q, field).SizePx(13).Border(1, c.Outline).Bg(c.Panel).TextColor(c.Text).Placeholder("Only rows with...", c.Faint))
@@ -628,8 +632,8 @@ func (v *view) bar(c workbench.Colors) ui.Element {
 		row.Children(v.button("The file's order", false, "Sorting changes only what is seen here, not the file", func() { v.sortBy(-1, false) }))
 	}
 	row.Children(ui.Div().Grow())
-	if v.reader != nil {
-		row.Children(v.button(v.reader.Name, !v.plain, v.reader.Tip, v.switchList))
+	if kind != nil {
+		row.Children(kind)
 	}
 	row.Children(
 		v.button("Titles", v.titled, "The first row has the columns' titles", v.switchTitles),

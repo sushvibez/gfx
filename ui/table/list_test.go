@@ -40,15 +40,84 @@ func (p *prices) Chosen(row int, clicked bool) {
 
 func (p *prices) Close() { p.closed = true }
 
+func lacks(title string) func([]string) string {
+	return func(titles []string) string {
+		if slices.Contains(titles, title) {
+			return ""
+		}
+		return "Shown as a table: there is no column " + title
+	}
+}
+
+// What a file is: the user's choice, then its name, then its columns.
+func TestKinds(t *testing.T) {
+	list := []Kind{{ID: "prices", Name: "Prices", Ends: []string{".prices.csv", ".prices.tsv"}, Lacks: lacks("Price")},
+		{ID: "plan", Name: "Plan", Ends: []string{".plan.csv"}, Lacks: lacks("Start")}}
+	for _, c := range []struct{ name, choice, titles, kind, lacks string }{
+		{"a.csv", "", "Name", "", ""},
+		{"a.csv", "", "Price", "prices", ""},
+		{"a.csv", "", "Start,Price", "prices", ""},
+		{"A.Plan.CSV", "", "Start,Price", "plan", ""},
+		{"a.plan.csv", "prices", "Start,Price", "prices", ""},
+		{"a.plan.csv", Plain, "Start,Price", "", ""},
+		{"a.plan.csv", Plain, "Name", "", ""},
+		{"a.plan.csv", "", "Price", "", "Start"},
+		{"a.prices.tsv", "", "", "", "Price"},
+		{"plan.csv", "", "Name", "", ""},
+		{"a.csv", "plan", "Price", "", "Start"},
+		{"a.csv", "gone", "Price", "prices", ""},
+	} {
+		var titles []string
+		if c.titles != "" {
+			titles = strings.Split(c.titles, ",")
+		}
+		v := &view{path: c.name, choice: c.choice, kinds: Kinds{List: list}}
+		k, _, why := v.kindOf(titles)
+		id := ""
+		if k != nil {
+			id = k.ID
+		}
+		if id != c.kind || (why == "") != (c.lacks == "") || !strings.HasSuffix(why, c.lacks) {
+			t.Errorf("%+v is %q, %q", c, id, why)
+		}
+	}
+}
+
+// A file whose columns don't keep what its name says is a table that says so;
+// one that is two things has a menu.
+func TestKindButton(t *testing.T) {
+	kinds := func() Kinds {
+		return Kinds{List: []Kind{
+			{ID: "prices", Name: "Prices", Ends: []string{".prices.csv"}, Lacks: lacks("Price"), New: func(x *Table) List { return &prices{t: x} }},
+			{ID: "plan", Name: "Plan", Lacks: lacks("Start"), New: func(x *Table) List { return &prices{t: x} }}}}
+	}
+	w := openWith(t, "light", "a.prices.csv", "Name,Start\nA,1\n", true, kinds)
+	w.shows("Shown as a table: there is no column Price")
+	w.save("table-kind-lacks")
+	w.press("Plan")
+	if w.v.list == nil {
+		t.Error("the user's choice does not count more than the name")
+	}
+
+	w = openWith(t, "light", "b.csv", "Start,Price\n1,2\n", true, kinds)
+	if w.v.kind == nil || w.v.kind.ID != "prices" {
+		t.Fatal("it is no list of prices")
+	}
+	w.press("Prices")
+	w.press("Plan")
+	if w.v.kind == nil || w.v.kind.ID != "plan" {
+		t.Error("the menu does not change it")
+	}
+}
+
 func TestList(t *testing.T) {
 	var p *prices
-	off := map[string]bool{}
-	readers := func() []Reader {
-		return []Reader{{Name: "Prices", Fits: func(titles []string) bool { return slices.Contains(titles, "Price") },
-			New: func(x *Table) List { p = &prices{t: x}; return p },
-			Off: func(path string) bool { return off[path] }, SetOff: func(path string, is bool) { off[path] = is }}}
+	choice := map[string]string{}
+	kinds := func() Kinds {
+		return Kinds{List: []Kind{{ID: "prices", Name: "Prices", Lacks: lacks("Price"), New: func(x *Table) List { p = &prices{t: x}; return p }}},
+			Choice: func(path string) string { return choice[path] }, SetChoice: func(path, id string) { choice[path] = id }}
 	}
-	w := openWith(t, "light", "parts.csv", parts, true, readers)
+	w := openWith(t, "light", "parts.csv", parts, true, kinds)
 	v := w.v
 	said := func(what, want string) {
 		t.Helper()
@@ -102,7 +171,7 @@ func TestList(t *testing.T) {
 		t.Error("the list still shows")
 	}
 	n := w.node("Prices")
-	if n == nil || !off[w.file] {
+	if n == nil || choice[w.file] != Plain {
 		t.Fatal("there is no way back to the list, or it is not kept")
 	}
 	w.save("table-list-off")
@@ -117,7 +186,7 @@ func TestList(t *testing.T) {
 	}
 	w.press("Prices")
 	said("back again", "read 6 rows from 1")
-	if off[w.file] {
+	if choice[w.file] != "prices" {
 		t.Error("the list is not kept")
 	}
 	w.s.ClosePane(w.s.Focused())

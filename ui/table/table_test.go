@@ -35,12 +35,12 @@ func open(t *testing.T, theme, name, data string, sync bool) *window {
 	return openWith(t, theme, name, data, sync, nil)
 }
 
-func openWith(t *testing.T, theme, name, data string, sync bool, readers func() []Reader) *window {
+func openWith(t *testing.T, theme, name, data string, sync bool, kinds func() Kinds) *window {
 	t.Helper()
 	dir := t.TempDir()
 	w := &window{t: t, file: filepath.Join(dir, name)}
 	w.put(data)
-	viewer := Viewer(readers)
+	viewer := Viewer(kinds)
 	make := viewer.New
 	viewer.New = func(d workbench.Document) (workbench.DocumentView, error) {
 		x, err := make(d)

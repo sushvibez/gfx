@@ -1,6 +1,7 @@
 package table
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -8,23 +9,39 @@ import (
 	"github.com/sushvibez/gfx/ui/workbench"
 )
 
-// Reader sees more in some tables than cells: that they are lists of a kind
-// that the program knows. The user can go back to the plain table with a
-// button in the toolbar.
-type Reader struct {
-	Name string // of the kind, on the button: "Parts list"
-	Tip  string // the button's
-	// Fits says by the columns' titles whether a table is such a list.
-	Fits func(titles []string) bool
-	// New makes what reads a file, for as long as the user wants it.
-	New func(t *Table) List
-	// Off says that the user wants the plain table of a file, and SetOff
-	// keeps it. Without them it is kept while the file is open.
-	Off    func(path string) bool
-	SetOff func(path string, off bool)
+// Kinds are what a program sees in tables beside their cells, such as lists of
+// parts. What a file is follows from, in this order: what the user has chosen
+// for it, its name, and its columns.
+type Kinds struct {
+	List []Kind // of several that fit by their columns, the first counts
+	// Choice is what the user has chosen for a file: a Kind's ID, Plain, or
+	// "" for nothing. SetChoice keeps it. Without them it is kept while the
+	// file is open.
+	Choice    func(path string) string
+	SetChoice func(path, id string)
 }
 
-// List is a table as a Reader sees it. Everything in it is called on the UI's
+// Plain is the choice of a table that is nothing more.
+const Plain = "table"
+
+// Kind is one of them. The user can go back to the plain table with a button
+// in the toolbar.
+type Kind struct {
+	ID   string // for Kinds.Choice; it must stay the same
+	Name string // on the button: "Parts list"
+	Tip  string // the button's
+	// Ends are the ends of the names of files that are of this kind:
+	// ".parts.csv". With other columns than it needs such a file is a plain
+	// table, and says why.
+	Ends []string
+	// Lacks says in a sentence what is missing in a table with these titles,
+	// which are nil if it has none, and "" if nothing is.
+	Lacks func(titles []string) string
+	// New makes what reads a file, for as long as the user wants it.
+	New func(t *Table) List
+}
+
+// List is a table as a Kind sees it. Everything in it is called on the UI's
 // goroutine; what takes longer belongs in Workbench.Background.
 type List interface {
 	// Read is called when the cells or the titles are other ones, first
@@ -93,28 +110,44 @@ func (v *view) titles() []string {
 	return out
 }
 
-// reread has the lists look at the table after a change of it.
-func (v *view) reread() {
-	was := v.reader
-	v.reader = nil
-	if t := v.titles(); t != nil {
-		for i := range v.readers {
-			if r := &v.readers[i]; r.Fits(t) {
-				v.reader = r
-				break
-			}
+// kindOf is what a file is, nil for a plain table, those that it could be, and
+// what is missing if it is none though the user or its name says so.
+func (v *view) kindOf(titles []string) (kind *Kind, fits []*Kind, lacks string) {
+	name := strings.ToLower(filepath.Base(v.path))
+	var said *Kind
+	for i := range v.kinds.List {
+		k := &v.kinds.List[i]
+		if k.ID == v.choice || said == nil && slices.ContainsFunc(k.Ends, func(end string) bool { return strings.HasSuffix(name, end) }) {
+			said = k
+		}
+		if k.Lacks(titles) == "" {
+			fits = append(fits, k)
 		}
 	}
-	if v.reader != was {
-		v.closeList()
-		v.plain = v.reader != nil && v.reader.Off != nil && v.reader.Off(v.path)
-	}
 	switch {
-	case v.reader == nil || v.plain:
+	case v.choice == Plain:
+	case said != nil && slices.Contains(fits, said):
+		kind = said
+	case said != nil:
+		return nil, fits, said.Lacks(titles)
+	case len(fits) > 0:
+		kind = fits[0]
+	}
+	return kind, fits, ""
+}
+
+// reread has the lists look at the table after a change of it.
+func (v *view) reread() {
+	was := v.kind
+	v.kind, v.fits, v.lacks = v.kindOf(v.titles())
+	if v.kind != was {
 		v.closeList()
+	}
+	if v.kind == nil {
 		return
-	case v.list == nil:
-		v.list = v.reader.New(&Table{v})
+	}
+	if v.list == nil {
+		v.list = v.kind.New(&Table{v})
 	}
 	v.list.Read()
 }
@@ -126,13 +159,43 @@ func (v *view) closeList() {
 	}
 }
 
-func (v *view) switchList() {
-	v.plain = !v.plain
-	if v.reader.SetOff != nil {
-		v.reader.SetOff(v.path, v.plain)
+// show has the user's choice of what the file is.
+func (v *view) show(id string) {
+	v.choice = id
+	if v.kinds.SetChoice != nil {
+		v.kinds.SetChoice(v.path, id)
 	}
 	v.reread()
 	v.s.Redraw()
+}
+
+// kindButton is for going between the plain table and what else it can be;
+// nil when it is nothing else.
+func (v *view) kindButton() (b ui.Element, width float32) {
+	if len(v.fits) == 0 {
+		return nil, 0
+	}
+	k := v.fits[0]
+	if v.kind != nil {
+		k = v.kind
+	}
+	run := func() {
+		if v.kind != nil {
+			v.show(Plain)
+		} else {
+			v.show(k.ID)
+		}
+	}
+	if len(v.fits) > 1 {
+		run = func() {
+			items := []workbench.MenuItem{{Label: "Table", Checked: v.kind == nil, Run: func() { v.show(Plain) }}}
+			for _, k := range v.fits {
+				items = append(items, workbench.MenuItem{Label: k.Name, Checked: v.kind == k, Run: func() { v.show(k.ID) }})
+			}
+			v.s.OpenMenu(v.mx, v.my, items)
+		}
+	}
+	return v.button(k.Name, v.kind != nil, k.Tip, run), v.s.TextWidth(k.Name) + 26
 }
 
 // note is what the list says of a row.
