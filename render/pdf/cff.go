@@ -303,10 +303,10 @@ func fdSelect(t be, n int) func(int) int {
 	return func(gid int) int { return int(sel[gid]) }
 }
 
-func (c *cffFont) outline(gid int) []glyphStep {
+func (c *cffFont) outline(gid int) ([]glyphStep, bool) {
 	fd := c.sel(gid)
-	if fd >= len(c.local) {
-		return nil
+	if fd >= len(c.local) || len(c.chars[gid]) == 0 {
+		return nil, false
 	}
 	r := &charstring{m: c.mats[fd], global: c.global, local: c.local[fd], left: 200_000}
 	r.accent = func(code int) be {
@@ -321,7 +321,7 @@ func (c *cffFont) outline(gid int) []glyphStep {
 		return nil
 	}
 	r.run(c.chars[gid], 0)
-	return r.out
+	return r.out, !r.bad
 }
 
 // charstring runs the small programs that draw glyphs.
@@ -338,6 +338,7 @@ type charstring struct {
 	wide   bool // the first operator has been seen, which may bring a width
 	left   int  // steps
 	done   bool
+	bad    bool // something in it is damaged or not known here
 	nested bool // it is part of an accented letter
 	ps     []float64
 	flex   []point
@@ -398,16 +399,19 @@ func (r *charstring) call(subrs []be, depth int) {
 	}
 	if i >= 0 && i < len(subrs) {
 		r.run(subrs[i], depth+1)
+	} else {
+		r.bad = true
 	}
 }
 
 func (r *charstring) run(b be, depth int) {
 	if depth > 10 {
+		r.bad = true
 		return
 	}
 	for i := 0; i < len(b) && !r.done; {
 		if r.left--; r.left < 0 || len(r.out) > maxGlyphSteps {
-			r.done = true
+			r.done, r.bad = true, true
 			return
 		}
 		c := int(b[i])
@@ -437,7 +441,7 @@ func (r *charstring) run(b be, depth int) {
 		}
 		if isNum {
 			if len(r.stack) >= 192 {
-				r.done = true
+				r.done, r.bad = true, true
 				return
 			}
 			r.stack = append(r.stack, v)
@@ -578,6 +582,9 @@ func (r *charstring) run(b be, depth int) {
 					r.curve(s[6], s[7], s[8], s[9], -dx, s[10])
 				}
 			}
+		case 9: // closepath: every contour is closed
+		default: // arithmetic, which fonts do not use, or damage
+			r.bad = true
 		}
 		r.stack = r.stack[:0]
 	}
@@ -593,7 +600,9 @@ func (r *charstring) seac(dx, dy float64, letter, accent, depth int) {
 		dx, dy float64
 	}{{letter, 0, 0}, {accent, dx, dy}} {
 		sub := &charstring{m: r.m, global: r.global, local: r.local, type1: r.type1, left: r.left, nested: true, x: p.dx, y: p.dy}
-		sub.run(r.accent(p.code), depth+1)
+		b := r.accent(p.code)
+		sub.run(b, depth+1)
+		r.bad = r.bad || sub.bad || len(b) == 0
 		r.out = append(r.out, sub.out...)
 	}
 }

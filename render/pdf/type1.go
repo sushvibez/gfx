@@ -121,8 +121,8 @@ func readType1(b []byte) (*fontFile, error) {
 	if len(glyphs) == 0 {
 		return nil, errFont
 	}
-	f.n = len(glyphs)
-	f.load = func(gid int) []glyphStep {
+	f.n, f.zero = len(glyphs), true
+	f.load = func(gid int) ([]glyphStep, bool) {
 		r := &charstring{m: m, local: subrs, type1: true, left: 200_000}
 		r.accent = func(code int) be {
 			if code < 0 || code > 255 {
@@ -134,7 +134,7 @@ func readType1(b []byte) (*fontFile, error) {
 			return nil
 		}
 		r.run(glyphs[gid], 0)
-		return r.out
+		return r.out, !r.bad
 	}
 	// "dup 65 /A put", as often as there are characters.
 	if i := bytes.Index(head, []byte("/Encoding")); i >= 0 {

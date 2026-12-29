@@ -10,6 +10,8 @@ package pdf
 // lands where the document says even when the face substitutes.
 
 import (
+	"maps"
+
 	"github.com/sushvibez/gfx/render"
 )
 
@@ -20,6 +22,8 @@ type fontRes struct {
 	widths   map[int]float32
 	defWidth float32
 	toRune   map[int]rune // code -> text, for drawing with any face
+	encoded  map[int]rune // the same without ToUnicode
+	unicode  bool         // the codes are the text
 	twoByte  bool         // a Type0 font with a 2-byte encoding
 	cidRange []cidRange   // Type0 mixed-width ranges
 	vertical bool
@@ -69,6 +73,7 @@ func (rd *Renderer) fontFromDict(dict Dict, key string) *fontRes {
 	if f.toRune == nil {
 		f.toRune = map[int]rune{}
 	}
+	f.encoded = maps.Clone(f.toRune)
 	if cmap := rd.toUnicode(dict); cmap != nil {
 		for code, r := range cmap { // an explicit ToUnicode wins
 			f.toRune[code] = r
@@ -260,6 +265,9 @@ func (f *fontRes) runeOf(code int) rune {
 	}
 	if r, ok := f.toRune[code]; ok {
 		return r
+	}
+	if f.unicode {
+		return rune(code)
 	}
 	if !f.twoByte && code >= 32 && code < 127 {
 		return rune(code) // an unencoded simple font is ASCII often enough

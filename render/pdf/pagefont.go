@@ -22,8 +22,10 @@ type textFont struct {
 	*fontRes
 	file  *fontFile // nil if there is nothing to draw with
 	own   bool      // the file is the document's
-	pick  func(c char) int
-	codes *codeMap // how strings are split, nil for one byte or two each
+	name  string
+	flags int              // of its descriptor
+	pick  func(c char) int // the glyph, -1 if it is not known
+	codes *codeMap         // how strings are split, nil for one byte or two each
 
 	procs Dict // of a Type 3 font, by glyph name
 	names map[int]Name
@@ -53,7 +55,8 @@ func (p *Painter) pageFont(d Dict) *textFont {
 		f.res, _ = doc.Resolve(d["Resources"]).(Dict)
 		return f
 	}
-	holder := d // what has the descriptor
+	unknown := false // the codes are of a table that is not here
+	holder := d      // what has the descriptor
 	if sub == "Type0" {
 		if a, ok := doc.Resolve(d["DescendantFonts"]).(Array); ok && len(a) > 0 {
 			holder, _ = doc.Resolve(a[0]).(Dict)
@@ -63,11 +66,16 @@ func (p *Painter) pageFont(d Dict) *textFont {
 		}
 		if s, ok := enc.(*Stream); ok {
 			f.codes = p.codeMap(s)
-		} else if n, _ := enc.(Name); n != "" && !strings.HasPrefix(string(n), "Identity") {
-			p.lack(LackCJK)
+		} else if n, _ := enc.(Name); !strings.HasPrefix(string(n), "Identity") {
+			unknown = true
+			if s := string(n); strings.HasPrefix(s, "Uni") && (strings.Contains(s, "UCS2") || strings.Contains(s, "UTF16")) {
+				f.toRune = nil // the codes are the text
+				f.unicode = true
+			}
 		}
 	}
 	desc, _ := doc.Resolve(holder["FontDescriptor"]).(Dict)
+	f.name, f.flags = string(base), intOr(doc, desc["Flags"], 0)
 	data := f.ttf
 	if len(data) == 0 {
 		if s, ok := doc.Resolve(desc["FontFile"]).(*Stream); ok {
@@ -80,16 +88,26 @@ func (p *Painter) pageFont(d Dict) *textFont {
 		}
 	}
 	if !f.own {
-		f.file = p.standIn(string(base), intOr(doc, desc["Flags"], 0))
+		f.file = p.standIn(f.name, f.flags)
 		symbol := isSymbolFont(base)
+		wing := containsFold(f.name, "wingdings") || containsFold(f.name, "webdings")
+		// Nothing says what its codes mean: better a box than a wrong letter.
+		blind := !symbol && enc == nil && d["ToUnicode"] == nil && (len(data) > 0 || f.flags&4 != 0)
 		f.pick = func(c char) int {
-			r := f.runeOf(c.code)
-			if symbol {
-				if s := symbolRune(string(base), c.code); s != 0 {
-					r = s
-				}
+			if f.file == nil {
+				return -1
 			}
-			if f.file == nil || r == 0 {
+			if wing {
+				if g, ok := f.file.byCode[0xf000+c.code]; ok {
+					return g
+				}
+				return -1
+			}
+			r := f.runeOf(c.code)
+			if _, named := diff[c.code]; symbol && !named {
+				r = symbolRune(string(base), c.code)
+			}
+			if r == 0 || blind {
 				return -1
 			}
 			if g, ok := f.file.byRune[r]; ok {
@@ -101,6 +119,9 @@ func (p *Painter) pageFont(d Dict) *textFont {
 	}
 	if sub == "Type0" {
 		f.pick = p.cidPick(f.file, holder)
+		if unknown {
+			f.pick = func(char) int { return -1 }
+		}
 		if f.vertical {
 			f.up, f.down = 0.88, -1
 			if a, ok := doc.Resolve(holder["DW2"]).(Array); ok && len(a) == 2 {
@@ -109,7 +130,7 @@ func (p *Painter) pageFont(d Dict) *textFont {
 		}
 		return f
 	}
-	f.pick = simplePick(f, diff, enc != nil, intOr(doc, desc["Flags"], 0)&4 != 0)
+	f.pick = simplePick(f, diff, enc != nil, f.flags&4 != 0)
 	return f
 }
 
@@ -426,9 +447,7 @@ func symbolRune(base string, c int) rune {
 	}
 	for at, row := range symbolRows {
 		if c >= at && c < at+len(row) {
-			r := row[c-at]
-			// Fonts have the micro and ohm signs more often than the letters.
-			return r
+			return row[c-at]
 		}
 	}
 	return 0
@@ -442,7 +461,7 @@ func (f *textFont) widthEm(c char) float64 {
 	}
 	w := float64(f.widthOf(code))
 	if f.procs != nil {
-		return math.Max(-50, math.Min(w*f.m.a, 50))
+		return max(-50, min(w*math.Abs(f.m.a), 50))
 	}
 	return max(-50, min(w/1000, 50))
 }

@@ -16,8 +16,9 @@ type glyphStep struct {
 }
 
 type fontFile struct {
-	n       int // glyphs
-	load    func(gid int) []glyphStep
+	n       int  // glyphs
+	zero    bool // glyph 0 is one like the others, not the sign for a missing one
+	load    func(gid int) (steps []glyphStep, ok bool)
 	advance func(gid int) float64 // in ems, nil if it is not known
 
 	byName map[string]int
@@ -26,7 +27,12 @@ type fontFile struct {
 	byCID  map[int]int // nil: the number is the glyph's
 	mac    map[int]int
 
-	cache map[int][]glyphStep
+	cache map[int]loaded
+}
+
+type loaded struct {
+	steps []glyphStep
+	ok    bool
 }
 
 var errFont = errors.New("pdf: the font cannot be read")
@@ -36,17 +42,18 @@ const (
 	maxGlyphs     = 1 << 16
 )
 
-// glyph is the outline of a glyph, empty if it has none.
-func (f *fontFile) glyph(gid int) []glyphStep {
+// glyph is the outline of a glyph, empty for a space, and not ok if it is
+// damaged.
+func (f *fontFile) glyph(gid int) ([]glyphStep, bool) {
 	if gid < 0 || gid >= f.n {
-		return nil
+		return nil, false
 	}
 	if g, ok := f.cache[gid]; ok {
-		return g
+		return g.steps, g.ok
 	}
-	g := f.load(gid)
-	if len(g) > maxGlyphSteps {
-		g = nil
+	g, ok := f.load(gid)
+	if !ok || len(g) > maxGlyphSteps {
+		g, ok = nil, false
 	}
 	for i := range g {
 		for j := range g[i].p {
@@ -54,10 +61,10 @@ func (f *fontFile) glyph(gid int) []glyphStep {
 		}
 	}
 	if f.cache == nil || len(f.cache) > 5000 {
-		f.cache = map[int][]glyphStep{}
+		f.cache = map[int]loaded{}
 	}
-	f.cache[gid] = g
-	return g
+	f.cache[gid] = loaded{g, ok}
+	return g, ok
 }
 
 // name gives the glyph a name, and the character it stands for.
@@ -259,15 +266,19 @@ type trueType struct {
 	long       bool
 	n          int
 	upem       float64
+	bad        bool // the glyph being read is damaged
 }
 
-func (t *trueType) outline(gid int) []glyphStep {
+func (t *trueType) outline(gid int) ([]glyphStep, bool) {
 	left := 200 // parts
-	return t.read(gid, matrix{a: 1 / t.upem, d: 1 / t.upem}, 0, &left)
+	t.bad = false
+	g := t.read(gid, matrix{a: 1 / t.upem, d: 1 / t.upem}, 0, &left)
+	return g, !t.bad
 }
 
 func (t *trueType) read(gid int, m matrix, depth int, left *int) []glyphStep {
 	if *left--; *left < 0 || depth > 6 || gid < 0 || gid >= t.n {
+		t.bad = true
 		return nil
 	}
 	var a, b int
@@ -277,6 +288,7 @@ func (t *trueType) read(gid int, m matrix, depth int, left *int) []glyphStep {
 		a, b = 2*t.loca.u16(2*gid), 2*t.loca.u16(2*gid+2)
 	}
 	if b <= a || b > len(t.glyf) {
+		t.bad = t.bad || a != b
 		return nil
 	}
 	g := t.glyf[a:b]
@@ -292,12 +304,14 @@ func (t *trueType) read(gid int, m matrix, depth int, left *int) []glyphStep {
 	pos += 2 + g.u16(pos)
 	if total > len(g) { // a flag can stand for many points, but not for so many
 		if total > 256*len(g) || total > maxGlyphSteps {
+			t.bad = true
 			return nil
 		}
 	}
 	flags := make([]byte, 0, total)
 	for len(flags) < total {
 		if pos >= len(g) {
+			t.bad = true
 			return nil
 		}
 		c := g[pos]
@@ -331,6 +345,10 @@ func (t *trueType) read(gid int, m matrix, depth int, left *int) []glyphStep {
 	}
 	axis(xs, 2, 16)
 	axis(ys, 4, 32)
+	if pos > len(g) {
+		t.bad = true
+		return nil
+	}
 	var out []glyphStep
 	start := 0
 	for i := range n {
