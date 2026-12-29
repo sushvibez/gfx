@@ -14,11 +14,12 @@ import (
 // for it, its name, and its columns.
 type Kinds struct {
 	List []Kind // of several that fit by their columns, the first counts
-	// Choice is what the user has chosen for a file: a Kind's ID, Plain, or
-	// "" for nothing. SetChoice keeps it. Without them it is kept while the
-	// file is open.
-	Choice    func(path string) string
-	SetChoice func(path, id string)
+	// Choice is what the user has chosen for a file, or for a sheet of a
+	// workbook, whose name is "" for other files: a Kind's ID, Plain, or ""
+	// for nothing. SetChoice keeps it. Without them it is kept while the file
+	// is open.
+	Choice    func(path, sheet string) string
+	SetChoice func(path, sheet, id string)
 }
 
 // Plain is the choice of a table that is nothing more.
@@ -32,7 +33,7 @@ type Kind struct {
 	Tip  string // the button's
 	// Ends are the ends of the names of files that are of this kind:
 	// ".parts.csv". With other columns than it needs such a file is a plain
-	// table, and says why.
+	// table, and says why; of a workbook only the first sheet does.
 	Ends []string
 	// Lacks says in a sentence what is missing in a table with these titles,
 	// which are nil if it has none, and "" if nothing is.
@@ -72,6 +73,19 @@ func (t *Table) PaneID() string { return t.v.ctx.ID }
 
 func (t *Table) Path() string { return t.v.path }
 
+// Sheet is the name of the workbook's sheet, "" for other files.
+func (t *Table) Sheet() string { return t.v.sheet }
+
+// Follow opens where a cell leads, if it does, in the browser or in the
+// workbook. It is for a click of the user only.
+func (t *Table) Follow(row, col int) {
+	if t.v.data != nil {
+		if l, ok := t.v.data.Link(row, col); ok {
+			t.v.follow(l)
+		}
+	}
+}
+
 // Data is the file as it is now, nil once it is closed. It never changes: a
 // file that did has another one. So any goroutine may read it.
 func (t *Table) Data() *Data { return t.v.data }
@@ -83,33 +97,42 @@ func (t *Table) Titles() []string { return t.v.titles() }
 
 // Goto chooses a row and brings it into view. If the filter hides it, that
 // ends.
-func (t *Table) Goto(row int) {
-	v := t.v
+func (t *Table) Goto(row int) { t.v.goTo(row, -1) }
+
+// goTo chooses a cell, or with -1 the whole row.
+func (v *view) goTo(row, col int) {
 	if v.data == nil || row < v.first() || row >= v.data.Rows() {
 		return
 	}
 	i := slices.Index(v.order, int32(row))
 	if i < 0 {
-		v.want = row + 1
+		v.want, v.wantCol = row+1, col
 		v.q.SetText("")
 		v.find = ""
 		v.sort()
 		return
 	}
 	v.want = 0
-	v.on, v.from, v.to = true, cell{i, 0}, cell{i, v.data.Cols - 1}
-	v.revealRow()
+	v.on = true
+	if col < 0 {
+		v.from, v.to = cell{i, 0}, cell{i, v.data.Cols - 1}
+		v.revealRow()
+	} else {
+		v.to = cell{i, min(col, v.data.Cols-1)}
+		v.from = v.to
+		v.reveal()
+	}
 	v.s.Redraw()
 }
 
 // titles are the columns' names, nil in a table without.
 func (v *view) titles() []string {
-	if v.data == nil || !v.titled {
+	if v.data == nil || v.head < 0 {
 		return nil
 	}
-	out := make([]string, v.data.Width(0))
+	out := make([]string, v.data.Width(v.head))
 	for c := range out {
-		out[c] = strings.TrimSpace(v.data.Cell(0, c))
+		out[c] = strings.TrimSpace(v.data.Cell(v.head, c))
 	}
 	return out
 }
@@ -148,6 +171,9 @@ func (v *view) kindOf(titles []string) (kind *Kind, fits []*Kind, lacks string) 
 func (v *view) reread() {
 	was := v.kind
 	v.kind, v.fits, v.lacks = v.kindOf(v.titles())
+	if v.other && v.choice == "" { // the file's name is about its first sheet
+		v.lacks = ""
+	}
 	if v.kind != was {
 		v.closeList()
 	}
@@ -171,7 +197,7 @@ func (v *view) closeList() {
 func (v *view) show(id string) {
 	v.choice = id
 	if v.kinds.SetChoice != nil {
-		v.kinds.SetChoice(v.path, id)
+		v.kinds.SetChoice(v.path, v.sheet, id)
 	}
 	v.reread()
 	v.s.Redraw()

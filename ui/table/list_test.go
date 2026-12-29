@@ -119,7 +119,7 @@ func TestList(t *testing.T) {
 	choice := map[string]string{}
 	kinds := func() Kinds {
 		return Kinds{List: []Kind{{ID: "prices", Name: "Prices", Lacks: lacks("Price"), New: func(x *Table) List { p = &prices{t: x}; return p }}},
-			Choice: func(path string) string { return choice[path] }, SetChoice: func(path, id string) { choice[path] = id }}
+			Choice: func(path, _ string) string { return choice[path] }, SetChoice: func(path, _, id string) { choice[path] = id }}
 	}
 	w := openWith(t, "light", "parts.csv", parts, true, kinds)
 	v := w.v

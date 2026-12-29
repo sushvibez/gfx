@@ -185,6 +185,13 @@ func (v *view) pressed(m app.MouseEvent) {
 		}
 		v.s.Redraw()
 	default:
+		if at := v.cellAt(m.X, m.Y); m.Ctrl && m.X < v.colAt(at.col)+v.widths[at.col] {
+			if l, ok := v.data.Link(int(v.order[at.row]), at.col); ok {
+				v.on, v.from, v.to = true, at, at
+				v.follow(l)
+				return
+			}
+		}
 		v.drag = dragCells
 		v.to = v.cellAt(m.X, m.Y)
 		if !m.Shift || !v.on {
@@ -276,6 +283,15 @@ func (v *view) menu() {
 			v.sort()
 		}})
 	}
+	if !title && v.on && v.to.row < len(v.order) {
+		if l, ok := v.data.Link(int(v.order[v.to.row]), v.to.col); ok {
+			open := []workbench.MenuItem{{Label: "Open the link", Keys: "Ctrl+Click", Run: func() { v.follow(l) }}}
+			if l.URL != "" {
+				open = append(open, workbench.MenuItem{Label: "Copy the address", Run: func() { ui.CopyText(l.URL); v.s.Say("Copied.") }})
+			}
+			items = append(append(open, workbench.MenuItem{}), items...)
+		}
+	}
 	v.s.OpenMenu(v.mx, v.my, items)
 	v.s.Redraw()
 }
@@ -343,7 +359,11 @@ func (v *view) Selection() string {
 		return ""
 	}
 	a, _ := v.block()
-	return fmt.Sprintf("Line %d\n%s", v.data.Line(int(v.order[a.row])), text)
+	line := v.data.Line(int(v.order[a.row]))
+	if v.sheet != "" {
+		return fmt.Sprintf("Sheet %s, row %d\n%s", v.sheet, line, text)
+	}
+	return fmt.Sprintf("Line %d\n%s", line, text)
 }
 
 // ---- keys ------------------------------------------------------------------------

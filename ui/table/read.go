@@ -37,6 +37,7 @@ type Data struct {
 	rows  []uint32 // where a row begins in cells; one more at the end
 	cells []uint32 // where a cell begins in text, and for each row where the one after its last would
 	lines []uint32 // the line of the file that a row begins at, from 1
+	sheet *sheet   // what the sheet of a workbook has besides; nil for other files
 }
 
 // Options are how to read a file.
@@ -332,6 +333,20 @@ func (d *Data) number(s string) (float64, bool) {
 	return v, err == nil
 }
 
+// Number is what a cell is worth, false for one that is no number. In a
+// workbook that is what the cell has and not what it shows, in days for a
+// date.
+func (d *Data) Number(r, c int) (float64, bool) {
+	if d.sheet != nil {
+		if r < 0 || c < 0 || r >= d.Rows() || c >= d.Width(r) {
+			return 0, false
+		}
+		v := d.sheet.values[int(d.rows[r])+c]
+		return v, v == v
+	}
+	return d.number(d.Cell(r, c))
+}
+
 // Numbers says for each column whether it has numbers and nothing else, from a
 // row on; empty cells don't count.
 func (d *Data) Numbers(from int) []bool {
@@ -341,8 +356,8 @@ func (d *Data) Numbers(from int) []bool {
 			if other[c] {
 				continue
 			}
-			if s := strings.TrimSpace(d.Cell(r, c)); s != "" {
-				_, number := d.number(s)
+			if strings.TrimSpace(d.Cell(r, c)) != "" {
+				_, number := d.Number(r, c)
 				some[c], other[c] = number, !number
 			}
 		}
@@ -364,15 +379,18 @@ func (d *Data) Order(from, by int, down bool, find string) []int32 {
 		return out
 	}
 	type key struct {
-		s string
-		v float64
+		s      string
+		v      float64
+		number bool
 	}
-	numbers := by < d.Cols && d.Numbers(from)[by]
+	// A workbook says of each cell what it is, so numbers can stand before
+	// the texts of the same column.
+	numbers := by < d.Cols && (d.sheet != nil || d.Numbers(from)[by])
 	keys := make(map[int32]key, len(out))
 	for _, r := range out {
 		k := key{s: strings.TrimSpace(d.Cell(int(r), by))}
 		if numbers {
-			k.v, _ = d.number(k.s)
+			k.v, k.number = d.Number(int(r), by)
 		}
 		keys[r] = k
 	}
@@ -382,9 +400,12 @@ func (d *Data) Order(from, by int, down bool, find string) []int32 {
 			return cmp.Compare(b2i(x.s == ""), b2i(y.s == ""))
 		}
 		n := 0
-		if numbers {
+		switch {
+		case x.number && y.number:
 			n = cmp.Compare(x.v, y.v)
-		} else {
+		case x.number != y.number:
+			n = b2i(y.number) - b2i(x.number)
+		default:
 			n = Natural(x.s, y.s)
 		}
 		if down {
@@ -445,6 +466,9 @@ func digits(s string) int {
 
 // notes say what is not as it should be.
 func (d *Data) notes() (out []string) {
+	if d.sheet != nil {
+		return d.sheet.notes
+	}
 	if d.Open > 0 {
 		out = append(out, fmt.Sprintf("A quote in line %d is never closed: all that follows is in one cell.", d.Open))
 	}

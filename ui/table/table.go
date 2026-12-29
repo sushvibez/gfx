@@ -1,18 +1,22 @@
-// Package table shows CSV and TSV files in a workbench:
+// Package table shows CSV and TSV files and workbooks in a workbench:
 //
-//	workbench.FileTool(table.Viewer(nil))
+//	workbench.FileTool(table.Viewer(nil), table.Books(nil))
 //
 // Rows can be sorted and filtered, and cells copied. That changes what is
-// seen and never the file. Cells show the file's own text.
+// seen and never the file. Cells show the file's own text, in a workbook as
+// it is formatted there.
 package table
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/core/xlsx"
 	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/ui"
 	"github.com/sushvibez/gfx/ui/workbench"
@@ -34,25 +38,30 @@ const (
 func Viewer(kinds func() Kinds) workbench.Viewer {
 	return workbench.Viewer{Name: "table", Exts: []string{".csv", ".tsv", ".tab"}, Raw: true,
 		New: func(d workbench.Document) (workbench.DocumentView, error) {
-			v := &view{s: d.Shell, ctx: d.Context, path: d.Path, by: -1, q: ui.NewInput(""), pointer: pointer{edge: -1, hit: -1},
-				how: Options{Tabs: !strings.EqualFold(filepath.Ext(d.Path), ".csv")}}
-			if kinds != nil {
-				if v.kinds = kinds(); v.kinds.Choice != nil {
-					v.choice = v.kinds.Choice(v.path)
-				}
-			}
-			v.q.OnEdit(func(s string) { v.find = s; v.sort() })
-			v.q.OnSubmit(func(string) { v.leave() })
-			v.q.OnCancel(func() {
-				if v.find != "" {
-					v.q.SetText("")
-					v.find = ""
-					v.sort()
-				}
-				v.leave()
-			})
+			v := newView(d.Context, d.Path, "", kinds)
+			v.how.Tabs = !strings.EqualFold(filepath.Ext(d.Path), ".csv")
 			return v, v.Update(d.Data)
 		}}
+}
+
+func newView(ctx workbench.Context, path, sheet string, kinds func() Kinds) *view {
+	v := &view{s: ctx.Shell, ctx: ctx, path: path, sheet: sheet, head: -1, by: -1, q: ui.NewInput(""), pointer: pointer{edge: -1, hit: -1}}
+	if kinds != nil {
+		if v.kinds = kinds(); v.kinds.Choice != nil {
+			v.choice = v.kinds.Choice(path, sheet)
+		}
+	}
+	v.q.OnEdit(func(s string) { v.find = s; v.sort() })
+	v.q.OnSubmit(func(string) { v.leave() })
+	v.q.OnCancel(func() {
+		if v.find != "" {
+			v.q.SetText("")
+			v.find = ""
+			v.sort()
+		}
+		v.leave()
+	})
+	return v
 }
 
 // view is a file. Its rows are counted as they show: 0 is the first of order.
@@ -61,14 +70,22 @@ type view struct {
 	ctx  workbench.Context
 	path string
 
+	// Of a workbook, where a view is one sheet.
+	sheet  string            // its name
+	other  bool              // it is not the first
+	reload func()            // reads it again after Cancel
+	within func(link string) // goes to a place in the workbook
+	seek   *xlsx.Place       // where to go once it is read
+
 	turn    int // of reading
+	stop    context.CancelFunc
 	loading bool
 	err     string
 	data    *Data
 	numbers []bool  // the columns with numbers only, which stand at the right
 	how     Options // what the user has chosen
-	titled  bool
-	title   *bool // what the user says of the first row
+	head    int     // the row with the titles, -1 for none
+	said    int     // the line of the user's choice for them, -1 for none, 0 without one
 
 	order  []int32
 	by     int // the column that it is sorted by, -1 for the file's order
@@ -80,13 +97,14 @@ type view struct {
 	widths []float32
 	wide   map[int]float32 // those that the user has set
 
-	kinds  Kinds
-	choice string  // the user's, for this file
-	kind   *Kind   // what it shows as, nil for a plain table
-	fits   []*Kind // what it could
-	lacks  string  // why it is not what it is said to be
-	list   List    // what kind makes of it
-	want   int     // the row to choose, and one, once it is in order again
+	kinds   Kinds
+	choice  string  // the user's, for this file
+	kind    *Kind   // what it shows as, nil for a plain table
+	fits    []*Kind // what it could
+	lacks   string  // why it is not what it is said to be
+	list    List    // what kind makes of it
+	want    int     // the row to choose, and one, once it is in order again
+	wantCol int     // its cell, -1 for all of it
 
 	x, y float64 // what is scrolled away
 	w, h float32 // the space for the cells
@@ -112,7 +130,7 @@ func (v *view) FileMoved(path string) { v.path = path }
 // there.
 func (v *view) Update(data []byte) error {
 	o := v.how
-	v.take(func() (*Data, error) { return Read(data, o) })
+	v.take(func(context.Context) (*Data, error) { return Read(data, o) })
 	return nil
 }
 
@@ -122,7 +140,7 @@ func (v *view) choose(o Options) {
 	was := v.how
 	v.how = o
 	if d := v.data; d != nil && !v.loading && o != was {
-		v.take(func() (*Data, error) {
+		v.take(func(context.Context) (*Data, error) {
 			if o.Encoding == was.Encoding {
 				n := parse(d.text, d.Encoding, d.part, o)
 				n.bytes = d.bytes
@@ -133,17 +151,19 @@ func (v *view) choose(o Options) {
 	}
 }
 
-func (v *view) take(read func() (*Data, error)) {
-	v.turn++
+func (v *view) take(read func(context.Context) (*Data, error)) {
+	v.end()
 	turn, how := v.turn, v.how
-	v.loading = true
+	ctx, stop := context.WithCancel(context.Background())
+	v.stop, v.loading = stop, true
 	v.s.Background(func() func() {
-		d, err := read()
+		defer stop()
+		d, err := read(ctx)
 		var numbers []bool
-		titled := false
+		head := -1
 		if err == nil {
-			titled = d.Titled()
-			numbers = d.Numbers(1) // the first row may be the titles
+			head = d.Head()
+			numbers = d.Numbers(max(head, 0) + 1) // the first row may be the titles
 		}
 		return func() {
 			if v.turn != turn {
@@ -160,9 +180,14 @@ func (v *view) take(read func() (*Data, error)) {
 				v.picked = picked{}
 				v.x, v.y = 0, 0
 			}
-			v.data, v.numbers, v.titled, v.widths = d, numbers, titled, nil
-			if v.title != nil {
-				v.titled = *v.title
+			v.data, v.numbers, v.head, v.widths = d, numbers, head, nil
+			if v.said < 0 {
+				v.head = -1
+			} else if i, ok := slices.BinarySearch(d.lines, uint32(v.said)); ok {
+				v.head = i
+			}
+			if v.seek != nil {
+				v.goPlace(*v.seek)
 			}
 			v.sort()
 			v.reread()
@@ -174,13 +199,39 @@ func (v *view) take(read func() (*Data, error)) {
 	})
 }
 
-// first is the first row that is not the titles'.
-func (v *view) first() int {
-	if v.titled {
-		return 1
+// end stops what is being read.
+func (v *view) end() {
+	v.turn++
+	v.loading = false
+	if v.stop != nil {
+		v.stop()
+		v.stop = nil
 	}
-	return 0
 }
+
+// cancel is the user's word to stop.
+func (v *view) cancel() {
+	v.end()
+	v.err = "It was not read."
+	v.s.Redraw()
+}
+
+// goPlace goes to a cell of a sheet: to the next one that there is.
+func (v *view) goPlace(p xlsx.Place) {
+	if v.data == nil {
+		v.seek = &p
+		return
+	}
+	v.seek = nil
+	row := v.first()
+	for row < v.data.Rows()-1 && v.data.Line(row) < p.Row+1 {
+		row++
+	}
+	v.goTo(row, p.Col)
+}
+
+// first is the first row below the titles.
+func (v *view) first() int { return v.head + 1 }
 
 // sort puts the rows in the order that is asked for, one time after the
 // other: while it is at work, more may be asked.
@@ -207,7 +258,7 @@ func (v *view) sort() {
 				if v.want > 0 && a.find == "" {
 					row := v.want - 1
 					v.want = 0
-					(&Table{v}).Goto(row)
+					v.goTo(row, v.wantCol)
 				}
 			}
 			v.sort()
@@ -241,7 +292,7 @@ func (v *view) keep(order []int32) {
 }
 
 func (v *view) Close() error {
-	v.turn++
+	v.end()
 	v.closeList()
 	v.kind, v.fits = nil, nil
 	v.data, v.order, v.done = nil, nil, asked{}
@@ -264,20 +315,24 @@ func sepName(b byte) string {
 
 // name is a column's title, or its letters where the file has none.
 func (v *view) name(c int) string {
-	if v.titled {
-		if s := strings.TrimSpace(v.data.line(0, c)); s != "" {
+	if v.head >= 0 {
+		s := v.data.line(v.head, c)
+		if v.data.sheet != nil { // there the lines of a title only save width
+			s = strings.Join(strings.Fields(strings.ReplaceAll(s, "↵", " ")), " ")
+		}
+		if s = strings.TrimSpace(s); s != "" {
 			return s
 		}
 	}
-	return letters(c)
+	return xlsx.Letters(c)
 }
 
-func letters(c int) string {
-	s := ""
-	for c++; c > 0; c = (c - 1) / 26 {
-		s = string(rune('A'+(c-1)%26)) + s
+// where is what the numbers at the left count.
+func (v *view) where() string {
+	if v.sheet != "" {
+		return "row"
 	}
-	return s
+	return "line"
 }
 
 // ---- where the cells are ------------------------------------------------------
@@ -288,6 +343,21 @@ func (v *view) measure(r *render.Renderer2D, f *render.Font) {
 		return
 	}
 	v.widths = make([]float32, v.data.Cols)
+	last := min(v.data.Rows(), v.first()+200)
+	// In a sheet a text by itself in its row runs on over the empty cells.
+	alone := map[place]bool{}
+	for i := v.first(); v.data.sheet != nil && i < last; i++ {
+		at, n := 0, 0
+		for c := range v.data.Width(i) {
+			if v.data.raw(i, c) != "" {
+				at = c
+				n++
+			}
+		}
+		if n == 1 && v.data.Cols > 1 {
+			alone[place{int32(i), int32(at)}] = true
+		}
+	}
 	for c := range v.widths {
 		if w, ok := v.wide[c]; ok {
 			v.widths[c] = w
@@ -295,7 +365,10 @@ func (v *view) measure(r *render.Renderer2D, f *render.Font) {
 		}
 		w, _ := r.MeasureTextSize(f, line(v.name(c)), textPx)
 		w += 14 // for the arrow of the order
-		for i := v.first(); i < min(v.data.Rows(), 200) && w < usualW; i++ {
+		for i := v.first(); i < last && w < usualW; i++ {
+			if _, wide := v.data.span(i, c); wide || alone[place{int32(i), int32(c)}] {
+				continue
+			}
 			n, _ := r.MeasureTextSize(f, v.data.line(i, c), textPx)
 			w = max(w, n)
 		}
@@ -450,21 +523,10 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 	x := v.colAt(0)
 	for col, w := range v.widths {
 		if x+w > rect.X+v.left && x < rect.X+rect.W {
-			for i := from; i < to; i++ {
-				y := top(i)
-				if v.on && i >= a.row && i <= b.row && col >= a.col && col <= b.col {
-					r.FillRect(x, y, w, rowH, c.RowFocus)
+			if v.on && col >= a.col && col <= b.col {
+				for i := max(from, a.row); i < min(to, b.row+1); i++ {
+					r.FillRect(x, top(i), w, rowH, c.RowFocus)
 				}
-				s := v.data.line(int(v.order[i]), col)
-				if s == "" {
-					continue
-				}
-				s, n := fit(r, f, s, w-2*cellPad)
-				tx := x + cellPad
-				if v.numbers[col] {
-					tx = x + w - cellPad - n
-				}
-				r.DrawTextSize(f, tx, y+(rowH-th)/2, s, c.Text, textPx)
 			}
 			r.FillRect(x+w-1, rect.Y+headH, 1, min(v.h, top(to)-rect.Y-headH), c.Line)
 		}
@@ -472,6 +534,19 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 	}
 	for i := from; i < to; i++ {
 		r.FillRect(rect.X+v.left, top(i)+rowH-1, min(v.w, x-rect.X-v.left), 1, c.Line)
+	}
+	for i := from; i < to; i++ {
+		row := int(v.order[i])
+		v.drawMerged(r, f, i, top(i)+(rowH-th)/2)
+		x := v.colAt(0)
+		for col, w := range v.widths {
+			if x+w > rect.X+v.left && x < rect.X+rect.W {
+				if _, wide := v.data.span(row, col); !wide {
+					v.drawText(r, f, row, col, x, top(i)+(rowH-th)/2, w, v.on && i >= a.row && i <= b.row && col >= a.col && col <= b.col)
+				}
+			}
+			x += w
+		}
 	}
 	if v.on && v.to.row >= from && v.to.row < to {
 		r.Quad(v.colAt(v.to.col), top(v.to.row), v.widths[v.to.col]-1, rowH-1, ui.RGBA{}, 0, 1, c.Accent)
@@ -484,7 +559,7 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 	for i := from; i < to; i++ {
 		row := int(v.order[i])
 		s, col := fmt.Sprint(v.data.Line(row)), c.Faint
-		if v.data.Width(row) != v.data.Usual || v.note(row) != "" {
+		if v.data.odd(row) || v.note(row) != "" {
 			col = c.Yellow
 			r.FillRect(rect.X, top(i), 3, rowH, c.Yellow)
 		}
@@ -504,7 +579,7 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 				room -= 14
 			}
 			ink := c.Text
-			if !v.titled {
+			if v.head < 0 {
 				ink = c.Muted
 			}
 			s, n := fit(r, f, line(v.name(col)), room)
@@ -520,6 +595,67 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 	r.FillRect(rect.X, rect.Y+headH-1, rect.W, 1, c.Outline)
 	r.FillRect(rect.X+v.left-1, rect.Y, 1, rect.H, c.Outline)
 	v.drawBars(r)
+}
+
+// drawText writes a cell that begins at x.
+func (v *view) drawText(r *render.Renderer2D, f *render.Font, row, col int, x, y, w float32, chosen bool) {
+	d := v.data
+	s := d.line(row, col)
+	if s == "" {
+		return
+	}
+	c := v.s.Colors()
+	ink, right := c.Text, v.numbers[col]
+	if d.sheet != nil {
+		_, right = d.Number(row, col)
+		if d.Again(row, col) {
+			ink = c.Faint
+		}
+	}
+	// In a chosen cell a link's colour is hard to read; the foot has the link.
+	if _, ok := d.Link(row, col); ok && !chosen {
+		ink = c.Accent
+	}
+	room := w - 2*cellPad
+	n, _ := r.MeasureTextSize(f, s, textPx)
+	if d.sheet != nil && !right { // on over what is empty, as in a spreadsheet
+		for next := col + 1; n > room && next < d.Cols && d.raw(row, next) == ""; next++ {
+			room += v.widths[next]
+		}
+	}
+	if n > room {
+		s, n = fit(r, f, s, room)
+	}
+	if right {
+		x += w - 2*cellPad - n
+	}
+	r.DrawTextSize(f, x+cellPad, y, s, ink, textPx)
+}
+
+// drawMerged draws the merged cells of a row that shows, without the lines
+// between them.
+func (v *view) drawMerged(r *render.Renderer2D, f *render.Font, i int, y float32) {
+	row := int(v.order[i])
+	if v.data.sheet == nil {
+		return
+	}
+	c := v.s.Colors()
+	a, b := v.block()
+	for _, m := range v.data.sheet.merged[int32(row)] {
+		x, w := v.colAt(int(m.from)), float32(0)
+		for _, n := range v.widths[m.from : m.to+1] {
+			w += n
+		}
+		if x+w <= v.rect.X+v.left || x >= v.rect.X+v.rect.W {
+			continue
+		}
+		back := c.Panel
+		if v.on && i >= a.row && i <= b.row && int(m.to) >= a.col && int(m.from) <= b.col {
+			back = c.RowFocus
+		}
+		r.FillRect(x, v.rect.Y+headH+float32(float64(i)*rowH-v.y), w-1, rowH-1, back)
+		v.drawText(r, f, row, int(m.from), x, y, w, back != c.Panel)
+	}
 }
 
 func arrow(r *render.Renderer2D, x, y float32, down bool, c ui.RGBA) {
@@ -540,8 +676,12 @@ func arrow(r *render.Renderer2D, x, y float32, down bool, c ui.RGBA) {
 func (v *view) View() ui.Element {
 	c := v.s.Colors()
 	switch {
+	case v.data == nil && v.loading && v.sheet != "":
+		return v.s.Empty("Reading "+v.sheet+"...", "", "Cancel", v.cancel)
 	case v.data == nil && v.loading:
 		return v.s.Empty("Reading "+filepath.Base(v.path)+"...", "", "", nil)
+	case v.data == nil && v.reload != nil:
+		return v.s.Empty("The sheet does not show.", v.err, "Read it", v.reload)
 	case v.data == nil:
 		return v.s.Empty("The table can't be shown.", v.err, "", nil)
 	}
@@ -549,7 +689,7 @@ func (v *view) View() ui.Element {
 	at, note := "", ""
 	if v.on && v.to.row < len(v.order) {
 		row := int(v.order[v.to.row])
-		at = fmt.Sprintf("%s, line %d: %s", v.name(v.to.col), v.data.Line(row), v.data.line(row, v.to.col))
+		at = fmt.Sprintf("%s, %s %d: %s", v.name(v.to.col), v.where(), v.data.Line(row), v.data.line(row, v.to.col))
 		note = v.note(row)
 	}
 	box := ui.Div().Col().Grow().CrossFill().Shrink().Clip().
@@ -559,6 +699,15 @@ func (v *view) View() ui.Element {
 		box.Cursor(app.CursorEW)
 	}
 	col := ui.Div().Col().Grow().CrossFill().Shrink().Children(v.bar(c))
+	for _, s := range v.above() {
+		text := ui.Div().Row().H(23).ItemsCenter().Children(v.small(s, c.Muted).Truncate())
+		if w := v.s.PaneWidth(); w > 20 {
+			if text.W(w - 20); v.s.TextWidth(s)*12/13 > w-20 {
+				v.s.Tip(text, s, "")
+			}
+		}
+		col.Children(ui.Div().Row().CrossFill().H(24).PadXY(10, 0).ItemsCenter().BorderBottom(1, c.Line).Children(text))
+	}
 	if v.list != nil {
 		if head := v.list.Head(); head != nil {
 			col.Children(head)
@@ -576,6 +725,26 @@ func (v *view) View() ui.Element {
 		return col.Children(v.s.Empty("There are no rows in it.", "", "", nil))
 	}
 	return col.Children(box, v.foot(c, at, note))
+}
+
+// mostAbove is how many of the rows above the titles show in lines.
+const mostAbove = 4
+
+// above is what stands above the titles, a line for each row.
+func (v *view) above() (out []string) {
+	for r := range max(v.head, 0) {
+		if len(out) == mostAbove {
+			return append(out, fmt.Sprintf("%s more above the titles. \"Titles\" can show them all", count(v.head-r, "row")))
+		}
+		var cells []string
+		for c := range v.data.Width(r) {
+			if s := v.data.line(r, c); s != "" {
+				cells = append(cells, s)
+			}
+		}
+		out = append(out, strings.Join(cells, "   "))
+	}
+	return out
 }
 
 func count(n int, one string) string {
@@ -602,9 +771,21 @@ func (v *view) foot(c workbench.Colors, at, note string) ui.Element {
 		foot.Children(v.small("Not read again: "+v.err, c.Red))
 	case v.busy:
 		foot.Children(v.small("Sorting...", c.Muted))
+	case v.data.sheet != nil && v.data.sheet.hidden != "" && at == "":
+		foot.Children(v.small(v.data.sheet.hidden, c.Muted))
 	}
 	if note != "" { // it counts more than the cell, which can be seen above
 		return foot.Children(workbench.Icon("warning", 14, c.Yellow), v.small(note, c.Text).Truncate())
+	}
+	if v.on && at != "" {
+		if l, ok := v.data.Link(int(v.order[v.to.row]), v.to.col); ok { // where to, as the text may say something else
+			to := l.URL
+			if to == "" {
+				to = l.Inside
+			}
+			return foot.Children(ui.Div().Role(ui.RoleLink, "Open the link").HoverBg(c.Hover).Rounded(4).PadXY(4, 2).OnClick(func() { v.follow(l) }).
+				Children(v.small("Open the link", c.Accent)), v.small(line(to), c.Text).Truncate())
+		}
 	}
 	// The whole text of the chosen cell, which the column may cut.
 	return foot.Children(v.small(at, c.Text).Truncate())
@@ -635,8 +816,11 @@ func (v *view) bar(c workbench.Colors) ui.Element {
 	if kind != nil {
 		row.Children(kind)
 	}
+	if v.sheet != "" {
+		return row.Children(v.button("Titles", v.head >= 0, "Which row has the columns' titles", v.chooseTitles))
+	}
 	row.Children(
-		v.button("Titles", v.titled, "The first row has the columns' titles", v.switchTitles),
+		v.button("Titles", v.head >= 0, "The first row has the columns' titles", v.switchTitles),
 		v.button("Cells by "+sepName(v.data.Sep), v.how.Sep != 0, "What stands between the cells", v.chooseSep),
 		v.button(v.data.Encoding, v.how.Encoding != "", "Letters look wrong? Choose another encoding", v.chooseEncoding))
 	return row
@@ -662,10 +846,57 @@ func (v *view) chooseEncoding() {
 var encodingHints = map[string]string{"Windows-1252": " (Western Europe)", "Windows-1250": " (Central Europe)", "Windows-1251": " (Cyrillic)", "DOS 850": " (old programs)"}
 
 func (v *view) switchTitles() {
-	on := !v.titled
-	v.title, v.titled, v.widths = &on, on, nil
+	if v.head >= 0 {
+		v.setTitles(-1)
+	} else {
+		v.setTitles(0)
+	}
+}
+
+func (v *view) setTitles(row int) {
+	v.said, v.head, v.widths = -1, row, nil
+	if row >= 0 && row < v.data.Rows() {
+		v.said = v.data.Line(row)
+	}
 	v.sort()
 	v.reread()
+}
+
+func (v *view) chooseTitles() {
+	guess := v.data.Head()
+	found := "As the sheet looks: none"
+	if guess >= 0 {
+		found = fmt.Sprintf("As the sheet looks: row %d", v.data.Line(guess))
+	}
+	items := []workbench.MenuItem{
+		{Label: found, Checked: v.said == 0, Run: func() { v.setTitles(guess); v.said = 0 }},
+		{Label: "None", Checked: v.said < 0, Run: func() { v.setTitles(-1) }}}
+	if v.on && v.to.row < len(v.order) {
+		row := int(v.order[v.to.row])
+		items = append(items, workbench.MenuItem{Label: fmt.Sprintf("Row %d, which is chosen", v.data.Line(row)), Run: func() { v.on = false; v.setTitles(row) }})
+	}
+	v.s.OpenMenu(v.mx, v.my, items)
+}
+
+// Replaced in tests.
+var openURL = app.OpenURL
+
+// follow goes where a link leads, after a click of the user.
+func (v *view) follow(l xlsx.Link) {
+	if l.URL == "" {
+		if v.within != nil {
+			v.within(l.Inside)
+		}
+		return
+	}
+	u := address(l.URL)
+	if u == "" {
+		v.s.Say("Only links to web pages and mail addresses open from here. This one is " + line(l.URL[:min(len(l.URL), 200)]))
+		return
+	}
+	if err := openURL(u); err != nil {
+		v.s.Say("The link can't be opened: " + err.Error())
+	}
 }
 
 func (v *view) chooseSep() {

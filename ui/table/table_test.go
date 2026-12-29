@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/core/xlsx"
 	"github.com/sushvibez/gfx/ui"
 	"github.com/sushvibez/gfx/ui/workbench"
 )
@@ -331,7 +332,7 @@ func TestOdd(t *testing.T) {
 		t.Errorf("%d bytes of it are drawn", n)
 	}
 	for c, want := range map[int]string{0: "A", 25: "Z", 26: "AA", 701: "ZZ", 702: "AAA"} {
-		w.is("letters", letters(c), want)
+		w.is("letters", xlsx.Letters(c), want)
 	}
 }
 
