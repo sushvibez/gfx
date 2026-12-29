@@ -14,12 +14,12 @@ import (
 	"github.com/sushvibez/gfx/ui/dock"
 )
 
-// noteFile keeps a project's notes in two files: the pad, plain text that is
-// replaced as a whole, and what was sent, a line of JSON for each that is
-// only ever added. Without a path it keeps nothing.
+// noteFile keeps a project's notes in three files: the pad, plain text that is
+// replaced as a whole, what was sent, a line of JSON for each that is only
+// ever added, and the links to what was made. Without a path it keeps nothing.
 type noteFile struct {
-	pad, sent string
-	base      string // the pad as last read or written here
+	pad, sent, links string
+	base             string // the pad as last read or written here
 }
 
 // sentNote is a text that has left the pad.
@@ -37,7 +37,7 @@ func (c config) notes(project string) *noteFile {
 		return &noteFile{}
 	}
 	p := strings.TrimSuffix(dock.Store{Dir: filepath.Join(c.dir, "notes")}.Path(project), ".json")
-	return &noteFile{pad: p + ".txt", sent: p + ".sent.jsonl"}
+	return &noteFile{pad: p + ".txt", sent: p + ".sent.jsonl", links: p + ".links.json"}
 }
 
 // read is the pad as it is on disk now.

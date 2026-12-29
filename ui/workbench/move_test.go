@@ -79,7 +79,7 @@ func TestRenameProject(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(notes.pad), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for path, text := range map[string]string{notes.pad: "mine", s.cfg.notes(two).pad: "of an older folder", s.cfg.notes(filepath.Join(one, "sub")).pad: "of sub"} {
+	for path, text := range map[string]string{notes.pad: "mine", s.cfg.notes(two).pad: "of an older folder", s.cfg.notes(filepath.Join(one, "sub")).pad: "of sub", notes.links: `[{"name":"#3"}]`} {
 		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -117,6 +117,9 @@ func TestRenameProject(t *testing.T) {
 		if b, _ := os.ReadFile(s.cfg.notes(p).pad); string(b) != want {
 			t.Errorf("the notes of %s: %q", p, b)
 		}
+	}
+	if l, _ := s.cfg.notes(two).readLinks(); len(l) != 1 || l[0].Name != "#3" {
+		t.Errorf("the links of the notes: %v", l)
 	}
 	if b, _ := os.ReadFile(s.cfg.notes(two).pad + ".old1"); string(b) != "of an older folder" {
 		t.Errorf("other notes are lost: %q", b)
