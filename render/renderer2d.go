@@ -118,6 +118,7 @@ type Renderer2D struct {
 	// grown sheets replaced and a frame may still draw from (atlassheet.go).
 	faces   map[faceKey]weak.Pointer[fontFace]
 	retired []retiredImage
+	repacks map[repacked]struct{} // what Repack moves
 
 	// Clip shapes reach the shaders through group(1): one small uniform
 	// buffer per distinct clip in a frame, from a pool that is rewritten

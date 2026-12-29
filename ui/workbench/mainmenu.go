@@ -251,15 +251,19 @@ func (s *Workbench) openTabs() MenuItem {
 }
 
 func (s *Workbench) windowMenu() []MenuItem {
-	return []MenuItem{
-		{Label: "Tool windows", Icon: "splitR", Items: s.toolsMenu()[1:]},
-		s.commandItem("layout.hideTools"), {},
+	top := []MenuItem{{Label: "Tool windows", Icon: "splitR", Items: s.toolsMenu()[1:]}, s.commandItem("layout.hideTools")}
+	for _, id := range s.opts.WindowMenu {
+		if s.commands[id] != nil {
+			top = append(top, s.commandItem(id))
+		}
+	}
+	return append(top, []MenuItem{{},
 		s.openTabs(), s.commandItem("tab.next"), s.commandItem("tab.previous"), {},
 		s.commandItem("tab.expand"), s.commandItem("tab.splitRight"), s.commandItem("tab.splitDown"), {},
 		s.commandItem("tab.close"), s.commandItem("tab.closeOthers"), s.commandItem("tab.closeAll"), {},
 		s.commandItem("project.next"), s.commandItem("project.previous"), {},
 		s.commandItem("themes"), s.commandItem("layout.reset"),
-	}
+	}...)
 }
 
 func (s *Workbench) helpMenu() []MenuItem {

@@ -576,8 +576,14 @@ func (p *gitPane) logRows(w float32) ui.Element {
 		}
 		box.Children(s.text(k.Subject, fg).Grow().Truncate())
 		labels := p.labels[k.Hash]
+		// They leave room for the subject, the author and the date.
+		most := 2
+		if w < 560 {
+			most = 1
+		}
+		wide := min(130, max(40, (w-360)/float32(most)-17))
 		for n, l := range labels {
-			if n == 2 {
+			if n == most {
 				box.Children(s.text("+"+strconv.Itoa(len(labels)-n), c.Muted))
 				break
 			}
@@ -590,7 +596,7 @@ func (p *gitPane) logRows(w float32) ui.Element {
 			case l.Kind == git.Tag:
 				col = c.Muted
 			}
-			box.Children(ui.Div().Row().Gap(3).ItemsCenter().Children(Icon("tag", 14, col), s.text(s.elide(l.Name, 130), c.Muted)))
+			box.Children(ui.Div().Row().Gap(3).ItemsCenter().Children(Icon("tag", 14, col), s.text(s.elide(l.Name, wide), c.Muted)))
 		}
 		if w >= 420 {
 			box.Children(ui.Div().Row().W(76).ItemsCenter().Children(s.text(k.Author, dim(fg, c)).Grow().Truncate()))

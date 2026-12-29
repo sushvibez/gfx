@@ -231,9 +231,11 @@ func (s *Workbench) titleBar() ui.Element {
 	if s.bar == nil { // else its titles are here
 		left.Children(pill(tip, s.projectMenu, append(els, chev())...))
 	}
-	if s.git.branch != "" && s.w >= 860 && s.bar == nil {
-		left.Children(pill("Git", func(x, y float32) { s.Open(GitID) },
-			Icon("git", 16, c.Muted), s.text(s.elide(s.git.branch, 200), c.Text)))
+	s.gitPill = nil
+	if s.w >= branchWide && s.bar == nil {
+		if b := s.branchPill(pill); b != nil {
+			left.Children(b)
+		}
 	}
 
 	right := ui.Div().Row().H(titleH).ItemsCenter()
@@ -640,7 +642,7 @@ func (s *Workbench) statusBar() ui.Element {
 	if s.gitJob != nil {
 		item("git", s.elide(s.gitJob.doing, 300)+"...", c.Blue, s.askGitJob)
 	} else if s.git.branch != "" && s.w >= 560 {
-		item("git", s.elide(s.git.branch, 180), c.Muted, func() { s.Open(GitID) })
+		item("git", s.elide(s.branchName(), 180), c.Muted, func() { s.Open(GitID) })
 	}
 	return bar
 }

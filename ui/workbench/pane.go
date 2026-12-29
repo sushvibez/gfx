@@ -109,6 +109,10 @@ type (
 		// outlives it drops what came from the file.
 		FileGone()
 	}
+	// TabCloser has content that outlives the pane. It is told, after Close,
+	// that the user has closed the tab, so that nobody waits to see that
+	// content again; not when the project or the window closes.
+	TabCloser interface{ TabClosed() }
 )
 
 // Keeper knows what a tool has changed and not written to disk. The
