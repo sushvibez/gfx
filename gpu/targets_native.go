@@ -7,11 +7,14 @@ package gpu
 const FormatRG16Float TextureFormat = 0x15 // WGPUTextureFormat_RG16Float
 
 // PassColor is one colour attachment of BeginRenderPassTargets: cleared to
-// Clear, or with Load keeping what the target holds. It is always stored.
+// Clear, or with Load keeping what the target holds. It is stored, but for
+// a multisampled one with Resolve: the pass ends with its average in
+// Resolve, a one-sample target, and nothing is left in View.
 type PassColor struct {
-	View  *TextureView
-	Clear Color
-	Load  bool
+	View    *TextureView
+	Clear   Color
+	Load    bool
+	Resolve *TextureView
 }
 
 // PassDepth is the depth attachment of BeginRenderPassTargets: cleared to
@@ -45,6 +48,9 @@ func (e *CommandEncoder) BeginRenderPassTargets(colors []PassColor, depth *PassD
 			loadOp:     load,
 			storeOp:    storeOpStore,
 			clearValue: wgpuColor{c.Clear.R, c.Clear.G, c.Clear.B, c.Clear.A},
+		}
+		if c.Resolve != nil {
+			atts[i].resolveTarget, atts[i].storeOp = c.Resolve.h, storeOpDiscard
 		}
 	}
 	if depth == nil {
