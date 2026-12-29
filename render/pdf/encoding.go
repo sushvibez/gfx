@@ -111,16 +111,26 @@ func glyphRune(n Name) (rune, bool) {
 
 // toUnicode reads a /ToUnicode CMap: the "bfchar" and "bfrange" mappings
 // that give a code its text.
-func (rd *Renderer) toUnicode(dict Dict) map[int]rune {
+//
+// Only the first character is kept; several has the codes that stand for
+// more than one, such as a ligature.
+func (rd *Renderer) toUnicode(dict Dict) (out map[int]rune, several map[int]bool) {
 	s, ok := rd.doc.Resolve(dict["ToUnicode"]).(*Stream)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	data, err := s.Decode()
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	out := map[int]rune{}
+	out, several = map[int]rune{}, map[int]bool{}
+	put := func(code int, dst String) {
+		r := firstRune(dst)
+		out[code] = r
+		if len(dst) > 4 || len(dst) > 2 && r < 0x10000 {
+			several[code] = true
+		}
+	}
 	l := &lexer{b: data, doc: rd.doc}
 	var pending []Object
 	for {
@@ -140,14 +150,14 @@ func (rd *Renderer) toUnicode(dict Dict) map[int]rune {
 		}
 		switch l.token() {
 		case "":
-			return out
+			return out, several
 		case "endbfchar":
 			// pairs: <src> <dst>
 			for i := 0; i+1 < len(pending); i += 2 {
 				src, ok1 := pending[i].(String)
 				dst, ok2 := pending[i+1].(String)
 				if ok1 && ok2 {
-					out[codeOf(src)] = firstRune(dst)
+					put(codeOf(src), dst)
 				}
 			}
 			pending = nil
@@ -165,14 +175,18 @@ func (rd *Renderer) toUnicode(dict Dict) map[int]rune {
 				}
 				switch dst := pending[i+2].(type) {
 				case String:
-					r := firstRune(dst)
-					for c := l0; c <= h0; c++ {
+					put(l0, dst)
+					r := out[l0]
+					for c := l0 + 1; c <= h0; c++ {
 						out[c] = r + rune(c-l0)
+						if several[l0] {
+							several[c] = true
+						}
 					}
 				case Array:
 					for j, el := range dst {
 						if s, ok := el.(String); ok && l0+j <= h0 {
-							out[l0+j] = firstRune(s)
+							put(l0+j, s)
 						}
 					}
 				}
@@ -184,7 +198,7 @@ func (rd *Renderer) toUnicode(dict Dict) map[int]rune {
 			pending = nil
 		}
 	}
-	return out
+	return out, several
 }
 
 // codeOf reads a CMap code (big-endian bytes).

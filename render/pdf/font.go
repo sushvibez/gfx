@@ -23,6 +23,8 @@ type fontRes struct {
 	defWidth float32
 	toRune   map[int]rune // code -> text, for drawing with any face
 	encoded  map[int]rune // the same without ToUnicode
+	said     map[int]rune // ToUnicode by itself
+	several  map[int]bool // its codes for more than one character
 	unicode  bool         // the codes are the text
 	twoByte  bool         // a Type0 font with a 2-byte encoding
 	cidRange []cidRange   // Type0 mixed-width ranges
@@ -74,11 +76,8 @@ func (rd *Renderer) fontFromDict(dict Dict, key string) *fontRes {
 		f.toRune = map[int]rune{}
 	}
 	f.encoded = maps.Clone(f.toRune)
-	if cmap := rd.toUnicode(dict); cmap != nil {
-		for code, r := range cmap { // an explicit ToUnicode wins
-			f.toRune[code] = r
-		}
-	}
+	f.said, f.several = rd.toUnicode(dict)
+	maps.Copy(f.toRune, f.said) // an explicit ToUnicode wins
 	return f
 }
 

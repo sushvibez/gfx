@@ -208,6 +208,13 @@ func (f *fontFile) cmaps(t be) {
 			}
 		}
 	}
+	for c := 32; c < 256; c++ {
+		if g, ok := f.mac[c]; ok && macRomanEncoding[c] != 0 {
+			if _, ok := f.byRune[macRomanEncoding[c]]; !ok {
+				f.byRune[macRomanEncoding[c]] = g
+			}
+		}
+	}
 }
 
 func subtable(t be, out map[int]int) map[int]int {

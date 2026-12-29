@@ -848,7 +848,7 @@ func (p *Painter) drawn(f *textFont, c char, m matrix, st *look, res Dict, depth
 	name, ok := f.names[c.code]
 	s, found := p.doc.Resolve(f.procs[name]).(*Stream)
 	if !ok || !found {
-		if r := f.runeOf(c.code); r != ' ' && r != 0 {
+		if r := f.runeOf(c.code); r != ' ' && st.mode != 3 {
 			p.missing(m, 0.5, st)
 		}
 		return
@@ -875,8 +875,8 @@ func (p *Painter) drawn(f *textFont, c char, m matrix, st *look, res Dict, depth
 
 // glyph draws one character of a font with outlines.
 func (p *Painter) glyph(f *textFont, c char, m matrix, w float64, st *look, t *text) {
-	r := f.runeOf(c.code)
-	blank := unicode.IsSpace(r) || unicode.IsControl(r) && r != 0 || r == 0xad || r == 0xa0 || r >= 0x200b && r <= 0x200f || r == 0xfeff
+	r := f.shown(c.code)
+	blank := unicode.IsSpace(r) || r >= 0x200b && r <= 0x200f || r == 0xfeff || r == 0 && c.space
 	file, gid := f.file, -1
 	if f.pick != nil {
 		gid = f.pick(c)
@@ -888,9 +888,9 @@ func (p *Painter) glyph(f *textFont, c char, m matrix, w float64, st *look, t *t
 		}
 		// Another font may have it, if the file says what it is.
 		file, gid = nil, -1
-		if own && r != 0 && r != unicode.ReplacementChar && (r < 0xe000 || r > 0xf8ff) {
+		if own && r != unicode.ReplacementChar && (r < 0xe000 || r > 0xf8ff) {
 			if s := p.standIn(f.name, f.flags); s != nil {
-				if g, ok := s.byRune[r]; ok {
+				if g := s.forRune(r); g >= 0 {
 					file, gid, own = s, g, false
 				}
 			}

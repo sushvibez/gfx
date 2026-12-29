@@ -27,6 +27,11 @@ type textFont struct {
 	pick  func(c char) int // the glyph, -1 if it is not known
 	codes *codeMap         // how strings are split, nil for one byte or two each
 
+	diff   map[int]Name // the names that the document gives codes
+	trust  bool         // the encoding says what the codes are
+	symbol bool         // Symbol or ZapfDingbats, and not in the file
+	std    bool         // the document gives no widths
+
 	procs Dict // of a Type 3 font, by glyph name
 	names map[int]Name
 	m     matrix
@@ -87,12 +92,28 @@ func (p *Painter) pageFont(d Dict) *textFont {
 			f.file, f.own = file, true
 		}
 	}
+	f.diff = diff
+	f.symbol = !f.own && isSymbolFont(base)
+	named := enc
+	if e, ok := enc.(Dict); ok {
+		named = doc.Resolve(e["BaseEncoding"])
+	}
+	// Without an encoding in the file the font's own holds, which is the
+	// standard one unless the font is one of symbols or is damaged.
+	f.trust = named != nil || !f.own && len(data) == 0 && f.flags&4 == 0
+	if a, ok := doc.Resolve(d["Widths"]).(Array); ok {
+		first := intOr(doc, d["FirstChar"], 0)
+		for i, o := range a {
+			if w, ok := numOf(doc.Resolve(o)); ok && w == 0 {
+				f.widths[first+i] = 0
+			}
+		}
+	} else {
+		f.std = sub != "Type0"
+	}
 	if !f.own {
 		f.file = p.standIn(f.name, f.flags)
-		symbol := isSymbolFont(base)
 		wing := containsFold(f.name, "wingdings") || containsFold(f.name, "webdings")
-		// Nothing says what its codes mean: better a box than a wrong letter.
-		blind := !symbol && enc == nil && d["ToUnicode"] == nil && (len(data) > 0 || f.flags&4 != 0)
 		f.pick = func(c char) int {
 			if f.file == nil {
 				return -1
@@ -103,17 +124,9 @@ func (p *Painter) pageFont(d Dict) *textFont {
 				}
 				return -1
 			}
-			r := f.runeOf(c.code)
-			if _, named := diff[c.code]; symbol && !named {
-				r = symbolRune(string(base), c.code)
-			}
-			if r == 0 || blind {
-				return -1
-			}
-			if g, ok := f.file.byRune[r]; ok {
-				return g
-			}
-			return -1
+			// Nothing if its meaning is not known: better a box than a
+			// wrong letter.
+			return f.file.forRune(f.shown(c.code))
 		}
 		return f
 	}
@@ -163,8 +176,8 @@ func simplePick(f *textFont, diff map[int]Name, encoded, symbolic bool) func(cha
 				return g, true
 			}
 			if r, ok := glyphRune(n); ok {
-				g, ok := file.byRune[r]
-				return g, ok
+				g := file.forRune(r)
+				return g, g >= 0
 			}
 			if s := string(n); len(s) > 1 && s[0] == 'g' { // "g12", by number
 				k := 0
@@ -180,14 +193,22 @@ func simplePick(f *textFont, diff map[int]Name, encoded, symbolic bool) func(cha
 		return 0, false
 	}
 	byText := func(c int) (int, bool) {
-		r := f.baseRune(c)
-		if r == 0 {
-			return 0, false
-		}
-		g, ok := file.byRune[r]
-		return g, ok
+		g := file.forRune(f.shown(c))
+		return g, g >= 0
 	}
+	symbols := !encoded || symbolic && len(diff) == 0
 	byOwn := func(c int) (int, bool) {
+		n, given := diff[c]
+		known := f.trust && f.encoded[c] != 0
+		if given {
+			_, known = glyphRune(n)
+		}
+		if !symbols && c >= 32 && known {
+			// The font does not have the character asked for. What it has
+			// at this code is another one, but for a symbol font's.
+			g, ok := file.byCode[0xf000+c]
+			return g, ok
+		}
 		for _, k := range [4]int{c, 0xf000 + c, 0xf100 + c, 0xf200 + c} {
 			if g, ok := file.byCode[k]; ok {
 				return g, true
@@ -197,7 +218,7 @@ func simplePick(f *textFont, diff map[int]Name, encoded, symbolic bool) func(cha
 		return g, ok
 	}
 	order := []func(int) (int, bool){named, byText, byOwn}
-	if !encoded || symbolic && len(diff) == 0 {
+	if symbols {
 		order = []func(int) (int, bool){named, byOwn, byText}
 	}
 	return func(c char) int {
@@ -210,13 +231,47 @@ func simplePick(f *textFont, diff map[int]Name, encoded, symbolic bool) func(cha
 	}
 }
 
-// baseRune is the text of a code by the font's encoding alone: what a
-// ToUnicode says is for copying, not for finding glyphs.
-func (f *textFont) baseRune(c int) rune {
-	if r := f.encoded[c]; r != 0 {
-		return r
+// shown is the character that a code asks for, 0 if the file does not say it
+// for certain: the names and the encoding of the font first, then its
+// ToUnicode, which is meant for copying text.
+func (f *textFont) shown(c int) rune {
+	if n, ok := f.diff[c]; ok {
+		if r, ok := glyphRune(n); ok {
+			return r
+		}
+	} else if f.symbol {
+		return symbolRune(f.name, c)
+	} else if f.trust && !f.twoByte {
+		if r := f.encoded[c]; r != 0 {
+			return r
+		}
+	} else if f.unicode {
+		return rune(c)
 	}
-	return f.runeOf(c)
+	if f.several[c] {
+		return 0
+	}
+	return f.said[c]
+}
+
+// alike are characters that fonts have one or the other of.
+var alike = map[rune]rune{
+	0x2126: 0x3a9, 0x3a9: 0x2126, 0xb5: 0x3bc, 0x3bc: 0xb5, 0x2206: 0x394, 0x394: 0x2206,
+	0xad: '-', 0x2010: '-', 0x2011: '-', 0xa0: ' ',
+}
+
+// forRune is the glyph of a character, -1 if the font has none.
+func (f *fontFile) forRune(r rune) int {
+	if r == 0 {
+		return -1
+	}
+	if g, ok := f.byRune[r]; ok {
+		return g
+	}
+	if g, ok := f.byRune[alike[r]]; ok {
+		return g
+	}
+	return -1
 }
 
 func (p *Painter) differences(enc Dict) map[int]Name {
@@ -458,6 +513,17 @@ func (f *textFont) widthEm(c char) float64 {
 	code := c.code
 	if f.twoByte {
 		code = c.cid
+	}
+	if f.std && f.file != nil && f.file.advance != nil {
+		// The table has the widths of ASCII; for the rest the stand-in's
+		// are the best there is.
+		r := f.shown(code)
+		if w, ok := f.widths[int(r)]; ok && r < 127 && !f.own && !f.symbol {
+			return float64(w) / 1000
+		}
+		if g := f.pick(c); g >= 0 && f.widths != nil {
+			return max(0, min(f.file.advance(g), 50))
+		}
 	}
 	w := float64(f.widthOf(code))
 	if f.procs != nil {
