@@ -582,6 +582,41 @@ func (s *Workbench) Show(id string) {
 	s.focusShown() // it may have taken the place of the pane with the keyboard
 }
 
+// ShowBeside is Show for a pane that goes with what the user does in another
+// one, of, and must not cover it: it comes to the other part of the main area,
+// which is split if there is none. One that stands beside of already stays
+// where it is.
+func (s *Workbench) ShowBeside(id, of string) {
+	if !s.known(id) || s.Showing(id) {
+		return
+	}
+	at := s.layout.GroupOf(of)
+	own := s.layout.GroupOf(id)
+	if at == nil || own != nil && own.ID != at.ID || own == nil && s.layout.HomeOf(id) != "" && !s.tabTool(id) {
+		s.Show(id)
+		if at != nil {
+			s.layout.Group = at.ID
+		}
+		return
+	}
+	group := at.ID
+	other := slices.IndexFunc(s.layout.Groups(), func(g *dock.Node) bool { return g.ID != group })
+	if other >= 0 {
+		s.layout.MoveToMain(id, s.layout.Groups()[other].ID, -1)
+	} else {
+		s.layout.Split(id, group, dock.EdgeRight)
+	}
+	s.layout.Group = group // what is opened next goes where the user is
+	s.layoutChanged()
+	s.focusShown()
+}
+
+// tabTool reports whether a tool opens as a tab, though its icon is at a side.
+func (s *Workbench) tabTool(id string) bool {
+	i := slices.IndexFunc(s.layout.Tools, func(t dock.Tool) bool { return t.ID == id })
+	return i >= 0 && s.layout.Tools[i].Tab
+}
+
 // Lend is Show for a while: GiveBack brings back the tool window whose place
 // it took. It is for one that has the fields of what the user is doing.
 func (s *Workbench) Lend(id string) {
