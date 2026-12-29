@@ -422,7 +422,7 @@ func (s *Workbench) railButton(id string) ui.Element {
 	default:
 		b.HoverBg(c.Hover)
 	}
-	b.PressBg(c.Press).OnClick(func() { s.ToggleTool(id) }).
+	b.PressBg(c.Press).OnClick(func() { s.clickTool(id) }).
 		OnSecondaryClick(func() { r := b.Rect(); s.OpenMenu(r.X+r.W+4, r.Y, s.paneMenu(id)) })
 	s.dragSource(b, id)
 	b.Children(at(Icon(s.iconOf(id), 20, fg), 5, 5))

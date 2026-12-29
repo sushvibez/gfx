@@ -162,10 +162,41 @@ func TestRailClicks(t *testing.T) {
 	w.press("Problems")
 	w.place(ProblemsID, dock.Bottom)
 	x, y := w.s.rails[0].Icons[2].X+10, w.s.rails[0].Icons[2].Y+10
-	w.click(x, y) // focused elsewhere: focuses
-	w.place(outlineID, dock.Left)
-	w.click(x, y) // focused: hides
+	w.click(x, y) // in sight: hides, though the keyboard is elsewhere, and leaves that there
 	w.place(outlineID, "")
+	if w.s.Focused() != ProblemsID {
+		t.Errorf("focus is on %q", w.s.Focused())
+	}
+	w.click(x, y)
+	w.place(outlineID, dock.Left)
+	if w.s.Focused() != outlineID {
+		t.Errorf("focus is on %q", w.s.Focused())
+	}
+	w.click(x, y) // and gives the keyboard back
+	w.place(outlineID, "")
+	if w.s.Focused() != ProblemsID {
+		t.Errorf("after hiding focus is on %q", w.s.Focused())
+	}
+
+	// The key goes there first and hides then.
+	w.click(x, y)
+	w.s.setFocus(ProblemsID)
+	w.frame()
+	w.key('3', 0, "a")
+	if w.place(outlineID, dock.Left); w.s.Focused() != outlineID {
+		t.Errorf("focus is on %q", w.s.Focused())
+	}
+	w.key('3', 0, "a")
+	w.place(outlineID, "")
+
+	// Behind another at its side it comes to the front.
+	w.click(x, y)
+	fx, fy := w.s.rails[0].Icons[0].X+10, w.s.rails[0].Icons[0].Y+10
+	w.click(fx, fy)
+	w.place(FilesID, dock.Left)
+	w.click(x, y)
+	w.place(outlineID, dock.Left)
+	w.place(FilesID, "")
 }
 
 func TestOnlyRegisteredTabs(t *testing.T) {

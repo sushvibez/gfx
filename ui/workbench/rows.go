@@ -76,6 +76,9 @@ type RowList struct {
 	// part this one.
 	keys *string
 	part string
+	// blank is the menu of the free part below the rows, nil for none.
+	blank func() []MenuItem
+
 	list ui.ListState
 	rows []Row
 	// How wide the widest row is, of those that were looked at, and what
@@ -311,6 +314,12 @@ func (l *RowList) View(dbl bool) ui.Element {
 	col := ui.Div().Col().Grow().Padding(0, 0, 0, paneSide)
 	if line := l.titles(); line != nil {
 		col.Children(line)
+	}
+	if l.blank != nil {
+		col.OnSecondaryClick(func() {
+			l.take()
+			s.OpenMenu(s.at[0], s.at[1], l.blank())
+		})
 	}
 	return col.Children(ui.List(&l.list, l.h, len(rows), func(i int) ui.Element {
 		r := rows[i]

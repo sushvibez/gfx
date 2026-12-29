@@ -156,12 +156,14 @@ type Workbench struct {
 	sysDark bool   // what the system said last
 	sysSeen uint32 // app.SystemSettings then
 	rev     core.Property[int]
-	w, h    float32 // window size, logical
+	w, h    float32    // window size, logical
+	at      [2]float32 // the pointer
 
 	tools     map[string]*Tool
 	toolOrder []string
 	panes     map[string]*held
-	focus     string // the pane with the keyboard
+	focus     string   // the pane with the keyboard
+	focusWas  []string // those that had it before, the last one last
 
 	project     string
 	layout      *dock.Layout
@@ -607,9 +609,29 @@ func (s *Workbench) ToggleTool(id string) {
 	}
 }
 
+// clickTool is a click on a tool's icon: it hides a tool window that is in
+// sight, whatever has the keyboard, and shows any other.
+func (s *Workbench) clickTool(id string) {
+	if s.layout.PlaceOf(id) != dock.Main && s.Showing(id) {
+		s.hide(id)
+		return
+	}
+	s.Open(id)
+}
+
+// hide takes a tool window off the screen. If it had the keyboard, that goes
+// back to where it was before.
 func (s *Workbench) hide(id string) {
 	s.layout.Hide(id)
 	s.layoutChanged()
+	if on := s.shownNow(); !slices.Contains(on, s.focus) {
+		for _, was := range slices.Backward(s.focusWas) {
+			if slices.Contains(on, was) {
+				s.setFocus(was)
+				return
+			}
+		}
+	}
 	s.focusShown()
 }
 
@@ -743,6 +765,12 @@ func (s *Workbench) setFocus(id string) {
 	if h := s.panes[s.focus]; h != nil && h.pane != nil && !s.hidden {
 		h.pane.SetFocused(false)
 	}
+	if was := s.focus; was != "" {
+		s.focusWas = append(slices.DeleteFunc(s.focusWas, func(x string) bool { return x == was }), was)
+		if n := len(s.focusWas); n > 16 {
+			s.focusWas = slices.Delete(s.focusWas, 0, n-16)
+		}
+	}
 	s.focus = id
 	if s.app != nil && s.app.UI != nil && s.app.UI.TextFocused() {
 		if s.naming != nil {
@@ -806,6 +834,9 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 	}
 	s.pointing = false
 	for _, m := range mouse {
+		if m.Kind != app.MouseCancel {
+			s.at = [2]float32{m.X, m.Y}
+		}
 		switch m.Kind {
 		case app.MouseMove:
 			s.pointing = true
@@ -992,6 +1023,7 @@ func (s *Workbench) addBuiltinCommands() {
 	for _, c := range append([]Command{
 		{ID: "palette", Title: "Search commands", Icon: "search", Keys: "Ctrl+Shift+P", Reserved: true, Run: s.openPalette},
 		{ID: "file.new", Title: "New file...", Icon: "plus", Keys: "Ctrl+N", Enabled: func() bool { return inProject() && !web }, Why: noFolder, Run: s.newFile},
+		{ID: "file.newFolder", Title: "New folder...", Icon: "files", Enabled: func() bool { return inProject() && !web }, Why: noFolder, Run: s.newFolder},
 		{ID: "file.open", Title: "Open file...", Icon: "file", Keys: "Ctrl+O", Enabled: func() bool { return inProject() && !web }, Why: noFolder, Run: s.chooseFile},
 		{ID: "file.goto", Title: "Go to file...", Icon: "file", Keys: "Ctrl+P", Enabled: inProject, Why: noFolder, Run: s.openGoToFile},
 		{ID: "file.save", Title: "Save", Icon: "save", Keys: "Ctrl+S", Enabled: func() bool { return s.toSave() != nil }, Why: say("Nothing to save"), Run: func() {
