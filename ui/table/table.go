@@ -868,8 +868,14 @@ func (v *view) bar(c workbench.Colors) ui.Element {
 	if w := v.s.PaneWidth(); w > 0 {
 		field = max(min(field, w-340-wide), 80)
 	}
-	row := ui.Div().Row().CrossFill().H(36).PadXY(6, 0).Gap(6).ItemsCenter().BorderBottom(1, c.Line).Children(
-		ui.Input(v.q, field).SizePx(13).Border(1, c.Outline).Bg(c.Panel).TextColor(c.Text).Placeholder("Only rows with...", c.Faint))
+	row := ui.Div().Row().CrossFill().H(36).PadXY(6, 0).Gap(6).ItemsCenter().BorderBottom(1, c.Line)
+	says := "Only rows with..."
+	if field < 150 { // that would be cut
+		says = "Filter"
+		field = max(field-20, 80)
+		row.Children(workbench.Icon("filter", 14, c.Icon))
+	}
+	row.Children(ui.Input(v.q, field).SizePx(13).Border(1, c.Outline).Bg(c.Panel).TextColor(c.Text).Placeholder(says, c.Faint))
 	if v.only != nil {
 		x := ui.Div().Row().H(24).PadXY(8, 0).Gap(6).Rounded(5).ItemsCenter().Bg(c.RowFocus).Border(1, c.Outline).HoverBg(c.Hover).
 			OnClick(func() { v.only = nil; v.sort() }).Role(ui.RoleButton, "Show all rows").

@@ -24,6 +24,13 @@ var (
 	callDraw, callBind, callPipe, callScissor, callVBuf, callEncoders, callPasses atomic.Int64
 )
 
+var bindGroups atomic.Int64
+
+// BindGroups is how many bind groups have been made and not released, of all
+// devices. A number that grows with the frames is a leak that ends with a lost
+// device: on D3D12 the bindings of all of them have to fit in one table.
+func BindGroups() int64 { return bindGroups.Load() }
+
 // CallStats reports the render-encoding calls since the last reset:
 // draws (indexed or not), bind-group sets, pipeline sets, scissor sets,
 // vertex- and index-buffer sets,

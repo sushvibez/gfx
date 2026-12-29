@@ -218,7 +218,10 @@ type BindGroupEntry struct {
 // BindGroup is a bound resource set.
 type BindGroup struct{ h uintptr }
 
-func (g *BindGroup) Release() { wgpuBindGroupRelease(g.h) }
+func (g *BindGroup) Release() {
+	bindGroups.Add(-1)
+	wgpuBindGroupRelease(g.h)
+}
 
 func (d *Device) CreateBindGroup(layout *BindGroupLayout, entries ...BindGroupEntry) *BindGroup {
 	raw := make([]bindGroupEntry, len(entries))
@@ -242,6 +245,7 @@ func (d *Device) CreateBindGroup(layout *BindGroupLayout, entries ...BindGroupEn
 		desc.entries = ffi.Ptr(unsafe.Pointer(&raw[0]))
 	}
 	h := wgpuDeviceCreateBindGroup(d.h, &desc)
+	bindGroups.Add(1)
 	runtime.KeepAlive(raw)
 	return &BindGroup{h}
 }

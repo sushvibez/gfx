@@ -16,6 +16,7 @@ var iconBodies = map[string]string{
 	"projects": `<path d="M3 7.500H17V15.500A1 1 0 0 1 16 16.500H4A1 1 0 0 1 3 15.500ZM5 5H15M7 2.500H13"/>`,
 	"problems": `<path d="M10 3L17.500 16.500H2.500ZM10 8V12M10 14V14.300"/>`,
 	"git":      `<circle cx="5.500" cy="4.500" r="2"/><circle cx="5.500" cy="15.500" r="2"/><circle cx="14.500" cy="7" r="2"/><path d="M5.500 6.500V13.500M14.500 9C14.500 12 10 11 6 13.500"/>`,
+	"filter":   `<path d="M3.500 5H16.500L11.700 10.600V16L8.300 14.300V10.600Z"/>`,
 	"search":   `<circle cx="8.700" cy="8.700" r="5.400"/><path d="M12.700 12.700L17 17"/>`,
 	"settings": `<path d="M3 6H8.500M12.500 6H17M3 14H6.500M10.500 14H17"/><circle cx="10.500" cy="6" r="2"/><circle cx="8.500" cy="14" r="2"/>`,
 	"play":     `<path d="M6 3.800L15.500 10L6 16.200Z"/>`,

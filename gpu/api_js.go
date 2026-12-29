@@ -1175,7 +1175,7 @@ type BindGroupEntry struct {
 // BindGroup is a bound resource set.
 type BindGroup struct{ v js.Value }
 
-func (g *BindGroup) Release() {}
+func (g *BindGroup) Release() { bindGroups.Add(-1) }
 
 func (d *Device) CreateBindGroup(layout *BindGroupLayout, entries ...BindGroupEntry) *BindGroup {
 	raw := make([]any, len(entries))
@@ -1192,6 +1192,7 @@ func (d *Device) CreateBindGroup(layout *BindGroupLayout, entries ...BindGroupEn
 		raw[i] = map[string]any{"binding": e.Binding, "resource": resource}
 	}
 	v := d.v.Call("createBindGroup", map[string]any{"layout": layout.v, "entries": raw})
+	bindGroups.Add(1)
 	return &BindGroup{v}
 }
 
