@@ -86,6 +86,10 @@ var (
 
 // ---- before it ------------------------------------------------------------------
 
+// MoveFile moves a file or folder of the project to another path in it, as if
+// the user had cut and pasted it: with the same questions.
+func (s *Workbench) MoveFile(from, to string) { s.move(from, to, moveTo) }
+
 // move gives a file or folder of the project another path in it.
 func (s *Workbench) move(from, to string, how moveHow) {
 	if s.copying != nil {
@@ -281,6 +285,10 @@ func (m *moving) inTheWay() string {
 	return ""
 }
 
+// LosesPlace says what a move does to a program that has the folder as its
+// working folder, for Options.Moving.
+const LosesPlace = "It may not find its files any more, and Windows may refuse to move the folder."
+
 // runsIn says which programs of the Run menu work in a folder, "" for none.
 func (s *Workbench) runsIn(dir string) string {
 	if s.runs == nil {
@@ -297,9 +305,9 @@ func (s *Workbench) runsIn(dir string) string {
 	case 0:
 		return ""
 	case 1:
-		return names[0] + " was started in it and still runs."
+		return names[0] + " was started in it and still runs. " + LosesPlace
 	}
-	return strings.Join(names, ", ") + " were started in it and still run."
+	return strings.Join(names, ", ") + " were started in it and still run. " + LosesPlace
 }
 
 // ---- the questions ----------------------------------------------------------------
@@ -330,7 +338,7 @@ func (m *moving) confirm() {
 		title, yes, text = "Undo the last move?", "Undo", filepath.Base(m.from)+" goes back to "+in+"."
 	}
 	if m.warn != "" {
-		text = strings.TrimSpace(text + "\n" + m.warn + " It may not find its files any more, and Windows may refuse to move the folder.")
+		text = strings.TrimSpace(text + "\n" + m.warn)
 	}
 	never := &core.Property[bool]{}
 	s.Ask(title, text, yes, func() {

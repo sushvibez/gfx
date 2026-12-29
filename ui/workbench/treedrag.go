@@ -34,7 +34,7 @@ func (f *files) drag(r *Row, x, y float32, ph ui.DragPhase) {
 	switch ph {
 	case ui.DragStart:
 		*d = carry{}
-		if n := f.nodeOf(r); n != nil && n != f.root && !s.popup() {
+		if n, z := f.nodeOf(r), f.place(); n != nil && n != f.root && !s.popup() && y >= z.Y && y < z.Y+z.H { // a row reaches out of the list's view
 			*d = carry{n: n, x0: x, y0: y}
 		}
 	case ui.DragMove:

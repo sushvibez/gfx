@@ -478,7 +478,9 @@ func (e *ListEl) layout(ctx *Context, r Rect) {
 	// outermost-first so the wheel reaches the innermost one.
 	ctx.scrolls = append(ctx.scrolls, e)
 	if e.barRoom > 0 {
-		ctx.drags = append(ctx.drags, listBars{e})
+		// The bars after the rows: a row that is wider or taller than the view
+		// reaches under them, and what drags a row must not take their press.
+		defer func() { ctx.drags = append(ctx.drags, listBars{e}) }()
 	}
 	e.rows = e.rows[:0]
 	built := make([]Element, 0, max(last-first, 0))
