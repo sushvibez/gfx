@@ -367,6 +367,38 @@ func (l *Layout) AddTab(id string) bool {
 // rail, hidden.
 func (l *Layout) CloseTab(id string) { l.removeTab(id) }
 
+// Rename gives a pane another id in the place it has: for a document whose
+// file has another name. One that has the new id already leaves first.
+func (l *Layout) Rename(id, to string) {
+	if id == to {
+		return
+	}
+	l.removeTab(to)
+	l.RemoveTool(to)
+	for i := range l.Tools {
+		if l.Tools[i].ID == id {
+			l.Tools[i].ID = to
+		}
+	}
+	for _, m := range []map[Slot]string{l.Open, l.Stashed} {
+		for slot, x := range m {
+			if x == id {
+				m[slot] = to
+			}
+		}
+	}
+	for _, g := range l.Groups() {
+		for i := range g.Tabs {
+			if g.Tabs[i] == id {
+				g.Tabs[i] = to
+			}
+		}
+		if g.Active == id {
+			g.Active = to
+		}
+	}
+}
+
 // NextTab moves the current group's active tab by step, wrapping, among
 // the tabs known accepts. It returns the pane now active.
 func (l *Layout) NextTab(step int, known func(string) bool) string {

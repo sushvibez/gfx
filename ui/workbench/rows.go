@@ -23,6 +23,7 @@ type Row struct {
 	Mark       string  // a letter at the very end, in the label's colour
 	Dot        ui.RGBA // or a dot there, zero for none
 	State      string  // what Mark or Dot say, for a screen reader
+	Faded      bool    // all of it is dim: it is about to go
 	// More are dim lines below the label, each shortened to the width. The
 	// row is as much higher. They are for a list with Fit.
 	More []string
@@ -46,7 +47,11 @@ type Row struct {
 // describe is what a screen reader says after the label.
 func (r *Row) describe() string {
 	var parts []string
-	for _, p := range append([]string{r.Detail, r.Chip, r.State}, r.More...) {
+	faded := ""
+	if r.Faded {
+		faded = "cut"
+	}
+	for _, p := range append([]string{r.Detail, r.Chip, r.State, faded}, r.More...) {
 		if p != "" {
 			parts = append(parts, p)
 		}
@@ -80,6 +85,8 @@ type RowList struct {
 	blank func() []MenuItem
 	// marked: this row is where something would be dropped. nil for never.
 	marked func(*Row) bool
+	// drag follows the pointer from a press on a row on. nil for none.
+	drag func(r *Row, x, y float32, ph ui.DragPhase)
 
 	list ui.ListState
 	rows []Row
@@ -189,6 +196,8 @@ const (
 	paneSide = 6  // free at a list's sides
 	markW    = 14 // of a mark at the end
 	moreH    = 16 // a line below a label
+
+	fadedPart = 0.45 // what is left of a faded row's colours
 )
 
 // indent is where a row's first part begins.
@@ -360,6 +369,9 @@ func (l *RowList) View(dbl bool) ui.Element {
 		if dbl {
 			box.OnDoubleClick(func() { l.activate(r) })
 		}
+		if l.drag != nil {
+			box.OnPointer(func(x, y float32, ph ui.DragPhase) { l.drag(&r, x, y, ph) })
+		}
 		if r.Menu != nil {
 			box.OnSecondaryClick(func() {
 				l.take()
@@ -386,11 +398,17 @@ func (l *RowList) View(dbl bool) ui.Element {
 			if col.A == 0 {
 				col = c.Icon
 			}
+			if r.Faded {
+				col.A *= fadedPart
+			}
 			box.Children(Icon(r.Icon, 16, col))
 		}
 		col := r.LabelColor
 		if col.A == 0 {
 			col = c.Text
+		}
+		if r.Faded {
+			col.A *= fadedPart
 		}
 		// The dim text takes the rest of the line and is shortened to it; in a
 		// list that fits, the label does.

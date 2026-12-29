@@ -51,6 +51,10 @@ func (s *Workbench) editMenu() []MenuItem {
 				return tree.pasteItem()
 			case a == ui.EditCopy && n != nil:
 				return MenuItem{Label: label, Keys: keys, Run: func() { tree.copyOut(n) }}
+			case a == ui.EditCut && n != nil && n != tree.root:
+				return MenuItem{Label: label, Keys: keys, Run: func() { tree.cutOut(n) }}
+			case a == ui.EditUndo && s.lastMove != nil:
+				return s.undoMoveItem()
 			}
 		}
 		var run func()

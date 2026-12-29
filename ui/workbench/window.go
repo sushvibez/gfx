@@ -194,6 +194,7 @@ type shared struct {
 	clip struct {
 		paths []string
 		cut   bool
+		count uint32 // rises with each copy
 	}
 }
 

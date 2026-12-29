@@ -57,6 +57,8 @@ type picture struct {
 	box          *ui.DivEl // of the last frame
 }
 
+func (p *picture) FileMoved(path string) { p.d.Path = path }
+
 func (p *picture) Update(data []byte) error {
 	p.load++
 	p.release()

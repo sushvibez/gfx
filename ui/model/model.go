@@ -197,7 +197,7 @@ type scene struct {
 	triangles int
 	batches   []batch   // until they are on the graphics card
 	lines     []float32 // likewise: lineWords for each
-	sent      bool      // they are, or were
+	sent      bool      // they were, and have to be built again for another time
 }
 
 func finite(p [3]float32) bool {

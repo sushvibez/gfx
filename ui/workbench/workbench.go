@@ -80,6 +80,11 @@ type Options struct {
 	// GitSince are moments that the folder can be compared with, such as
 	// the start of each thing that works in it.
 	GitSince func(*Workbench) []GitMoment
+	// Moving is asked before a file or folder of the project is moved or
+	// renamed. never says why it can't be now, warn what the user has to know
+	// first, such as who else is at work in it; sentences, "" for nothing. A
+	// warning is always shown before anything is moved.
+	Moving func(s *Workbench, path string) (never, warn string)
 	// Log writes down what the user may have to find again: how a deleted
 	// branch's commits can be had back. If it fails, nothing is deleted. nil:
 	// there is no log.
@@ -227,6 +232,10 @@ type Workbench struct {
 	copying   *copying // files into the project, from the paste to its report
 	writing   *copying // it, while there may be something half copied
 	pasted    *pasted
+	lastMove  *lastMove // in place of pasted, when that came last
+	cut       *cutFile
+	came      map[string]origin // by pathKey: moved files that are in Git elsewhere
+	movers    []Mover
 	later     []func() // for when no question is open; see whenFree
 	// pointing: the pointer has moved in this frame.
 	pointing bool
@@ -286,6 +295,9 @@ func New(o Options) *Workbench {
 		if err := s.Register(t); err != nil {
 			panic(err)
 		}
+	}
+	if s.tools[FilesID] != nil && !web {
+		s.AddSettings(s.filesSettings())
 	}
 	for _, c := range o.Commands {
 		if err := s.AddCommand(c); err != nil {
@@ -421,6 +433,7 @@ func (s *Workbench) openProject(path string) {
 	s.dropInner()
 	s.project, s.focus, s.git, s.names = path, "", gitState{}, fileNames{} // unwatch has ended the old list
 	s.gitAsk, s.gitAsked, s.lent, s.commitText, s.since = nil, nil, nil, nil, nil
+	s.lastMove, s.cut, s.came = nil, nil, nil
 	s.firstLayout()
 	if s.cfg.dir != "" {
 		l, err := s.cfg.layouts().Load(path)
@@ -916,7 +929,7 @@ func (s *Workbench) animating() bool {
 
 // Key routes one key, reporting whether the window or a pane used it.
 func (s *Workbench) Key(ev app.KeyEvent) bool {
-	if s.drag.on || s.win != nil && s.win.carried.on {
+	if s.drag.on || s.win != nil && s.win.carried.on || s.carrying() != nil {
 		if ev.Down && ev.Key == app.KeyEscape {
 			s.cancelDrag()
 		}

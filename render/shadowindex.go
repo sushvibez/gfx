@@ -1,11 +1,6 @@
 package render
 
-import (
-	"math"
-	"unsafe"
-
-	"github.com/sushvibez/gfx/gpu"
-)
+import "math"
 
 // shadowIndices is indices with every index replaced by the first vertex
 // that the depth-only vertex stages cannot tell from it: the same position
@@ -87,20 +82,3 @@ func shadowIndices(verts []Vertex3D, indices []uint32, joints [][4]uint16, weigh
 }
 
 func bitsRot(x uint32, k uint) uint32 { return x<<k | x>>(32-k) }
-
-// newShadowIndexBuffer uploads a mesh's shadow indices, or returns nil when
-// they name as many vertices as its own indices do (nothing is split: a
-// smooth mesh without seams), where a second buffer would buy nothing. It
-// costs four bytes per index of GPU memory; nothing is kept on the CPU.
-func (r *Renderer3D) newShadowIndexBuffer(verts []Vertex3D, indices []uint32, joints [][4]uint16, weights [][4]float32) *gpu.Buffer {
-	if len(indices) < 3 {
-		return nil
-	}
-	idx, before, unique := shadowIndices(verts, indices, joints, weights)
-	if unique >= before {
-		return nil
-	}
-	b := r.device.CreateBuffer(gpu.BufferIndex|gpu.BufferCopyDst, len(idx)*4)
-	r.queue.WriteBuffer(b, 0, unsafe.Slice((*byte)(unsafe.Pointer(&idx[0])), len(idx)*4))
-	return b
-}

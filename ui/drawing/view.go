@@ -105,6 +105,9 @@ type view struct {
 	scroll ui.ScrollState
 }
 
+// FileMoved keeps what is seen: see workbench.FileMover.
+func (v *view) FileMoved(path string) { v.path = path }
+
 // Update reads the file's new contents. What is seen stays until they are
 // there.
 func (v *view) Update(data []byte) error {
@@ -114,9 +117,9 @@ func (v *view) Update(data []byte) error {
 	ctx, stop := context.WithCancel(context.Background())
 	v.stop, v.loading, v.err = stop, true, ""
 	v.turn++
-	turn := v.turn
+	turn, path := v.turn, v.path
 	v.s.Background(func() func() {
-		d, err := v.o.Read(ctx, v.path, data)
+		d, err := v.o.Read(ctx, path, data)
 		var sc *scene
 		if err == nil {
 			sc, err = newScene(d)

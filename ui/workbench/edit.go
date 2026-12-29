@@ -93,6 +93,9 @@ func (f *filePane) check() {
 		took := time.Since(began)
 		return func() {
 			f.pace.rest(4 * took)
+			if f.elsewhere(path) {
+				return
+			}
 			f.checked(l, other, found)
 		}
 	})

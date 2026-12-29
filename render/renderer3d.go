@@ -1070,26 +1070,7 @@ func (r *Renderer3D) NewMesh(verts []Vertex3D, indices []uint32) *Mesh {
 // weights (nil, or one per vertex) are what else its depth-only vertex
 // stage reads, so its shadow indices merge only vertices equal in them too.
 func (r *Renderer3D) newMesh(verts []Vertex3D, indices []uint32, joints [][4]uint16, weights [][4]float32) *Mesh {
-	// Normal mapping needs a tangent frame; derive one from the UVs unless
-	// the mesh source already supplied it.
-	if !hasTangents(verts) {
-		generateTangents(verts, indices)
-	}
-	vb := r.device.CreateBuffer(gpu.BufferVertex|gpu.BufferCopyDst, len(verts)*int(unsafe.Sizeof(Vertex3D{})))
-	r.queue.WriteBuffer(vb, 0, unsafe.Slice((*byte)(unsafe.Pointer(&verts[0])), len(verts)*int(unsafe.Sizeof(Vertex3D{}))))
-	ib := r.device.CreateBuffer(gpu.BufferIndex|gpu.BufferCopyDst, len(indices)*4)
-	r.queue.WriteBuffer(ib, 0, unsafe.Slice((*byte)(unsafe.Pointer(&indices[0])), len(indices)*4))
-	m := &Mesh{vbuf: vb, ibuf: ib, indices: len(indices), verts: verts, idx: indices}
-	m.sbuf = r.newShadowIndexBuffer(verts, indices, joints, weights)
-	if len(joints) == len(verts) && len(weights) == len(verts) {
-		m.joints, m.weights = joints, weights // a pick poses the vertices with them
-	}
-	m.bmin, m.bmax = verts[0].Pos, verts[0].Pos
-	for _, v := range verts[1:] {
-		m.bmin = core.V3(min(m.bmin.X, v.Pos.X), min(m.bmin.Y, v.Pos.Y), min(m.bmin.Z, v.Pos.Z))
-		m.bmax = core.V3(max(m.bmax.X, v.Pos.X), max(m.bmax.Y, v.Pos.Y), max(m.bmax.Z, v.Pos.Z))
-	}
-	return m
+	return r.Upload(prepareMesh(verts, indices, joints, weights))
 }
 
 // uploadVerts overwrites a mesh's vertex buffer (CPU skinning re-upload;
@@ -2283,33 +2264,12 @@ func (r *Renderer3D) buildCubeMesh() *Mesh {
 // drawn with DrawLines (1px line segments), never picked and casts no
 // shadow. Vertex normals/UVs are unused.
 func (r *Renderer3D) NewLines(verts []Vertex3D, indices []uint32) *Mesh {
-	if len(verts) == 0 || len(indices) < 2 {
-		return nil
-	}
-	vb := r.device.CreateBuffer(gpu.BufferVertex|gpu.BufferCopyDst, len(verts)*int(unsafe.Sizeof(Vertex3D{})))
-	r.queue.WriteBuffer(vb, 0, unsafe.Slice((*byte)(unsafe.Pointer(&verts[0])), len(verts)*int(unsafe.Sizeof(Vertex3D{}))))
-	ib := r.device.CreateBuffer(gpu.BufferIndex|gpu.BufferCopyDst, len(indices)*4)
-	r.queue.WriteBuffer(ib, 0, unsafe.Slice((*byte)(unsafe.Pointer(&indices[0])), len(indices)*4))
-	m := &Mesh{vbuf: vb, ibuf: ib, indices: len(indices) &^ 1, verts: verts, idx: indices, lines: true}
-	m.bmin, m.bmax = verts[0].Pos, verts[0].Pos
-	for _, v := range verts[1:] {
-		m.bmin = core.V3(min(m.bmin.X, v.Pos.X), min(m.bmin.Y, v.Pos.Y), min(m.bmin.Z, v.Pos.Z))
-		m.bmax = core.V3(max(m.bmax.X, v.Pos.X), max(m.bmax.Y, v.Pos.Y), max(m.bmax.Z, v.Pos.Z))
-	}
-	return m
+	return r.Upload(prepareLines(verts, indices))
 }
 
 // NewSegments is NewLines over a flat list of segment endpoints (pairs).
 func (r *Renderer3D) NewSegments(pts []core.Vec3) *Mesh {
-	verts := make([]Vertex3D, len(pts))
-	idx := make([]uint32, len(pts)&^1)
-	for i, p := range pts {
-		verts[i] = Vertex3D{Pos: p, Normal: core.V3(0, 1, 0)}
-	}
-	for i := range idx {
-		idx[i] = uint32(i)
-	}
-	return r.NewLines(verts, idx)
+	return r.Upload(PrepareSegments(pts))
 }
 
 // DrawLines queues a line mesh (NewLines/NewSegments) unlit in the colour.

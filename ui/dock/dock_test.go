@@ -130,6 +130,45 @@ func TestHideTools(t *testing.T) {
 	}
 }
 
+func TestRename(t *testing.T) {
+	l := sample()
+	for _, id := range []string{"a", "b", "c", "x"} {
+		l.Show(id)
+	}
+	l.Split("x", 1, EdgeRight)
+	l.MoveToMain("b", 1, 1) // it shows
+	l.Rename("b", "sub/b")
+	if g := l.GroupOf("sub/b"); g == nil || strings.Join(g.Tabs, " ") != "a sub/b c" || g.Active != "sub/b" || l.GroupOf("b") != nil {
+		t.Fatalf("%+v", g)
+	}
+	check(t, l)
+
+	// One of that name leaves, with its group.
+	l.Rename("a", "x")
+	if len(l.Groups()) != 1 || strings.Join(l.Current().Tabs, " ") != "x sub/b c" {
+		t.Fatalf("%+v", l.Current())
+	}
+	check(t, l)
+
+	// At a side, open and hidden together with the others.
+	l.MoveTool("c", Left, 0)
+	l.Show("c")
+	l.Rename("c", "d")
+	if l.Open[Left] != "d" || l.HomeOf("d") != Left || l.HomeOf("c") != "" {
+		t.Fatalf("%v %v", l.Open, l.Tools)
+	}
+	l.HideTools()
+	l.Rename("d", "e")
+	l.HideTools()
+	if l.Open[Left] != "e" {
+		t.Fatalf("%v", l.Open)
+	}
+	check(t, l)
+	l.Rename("nobody", "f")
+	l.Rename("e", "e")
+	check(t, l)
+}
+
 func TestTabsAndSplits(t *testing.T) {
 	l := New()
 	for _, id := range []string{"a", "b", "c"} {

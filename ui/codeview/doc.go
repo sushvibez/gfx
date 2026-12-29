@@ -72,6 +72,38 @@ func OpenDoc(path string, limit int64) (*Doc, error) {
 // SetPath makes a document of a file that Save is still to make.
 func (d *Doc) SetPath(path string) { d.setFile(textbuf.NewFile(path)) }
 
+// HoldFile keeps the document from its file, so that the caller can move that:
+// Save and Check, on whatever goroutine, wait until release is called. It
+// gets the file's path by then; the same one if it stayed. The text with its
+// history and what is unsaved in it stay as they are, only the colours follow
+// the new name. ok is false while the file is being read or written.
+//
+// Both are for the UI goroutine, with nothing slow between them.
+func (d *Doc) HoldFile() (release func(path string), ok bool) {
+	if !d.disk.TryLock() {
+		return nil, false
+	}
+	return func(path string) {
+		if d.file != nil && d.file.Path != path {
+			f := *d.file
+			f.Path = path
+			d.file = &f
+			d.gen++ // what a Check has found was at the old place
+			if d.theirs != nil {
+				f := *d.theirs.file
+				f.Path = path
+				d.theirs = &theirs{&f, d.theirs.text}
+			}
+		}
+		d.disk.Unlock()
+		text := d.buf.Text()
+		if lang := syntax.For(path, []byte(text.Slice(0, min(text.Len(), 200)))); lang != d.lang {
+			d.lang, d.stale = lang, -1
+			d.states = states(lang, d.rows)
+		}
+	}, true
+}
+
 // Buffer is the text with its history, for edits by the program. Views
 // follow them.
 func (d *Doc) Buffer() *textbuf.Buffer { return d.buf }

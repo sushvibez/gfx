@@ -45,6 +45,15 @@ type page struct {
 	scroll ui.ScrollState
 }
 
+// FileMoved has the pictures and links beside the file found from its new
+// place: see workbench.FileMover.
+func (p *page) FileMoved(path string) {
+	p.d.Path = path
+	if err := p.Update([]byte(p.src)); err != nil { // what was shown can be
+		p.d.Shell.Say(err.Error())
+	}
+}
+
 func (p *page) Update(data []byte) error {
 	switch {
 	case len(data) > maxPage:

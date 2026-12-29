@@ -80,12 +80,13 @@ type view struct {
 	one     int             // the part that shows of a model whose parts are apart
 	seen    box             // of the parts that show
 
-	paint  *painter
-	noGPU  string
-	fresh  bool // the scene is not on the GPU yet
-	dirty  bool // the picture is not as it should be
-	marked bool // what is drawn over it is
-	colors workbench.Colors
+	paint   *painter
+	noGPU   string
+	fresh   bool   // the scene is not on the GPU yet
+	packing *scene // is made ready for it again
+	dirty   bool   // the picture is not as it should be
+	marked  bool   // what is drawn over it is
+	colors  workbench.Colors
 
 	cam  camera
 	home bool // the first look at it is to come
@@ -126,7 +127,7 @@ func (v *view) Update(data []byte) error {
 	ctx, stop := context.WithCancel(context.Background())
 	v.stop, v.loading, v.err, v.says = stop, true, "", ""
 	v.turn++
-	turn := v.turn
+	turn, path := v.turn, v.path
 	say := func(s string) {
 		v.s.Post(func() {
 			if v.turn == turn && v.loading {
@@ -136,7 +137,7 @@ func (v *view) Update(data []byte) error {
 		})
 	}
 	v.s.Background(func() func() {
-		m, err := v.o.Read(ctx, v.path, data, say)
+		m, err := v.o.Read(ctx, path, data, say)
 		data = nil
 		var sc *scene
 		if err == nil {
@@ -352,6 +353,34 @@ func (v *view) turnBy(dx, dy float32) {
 
 // ---- drawing ----------------------------------------------------------------
 
+// packed reports whether the scene is ready to be sent to the graphics card. One
+// that has been there is packed again: a small one at once, so that its picture
+// does not go for a moment, and a large one beside the window.
+func (v *view) packed() bool {
+	s := v.scene
+	switch {
+	case v.packing == s:
+		return false
+	case !s.sent:
+		return true
+	case s.triangles <= 100_000:
+		s.build()
+		s.sent = false
+		return true
+	}
+	v.packing = s
+	v.s.Background(func() func() {
+		s.build()
+		return func() {
+			if s.sent = false; v.packing == s {
+				v.packing = nil
+			}
+			v.s.Redraw()
+		}
+	})
+	return false
+}
+
 // Encode3D draws the picture anew if something has changed.
 func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 	if v.scene == nil || v.box == nil || v.noGPU != "" || v.ctx.App == nil || v.ctx.App.Device == nil {
@@ -389,11 +418,18 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 	}
 	c := v.s.Colors()
 	if v.fresh {
-		v.fresh = false
-		if err := v.paint.setScene(v.scene); err != nil {
+		if !v.packed() {
+			return nil
+		}
+		done, err := v.paint.send(v.scene)
+		if err != nil {
 			return fail(err)
 		}
-		v.dirty, v.marked = true, false
+		if !done { // what was seen before stays until it is
+			v.s.Redraw()
+			return nil
+		}
+		v.fresh, v.dirty, v.marked = false, true, false
 	}
 	if c != v.colors {
 		v.colors, v.dirty = c, true
