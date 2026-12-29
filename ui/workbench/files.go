@@ -248,11 +248,13 @@ func (f *files) list() []Row {
 					f.expand(n)
 				}
 			}
-			if n.path != f.root.path {
-				r.Menu = func() []MenuItem {
-					return []MenuItem{{Label: "Open as project", Icon: "projects", Run: func() { f.Shell.OpenProject(n.path) }},
-						{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, {}, f.deleteItem(n)}
+			r.Menu = func() []MenuItem {
+				if n.path == f.root.path {
+					return []MenuItem{f.Shell.commandItem("project.properties")}
 				}
+				return []MenuItem{{Label: "Open as project", Icon: "projects", Run: func() { f.Shell.OpenProject(n.path) }},
+					{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, {}, f.deleteItem(n),
+					{}, f.propertiesItem(n)}
 			}
 		} else {
 			r.Open = func() { f.Shell.OpenFile(n.path) }
@@ -262,7 +264,7 @@ func (f *files) list() []Row {
 					items = append(items, MenuItem{Label: "Open as text", Icon: "code", Run: func() { f.Shell.OpenAsText(n.path) }})
 				}
 				items = append(items, MenuItem{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, MenuItem{})
-				return append(append(items, f.Shell.outsideItems(n.path)...), MenuItem{}, f.deleteItem(n))
+				return append(append(items, f.Shell.outsideItems(n.path)...), MenuItem{}, f.deleteItem(n), MenuItem{}, f.propertiesItem(n))
 			}
 		}
 		if depth == 0 {

@@ -36,6 +36,7 @@ type atlasSheet struct {
 	lcd  bool   // an LCD sheet: its bind group carries the text parameters
 	tex  *Image
 	pack packer
+	r    *Renderer2D // whose Repack moves it
 
 	dirty    bool
 	dy0, dy1 int // the band of rows written since the last upload
@@ -59,11 +60,22 @@ var atlasLead = atlasPad
 // newAtlasSheet allocates a sheet and its texture. bpt picks the
 // format: one byte a texel for a coverage mask, four for colour.
 func newAtlasSheet(r *Renderer2D, bpt, size int, lcd bool) *atlasSheet {
-	s := &atlasSheet{pix: make([]byte, size*size*bpt), size: size, bpt: bpt, lcd: lcd}
+	s := &atlasSheet{pix: make([]byte, size*size*bpt), size: size, bpt: bpt, lcd: lcd, r: r}
 	s.pack.reset(size, size)
 	s.pack.lead = atlasLead
 	s.makeTex(r)
+	r.keep(s)
 	return s
+}
+
+func (s *atlasSheet) letGo() { s.tex.Release() }
+
+// makeAgain makes the texture in the place of the released one, which others
+// may point to.
+func (s *atlasSheet) makeAgain(r *Renderer2D) {
+	was := s.tex
+	s.makeTex(r)
+	*was, s.tex = *s.tex, was
 }
 
 // makeTex builds the texture for pix as it stands. The coverage and
@@ -191,6 +203,7 @@ func (s *atlasSheet) release() {
 		s.tex.Release()
 		s.tex = nil
 	}
+	delete(s.r.repacks, s)
 }
 
 // sheetFor finds room for a w×h glyph on one of the pages, growing a

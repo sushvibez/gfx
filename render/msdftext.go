@@ -33,6 +33,7 @@ import (
 type msdfFamily struct {
 	atlas *msdf.Atlas
 	tex   *Image
+	r     *Renderer2D // whose Repack moves tex
 	// One bind group per parameter slot, since the slot's uniform is
 	// part of the group. There are as many slots as distinct weight/
 	// outline/glow settings a frame uses, which in practice is one or
@@ -194,6 +195,8 @@ func (f *Font) msdfBind(slot int) *gpu.BindGroup {
 		fam.tex = f.r.NewImage(msdf.SheetDim, msdf.SheetDim, fam.atlas.Pix)
 		fam.atlas.Dirty() // the whole sheet just went up
 		fam.binds = map[int]*gpu.BindGroup{}
+		fam.r = f.r
+		f.r.keep(fam)
 	}
 	bg := f.r.device.CreateBindGroup(f.r.msdfLayout,
 		gpu.BindGroupEntry{Binding: 0, Sampler: f.r.sampler},
@@ -232,7 +235,21 @@ func (fam *msdfFamily) release() {
 	if fam.tex != nil {
 		fam.tex.Release()
 		fam.tex = nil
+		delete(fam.r.repacks, fam)
 	}
+}
+
+func (fam *msdfFamily) letGo() {
+	for _, bg := range fam.binds {
+		bg.Release()
+	}
+	clear(fam.binds)
+	fam.tex.Release()
+}
+
+func (fam *msdfFamily) makeAgain(r *Renderer2D) {
+	*fam.tex = *r.NewImage(msdf.SheetDim, msdf.SheetDim, fam.atlas.Pix)
+	fam.atlas.Dirty() // the whole sheet just went up
 }
 
 // msdfGlyph is everything drawing a rune needs, cached per font size:

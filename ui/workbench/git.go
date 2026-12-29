@@ -16,7 +16,8 @@ import (
 // is read when the file tree, a file or the Git window is first shown, when
 // the user asks, and from then on after notices (watch.go) and in Refresh.
 type gitState struct {
-	branch        string
+	branch        string // "detached" for none
+	head          string // the hash of the commit that is checked out
 	upstream      string
 	ahead, behind int
 	tracked       bool // ahead and behind are known: the upstream is there
@@ -55,6 +56,8 @@ func parseStatus(out []byte) gitState {
 			if g.branch == "(detached)" {
 				g.branch = "detached"
 			}
+		case strings.HasPrefix(f, "# branch.oid "):
+			g.head = strings.TrimPrefix(f, "# branch.oid ")
 		case strings.HasPrefix(f, "# branch.upstream "):
 			g.upstream = strings.TrimPrefix(f, "# branch.upstream ")
 		case strings.HasPrefix(f, "# branch.ab "):
@@ -167,7 +170,7 @@ func (s *Workbench) readGit() {
 			if marked {
 				s.marksNew++
 			}
-			s.watch.git.looked(took, marked || was.branch != g.branch || was.upstream != g.upstream || was.ahead != g.ahead ||
+			s.watch.git.looked(took, marked || was.branch != g.branch || was.head != g.head || was.upstream != g.upstream || was.ahead != g.ahead ||
 				was.behind != g.behind || was.err != g.err)
 			if again {
 				s.watch.gitFull = s.watch.gitFull || full

@@ -50,6 +50,8 @@ type Options struct {
 	// Menu are ids of commands to add to the main menu, under Help. "" is a
 	// line between them.
 	Menu []string
+	// WindowMenu are ids of commands to add to the Window menu.
+	WindowMenu []string
 	// Version and About, lines of text, are what Help says about the
 	// program.
 	Version, About string
@@ -173,9 +175,11 @@ type Workbench struct {
 	runner   string   // the title bar's chosen command
 	runs     *runBook // nil without SetRuns
 	runPill  *ui.DivEl
+	gitPill  *ui.DivEl // the branch, nil when it isn't in the title bar
 
 	problems Problems
 	git      gitState
+	branches gitBranches
 	gitAsk   []git.Program // of the project's Git settings: to be asked about
 	gitAsked []git.Program // were asked about since the project was opened
 	gitJob   *gitJob       // what Git is doing for the user, nil for nothing
@@ -633,8 +637,14 @@ func (s *Workbench) closeThen(id string, then func()) {
 	s.whenIdle(id, "Close "+s.title(id), func() {
 		s.layout.CloseTab(id)
 		s.layout.Hide(id)
+		h := s.panes[id]
 		if err := s.closePane(id); err != nil {
 			s.Say(err.Error())
+		}
+		if h != nil {
+			if p, ok := h.pane.(TabCloser); ok {
+				p.TabClosed()
+			}
 		}
 		s.layoutChanged()
 		s.focusShown()

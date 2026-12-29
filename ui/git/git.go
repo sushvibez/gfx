@@ -205,6 +205,44 @@ func (r Repo) Refs() (Refs, error) {
 	return out, nil
 }
 
+// LastBranches are the local branches that were checked out last in this
+// folder, the last one first, without the one that is now; at most n. Where
+// Git's record of it has fewer, others follow by name.
+func (r Repo) LastBranches(n int) ([]Ref, error) {
+	refs, err := r.Refs()
+	if err != nil {
+		return nil, err
+	}
+	here := map[string]Ref{}
+	var names []string
+	for _, x := range refs.List {
+		if x.Kind == Local && !x.Head {
+			here[x.Name] = x
+			names = append(names, x.Name)
+		}
+	}
+	slices.Sort(names)
+	var last []string
+	// Without a commit, or where the record is switched off, there is none.
+	if b, err := r.Run("", "reflog", "show", "--format=%gs", "-n", "500", "HEAD", "--"); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			// "checkout: moving from one to other", the last move first
+			if move, ok := strings.CutPrefix(line, "checkout: moving from "); ok {
+				from, to, _ := strings.Cut(move, " to ")
+				last = append(last, to, from)
+			}
+		}
+	}
+	var out []Ref
+	for _, name := range append(last, names...) {
+		if x, ok := here[name]; ok && len(out) < n {
+			out = append(out, x)
+			delete(here, name)
+		}
+	}
+	return out, nil
+}
+
 func short(ref string) string {
 	for _, p := range []string{"refs/heads/", "refs/remotes/", "refs/tags/"} {
 		if s, ok := strings.CutPrefix(ref, p); ok {

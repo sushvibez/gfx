@@ -107,7 +107,7 @@ func TestGitMenu(t *testing.T) {
 			t.Errorf("%q is grey without a reason", it.Label)
 		}
 	}
-	if it := item("Pull..."); it.Why != "It follows no other branch" {
+	if it := item("Update..."); it.Why != "It follows no other branch" {
 		t.Errorf("pull: %+v", it)
 	}
 	if it := item("History of this file"); it.Why != "No file is open or chosen" {
@@ -379,7 +379,7 @@ func TestGitRemote(t *testing.T) {
 	w.s.RunCommand("git.fetch")
 	w.frame()
 	contains(t, w.s.message, "Nothing new at origin")
-	if why := w.s.WhyNot("git.push"); why != "Pull first" {
+	if why := w.s.WhyNot("git.push"); why != "Update first" {
 		t.Errorf("push: %q", why)
 	}
 	d = w.ask("pull")

@@ -451,6 +451,28 @@ func TestProperties(t *testing.T) {
 	w.selectFile(filepath.Join(dir, "sub"))
 	w.s.setFocus(FilesID)
 	named("properties", "Folder properties")
+	// The same from a right click, for what was clicked and not for what is
+	// selected or in front.
+	tree := w.s.panes[FilesID].pane.(*files)
+	for path, name := range map[string]string{dir: "Project properties", filepath.Join(dir, "sub"): "Folder properties", filepath.Join(dir, "a.txt"): "File properties"} {
+		rows := tree.list()
+		i := slices.IndexFunc(rows, func(r Row) bool { return r.Key == path })
+		if i < 0 || rows[i].Menu == nil {
+			t.Fatalf("no menu for %s", path)
+		}
+		items := rows[i].Menu()
+		if it := items[len(items)-1]; it.Label != name+"..." || it.Disabled {
+			t.Fatalf("the last entry for %s is %+v", path, it)
+		}
+		items[len(items)-1].Run()
+		w.frame()
+		if w.s.dialog == nil || w.s.dialog.title != name {
+			t.Fatalf("%s shows %+v", path, w.s.dialog)
+		}
+		w.find("Name: " + filepath.Base(path))
+		w.key(0, app.KeyEscape, "")
+		w.frame()
+	}
 	w.s.Open("drawing")
 	w.frame()
 	named("properties", "Drawing properties")

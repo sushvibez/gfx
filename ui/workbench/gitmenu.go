@@ -102,7 +102,7 @@ func (s *Workbench) gitCommands() []Command {
 	add("history", "History of this file", "", "", reads(inCommit), func() { s.ShowHistory(file()) })
 	add("last", "Compare this file with the last commit", "", "", reads(inCommit), func() { s.CompareLast(file()) })
 	add("compare", "Compare with another branch", "", "", reads(nil), show(tabCompare, ""))
-	add("branches", "Branches", "", "", reads(nil), show(tabLog, branches))
+	add("branches", "All branches", "", "", reads(nil), show(tabLog, branches))
 	add("worktrees", "Worktrees", "", "", reads(nil), show(tabWorktrees, ""))
 	add("fetch", "Look for new commits", "refresh", "", changes(nil), s.gitFetch)
 	add("commit", "Commit...", "check", "Ctrl+K", changes(func() string {
@@ -114,13 +114,13 @@ func (s *Workbench) gitCommands() []Command {
 	add("push", "Push...", "up", "Ctrl+Shift+K", branch(func(g *gitState) string {
 		switch {
 		case g.tracked && g.behind > 0:
-			return "Pull first"
+			return "Update first"
 		case g.tracked && g.ahead == 0:
 			return "Nothing to push"
 		}
 		return ""
 	}), s.gitPush)
-	add("pull", "Pull...", "down", "Ctrl+T", branch(func(g *gitState) string {
+	add("pull", "Update...", "down", "Ctrl+T", branch(func(g *gitState) string {
 		if g.upstream == "" {
 			return "It follows no other branch"
 		}
@@ -148,18 +148,19 @@ func (s *Workbench) gitCommands() []Command {
 		}
 		return ""
 	}), func() { s.gitUndo(file()) })
+	add("branch", "Branch menu", "git", "Ctrl+Alt+B", reads(nil), s.branchMenuKeys)
 	return out
 }
 
 func (s *Workbench) gitMenu() []MenuItem {
 	var out []MenuItem
-	for _, id := range []string{"changes", "log", "history", "last", "compare", "branches", "worktrees", "", "commit", "push", "pull", "fetch", "",
+	for _, id := range []string{"changes", "log", "history", "last", "compare", "branches", "worktrees", "", "pull", "commit", "push", "fetch", "",
 		"newBranch", "switch", "merge", "delete", "", "undo"} {
 		if id == "" {
 			out = append(out, MenuItem{})
 			continue
 		}
-		out = append(out, s.commandItem("git."+id))
+		out = append(out, s.gitItem(id))
 	}
 	return out
 }
@@ -350,7 +351,7 @@ func gitTrouble(err error) string {
 		return "Git does not know your name and e-mail address yet, so nothing was committed. Set them once in a terminal:\n" +
 			"git config --global user.name \"Your Name\"\ngit config --global user.email you@example.com"
 	case errors.Is(err, git.ErrBehind):
-		return "Others have sent commits that are not here, so nothing was sent. Pull first."
+		return "Others have sent commits that are not here, so nothing was sent. Update first."
 	case errors.Is(err, git.ErrOld):
 		return "To look at a merge beforehand needs Git 2.38 or later."
 	case errors.Is(err, git.ErrNone):
@@ -523,7 +524,7 @@ func (s *Workbench) askPush(p git.Push) {
 	there := p.Remote + "/" + p.To
 	switch {
 	case p.Behind > 0:
-		s.tell(title, there+" has "+count(p.Behind, "commit")+" that "+isAre(p.Behind)+" not here. Pull first.")
+		s.tell(title, there+" has "+count(p.Behind, "commit")+" that "+isAre(p.Behind)+" not here. Update first.")
 		return
 	case p.N == 0 && !p.New:
 		s.tell(title, there+" has everything that is in "+p.Branch+".")
@@ -556,7 +557,7 @@ func (s *Workbench) askPush(p git.Push) {
 
 // gitPull asks the remote first, and then says what would come in.
 func (s *Workbench) gitPull() {
-	s.gitRun(gitWork{title: "Pull", doing: "Asking for new commits", stops: true, do: func(ctx context.Context, repo git.Repo) (func(), error) {
+	s.gitRun(gitWork{title: "Update", doing: "Asking for new commits", stops: true, do: func(ctx context.Context, repo git.Repo) (func(), error) {
 		find := func(is func(git.Ref) bool) (git.Ref, error) {
 			refs, err := repo.Refs()
 			if i := slices.IndexFunc(refs.List, is); err == nil && i >= 0 {
@@ -569,7 +570,7 @@ func (s *Workbench) gitPull() {
 			return nil, err
 		}
 		if at.Upstream == "" {
-			return nil, errors.New("the branch follows no other one, so there is nothing to pull from")
+			return nil, errors.New("the branch follows no other one, so there is nothing to update it from")
 		}
 		remotes, err := repo.Remotes()
 		if err != nil {
@@ -593,7 +594,7 @@ func (s *Workbench) gitPull() {
 			return nil, errors.New(at.Upstream + " is not there any more")
 		}
 		m, err := repo.PlanMerge(from)
-		return func() { s.askMerge("Pull "+from.Name, "Take them", m) }, err
+		return func() { s.askMerge("Update from "+from.Name, "Take them", m) }, err
 	}})
 }
 

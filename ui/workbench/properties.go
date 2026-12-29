@@ -66,11 +66,7 @@ func (s *Workbench) subject() (what string, show func()) {
 		if f, ok := h.pane.(*files); ok {
 			path, _ := f.Rows.Selected.(string)
 			if n := f.node(path); path != "" && n != nil {
-				what := "Folder"
-				if !n.dir {
-					what = s.fileKind(n.path)
-				}
-				return what, func() { s.showProperties(what, n.name, n.path, nil) }
+				return f.properties(n)
 			}
 		}
 	}
@@ -89,6 +85,19 @@ func (s *Workbench) subject() (what string, show func()) {
 		}
 	}
 	return "", nil
+}
+
+func (f *files) properties(n *fileNode) (what string, show func()) {
+	if what = "Folder"; !n.dir {
+		what = f.Shell.fileKind(n.path)
+	}
+	return what, func() { f.Shell.showProperties(what, n.name, n.path, nil) }
+}
+
+// propertiesItem is the last line of a file's or a folder's menu.
+func (f *files) propertiesItem(n *fileNode) MenuItem {
+	what, show := f.properties(n)
+	return MenuItem{Label: what + " properties...", Icon: "info", Run: show}
 }
 
 func (s *Workbench) showSelected() {
