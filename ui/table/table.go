@@ -742,6 +742,15 @@ func (v *view) View() ui.Element {
 		box.Cursor(app.CursorEW)
 	}
 	col := ui.Div().Col().Grow().CrossFill().Shrink().Children(v.bar(c))
+	if b := v.body(); b != nil {
+		if head := b.Head(); head != nil {
+			col.Children(head)
+		}
+		for _, n := range v.data.notes() {
+			col.Children(v.notice(c, n))
+		}
+		return col.Children(b.Body())
+	}
 	for _, s := range v.above() {
 		label := v.small(s, c.Muted)
 		text := ui.Div().Row().H(23).ItemsCenter().Children(label.Truncate())
@@ -763,13 +772,17 @@ func (v *view) View() ui.Element {
 		notes = append([]string{v.lacks}, notes...)
 	}
 	for _, n := range notes {
-		col.Children(ui.Div().Row().CrossFill().H(24).PadXY(10, 0).Gap(6).ItemsCenter().BorderBottom(1, c.Line).
-			Children(workbench.Icon("warning", 14, c.Yellow), v.small(n, c.Text).Truncate()))
+		col.Children(v.notice(c, n))
 	}
 	if v.data.Rows() <= v.first() {
 		return col.Children(v.s.Empty("There are no rows in it.", "", "", nil))
 	}
 	return col.Children(box, v.foot(c, at, note))
+}
+
+func (v *view) notice(c workbench.Colors, s string) ui.Element {
+	return ui.Div().Row().CrossFill().H(24).PadXY(10, 0).Gap(6).ItemsCenter().BorderBottom(1, c.Line).
+		Children(workbench.Icon("warning", 14, c.Yellow), v.small(s, c.Text).Truncate())
 }
 
 // mostAbove is how many of the rows above the titles show in lines.
@@ -859,6 +872,9 @@ func (v *view) bar(c workbench.Colors) ui.Element {
 			OnClick(func() { v.only = nil; v.sort() }).Role(ui.RoleButton, "Show all rows").
 			Children(v.small(line(v.only.label), c.Text), workbench.Icon("close", 12, c.Icon))
 		row.Children(v.s.Tip(x, "Show all rows", ""))
+	}
+	if v.body() != nil { // the rest is about cells
+		return row.Children(ui.Div().Grow(), kind)
 	}
 	if v.by >= 0 {
 		row.Children(v.button("The file's order", false, "Sorting changes only what is seen here, not the file", func() { v.sortBy(-1, false) }))

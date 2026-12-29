@@ -123,6 +123,8 @@ type Sheet struct {
 	// worked out here.
 	Rules bool
 
+	From1904 bool // what its dates are counted from: see Day
+
 	HiddenRows, HiddenCols int
 	// NoResult counts formulas without a stored result; the first is First.
 	NoResult int
@@ -423,7 +425,7 @@ func (b *Book) Read(ctx context.Context, sheet int) (*Sheet, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := reader{b: b, s: &Sheet{Links: map[Place]Link{}}, rels: rels}
+	r := reader{b: b, s: &Sheet{Links: map[Place]Link{}, From1904: b.date1904}, rels: rels}
 	if err := walk(ctx, f, r.open, r.close, r.text); err != nil {
 		if err != ErrLarge || len(r.s.Rows) == 0 {
 			return nil, err

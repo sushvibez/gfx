@@ -7,8 +7,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sushvibez/gfx/core/xlsx"
 )
 
 // Limits on what is read of a file. What is beyond them is said, not shown.
@@ -345,6 +348,15 @@ func (d *Data) Number(r, c int) (float64, bool) {
 		return v, v == v
 	}
 	return d.number(d.Cell(r, c))
+}
+
+// Date is the day in a cell that a workbook has a date in. In other files a
+// date is a text like any other.
+func (d *Data) Date(r, c int) (day time.Time, ok bool) {
+	if d.sheet == nil || r < 0 || c < 0 || r >= d.Rows() || c >= d.Width(r) || !d.sheet.dates[int(d.rows[r])+c] {
+		return day, false
+	}
+	return xlsx.Day(d.sheet.values[int(d.rows[r])+c], d.sheet.old)
 }
 
 // Numbers says for each column whether it has numbers and nothing else, from a

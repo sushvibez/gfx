@@ -558,6 +558,26 @@ func (s *section) sure(i int) bool {
 	return false
 }
 
+func dayOf(days int64, from1904 bool) time.Time {
+	day := time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC)
+	switch {
+	case from1904:
+		day = time.Date(1904, 1, 1, 0, 0, 0, 0, time.UTC)
+	case days < 60: // they count a 29th of February that 1900 didn't have
+		day = time.Date(1899, 12, 31, 0, 0, 0, 0, time.UTC)
+	}
+	return day.AddDate(0, 0, int(days))
+}
+
+// Day is the day that a Cell of the kind Date stands for, without its time.
+// from1904 is what the sheet says; ok is false where no calendar has it.
+func Day(v float64, from1904 bool) (day time.Time, ok bool) {
+	if !(v >= 0 && v < lastDay) {
+		return day, false
+	}
+	return dayOf(int64(math.Floor(v)), from1904), true
+}
+
 func (s *section) day(v float64, from1904 bool) string {
 	// To the smallest part of a second that shows.
 	places := 0
@@ -573,15 +593,7 @@ func (s *section) day(v float64, from1904 bool) string {
 		days, parts = days+1, 0
 	}
 	secs := parts / unit
-	serial := days
-	day := time.Date(1899, 12, 30, 0, 0, 0, 0, time.UTC)
-	switch {
-	case from1904:
-		day = time.Date(1904, 1, 1, 0, 0, 0, 0, time.UTC)
-	case serial < 60: // they count a 29th of February that 1900 didn't have
-		day = time.Date(1899, 12, 31, 0, 0, 0, 0, time.UTC)
-	}
-	day = day.AddDate(0, 0, int(days))
+	day := dayOf(days, from1904)
 	hour, minute, second := int(secs/3600), int(secs/60%60), int(secs%60)
 	half := false
 	for _, t := range s.tokens {
@@ -618,7 +630,7 @@ func (s *section) day(v float64, from1904 bool) string {
 			}
 			out.WriteString(am)
 		case elapsed:
-			all := serial*86400 + secs
+			all := days*86400 + secs
 			switch t.text[0] {
 			case 'h':
 				all /= 3600

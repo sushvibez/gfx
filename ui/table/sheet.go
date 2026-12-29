@@ -13,6 +13,8 @@ import (
 // sheet is what a sheet of a workbook has besides its texts.
 type sheet struct {
 	values []float64 // beside Data.cells, NaN for what is no number
+	dates  []bool    // the same: it is one
+	old    bool      // they are counted from 1904
 	links  map[place]xlsx.Link
 	merged map[int32][]merge // the cells of a row that show as one
 	again  map[place]bool    // a merged cell's text in the rows below it
@@ -37,7 +39,7 @@ const maxText = 256 << 20
 
 // fromSheet puts a sheet into the form of a file of rows.
 func fromSheet(s *xlsx.Sheet) *Data {
-	x := &sheet{links: map[place]xlsx.Link{}, merged: map[int32][]merge{}, again: map[place]bool{}, tops: map[place]int32{}, hold: s.FrozenCols, cols: s.Cols, colored: -1}
+	x := &sheet{links: map[place]xlsx.Link{}, merged: map[int32][]merge{}, again: map[place]bool{}, tops: map[place]int32{}, hold: s.FrozenCols, cols: s.Cols, colored: -1, old: s.From1904}
 	d := &Data{Cut: s.Cut, sheet: x}
 	for _, r := range s.Rows {
 		d.Cols = max(d.Cols, int(r.Cells[len(r.Cells)-1].Col)+1)
@@ -60,10 +62,10 @@ func fromSheet(s *xlsx.Sheet) *Data {
 		}
 		for c, n := 0, 0; c <= last; c++ {
 			d.cells = append(d.cells, uint32(text.Len()))
-			v := math.NaN()
+			v, date := math.NaN(), false
 			if int(cells[n].Col) == c {
 				if k := cells[n].Kind; k == xlsx.Number || k == xlsx.Date {
-					v = cells[n].Value
+					v, date = cells[n].Value, k == xlsx.Date
 				}
 				text.WriteString(cells[n].Text)
 				if l, ok := s.Links[xlsx.Place{Row: r.Number - 1, Col: c}]; ok {
@@ -71,11 +73,11 @@ func fromSheet(s *xlsx.Sheet) *Data {
 				}
 				n = min(n+1, len(cells)-1)
 			}
-			x.values = append(x.values, v)
+			x.values, x.dates = append(x.values, v), append(x.dates, date)
 			text.WriteByte('\t')
 		}
 		d.cells = append(d.cells, uint32(text.Len()))
-		x.values = append(x.values, math.NaN())
+		x.values, x.dates = append(x.values, math.NaN()), append(x.dates, false)
 		d.rows = append(d.rows, uint32(len(d.cells)))
 		d.lines = append(d.lines, uint32(r.Number))
 		x.paint = append(x.paint, r.Paint)

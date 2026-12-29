@@ -63,6 +63,15 @@ func (v *view) has(x, y float32) bool {
 
 // Frame gets the window's pointer.
 func (v *view) Frame(dt float32, mouse []app.MouseEvent) {
+	if b := v.body(); b != nil && v.data != nil {
+		for _, m := range mouse { // for the menus of the toolbar
+			if m.Kind == app.MouseMove || m.Kind == app.MouseDown {
+				v.mx, v.my = m.X, m.Y
+			}
+		}
+		b.Frame(dt, mouse)
+		return
+	}
 	if v.data == nil || v.widths == nil {
 		return
 	}
@@ -120,7 +129,10 @@ func (v *view) pulls() (dx, dy float64) {
 }
 
 // Animating: frames without input are for that only.
-func (v *view) Animating() bool { dx, dy := v.pulls(); return dx != 0 || dy != 0 }
+func (v *view) Animating() bool {
+	dx, dy := v.pulls()
+	return v.body() == nil && (dx != 0 || dy != 0)
+}
 
 func (v *view) scroll(dx, dy float64) {
 	v.x, v.y = v.x+dx, v.y+dy
@@ -355,6 +367,9 @@ func (v *view) copy() {
 
 // Selection is the chosen cells, for a note.
 func (v *view) Selection() string {
+	if b := v.body(); b != nil {
+		return b.Selection()
+	}
 	text, rows, _ := v.chosen(20_000)
 	if rows == 0 {
 		return ""
@@ -394,6 +409,9 @@ func (v *view) HandleKey(ev app.KeyEvent) bool {
 	}
 	if v.q.HasFocus() {
 		return false
+	}
+	if b := v.body(); b != nil {
+		return b.HandleKey(ev)
 	}
 	if ev.Ctrl && ev.Rune == 'c' && v.on {
 		v.copy()
@@ -460,6 +478,9 @@ func (v *view) HandleKey(ev app.KeyEvent) bool {
 // EditAction is for the Edit menu.
 func (v *view) EditAction(a ui.EditAction) func() {
 	if v.data == nil {
+		return nil
+	}
+	if v.body() != nil && a != ui.EditFind {
 		return nil
 	}
 	switch a {

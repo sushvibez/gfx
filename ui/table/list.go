@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
 	"github.com/sushvibez/gfx/ui/workbench"
 )
@@ -64,6 +65,25 @@ type List interface {
 	Close()
 }
 
+// Body is a List that shows itself in the place of the rows, such as a chart.
+// The toolbar with the filter and the Kind's button stay.
+type Body interface {
+	List
+	Body() ui.Element
+	// Frame gets the window's pointer, HandleKey the keys that nothing else
+	// took.
+	Frame(dt float32, mouse []app.MouseEvent)
+	HandleKey(ev app.KeyEvent) bool
+	// Selection is what is chosen, for a note.
+	Selection() string
+}
+
+// body is the list, if it shows itself.
+func (v *view) body() Body {
+	b, _ := v.list.(Body)
+	return b
+}
+
 // Table is a file on show, for a List. Its rows are those of Data.
 type Table struct{ v *view }
 
@@ -99,6 +119,31 @@ func (t *Table) Titles() []string { return t.v.titles() }
 // Goto chooses a row and brings it into view. If the filter hides it, that
 // ends.
 func (t *Table) Goto(row int) { t.v.goTo(row, -1) }
+
+// ShowTable goes back to the plain table, as the Kind's button does, with a
+// row chosen.
+func (t *Table) ShowTable(row int) {
+	t.v.show(Plain)
+	t.v.goTo(row, -1)
+}
+
+// Row is the row that is chosen in the table, -1 for none.
+func (t *Table) Row() int {
+	if v := t.v; v.on && v.to.row < len(v.order) {
+		return int(v.order[v.to.row])
+	}
+	return -1
+}
+
+// Filtered are the rows that the user's filter leaves; on is false while there
+// is no filter. The slice is another one when they change.
+func (t *Table) Filtered() (rows []int32, on bool) {
+	v := t.v
+	if v.find == "" && v.only == nil || v.done.data != v.data {
+		return nil, false
+	}
+	return v.order, true
+}
 
 // only is a filter that a list has set.
 type only struct {
