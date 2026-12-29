@@ -32,10 +32,15 @@ type window struct {
 
 func open(t *testing.T, theme, name, data string, sync bool) *window {
 	t.Helper()
+	return openWith(t, theme, name, data, sync, nil)
+}
+
+func openWith(t *testing.T, theme, name, data string, sync bool, readers func() []Reader) *window {
+	t.Helper()
 	dir := t.TempDir()
 	w := &window{t: t, file: filepath.Join(dir, name)}
 	w.put(data)
-	viewer := Viewer()
+	viewer := Viewer(readers)
 	make := viewer.New
 	viewer.New = func(d workbench.Document) (workbench.DocumentView, error) {
 		x, err := make(d)

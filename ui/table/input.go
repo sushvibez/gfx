@@ -37,6 +37,7 @@ type pointer struct {
 	grab   float64
 	edge   int // the column whose edge is under the pointer, -1 for none
 	col    int // the one that is being made wider
+	hit    int // the row that was pressed, for a click on it; -1 for none
 }
 
 // maxCopy is how much text goes to the clipboard.
@@ -87,9 +88,14 @@ func (v *view) Frame(dt float32, mouse []app.MouseEvent) {
 		case app.MouseUp:
 			if m.Button == v.held {
 				v.drag, v.held = noDrag, 0
+				// Told only now: what follows may move the table.
+				if v.hit >= 0 && v.hit == v.from.row && v.hit == v.to.row {
+					v.tell(true)
+				}
+				v.hit = -1
 			}
 		case app.MouseCancel:
-			v.drag, v.held = noDrag, 0
+			v.drag, v.held, v.hit = noDrag, 0, -1
 		}
 	}
 	if dx, dy := v.pulls(); dx != 0 || dy != 0 { // choosing beyond the edge scrolls
@@ -174,12 +180,18 @@ func (v *view) pressed(m app.MouseEvent) {
 			v.from = cell{row, 0}
 		}
 		v.on, v.from.col, v.to = true, 0, cell{row, v.data.Cols - 1}
+		if !m.Shift {
+			v.hit = row
+		}
 		v.s.Redraw()
 	default:
 		v.drag = dragCells
 		v.to = v.cellAt(m.X, m.Y)
 		if !m.Shift || !v.on {
 			v.from = v.to
+		}
+		if !m.Shift {
+			v.hit = v.to.row
 		}
 		v.on = true
 		v.s.Redraw()
@@ -406,7 +418,9 @@ func (v *view) HandleKey(ev app.KeyEvent) bool {
 	default:
 		return false
 	}
+	was := v.to.row
 	if !v.on { // the first key only shows where it is
+		was = -1
 		to = v.cellAt(v.rect.X+v.left, v.rect.Y+headH)
 	}
 	v.to = cell{min(max(to.row, 0), last.row), min(max(to.col, 0), last.col)}
@@ -416,6 +430,9 @@ func (v *view) HandleKey(ev app.KeyEvent) bool {
 	v.on = true
 	v.reveal()
 	v.s.Redraw()
+	if !ev.Shift && v.to.row != was {
+		v.tell(false)
+	}
 	return true
 }
 

@@ -29,12 +29,17 @@ const (
 	most    = 2000 // letters of a cell that are looked at for drawing
 )
 
-// Viewer is what to give to workbench.FileTool.
-func Viewer() workbench.Viewer {
+// Viewer is what to give to workbench.FileTool. readers, which may be nil, is
+// asked for each file that is opened what may see more in it than cells; the
+// first that fits is taken.
+func Viewer(readers func() []Reader) workbench.Viewer {
 	return workbench.Viewer{Name: "table", Exts: []string{".csv", ".tsv", ".tab"}, Raw: true,
 		New: func(d workbench.Document) (workbench.DocumentView, error) {
-			v := &view{s: d.Shell, ctx: d.Context, path: d.Path, by: -1, q: ui.NewInput(""), pointer: pointer{edge: -1},
+			v := &view{s: d.Shell, ctx: d.Context, path: d.Path, by: -1, q: ui.NewInput(""), pointer: pointer{edge: -1, hit: -1},
 				how: Options{Tabs: !strings.EqualFold(filepath.Ext(d.Path), ".csv")}}
+			if readers != nil {
+				v.readers = readers()
+			}
 			v.q.OnEdit(func(s string) { v.find = s; v.sort() })
 			v.q.OnSubmit(func(string) { v.leave() })
 			v.q.OnCancel(func() {
@@ -73,6 +78,12 @@ type view struct {
 	busy   bool
 	widths []float32
 	wide   map[int]float32 // those that the user has set
+
+	readers []Reader
+	reader  *Reader // that fits the file, nil for none
+	list    List    // what it makes of it, nil in the plain table
+	plain   bool    // the user wants that
+	want    int     // the row to choose, and one, once it is in order again
 
 	x, y float64 // what is scrolled away
 	w, h float32 // the space for the cells
@@ -151,6 +162,7 @@ func (v *view) take(read func() (*Data, error)) {
 				v.titled = *v.title
 			}
 			v.sort()
+			v.reread()
 			if o := v.how; o != how { // chosen meanwhile
 				v.how = how
 				v.choose(o)
@@ -189,6 +201,11 @@ func (v *view) sort() {
 			if a.data == v.data {
 				v.keep(order)
 				v.done = a
+				if v.want > 0 && a.find == "" {
+					row := v.want - 1
+					v.want = 0
+					(&Table{v}).Goto(row)
+				}
 			}
 			v.sort()
 		}
@@ -222,6 +239,8 @@ func (v *view) keep(order []int32) {
 
 func (v *view) Close() error {
 	v.turn++
+	v.closeList()
+	v.reader = nil
 	v.data, v.order, v.done = nil, nil, asked{}
 	return nil
 }
@@ -339,15 +358,23 @@ func (v *view) reveal() {
 	if v.widths == nil || v.h == 0 {
 		return
 	}
-	top := float64(v.to.row) * rowH
-	v.y = min(v.y, top)
-	v.y = max(v.y, top+rowH+barRoom-float64(v.h))
+	v.revealRow()
 	x := 0.0
 	for _, w := range v.widths[:v.to.col] {
 		x += float64(w)
 	}
 	v.x = max(v.x, x+float64(v.widths[v.to.col])+barRoom-float64(v.w))
 	v.x = min(v.x, x) // its beginning counts more
+	v.clamp()
+}
+
+func (v *view) revealRow() {
+	if v.widths == nil || v.h == 0 {
+		return
+	}
+	top := float64(v.to.row) * rowH
+	v.y = min(v.y, top)
+	v.y = max(v.y, top+rowH+barRoom-float64(v.h))
 	v.clamp()
 }
 
@@ -454,7 +481,7 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 	for i := from; i < to; i++ {
 		row := int(v.order[i])
 		s, col := fmt.Sprint(v.data.Line(row)), c.Faint
-		if v.data.Width(row) != v.data.Usual {
+		if v.data.Width(row) != v.data.Usual || v.note(row) != "" {
 			col = c.Yellow
 			r.FillRect(rect.X, top(i), 3, rowH, c.Yellow)
 		}
@@ -516,9 +543,11 @@ func (v *view) View() ui.Element {
 		return v.s.Empty("The table can't be shown.", v.err, "", nil)
 	}
 	name := fmt.Sprintf("Table, %s, %s", count(v.data.Rows()-v.first(), "row"), count(v.data.Cols, "column"))
-	at := ""
+	at, note := "", ""
 	if v.on && v.to.row < len(v.order) {
-		at = fmt.Sprintf("%s, line %d: %s", v.name(v.to.col), v.data.Line(int(v.order[v.to.row])), v.data.line(int(v.order[v.to.row]), v.to.col))
+		row := int(v.order[v.to.row])
+		at = fmt.Sprintf("%s, line %d: %s", v.name(v.to.col), v.data.Line(row), v.data.line(row, v.to.col))
+		note = v.note(row)
 	}
 	box := ui.Div().Col().Grow().CrossFill().Shrink().Clip().
 		Access(ui.Access{Role: ui.RoleTable, Name: name, Description: at, Checked: -1, Expanded: -1}).
@@ -527,6 +556,11 @@ func (v *view) View() ui.Element {
 		box.Cursor(app.CursorEW)
 	}
 	col := ui.Div().Col().Grow().CrossFill().Shrink().Children(v.bar(c))
+	if v.list != nil {
+		if head := v.list.Head(); head != nil {
+			col.Children(head)
+		}
+	}
 	for _, n := range v.data.notes() {
 		col.Children(ui.Div().Row().CrossFill().H(24).PadXY(10, 0).Gap(6).ItemsCenter().BorderBottom(1, c.Line).
 			Children(workbench.Icon("warning", 14, c.Yellow), v.small(n, c.Text).Truncate()))
@@ -534,7 +568,7 @@ func (v *view) View() ui.Element {
 	if v.data.Rows() <= v.first() {
 		return col.Children(v.s.Empty("There are no rows in it.", "", "", nil))
 	}
-	return col.Children(box, v.foot(c, at))
+	return col.Children(box, v.foot(c, at, note))
 }
 
 func count(n int, one string) string {
@@ -546,7 +580,7 @@ func count(n int, one string) string {
 
 func (v *view) small(s string, c ui.RGBA) *ui.TextEl { return ui.Text(s, c).SizePx(12) }
 
-func (v *view) foot(c workbench.Colors, at string) ui.Element {
+func (v *view) foot(c workbench.Colors, at, note string) ui.Element {
 	rows := v.data.Rows() - v.first()
 	says := count(rows, "row")
 	if n := len(v.order); n != rows {
@@ -561,6 +595,9 @@ func (v *view) foot(c workbench.Colors, at string) ui.Element {
 		foot.Children(v.small("Not read again: "+v.err, c.Red))
 	case v.busy:
 		foot.Children(v.small("Sorting...", c.Muted))
+	}
+	if note != "" { // it counts more than the cell, which can be seen above
+		return foot.Children(workbench.Icon("warning", 14, c.Yellow), v.small(note, c.Text).Truncate())
 	}
 	// The whole text of the chosen cell, which the column may cut.
 	return foot.Children(v.small(at, c.Text).Truncate())
@@ -579,14 +616,22 @@ func (v *view) button(label string, on bool, tip string, run func()) ui.Element 
 func (v *view) bar(c workbench.Colors) ui.Element {
 	field := float32(200)
 	if w := v.s.PaneWidth(); w > 0 {
-		field = max(min(field, w-340), 80)
+		room := w - 340
+		if v.reader != nil {
+			room -= v.s.TextWidth(v.reader.Name) + 26
+		}
+		field = max(min(field, room), 80)
 	}
 	row := ui.Div().Row().CrossFill().H(36).PadXY(6, 0).Gap(6).ItemsCenter().BorderBottom(1, c.Line).Children(
 		ui.Input(v.q, field).SizePx(13).Border(1, c.Outline).Bg(c.Panel).TextColor(c.Text).Placeholder("Only rows with...", c.Faint))
 	if v.by >= 0 {
 		row.Children(v.button("The file's order", false, "Sorting changes only what is seen here, not the file", func() { v.sortBy(-1, false) }))
 	}
-	row.Children(ui.Div().Grow(),
+	row.Children(ui.Div().Grow())
+	if v.reader != nil {
+		row.Children(v.button(v.reader.Name, !v.plain, v.reader.Tip, v.switchList))
+	}
+	row.Children(
 		v.button("Titles", v.titled, "The first row has the columns' titles", v.switchTitles),
 		v.button("Cells by "+sepName(v.data.Sep), v.how.Sep != 0, "What stands between the cells", v.chooseSep),
 		v.button(v.data.Encoding, v.how.Encoding != "", "Letters look wrong? Choose another encoding", v.chooseEncoding))
@@ -616,6 +661,7 @@ func (v *view) switchTitles() {
 	on := !v.titled
 	v.title, v.titled, v.widths = &on, on, nil
 	v.sort()
+	v.reread()
 }
 
 func (v *view) chooseSep() {
