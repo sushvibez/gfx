@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/ui"
@@ -112,6 +113,12 @@ type window struct {
 
 func open(t *testing.T, theme string, read func(context.Context, string, []byte, func(string)) (*Model, error)) *window {
 	t.Helper()
+	return openWith(t, theme, true, read)
+}
+
+// openWith reads the file in the background unless sync is set.
+func openWith(t *testing.T, theme string, sync bool, read func(context.Context, string, []byte, func(string)) (*Model, error)) *window {
+	t.Helper()
 	w := &window{t: t, d: t.TempDir()}
 	if err := os.WriteFile(filepath.Join(w.d, "part.body"), []byte("1"), 0o644); err != nil {
 		t.Fatal(err)
@@ -123,7 +130,7 @@ func open(t *testing.T, theme string, read func(context.Context, string, []byte,
 		w.v = x.(*view)
 		return x, err
 	}
-	w.s = workbench.New(workbench.Options{Name: "tests", Project: w.d, Theme: theme, Sync: true, Tools: []workbench.Tool{workbench.FilesTool(), workbench.FileTool(viewer)}})
+	w.s = workbench.New(workbench.Options{Name: "tests", Project: w.d, Theme: theme, Sync: sync, Tools: []workbench.Tool{workbench.FilesTool(), workbench.FileTool(viewer)}})
 	c, err := workbench.NewCapture(w.s, 1300, 800, 1)
 	if err != nil {
 		t.Skip("no GPU to draw with: ", err)
@@ -433,6 +440,38 @@ func TestSides(t *testing.T) {
 			t.Errorf("y up %v: right %v, up %v, back %v", up, r, u, b)
 		}
 	}
+}
+
+// TestCancel: the window goes on while a file is read slowly, and Cancel ends
+// the reading.
+func TestCancel(t *testing.T) {
+	ended := make(chan struct{})
+	w := openWith(t, "dark", false, func(ctx context.Context, _ string, _ []byte, say func(string)) (*Model, error) {
+		defer close(ended)
+		say("Part 1 of 9")
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	until := time.Now().Add(20 * time.Second)
+	for w.node("Cancel") == nil || w.v == nil || w.v.says == "" {
+		if time.Now().After(until) {
+			t.Fatal("it does not say that it reads")
+		}
+		time.Sleep(5 * time.Millisecond)
+		w.send(nil)
+	}
+	w.save("model-reading-dark")
+	w.press("Cancel")
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the reading goes on")
+	}
+	for range 5 { // what it answers now changes nothing
+		time.Sleep(5 * time.Millisecond)
+		w.send(nil)
+	}
+	w.shows("It was cancelled.")
 }
 
 func TestReasons(t *testing.T) {

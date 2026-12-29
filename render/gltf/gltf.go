@@ -301,6 +301,8 @@ func (n *Node) RecomputeLocal() {
 // ---- raw JSON schema (the subset we read) ----
 
 type jsonDoc struct {
+	ExtensionsRequired []string `json:"extensionsRequired"`
+
 	Scene *int `json:"scene"`
 	Asset struct {
 		Generator string          `json:"generator"`
@@ -324,6 +326,9 @@ type jsonDoc struct {
 		Translation *[3]float32     `json:"translation"`
 		Rotation    *[4]float32     `json:"rotation"`
 		Scale       *[3]float32     `json:"scale"`
+		Extensions  struct {
+			Instancing *struct{} `json:"EXT_mesh_gpu_instancing"`
+		} `json:"extensions"`
 	} `json:"nodes"`
 	Animations []struct {
 		Name     string `json:"name"`
@@ -354,6 +359,7 @@ type jsonDoc struct {
 			Indices    *int           `json:"indices"`
 			Material   *int           `json:"material"`
 			Mode       *int           `json:"mode"`
+			Targets    []struct{}     `json:"targets"`
 		} `json:"primitives"`
 	} `json:"meshes"`
 	Accessors []struct {
@@ -363,6 +369,8 @@ type jsonDoc struct {
 		Normalized    bool   `json:"normalized"`
 		Count         int    `json:"count"`
 		Type          string `json:"type"`
+
+		Sparse *struct{} `json:"sparse"`
 	} `json:"accessors"`
 	BufferViews []struct {
 		Buffer     int `json:"buffer"`
@@ -463,6 +471,16 @@ const (
 // (.bin buffers, image files) referenced by URI; pass nil for
 // self-contained .glb files.
 func Parse(data []byte, resolve func(uri string) ([]byte, error)) (*Document, error) {
+	p, err := open(data, resolve, false)
+	if err != nil {
+		return nil, err
+	}
+	return p.document()
+}
+
+// open reads an asset's JSON and its buffers. careful is for one from outside:
+// it gives up with ErrLarge or ErrCompressed where that is the reason.
+func open(data []byte, resolve func(uri string) ([]byte, error), careful bool) (*parser, error) {
 	var jsonBytes, bin []byte
 	if len(data) >= 12 && string(data[:4]) == "glTF" {
 		var err error
@@ -474,9 +492,20 @@ func Parse(data []byte, resolve func(uri string) ([]byte, error)) (*Document, er
 		jsonBytes = data
 	}
 
+	// A few bytes of JSON can ask for much more memory.
+	if careful && (bytes.Count(jsonBytes, []byte{'{'}) > maxObjects || bytes.Count(jsonBytes, []byte{','}) > maxValues) {
+		return nil, ErrLarge
+	}
 	var j jsonDoc
 	if err := json.Unmarshal(jsonBytes, &j); err != nil {
 		return nil, fmt.Errorf("gltf: %w", err)
+	}
+	if careful {
+		for _, name := range j.ExtensionsRequired {
+			if name == "KHR_draco_mesh_compression" || strings.HasSuffix(name, "_meshopt_compression") {
+				return nil, ErrCompressed
+			}
+		}
 	}
 
 	// Load buffers: index 0 may be the GLB BIN chunk; others via resolve.
@@ -511,8 +540,7 @@ func Parse(data []byte, resolve func(uri string) ([]byte, error)) (*Document, er
 		}
 	}
 
-	p := &parser{j: &j, buffers: buffers, resolve: resolve}
-	return p.document()
+	return &parser{j: &j, buffers: buffers, resolve: resolve}, nil
 }
 
 func parseGLB(data []byte) (jsonChunk, binChunk []byte, err error) {
@@ -907,6 +935,25 @@ func (p *parser) document() (*Document, error) {
 		doc.Materials = append(doc.Materials, mat)
 	}
 
+	if err := p.nodes(doc); err != nil {
+		return nil, err
+	}
+	a := p.j.Asset
+	doc.Asset = Asset{Generator: a.Generator, Version: a.Version, Copyright: a.Copyright, Extras: a.Extras}
+	doc.Extras = p.j.Extras
+	var err error
+	if doc.Animations, err = p.parseAnimations(); err != nil {
+		return nil, err
+	}
+	if doc.Skins, err = p.parseSkins(); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// nodes reads the nodes and the scene that shows, and checks their
+// hierarchy.
+func (p *parser) nodes(doc *Document) error {
 	for _, n := range p.j.Nodes {
 		node := Node{Name: n.Name, Mesh: -1, Skin: -1, Children: n.Children, Local: nodeMatrix(n.Matrix, n.Translation, n.Rotation, n.Scale), Extras: n.Extras}
 		if n.Mesh != nil {
@@ -940,30 +987,14 @@ func (p *parser) document() (*Document, error) {
 	// first, and one with no scenes at all has no roots (a library of
 	// meshes, which glTF allows).
 	if p.j.Scene != nil && (sceneIdx < 0 || sceneIdx >= len(p.j.Scenes)) {
-		return nil, fmt.Errorf("gltf: scene %d out of range (%d scenes)", sceneIdx, len(p.j.Scenes))
+		return fmt.Errorf("gltf: scene %d out of range (%d scenes)", sceneIdx, len(p.j.Scenes))
 	}
 	if sceneIdx < len(p.j.Scenes) {
 		sc := p.j.Scenes[sceneIdx]
 		doc.Roots = sc.Nodes
 		doc.SceneName, doc.SceneExtras = sc.Name, sc.Extras
 	}
-	if err := doc.CheckHierarchy(); err != nil {
-		return nil, err
-	}
-	a := p.j.Asset
-	doc.Asset = Asset{Generator: a.Generator, Version: a.Version, Copyright: a.Copyright, Extras: a.Extras}
-	doc.Extras = p.j.Extras
-	anims, err := p.parseAnimations()
-	if err != nil {
-		return nil, err
-	}
-	doc.Animations = anims
-	skins, err := p.parseSkins()
-	if err != nil {
-		return nil, err
-	}
-	doc.Skins = skins
-	return doc, nil
+	return doc.CheckHierarchy()
 }
 
 func vec3s(f []float32) []core.Vec3 {
