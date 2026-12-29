@@ -31,9 +31,10 @@ const (
 
 // Viewer is what to give to workbench.FileTool.
 func Viewer() workbench.Viewer {
-	return workbench.Viewer{Name: "table", Exts: []string{".csv", ".tsv", ".tab"},
+	return workbench.Viewer{Name: "table", Exts: []string{".csv", ".tsv", ".tab"}, Raw: true,
 		New: func(d workbench.Document) (workbench.DocumentView, error) {
-			v := &view{s: d.Shell, ctx: d.Context, path: d.Path, by: -1, q: ui.NewInput(""), pointer: pointer{edge: -1}}
+			v := &view{s: d.Shell, ctx: d.Context, path: d.Path, by: -1, q: ui.NewInput(""), pointer: pointer{edge: -1},
+				how: Options{Tabs: !strings.EqualFold(filepath.Ext(d.Path), ".csv")}}
 			v.q.OnEdit(func(s string) { v.find = s; v.sort() })
 			v.q.OnSubmit(func(string) { v.leave() })
 			v.q.OnCancel(func() {
@@ -58,8 +59,8 @@ type view struct {
 	loading bool
 	err     string
 	data    *Data
-	numbers []bool // the columns with numbers only, which stand at the right
-	sep     byte   // what the user has chosen, 0 for what the file looks like
+	numbers []bool  // the columns with numbers only, which stand at the right
+	how     Options // what the user has chosen
 	titled  bool
 	title   *bool // what the user says of the first row
 
@@ -96,25 +97,31 @@ func (v *view) FileMoved(path string) { v.path = path }
 // Update reads the file's new contents. What is seen stays until they are
 // there.
 func (v *view) Update(data []byte) error {
-	sep, tabs := v.sep, v.tabs()
-	v.take(func() (*Data, error) { return Read(data, sep, tabs) })
+	o := v.how
+	v.take(func() (*Data, error) { return Read(data, o) })
 	return nil
 }
 
-func (v *view) tabs() bool { return !strings.EqualFold(filepath.Ext(v.path), ".csv") }
-
-// separate has the cells found anew.
-func (v *view) separate(sep byte) {
-	v.sep = sep
-	if v.data != nil && !v.loading { // else what is being read now is not split so
-		d, tabs := v.data, v.tabs()
-		v.take(func() (*Data, error) { return parse(d.text, d.Encoding, d.part, sep, tabs), nil })
+// choose has the file read in another way. If it is being read just now, that
+// follows.
+func (v *view) choose(o Options) {
+	was := v.how
+	v.how = o
+	if d := v.data; d != nil && !v.loading && o != was {
+		v.take(func() (*Data, error) {
+			if o.Encoding == was.Encoding {
+				n := parse(d.text, d.Encoding, d.part, o)
+				n.bytes = d.bytes
+				return n, nil
+			}
+			return d.as(o)
+		})
 	}
 }
 
 func (v *view) take(read func() (*Data, error)) {
 	v.turn++
-	turn, sep := v.turn, v.sep
+	turn, how := v.turn, v.how
 	v.loading = true
 	v.s.Background(func() func() {
 		d, err := read()
@@ -144,8 +151,9 @@ func (v *view) take(read func() (*Data, error)) {
 				v.titled = *v.title
 			}
 			v.sort()
-			if v.sep != sep { // chosen meanwhile
-				v.separate(v.sep)
+			if o := v.how; o != how { // chosen meanwhile
+				v.how = how
+				v.choose(o)
 			}
 		}
 	})
@@ -545,7 +553,7 @@ func (v *view) foot(c workbench.Colors, at string) ui.Element {
 		says = fmt.Sprintf("%d of %s", n, says)
 	}
 	foot := ui.Div().Row().CrossFill().H(24).PadXY(10, 0).Gap(12).ItemsCenter().BorderTop(1, c.Line).
-		Children(v.small(says, c.Muted), v.small(count(v.data.Cols, "column"), c.Muted), v.small(v.data.Encoding, c.Muted))
+		Children(v.small(says, c.Muted), v.small(count(v.data.Cols, "column"), c.Muted))
 	switch {
 	case v.loading:
 		foot.Children(v.small("Reading it again...", c.Muted))
@@ -569,16 +577,40 @@ func (v *view) button(label string, on bool, tip string, run func()) ui.Element 
 }
 
 func (v *view) bar(c workbench.Colors) ui.Element {
+	field := float32(200)
+	if w := v.s.PaneWidth(); w > 0 {
+		field = max(min(field, w-340), 80)
+	}
 	row := ui.Div().Row().CrossFill().H(36).PadXY(6, 0).Gap(6).ItemsCenter().BorderBottom(1, c.Line).Children(
-		ui.Input(v.q, 200).SizePx(13).Border(1, c.Outline).Bg(c.Panel).TextColor(c.Text).Placeholder("Only rows with...", c.Faint))
+		ui.Input(v.q, field).SizePx(13).Border(1, c.Outline).Bg(c.Panel).TextColor(c.Text).Placeholder("Only rows with...", c.Faint))
 	if v.by >= 0 {
 		row.Children(v.button("The file's order", false, "Sorting changes only what is seen here, not the file", func() { v.sortBy(-1, false) }))
 	}
 	row.Children(ui.Div().Grow(),
 		v.button("Titles", v.titled, "The first row has the columns' titles", v.switchTitles),
-		v.button("Cells by "+sepName(v.data.Sep), v.sep != 0, "What stands between the cells", v.chooseSep))
+		v.button("Cells by "+sepName(v.data.Sep), v.how.Sep != 0, "What stands between the cells", v.chooseSep),
+		v.button(v.data.Encoding, v.how.Encoding != "", "Letters look wrong? Choose another encoding", v.chooseEncoding))
 	return row
 }
+
+func (v *view) chooseEncoding() {
+	var items []workbench.MenuItem
+	add := func(label, name string) {
+		items = append(items, workbench.MenuItem{Label: label, Checked: v.how.Encoding == name, Run: func() {
+			o := v.how
+			o.Encoding = name
+			v.choose(o)
+		}})
+	}
+	add("As the file looks", "")
+	items = append(items, workbench.MenuItem{})
+	for _, e := range Encodings {
+		add(e+encodingHints[e], e)
+	}
+	v.s.OpenMenu(v.mx, v.my, items)
+}
+
+var encodingHints = map[string]string{"Windows-1252": " (Western Europe)", "Windows-1250": " (Central Europe)", "Windows-1251": " (Cyrillic)", "DOS 850": " (old programs)"}
 
 func (v *view) switchTitles() {
 	on := !v.titled
@@ -589,8 +621,10 @@ func (v *view) switchTitles() {
 func (v *view) chooseSep() {
 	var items []workbench.MenuItem
 	add := func(label string, sep byte) {
-		items = append(items, workbench.MenuItem{Label: label, Checked: v.sep == sep, Run: func() {
-			v.separate(sep)
+		items = append(items, workbench.MenuItem{Label: label, Checked: v.how.Sep == sep, Run: func() {
+			o := v.how
+			o.Sep = sep
+			v.choose(o)
 		}})
 	}
 	add("As the file looks", 0)

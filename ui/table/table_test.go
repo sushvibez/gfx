@@ -330,6 +330,70 @@ func TestOdd(t *testing.T) {
 	}
 }
 
+// TestCut: a file that is larger than what is read of it.
+func TestCut(t *testing.T) {
+	w := open(t, "light", "a.csv", "a,b\n", true)
+	w.file += "large.csv"
+	w.put("Part,Number\n" + strings.Repeat("a part,1\n", 20_000))
+	if err := os.Truncate(w.file, maxFile+1<<20); err != nil {
+		t.Fatal(err)
+	}
+	w.s.OpenFile(w.file)
+	w.draw()
+	w.shows("This file has 65.0 MB, and only the first 64.0 MB are read: its end is missing here.")
+	w.shows("The file is larger than what shows here: 20001 rows of it do.")
+	w.is("the last whole row", w.v.data.Cell(w.v.data.Rows()-1, 0), "a part")
+	w.save("table-cut")
+}
+
+// TestText: the same file as text and back. What is typed there shows in the
+// table before it is saved, and saving keeps the file's encoding.
+func TestText(t *testing.T) {
+	for name, enc := range map[string]string{"Windows-1252": "Part;Price\r\nM\xfcller;1,50\r\n", "UTF-16": wide("Part;Price\r\nMüller;1,50\r\n"), "UTF-8": "Part;Price\r\nMüller;1,50\r\n"} {
+		w := open(t, "dark", "parts.csv", enc, true)
+		v := w.v
+		w.shows(name)
+		w.is(name, w.column(0), "Müller")
+		v.sortBy(1, true)
+		w.press("Show the text")
+		if w.node("Titles") != nil {
+			t.Error("the table still shows")
+		}
+		w.key(app.KeyEvent{Key: app.KeyEnd, Ctrl: true})
+		w.write("Öl;2,25")
+		w.press("Show the table")
+		if w.v != v {
+			t.Error("it is another table")
+		}
+		w.is(name+", typed", w.column(0), "Öl Müller") // sorted as before
+		w.shows(name)
+		if !w.s.RunCommand("file.save") {
+			t.Fatal("it can't be saved")
+		}
+		w.draw()
+		data, err := os.ReadFile(w.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(string(data), enc) || len(data) == len(enc) {
+			t.Errorf("%s: saved as %q", name, data)
+		}
+	}
+}
+
+// TestEncoding: another one can be chosen, and the first again.
+func TestEncoding(t *testing.T) {
+	w := open(t, "light", "parts.csv", "Part,Price\n\xe8\xb5p,1\n\xf8,2\n", true)
+	w.is("as it looks", w.column(0), "èµp ø")
+	w.press("Windows-1252")
+	w.save("table-encodings")
+	w.press("Windows-1250 (Central Europe)")
+	w.is("chosen", w.column(0), "čµp ř")
+	w.press("Windows-1250")
+	w.press("As the file looks")
+	w.is("as it looks again", w.column(0), "èµp ø")
+}
+
 // TestInTheBackground: as in a real window, the file is read and sorted beside
 // the drawing; it is read again when it changes, and closing ends it.
 func TestInTheBackground(t *testing.T) {
@@ -364,8 +428,9 @@ func TestInTheBackground(t *testing.T) {
 		t.Errorf("%s is the sixth", n)
 	}
 	v.on, v.from, v.to = true, cell{5, 0}, cell{5, 0}
-	v.separate(';')
-	v.separate(',')
+	v.choose(Options{Sep: ';'})
+	v.choose(Options{Sep: ',', Encoding: "Windows-1250"})
+	v.choose(Options{Sep: ','})
 	wait("the separators", rest)
 	if v.data.Sep != ',' || v.data.Cols != 2 {
 		t.Errorf("%q, %d columns", v.data.Sep, v.data.Cols)

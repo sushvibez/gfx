@@ -6,15 +6,26 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf16"
 )
 
 func read(t testing.TB, s string) *Data {
 	t.Helper()
-	d, err := Read([]byte(s), 0, false)
+	d, err := Read([]byte(s), Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return d
+}
+
+// wide is a text in UTF-16, with its mark.
+func wide(s string) string {
+	b := []byte{0xff, 0xfe}
+	for _, u := range utf16.Encode([]rune(s)) {
+		b = append(b, byte(u), byte(u>>8))
+	}
+	return string(b)
 }
 
 func all(d *Data) (out [][]string) {
@@ -48,6 +59,12 @@ func TestRead(t *testing.T) {
 		{"tabs", "a\tb, c\n1\t2\n", '\t', "a|b, c/1|2"},
 		{"bars", "a|b\n1|2\n", '|', "a|b/1|2"},
 		{"it says so", "sep=;\na,b;c\n", ';', "a,b|c"},
+		{"single quotes", "'Refs';'Value'\n'R1;R2';'10 k'\n'C1';'it''s'\n", ';', "Refs|Value/R1;R2|10 k/C1|it's"},
+		{"an apostrophe", "'tis,b\n'0402,2\n", ',', "'tis|b/'0402|2"},
+		{"a spreadsheet's semicolons", "sep=;\r\nTeil;Preis;Notiz\r\nA;1,50;\"eins\nzwei\"\r\nB;1.234,50;\"a;b\"\r\n", ';', "Teil|Preis|Notiz/A|1,50|eins\nzwei/B|1.234,50|a;b"},
+		{"the same without the first line", "\ufeffTeil;Preis;Notiz\r\nA;1,50;\"eins\r\nzwei\"\r\n", ';', "Teil|Preis|Notiz/A|1,50|eins\r\nzwei"},
+		{"decimal commas in quotes", "Part,Price\r\nA,\"1,50\"\r\nB,\"2,25\"\r\n", ',', "Part|Price/A|1,50/B|2,25"},
+		{"a spreadsheet's Unicode text", wide("Part\tPrice\r\nµ, \U0001d11e\t1,50\r\n\"a\nb\"\t2\r\n"), '\t', "Part|Price/µ, \U0001d11e|1,50/a\nb|2"},
 		{"references", "Refs,Value\n\"R1,R2\",10k\n\"C1,C2,C3\",100n\n", ',', "Refs|Value/R1,R2|10k/C1,C2,C3|100n"},
 		{"rows of all lengths", "a,b,c\n1\n1,2,3,4\n1,2,3\n", ',', "a|b|c/1/1|2|3|4/1|2|3"},
 		{"one column", "a\nb\n", ',', "a/b"},
@@ -70,15 +87,28 @@ func TestRead(t *testing.T) {
 	}{
 		{"10 \xb5F,\x80\n", "Windows-1252", "10 µF"},
 		{"\xff\xfeX\x00,\x00Y\x00", "UTF-16", "X"},
-		{"\xfe\xff\x00X\x00,\x00Y", "UTF-16", "X"},
+		{"\xfe\xff\x00X\x00,\x00Y", "UTF-16 BE", "X"},
+		{"X\x00,\x00Y\x00\n\x00", "UTF-16", "X"}, // without a mark
+		{"\x00X\x00,\x00Y\x00\n", "UTF-16 BE", "X"},
 		{"10 µF,x\n", "UTF-8", "10 µF"},
 	} {
 		if d := read(t, c.file); d.Encoding != c.enc || d.Cell(0, 0) != c.cell {
 			t.Errorf("%q: %s, %q", c.file, d.Encoding, d.Cell(0, 0))
 		}
 	}
-	if _, err := Read([]byte("PK\x03\x04\x00\x00"), 0, false); err == nil {
+	if _, err := Read([]byte("PK\x03\x04\x00\x00"), Options{}); err == nil {
 		t.Error("a file that is not text is read")
+	}
+	// Another encoding, and back: nothing of the file is lost by a wrong one.
+	d := read(t, "\xf8 6,\xb5,\xe8\n")
+	for _, x := range [][2]string{{"Windows-1250", "ř 6|µ|č"}, {"Windows-1251", "ш 6|µ|и"}, {"DOS 850", "° 6|Á|Þ"}, {"UTF-16", ""}, {"UTF-8", "\xf8 6|\xb5|\xe8"}, {"UTF-16 BE", ""}, {"", "ø 6|µ|è"}} {
+		var err error
+		if d, err = d.as(Options{Encoding: x[0], Sep: ','}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(all(d)[0], "|"); x[1] != "" && got != x[1] {
+			t.Errorf("%s: %q, want %q", x[0], got, x[1])
+		}
 	}
 }
 
@@ -147,11 +177,11 @@ func TestOrder(t *testing.T) {
 
 func TestLimits(t *testing.T) {
 	// The beginning of a larger file ends in the middle of a letter.
-	d, err := readPart([]byte("a,b\n1,µ\n2,µ\n"), 12, 0, false)
+	d, err := readPart([]byte("a,b\n1,µ\n2,µ\n"), 12, Options{})
 	if err != nil || !d.Cut || d.Encoding != "UTF-8" || d.Rows() != 2 || len(d.notes()) != 1 {
 		t.Errorf("%v, %+v", err, d)
 	}
-	if d = parse(d.text, d.Encoding, d.part, ';', false); !d.Cut {
+	if d = parse(d.text, d.Encoding, d.part, Options{Sep: ';'}); !d.Cut {
 		t.Error("with another separator it is not said")
 	}
 	d = read(t, strings.Repeat("x", 10)+strings.Repeat(",y", 3*maxCols)+"\n1,2\n")
@@ -164,6 +194,29 @@ func TestLimits(t *testing.T) {
 	}
 }
 
+// TestSlow: nothing takes time beyond a file's length.
+func TestSlow(t *testing.T) {
+	for _, s := range []string{"\"", "\"\"", "'", ",", "\n", "\r\n", "a\n", "\"\n", "\"a\",", "\"a\n", ",\"", "';", "'a'\n", "1,2\n", "R1 2,", "\x00a", "\xe8,", "0"} {
+		start := time.Now()
+		d, err := Read([]byte("a,b\n"+strings.Repeat(s, 4<<20/len(s))), Options{})
+		if err != nil {
+			continue
+		}
+		read := time.Since(start)
+		d.Titled()
+		d.Numbers(1)
+		d.Order(1, 0, true, "1")
+		d.Order(1, 0, true, "")
+		all := time.Since(start)
+		if testing.Verbose() {
+			t.Logf("%-8q %7d rows %4d columns: read %v, all %v", s, d.Rows(), d.Cols, read.Round(time.Millisecond), all.Round(time.Millisecond))
+		}
+		if all > 20*time.Second {
+			t.Errorf("4 MB of %q take %v", s, all)
+		}
+	}
+}
+
 // FuzzRead: no file brings it down, and one that is well made has the cells
 // that Go's own reader finds.
 func FuzzRead(f *testing.F) {
@@ -171,7 +224,12 @@ func FuzzRead(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		d, err := Read([]byte(s), 0, false)
+		for _, e := range Encodings {
+			if _, err := Read([]byte(s), Options{Encoding: e}); err != nil {
+				t.Errorf("%q in %s: %v", s, e, err)
+			}
+		}
+		d, err := Read([]byte(s), Options{})
 		if err != nil {
 			return
 		}
@@ -180,7 +238,7 @@ func FuzzRead(f *testing.F) {
 			d.Order(0, c, c%2 == 0, "")
 		}
 		got := all(d)
-		if d.Encoding != "UTF-8" || strings.ContainsAny(s, "\r\ufeff") || strings.HasPrefix(strings.ToLower(s), "sep=") {
+		if d.quote != '"' || d.Encoding != "UTF-8" || strings.ContainsAny(s, "\r\ufeff") || strings.HasPrefix(strings.ToLower(s), "sep=") {
 			return
 		}
 		r := csv.NewReader(strings.NewReader(s))

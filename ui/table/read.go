@@ -3,14 +3,11 @@ package table
 import (
 	"bytes"
 	"cmp"
-	"encoding/binary"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -34,37 +31,51 @@ type Data struct {
 	Cut      bool   // there is more than the limits allow
 
 	text  string
+	quote byte
+	bytes []byte   // the file's own, to read it in another encoding; nil if text has them
 	part  bool     // text is only the beginning of the file
 	rows  []uint32 // where a row begins in cells; one more at the end
 	cells []uint32 // where a cell begins in text, and for each row where the one after its last would
 	lines []uint32 // the line of the file that a row begins at, from 1
 }
 
-var errBinary = errors.New("it is not made of text")
-
-// Read reads a file. sep is what stands between the cells, 0 to find that
-// out; tabs says that the file's name speaks for tabs.
-func Read(data []byte, sep byte, tabs bool) (*Data, error) {
-	return readPart(data, maxFile, sep, tabs)
+// Options are how to read a file.
+type Options struct {
+	Sep      byte   // what stands between the cells, 0 to find that out
+	Encoding string // one of Encodings, "" to find it out
+	Tabs     bool   // the file's name speaks for tabs
 }
 
-func readPart(data []byte, limit int, sep byte, tabs bool) (*Data, error) {
+// Read reads a file. It keeps data unless that is UTF-8.
+func Read(data []byte, o Options) (*Data, error) { return readPart(data, maxFile, o) }
+
+func readPart(data []byte, limit int, o Options) (*Data, error) {
 	part := len(data) >= limit
 	if part { // without the last line, which may be cut, and in the middle of a letter
 		data = data[:limit]
-		data = data[:bytes.LastIndexByte(data, '\n')+1]
+		if i := bytes.LastIndexAny(data, "\r\n"); i >= 0 {
+			data = data[:i+1]
+		}
 	}
-	text, enc, err := decode(data)
+	return readAll(data, part, o)
+}
+
+// readAll: part is that data is not all of the file.
+func readAll(data []byte, part bool, o Options) (*Data, error) {
+	text, enc, err := decode(data, o.Encoding)
 	if err != nil {
 		return nil, err
 	}
-	return parse(text, enc, part, sep, tabs), nil
+	d := parse(text, enc, part, o)
+	if enc != "UTF-8" { // else the text is the same bytes
+		d.bytes = data
+	}
+	return d, nil
 }
 
-// parse: part is that the text is not all of the file.
-func parse(text, enc string, part bool, sep byte, tabs bool) *Data {
+func parse(text, enc string, part bool, o Options) *Data {
 	d := &Data{Encoding: enc, text: text, part: part, Cut: part}
-	from := 0
+	sep, from := o.Sep, 0
 	// Spreadsheets may say it themselves, in a line that is no row.
 	if l, _, _ := strings.Cut(text, "\n"); len(l) < 8 {
 		if s := strings.TrimSuffix(l, "\r"); len(s) == 5 && strings.EqualFold(s[:4], "sep=") {
@@ -74,8 +85,9 @@ func parse(text, enc string, part bool, sep byte, tabs bool) *Data {
 			}
 		}
 	}
+	d.quote = quoteOf(text[from:])
 	if sep == 0 {
-		sep = separator(text[from:], tabs)
+		sep = separator(text[from:], d.quote, o.Tabs)
 	}
 	d.Sep = sep
 	d.split(from, maxRows)
@@ -83,54 +95,23 @@ func parse(text, enc string, part bool, sep byte, tabs bool) *Data {
 	return d
 }
 
-// decode makes UTF-8 of a file's bytes.
-func decode(b []byte) (string, string, error) {
-	switch {
-	case bytes.HasPrefix(b, []byte{0xef, 0xbb, 0xbf}):
-		b = b[3:]
-	case bytes.HasPrefix(b, []byte{0xff, 0xfe}):
-		return wide(b[2:], binary.LittleEndian), "UTF-16", nil
-	case bytes.HasPrefix(b, []byte{0xfe, 0xff}):
-		return wide(b[2:], binary.BigEndian), "UTF-16", nil
+// as reads the same file in another way.
+func (d *Data) as(o Options) (*Data, error) {
+	b := d.bytes
+	if b == nil {
+		b = []byte(d.text)
 	}
-	if bytes.IndexByte(b[:min(len(b), 64<<10)], 0) >= 0 {
-		return "", "", errBinary
-	}
-	if utf8.Valid(b) {
-		return string(b), "UTF-8", nil
-	}
-	var s strings.Builder
-	s.Grow(len(b) + len(b)/8)
-	for _, c := range b {
-		if c >= 0x80 && c < 0xa0 {
-			s.WriteRune(western[c-0x80])
-		} else {
-			s.WriteRune(rune(c))
-		}
-	}
-	return s.String(), "Windows-1252", nil
+	return readAll(b, d.part, o)
 }
-
-func wide(b []byte, order binary.ByteOrder) string {
-	u := make([]uint16, len(b)/2)
-	for i := range u {
-		u[i] = order.Uint16(b[2*i:])
-	}
-	return string(utf16.Decode(u))
-}
-
-// western are the characters of Windows-1252 from 0x80 on.
-var western = [32]rune{0x20ac, 0xfffd, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0xfffd, 0x17d, 0xfffd,
-	0xfffd, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0xfffd, 0x17e, 0x178}
 
 // separator is the one that most rows of the beginning agree on.
-func separator(text string, tabs bool) byte {
+func separator(text string, quote byte, tabs bool) byte {
 	best, most := byte(','), 0.0
 	if tabs {
 		best = '\t'
 	}
 	for _, sep := range []byte{',', ';', '\t', '|'} {
-		d := &Data{Sep: sep, text: text[:min(len(text), 256<<10)]}
+		d := &Data{Sep: sep, quote: quote, text: text[:min(len(text), 256<<10)]}
 		d.split(0, 200)
 		n := len(d.rows) - 1
 		if len(d.text) < len(text) && n > 1 {
@@ -150,6 +131,19 @@ func separator(text string, tabs bool) byte {
 		}
 	}
 	return best
+}
+
+// quoteOf is what is around cells: ", or ' if the first line begins with a
+// cell in those and ends with one, as some programs write them.
+func quoteOf(text string) byte {
+	l, _, _ := strings.Cut(text, "\n")
+	if l = strings.TrimSuffix(l, "\r"); len(l) < 2 || l[0] != '\'' || l[len(l)-1] != '\'' || strings.Count(l, "'")%2 == 1 {
+		return '"'
+	}
+	if end := strings.IndexByte(l[1:], '\'') + 2; end < len(l) && !strings.ContainsRune(",;\t|", rune(l[end])) {
+		return '"'
+	}
+	return '\''
 }
 
 // split finds the rows and cells from a place in the text on.
@@ -201,10 +195,10 @@ func (d *Data) split(at, limit int) {
 // cell returns where the cell that begins at a place ends.
 func (d *Data) cell(at int, line *uint32) int {
 	s := d.text
-	if at < len(s) && s[at] == '"' {
+	if at < len(s) && s[at] == d.quote {
 		from := *line
 		for i := at + 1; ; i++ {
-			n := strings.IndexByte(s[i:], '"')
+			n := strings.IndexByte(s[i:], d.quote)
 			if n < 0 {
 				if d.Open == 0 {
 					d.Open = int(from)
@@ -213,7 +207,7 @@ func (d *Data) cell(at int, line *uint32) int {
 				return len(s)
 			}
 			*line += uint32(strings.Count(s[i:i+n], "\n"))
-			if i += n; i+1 < len(s) && s[i+1] == '"' {
+			if i += n; i+1 < len(s) && s[i+1] == d.quote {
 				i++
 				continue
 			}
@@ -254,12 +248,12 @@ func (d *Data) Width(r int) int { return int(d.rows[r+1]-d.rows[r]) - 1 }
 func (d *Data) Line(r int) int { return int(d.lines[r]) }
 
 // Cell is the text of a cell, "" where a row has none.
-func (d *Data) Cell(r, c int) string { return unquote(d.raw(r, c)) }
+func (d *Data) Cell(r, c int) string { return unquote(d.raw(r, c), d.quote) }
 
 // line is a cell in one line, and not all of a very long one.
 func (d *Data) line(r, c int) string {
 	s := d.raw(r, c)
-	return line(unquote(s[:min(len(s), 2*most+8)]))
+	return line(unquote(s[:min(len(s), 2*most+8)], d.quote))
 }
 
 // raw is a cell with its quotes.
@@ -271,25 +265,25 @@ func (d *Data) raw(r, c int) string {
 	return d.text[d.cells[i]:min(int(d.cells[i+1])-1, len(d.text))]
 }
 
-func unquote(s string) string {
-	if s == "" || s[0] != '"' {
+func unquote(s string, quote byte) string {
+	if s == "" || s[0] != quote {
 		return s
 	}
 	s = s[1:]
 	// What follows the closing quote belongs to the cell too, wrong as it is.
-	if s != "" && strings.IndexByte(s, '"') == len(s)-1 {
+	if s != "" && strings.IndexByte(s, quote) == len(s)-1 {
 		return s[:len(s)-1]
 	}
 	var b strings.Builder
 	for in := true; s != ""; {
-		n := strings.IndexByte(s, '"')
+		n := strings.IndexByte(s, quote)
 		if !in || n < 0 {
 			b.WriteString(s)
 			break
 		}
 		b.WriteString(s[:n])
-		if s = s[n+1:]; s != "" && s[0] == '"' {
-			b.WriteByte('"')
+		if s = s[n+1:]; s != "" && s[0] == quote {
+			b.WriteByte(quote)
 			s = s[1:]
 		} else {
 			in = false
