@@ -113,7 +113,7 @@ func TestPrintFiles(t *testing.T) {
 	if len(m.Parts) != 1 || m.Parts[0].Name != "Box" || m.Unit != "" || len(m.Units) == 0 || fact(m.Facts, "Surface") != "Closed" || len(m.Missing) != 0 {
 		t.Errorf("%+v", m)
 	}
-	if m, err = parse(t, "two.stl", solid("a", 1, 2, 3)+solid("", 1, 1, 1)); err != nil || len(m.Parts) != 2 || m.Parts[0].Name != "a" || m.Parts[1].Name != "" || fact(m.Facts, "Surface") != "All closed" {
+	if m, err = parse(t, "two.stl", solid("a", 1, 2, 3)+solid("", 1, 1, 1)); err != nil || len(m.Parts) != 2 || m.Parts[0].Name != "a" || m.Parts[1].Name != "" || fact(m.Facts, "Surface") != "All sound" {
 		t.Errorf("%v, %+v", err, m)
 	}
 	if m, err = parse(t, "a.3mf", plateFile(t, "")); err != nil {
@@ -127,6 +127,61 @@ func TestPrintFiles(t *testing.T) {
 	}
 	if m, err = parse(t, "a.3mf", plateFile(t, `unit="inch" requiredextensions="x" xmlns:x="http://example.com/x"`)); err != nil || m.Note == "" || !slices.Contains(m.Missing, "What the extension http://example.com/x adds") || fact(m.Facts, "Unit") != "inch in the file" {
 		t.Errorf("%v, %+v", err, m)
+	}
+}
+
+// TestPrintNotes: what may be another shape than it is meant to be says so.
+func TestPrintNotes(t *testing.T) {
+	const slice = `xmlns:s="http://schemas.microsoft.com/3dmanufacturing/slice/2015/07" `
+	open := strings.Replace(grid(1, 1, 1, ""), `<triangle v1="0" v2="2" v3="3"/>`, "", 1)
+	for name, x := range map[string][4]string{ // attributes of the model and of the object, the note, what is missing
+		"plain":       {"", "", "", ""},
+		"slices":      {slice, `s:slicestackid="1"`, "in layers", "Layers for the printer"},
+		"coarse":      {slice, `s:slicestackid="1" s:meshresolution="lowres"`, "coarse or altered", "Layers for the printer"},
+		"recommended": {slice + `recommendedextensions="s"`, "", "", "What the recommended extension http://schemas.microsoft.com/3dmanufacturing/slice/2015/07"},
+		"odd type":    {"", `name="Arm" type="tool"`, "", "Arm: it may be no part: the file uses an unknown word for it. It shows"},
+		"no colour":   {"", `pid="4" pindex="0"`, "", "Some colours"},
+	} {
+		m, err := parse(t, "a.3mf", threeMF(t, x[0], `<object id="1" `+x[1]+`>`+grid(1, 1, 1, "")+`</object>`, `<item objectid="1"/>`))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if (m.Note == "") != (x[2] == "") || !strings.Contains(m.Note, x[2]) || (len(m.Missing) == 0) != (x[3] == "") || !strings.Contains(strings.Join(m.Missing, "; "), x[3]) {
+			t.Errorf("%s: %q, %q", name, m.Note, m.Missing)
+		}
+	}
+	// A surface may be open.
+	m, err := parse(t, "a.3mf", threeMF(t, "", `<object id="1">`+grid(1, 1, 1, "")+`</object><object id="2" type="surface" partnumber="A-7">`+open+`</object>`, `<item objectid="1"/><item objectid="2"/>`))
+	if err != nil || fact(m.Facts, "Surface") != "All sound" || fact(m.Parts[1].Facts, "Surface") != "Open at 3 edges" || fact(m.Parts[1].Facts, "Part number") != "A-7" {
+		t.Errorf("%v, %+v", err, m)
+	}
+}
+
+// TestPrintSamples makes pictures of the files that MESH_SAMPLES lists.
+func TestPrintSamples(t *testing.T) {
+	list, out := filepath.SplitList(os.Getenv("MESH_SAMPLES")), os.Getenv("MESH_SHOTS")
+	if len(list) == 0 || out == "" {
+		t.Skip("MESH_SAMPLES lists no files, or MESH_SHOTS names no folder")
+	}
+	for _, path := range list {
+		s := workbench.New(workbench.Options{Name: "tests", Project: filepath.Dir(path), Theme: "light", Sync: true, Tools: []workbench.Tool{workbench.FilesTool(), workbench.FileTool(Viewer())}})
+		c, err := workbench.NewCapture(s, 1300, 800, 1)
+		if err != nil {
+			t.Skip("no GPU to draw with: ", err)
+		}
+		s.OpenFile(path)
+		for range 3 {
+			if err := c.Send(nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.Save(filepath.Join(out, "sample-"+title(path)+".png")); err != nil {
+			t.Error(err)
+		}
+		if err := c.Close(); err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -229,7 +284,7 @@ func TestPrintViewer(t *testing.T) {
 			}
 		}
 	}
-	show("holder.3mf", "mesh-3mf-dark", "dark", "Size 80 x 50 x 21 mm", "Triangles 36", "Hide Plate", "Hide Peg", "Surface All closed", "Leg: support for printing, not shown")
+	show("holder.3mf", "mesh-3mf-dark", "dark", "Size 80 x 50 x 21 mm", "Triangles 36", "Hide Plate", "Hide Peg", "Surface All sound", "Leg: support for printing, not shown")
 	show("holder.3mf", "mesh-3mf-light", "light")
 	show("block.stl", "mesh-stl-dark", "dark", "Size 40 x 30 x 20", "Triangles 11", "Hide Block", "Surface Open at 3 edges", "Unit The file names no unit")
 	show("block.stl", "mesh-stl-light", "light")

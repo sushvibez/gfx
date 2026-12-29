@@ -25,8 +25,12 @@ type pack struct {
 }
 
 // clean makes the name of a part comparable: names differ in more than large and
-// small letters, and begin at the package's root.
+// small letters, and begin at the package's root. "%20" is a blank, in the ZIP
+// file as well as where a part is referred to; programs mix the two.
 func clean(name string) string {
+	if s, err := url.PathUnescape(name); err == nil {
+		name = s
+	}
 	return strings.ToLower(path.Clean("/" + name))
 }
 
@@ -74,17 +78,15 @@ func (p *pack) relations() error {
 		if e.Name.Local != "Relationship" || attr(e, "TargetMode") == "External" {
 			return nil
 		}
-		target := attr(e, "Target")
-		if u, err := url.PathUnescape(target); err == nil {
-			target = u
-		}
+		target := clean(attr(e, "Target"))
 		switch attr(e, "Type") {
 		case relModel:
-			if p.main == "" {
-				p.main = clean(target)
+			if p.main != "" && p.main != target {
+				return errors.New("it names two main models")
 			}
+			p.main = target
 		case relKeystore:
-			keys = clean(target)
+			keys = target
 		}
 		return nil
 	}, nil)

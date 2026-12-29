@@ -73,10 +73,15 @@ func readSTL(ctx context.Context, path string, data []byte) (*model.Model, error
 	return m, nil
 }
 
-var hidden = map[threemf.Kind]string{
-	threemf.Support: "Support for printing, not shown", threemf.Modifier: "Settings for a part of the shape, not shown",
-	threemf.Negative: "Cut away from a part, but not here", threemf.Other: "An object that is no part, not shown",
+var hidden = map[threemf.Kind]string{threemf.Support: "Support for printing, not shown", threemf.Other: "An object that is no part, not shown"}
+
+// roles say what a part may be instead of one.
+var roles = map[threemf.Kind]string{
+	threemf.Support: "Seems to be a support for printing", threemf.Modifier: "Seems to be only a region with settings",
+	threemf.Negative: "Seems to be cut away from the others", threemf.Unclear: "It may be no part: the file uses an unknown word for it",
 }
+
+const maxRoles = 20 // that are listed
 
 func read3MF(ctx context.Context, path string, data []byte) (*model.Model, error) {
 	x, err := threemf.Read(ctx, data, model.Triangles)
@@ -100,19 +105,36 @@ func read3MF(ctx context.Context, path string, data []byte) (*model.Model, error
 	if x.Unit != "millimeter" {
 		m.Facts = append(m.Facts, model.Fact{Name: "Unit", Value: x.Unit + " in the file"})
 	}
+	unsure := 0
 	for i := range x.Parts {
 		p := &x.Parts[i]
 		out := model.Part{Name: plain(p.Name, 80), Points: p.Points, Color: rgb(p.Color), Colors: p.Colors, Triangles: p.Triangles}
 		if out.Name == "" && len(x.Parts) == 1 {
 			out.Name = title(path)
 		}
+		if s := roles[p.Role]; s != "" {
+			out.Facts = append(out.Facts, model.Fact{Name: "Role", Value: s})
+			if unsure++; unsure <= maxRoles {
+				name := out.Name
+				if name == "" {
+					name = "Part " + strconv.Itoa(i+1)
+				}
+				m.Missing = append(m.Missing, name+": "+strings.ToLower(s[:1])+s[1:]+". It shows, for that is not certain")
+			}
+		}
+		if s := plain(p.Number, 80); s != "" {
+			out.Facts = append(out.Facts, model.Fact{Name: "Part number", Value: s})
+		}
 		if len(p.In) > 0 {
 			out.Facts = append(out.Facts, model.Fact{Name: "In", Value: plain(strings.Join(p.In[:min(len(p.In), 8)], " / "), 200)})
 		}
 		if p.Surface {
-			out.Facts = append(out.Facts, model.Fact{Name: "Kind", Value: "Surface, not a solid"})
+			out.Facts = append(out.Facts, bare)
 		}
 		m.Parts = append(m.Parts, out)
+	}
+	if unsure > maxRoles {
+		m.Missing = append(m.Missing, "and "+strconv.Itoa(unsure-maxRoles)+" more parts that may be none: click one to see")
 	}
 	for _, s := range x.Broken {
 		m.Missing = append(m.Missing, "Left out: "+plain(s, 200))
@@ -148,10 +170,14 @@ func read3MF(ctx context.Context, path string, data []byte) (*model.Model, error
 	if x.Unplaced > 0 {
 		m.Missing = append(m.Missing, count(x.Unplaced, "object that is not on the build plate", "objects that are not on the build plate"))
 	}
+	if x.Off > 0 {
+		m.Missing = append(m.Missing, count(x.Off, "object", "objects")+" marked as not to be printed. Such ones show")
+	}
 	for _, s := range []struct {
 		on   bool
 		says string
 	}{
+		{x.Lost, "Some colours: the file refers to ones that are not there, or there twice"},
 		{x.Textures, "Pictures on the surfaces (textures)"}, {x.Mixed, "Colours mixed from several materials"}, {x.Transparent, "Transparency: such parts show as solid"},
 		{x.Beams, "Lattices of beams"}, {x.Slices, "Layers for the printer: the meshes beside them show"},
 	} {
@@ -162,8 +188,16 @@ func read3MF(ctx context.Context, path string, data []byte) (*model.Model, error
 	for _, name := range x.Required {
 		m.Missing = append(m.Missing, "What the extension "+plain(name, 100)+" adds")
 	}
-	if len(x.Required) > 0 {
-		m.Note = "This file needs an extension that is not known here. The model may lack something, or look other than it is meant to."
+	for _, name := range x.Recommended {
+		m.Missing = append(m.Missing, "What the recommended extension "+plain(name, 100)+" adds")
+	}
+	switch {
+	case x.StandIns:
+		m.Note = "The file calls its meshes coarse or altered, or has others in their place. The true shape may be another one."
+	case x.Slices:
+		m.Note = "The true shape is in layers, which are not read. What shows is the mesh beside them, which may be no more than a box."
+	case len(x.Required) > 0:
+		m.Note = "This file needs an extension that is not read here. The model may lack something, or look other than it is meant to."
 	}
 	return m, nil
 }

@@ -21,8 +21,13 @@ const (
 	nsSets       = "http://schemas.microsoft.com/3dmanufacturing/trianglesets/2021/07"
 )
 
-// known are the extensions that change nothing in a Model that is not told.
-var known = []string{nsCore, nsProduction, nsMaterial, nsBeams, nsBalls, nsSlice, nsSecure, nsSets}
+// nsAlternatives is of the Production extension, too.
+const nsAlternatives = "http://schemas.microsoft.com/3dmanufacturing/production/alternatives/2021/04"
+
+// known are the extensions that are read, or change no shape: of materials only
+// plain colours are read and the rest is told, what is encrypted is refused, and
+// sets only group triangles.
+var known = []string{nsCore, nsProduction, nsMaterial, nsSecure, nsSets}
 
 var units = map[string]float64{"micron": 0.001, "millimeter": 1, "centimeter": 10, "inch": 25.4, "foot": 304.8, "meter": 1000}
 
@@ -79,8 +84,12 @@ type thing struct {
 	kind      string // as the file has it
 	pid       uint32 // 0 for none
 	pindex    int32
+	number    string // the part number
 	mesh      *grid
 	uses      []use
+	composed  bool   // it has a list of components
+	mixed     bool   // these are in several parts of the package
+	beams     bool   // its mesh has a lattice of beams
 	shapeless string // the tag that stands where its shape should
 
 	made   bool
@@ -114,8 +123,10 @@ type groupKind uint8
 
 const (
 	plainColors groupKind = iota
+	materials             // one to a triangle, never a gradient
 	pictures
 	mixtures
+	unclear // two groups have its number
 )
 
 type group struct {
@@ -164,7 +175,7 @@ func placeOf(s string) (out place, err error) {
 	if s == "" {
 		return here, nil
 	}
-	f := strings.Fields(s[:min(len(s), 1000)])
+	f := strings.Fields(s[:min(len(s), 10_000)])
 	if len(f) != 12 {
 		return out, errors.New("its place is not 12 numbers")
 	}
@@ -198,7 +209,7 @@ func (r *reader) file(name string) (*file, error) {
 	}
 	f := &file{objects: map[uint32]*thing{}, groups: map[uint32]*group{}}
 	r.files[name] = f
-	p := &parser{r: r, f: f}
+	p := &parser{r: r, f: f, main: name == r.pkg.main}
 	f.err = r.pkg.scan(name, maxText, p.start, p.end)
 	if f.err == nil && f.unit == "" {
 		f.err = fmt.Errorf("threemf: %s: it is no 3MF model", name)
@@ -213,6 +224,7 @@ func (r *reader) file(name string) (*file, error) {
 type parser struct {
 	r     *reader
 	f     *file
+	main  bool // it is the package's main model
 	stack []tag
 	thing *thing
 	group *group
@@ -254,9 +266,15 @@ func (p *parser) start(_ *scan, e xml.StartElement) error {
 		if is == item {
 			p.f.build = append(p.f.build, u)
 		} else {
-			p.thing.uses = append(p.thing.uses, u)
+			t := p.thing
+			t.mixed = t.mixed || len(t.uses) > 0 && t.uses[0].path != u.path
+			t.uses = append(t.uses, u)
 		}
-	case basematerials, colorgroup:
+	case components:
+		p.thing.composed = true
+	case basematerials:
+		return p.newGroup(e, materials)
+	case colorgroup:
 		return p.newGroup(e, plainColors)
 	case base:
 		return p.color(attr(e, "displaycolor"))
@@ -269,6 +287,8 @@ func (p *parser) start(_ *scan, e xml.StartElement) error {
 // foreign looks at tags that are not read for what they are.
 func (p *parser) foreign(in tag, e xml.StartElement) error {
 	switch {
+	case len(p.stack) == 1 && e.Name.Local == "model":
+		return fmt.Errorf("it is no 3MF model of a kind that is known: %.100q", e.Name.Space)
 	case len(p.stack) == 1:
 		return errors.New("it is no 3MF model")
 	case in == resources && e.Name.Space == nsMaterial:
@@ -278,10 +298,12 @@ func (p *parser) foreign(in tag, e xml.StartElement) error {
 		case "compositematerials", "multiproperties":
 			return p.newGroup(e, mixtures)
 		}
-	case in == object && p.thing.shapeless == "":
+	case in == object && e.Name.Space == nsAlternatives:
+		p.r.out.StandIns = true
+	case in == object && e.Name.Space != nsCore && p.thing.shapeless == "":
 		p.thing.shapeless = short(e.Name.Local)
 	case in == mesh && (e.Name.Space == nsBeams || e.Name.Space == nsBalls):
-		p.r.out.Beams = true
+		p.r.out.Beams, p.thing.beams = true, true
 	}
 	return nil
 }
@@ -294,18 +316,24 @@ func (p *parser) model(e xml.StartElement) error {
 	if units[p.f.unit] == 0 {
 		return fmt.Errorf("its unit %.20q is not known", p.f.unit)
 	}
-	for _, prefix := range strings.Fields(attr(e, "requiredextensions")) {
+	extensions(e, "requiredextensions", &p.r.out.Required)
+	extensions(e, "recommendedextensions", &p.r.out.Recommended)
+	return nil
+}
+
+// extensions adds those of a list, which has their prefixes, that are not read.
+func extensions(e xml.StartElement, list string, out *[]string) {
+	for _, prefix := range strings.Fields(attr(e, list)) {
 		name := prefix
 		for _, a := range e.Attr {
 			if a.Name.Space == "xmlns" && a.Name.Local == prefix {
 				name = a.Value
 			}
 		}
-		if out := p.r.out; !slices.Contains(known, name) && !slices.Contains(out.Required, name) && len(out.Required) < maxBroken {
-			out.Required = append(out.Required, name)
+		if name = short(name); !slices.Contains(known, name) && !slices.Contains(*out, name) && len(*out) < maxBroken {
+			*out = append(*out, name)
 		}
 	}
-	return nil
 }
 
 // short is a text to keep: what it was cut from can be megabytes.
@@ -314,8 +342,9 @@ func short(s string) string {
 	return strings.Clone(strings.ToValidUTF8(s[:min(len(s), 1000)], ""))
 }
 
+// number reads one that counts. The schema allows blanks around numbers.
 func number(s string) (uint32, bool) {
-	n, err := strconv.ParseUint(s, 10, 31)
+	n, err := strconv.ParseUint(strings.TrimSpace(s), 10, 31)
 	return uint32(n), err == nil
 }
 
@@ -330,7 +359,7 @@ func (p *parser) object(e xml.StartElement) error {
 	if p.r.things++; p.r.things > maxObjects {
 		return ErrLarge
 	}
-	t := &thing{id: id, name: short(attr(e, "name")), kind: short(attr(e, "type")), pindex: -1}
+	t := &thing{id: id, name: short(attr(e, "name")), kind: short(attr(e, "type")), number: short(attr(e, "partnumber")), pindex: -1}
 	if pid, ok := number(attr(e, "pid")); ok {
 		t.pid = pid
 		if i, ok := number(attr(e, "pindex")); ok {
@@ -338,8 +367,12 @@ func (p *parser) object(e xml.StartElement) error {
 		}
 	}
 	for i := range e.Attr {
-		if e.Attr[i].Name.Space == nsSlice && e.Attr[i].Name.Local == "slicestackid" {
+		switch a := &e.Attr[i]; {
+		case a.Name.Space == nsSlice && a.Name.Local == "slicestackid":
 			p.r.out.Slices = true
+		case a.Name.Space == nsSlice && a.Name.Local == "meshresolution" && a.Value != "fullres",
+			a.Name.Space == nsAlternatives && a.Name.Local == "modelresolution" && a.Value != "fullres":
+			p.r.out.StandIns = true
 		}
 	}
 	p.f.objects[id], p.thing = t, t
@@ -359,7 +392,13 @@ func (p *parser) use(e xml.StartElement) (use, error) {
 	for i := range e.Attr {
 		if a := &e.Attr[i]; a.Name.Space == nsProduction && a.Name.Local == "path" {
 			u.path = clean(short(a.Value))
+			if !p.main && u.err == nil {
+				u.err = errors.New("it is in another part of the package, which only the main model may refer to")
+			}
 		}
+	}
+	if attr(e, "printable") == "0" {
+		p.r.out.Off++
 	}
 	at, err := placeOf(attr(e, "transform"))
 	if err != nil && u.err == nil {
@@ -371,12 +410,18 @@ func (p *parser) use(e xml.StartElement) (use, error) {
 
 func (p *parser) newGroup(e xml.StartElement, kind groupKind) error {
 	p.group = &group{kind: kind}
-	if id, ok := number(attr(e, "id")); ok && p.f.groups[id] == nil {
-		if p.r.things++; p.r.things > maxObjects {
-			return ErrLarge
-		}
-		p.f.groups[id] = p.group
+	id, ok := number(attr(e, "id"))
+	switch {
+	case !ok:
+		return nil
+	case p.f.groups[id] != nil:
+		p.f.groups[id] = &group{kind: unclear}
+		return nil
 	}
+	if p.r.things++; p.r.things > maxObjects {
+		return ErrLarge
+	}
+	p.f.groups[id] = p.group
 	return nil
 }
 
@@ -412,7 +457,7 @@ func (p *parser) vertex(e xml.StartElement) error {
 		if a.Name.Space != "" || len(a.Name.Local) != 1 || a.Name.Local[0] < 'x' || a.Name.Local[0] > 'z' {
 			continue
 		}
-		if x, err := strconv.ParseFloat(a.Value, 64); err == nil && math.Abs(x) < farAway {
+		if x, err := strconv.ParseFloat(strings.TrimSpace(a.Value), 64); err == nil && math.Abs(x) < farAway {
 			v[a.Name.Local[0]-'x'] = x
 		}
 	}
@@ -467,11 +512,10 @@ func (p *parser) triangle(e xml.StartElement) error {
 	}
 	g.tris = append(g.tris, t)
 	if g.props != nil {
-		if c.p[1] < 0 {
-			c.p[1] = c.p[0]
-		}
-		if c.p[2] < 0 {
-			c.p[2] = c.p[0]
+		// Without the first the triangle is as the object, and without one of
+		// the others all of it as the first.
+		if c.p[0] < 0 || c.p[1] < 0 || c.p[2] < 0 {
+			c.p[1], c.p[2] = c.p[0], c.p[0]
 		}
 		g.props = append(g.props, c)
 	}

@@ -110,6 +110,9 @@ func together(points [][3]float32) []uint32 {
 	return out
 }
 
+// bare is told of a part that is meant to be a surface, so it may be open.
+var bare = model.Fact{Name: "Kind", Value: "Surface, not a solid"}
+
 // surfaces says of each part of a model for printing whether it is closed, unless
 // that takes too long.
 func surfaces(ctx context.Context, m *model.Model) error {
@@ -126,7 +129,7 @@ func surfaces(ctx context.Context, m *model.Model) error {
 			return err
 		}
 		s := surfaceOf(&m.Parts[i])
-		if last = s; s != (surface{}) {
+		if last = s; s != (surface{}) && !slices.Contains(m.Parts[i].Facts, bare) {
 			bad++
 		}
 		m.Parts[i].Facts = append(m.Parts[i].Facts, model.Fact{Name: "Surface", Value: s.String()})
@@ -136,7 +139,7 @@ func surfaces(ctx context.Context, m *model.Model) error {
 	case len(m.Parts) == 1:
 		says = last.String()
 	case bad == 0:
-		says = "All closed"
+		says = "All sound"
 	default:
 		says = strconv.Itoa(bad) + " of " + strconv.Itoa(len(m.Parts)) + " parts are not sound: click one to see why"
 	}

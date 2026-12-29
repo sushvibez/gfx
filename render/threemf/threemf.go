@@ -17,8 +17,7 @@ type Model struct {
 	Parts  []Part
 	Unit   string // of the file, "millimeter" where it names none
 
-	// Hidden are the objects that help to print and are no part of what is
-	// made, and what takes something away or changes how it is filled.
+	// Hidden are the objects that the file says are no part of what is made.
 	Hidden []Hidden
 	Helps  int // how many there are; Hidden has only the first
 
@@ -29,10 +28,14 @@ type Model struct {
 	Mixed       bool // colours mixed from several materials
 	Transparent bool
 	Beams       bool // lattices of beams
-	Slices      bool // layers for the printer; the meshes beside them show
-	// Required are extensions that the file says one has to know, and that this
-	// package does not.
-	Required []string
+	Slices      bool // layers for the printer; the meshes beside them show, which can be mere boxes
+	Lost        bool // colours that are referred to and can't be found, or are there twice
+	StandIns    bool // meshes that the file calls coarse or altered, or that have alternatives
+	Off         int  // items marked printable="0", which is no part of the format; they show
+	// Required are extensions that the file says one has to know, and Recommended
+	// ones without which it is not as it is meant; both as far as this package
+	// does not read them.
+	Required, Recommended []string
 	// Broken says which objects were left out, and why: the first few.
 	Broken []string
 	// Left is how many were.
@@ -41,9 +44,14 @@ type Model struct {
 
 // Part is one object in one place.
 type Part struct {
-	Name      string   // of the object or the nearest one around it, or empty
-	In        []string // the names of the objects around it, from the outermost
-	Surface   bool     // the file calls it a surface, not a solid
+	Name    string   // of the object or the nearest one around it, or empty
+	In      []string // the names of the objects around it, from the outermost
+	Number  string   // the object's part number
+	Surface bool     // the file calls it a surface, not a solid
+	// Role is what else than a part it may be: by a file that a slicer has put
+	// into the package, for which there is no specification, or by a type of
+	// object that the format does not have. So it is a part all the same.
+	Role      Kind
 	Points    [][3]float32
 	Color     *[3]uint8  // sRGB, nil for none
 	Colors    [][3]uint8 // one to each point where they differ, else nil
@@ -56,7 +64,7 @@ type Hidden struct {
 	Kind Kind
 }
 
-// Kind is what a hidden object is for.
+// Kind is what an object is for that is not, or may not be, a part.
 type Kind string
 
 const (
@@ -64,6 +72,7 @@ const (
 	Modifier Kind = "modifier" // changes how a part is printed where it lies
 	Negative Kind = "negative" // is taken away from a part
 	Other    Kind = "other"    // the file does not say what for
+	Unclear  Kind = "unclear"  // the file says it in a word that is not known
 )
 
 // Plain is the colour in Part.Colors of points that have none.

@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -140,7 +143,7 @@ func TestUnits(t *testing.T) {
 
 func TestColours(t *testing.T) {
 	const groups = `<basematerials id="5"><base name="a" displaycolor="#FF0000"/><base name="b" displaycolor="#00FF0080"/></basematerials>` +
-		`<m:colorgroup id="6"><m:color color="#0000FF"/><m:color color="#102030FF"/></m:colorgroup><m:texture2dgroup id="7" texid="1"><m:tex2coord u="0" v="0"/></m:texture2dgroup>` +
+		`<m:colorgroup id="6"><m:color color="#0000FF"/><m:color color="#10203080"/></m:colorgroup><m:texture2dgroup id="7" texid="1"><m:tex2coord u="0" v="0"/></m:texture2dgroup>` +
 		`<m:multiproperties id="8" pids="5 6"><m:multi pindices="0 0"/></m:multiproperties>`
 	object := func(attrs string, tris ...string) string {
 		return whole(groups+`<object id="1" `+attrs+`>`+wedge(tris...)+`</object>`, `<item objectid="1"/>`)
@@ -160,13 +163,18 @@ func TestColours(t *testing.T) {
 		"of corners":              {object("", `pid="6" p1="0" p2="1" p3="0"`), nil, [][3][3]uint8{{blue, dark, blue}, {Plain, Plain, Plain}, {Plain, Plain, Plain}, {Plain, Plain, Plain}}, ""},
 		"a picture":               {object(`pid="7" pindex="0"`), nil, nil, "textures"},
 		"a mixture":               {object(`pid="8" pindex="0"`), nil, nil, "mixed"},
-		"one that is not there":   {object(`pid="5" pindex="77"`), nil, nil, ""},
-		"a group that is missing": {object(`pid="55" pindex="0"`), nil, nil, ""},
+		"one that is not there":   {object(`pid="5" pindex="77"`), nil, nil, "lost"},
+		"a group that is missing": {object(`pid="55" pindex="0"`), nil, nil, "lost"},
+		"two groups of a number":  {strings.Replace(object(`pid="6" pindex="0"`), `id="5"`, `id="6"`, 1), nil, nil, "lost"},
+		"two of three corners":    {object(`pid="6" pindex="0"`, `p1="1" p2="0"`), nil, [][3][3]uint8{{dark, dark, dark}, {blue, blue, blue}}, ""},
+		"not the first corner":    {object(`pid="6" pindex="0"`, `pid="5" p2="0" p3="1"`), &blue, nil, ""},
+		"a gradient of materials": {object(`pid="6" pindex="0"`, `pid="5" p1="0" p2="1" p3="1"`), nil, [][3][3]uint8{{red, red, red}, {blue, blue, blue}}, ""},
+		"with components":         {whole(groups+`<object id="1">`+wedge()+`</object><object id="2" pid="5" pindex="0"><components><component objectid="1"/></components></object>`, `<item objectid="2"/>`), nil, nil, ""},
 	} {
 		m := must(t, with(t, x.model))
 		p := &m.Parts[0]
 		says := ""
-		for s, on := range map[string]bool{"transparent": m.Transparent, "textures": m.Textures, "mixed": m.Mixed} {
+		for s, on := range map[string]bool{"transparent": m.Transparent, "textures": m.Textures, "mixed": m.Mixed, "lost": m.Lost} {
 			if on {
 				says += s
 			}
@@ -214,6 +222,16 @@ func TestProduction(t *testing.T) {
 			t.Errorf("%s: %v, %+v", name, err, m)
 		}
 	}
+	// The format has names with %20 in the ZIP file, too.
+	if m := must(t, with(t, main("/3D/a%20b.model"), "3D/a%20b.model", other)); len(m.Parts) != 2 {
+		t.Errorf("%+v", m)
+	}
+	// What another file builds does not count, and only the main one may refer
+	// to other files.
+	far := strings.Replace(strings.Replace(other, "<build>", `<build><item objectid="1"/>`, 1), `<component `, `<component p:path="/3D/b.model" `, 1)
+	if m := must(t, with(t, main("/3D/a.model"), "3D/a.model", far, "3D/b.model", other)); len(m.Parts) != 1 || m.Left != 1 || !strings.Contains(m.Broken[0], "only the main model") {
+		t.Errorf("%+v", m)
+	}
 	// Two parts of one name: programs differ in which they take.
 	if m, err := read(with(t, main("/3D/a.model"), "3D/a.model", other, "3d/A.model", other)); err != nil || len(m.Parts) != 0 || m.Left != 2 {
 		t.Errorf("twice the same name: %v, %+v", err, m)
@@ -226,7 +244,8 @@ func TestHidden(t *testing.T) {
 		`<object id="1" name="Part">`+wedge()+`</object><object id="2" name="Leg" type="support">`+wedge()+`</object><object id="3" name="Block" type="other">`+wedge()+`</object>`+
 			`<object id="4" name="Shell" type="surface">`+wedge()+`</object><object id="5" type="solidsupport" name="Raft"><components><component objectid="1"/></components></object>`,
 		`<item objectid="1"/><item objectid="2"/><item objectid="3"/><item objectid="4"/><item objectid="5"/>`)))
-	if len(m.Parts) != 2 || m.Parts[0].Surface || !m.Parts[1].Surface || m.Helps != 3 || !slices.Equal(m.Hidden, []Hidden{{"Leg", Support}, {"Block", Other}, {"Raft", Support}}) {
+	// The type of an object with components says nothing: theirs count.
+	if len(m.Parts) != 3 || m.Parts[0].Surface || !m.Parts[1].Surface || m.Parts[2].In[0] != "Raft" || m.Helps != 2 || !slices.Equal(m.Hidden, []Hidden{{"Leg", Support}, {"Block", Other}}) {
 		t.Errorf("%+v", m)
 	}
 
@@ -239,10 +258,15 @@ func TestHidden(t *testing.T) {
 			`<volume firstid="4" lastid="%d"><metadata type="volume" key="name" value="Denser"/><metadata type="volume" key="volume_type" value="ParameterModifier"/></volume></object></config>`, last)
 	}
 	m = must(t, with(t, model, "Metadata/Slic3r_PE_model.config", config(7)))
-	if len(m.Parts) != 1 || m.Parts[0].Name != "Body" || !slices.Equal(m.Hidden, []Hidden{{"Denser", Modifier}}) {
+	if len(m.Parts) != 2 || len(m.Hidden) != 0 || m.Parts[0].Name != "Body" || m.Parts[0].Role != "" || m.Parts[1].Name != "Denser" || m.Parts[1].Role != Modifier {
 		t.Fatalf("%+v", m)
 	}
 	at(t, m, 0, 1, [3]float64{}, [3]float64{3, 2, 1})
+	at(t, m, 1, 1, [3]float64{9, 0, 0}, [3]float64{12, 2, 1})
+	m = must(t, with(t, model, "Metadata/Slic3r_PE_model.config", strings.Replace(config(7), "ParameterModifier", "SomethingNew", 1)))
+	if len(m.Parts) != 2 || m.Parts[1].Role != Unclear {
+		t.Errorf("%+v", m)
+	}
 	for _, last := range []int{6, 8, 2} { // it does not fit the mesh, so it is not believed
 		m = must(t, with(t, model, "Metadata/Slic3r_PE_model.config", config(last)))
 		if len(m.Parts) != 1 || len(m.Hidden) != 0 {
@@ -254,7 +278,14 @@ func TestHidden(t *testing.T) {
 	// Components, told apart in the same way.
 	model = whole(`<object id="1">`+wedge()+`</object><object id="2">`+wedge()+`</object><object id="3" name="All"><components><component objectid="1"/><component objectid="2"/></components></object>`, `<item objectid="3"/>`)
 	m = must(t, with(t, model, "Metadata/model_settings.config", `<config><object id="3"><metadata key="name" value="All"/><part id="1" subtype="normal_part"><metadata key="name" value="Lid"/></part><part id="2" subtype="negative_part"><metadata key="name" value="Slot"/></part></object></config>`))
-	if len(m.Parts) != 1 || m.Parts[0].Name != "Lid" || !slices.Equal(m.Hidden, []Hidden{{"Slot", Negative}}) {
+	if len(m.Parts) != 2 || len(m.Hidden) != 0 || m.Parts[0].Name != "Lid" || m.Parts[0].Role != "" || m.Parts[1].Name != "Slot" || m.Parts[1].Role != Negative {
+		t.Errorf("%+v", m)
+	}
+	// Two files with an object 1 each: which of them is no part can't be told.
+	const inner = "3D/a.model"
+	m = must(t, with(t, whole(`<object id="1">`+wedge()+`</object><object id="3"><components><component objectid="1"/><component objectid="1" p:path="/3D/a.model"/></components></object>`, `<item objectid="3"/>`),
+		inner, whole(`<object id="1">`+wedge()+`</object>`, ""), "Metadata/model_settings.config", `<config><object id="3"><part id="1" subtype="negative_part"/></object></config>`))
+	if len(m.Parts) != 2 || m.Parts[0].Role != "" || m.Parts[1].Role != "" {
 		t.Errorf("%+v", m)
 	}
 	m = must(t, with(t, model, "Metadata/model_settings.config", `<config><object`))
@@ -267,9 +298,36 @@ func TestSaid(t *testing.T) {
 	model := whole(`<object id="1">`+wedge()+`</object>`, `<item objectid="1"/>`)
 	said := func(old, new string) *Model { return must(t, with(t, strings.Replace(model, old, new, 1))) }
 	const more = ` xmlns:b="http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02" xmlns:s="http://schemas.microsoft.com/3dmanufacturing/slice/2015/07" xmlns:x="http://example.com/x"`
-	if m := said(` xmlns:p`, more+` requiredextensions="p b x y" xmlns:p`); !slices.Equal(m.Required, []string{"http://example.com/x", "y"}) || m.Beams {
+	if m := said(` xmlns:p`, more+` requiredextensions="p b x y" recommendedextensions="s m" xmlns:p`); !slices.Equal(m.Required, []string{nsBeams, "http://example.com/x", "y"}) || !slices.Equal(m.Recommended, []string{nsSlice}) || m.Beams {
 		t.Errorf("%+v", m)
 	}
+	const alt = ` xmlns:pa="http://schemas.microsoft.com/3dmanufacturing/production/alternatives/2021/04"`
+	if m := said(`<object id="1"`, `<object id="1" pa:modelresolution="lowres"`+alt); !m.StandIns || len(m.Parts) != 1 {
+		t.Errorf("%+v", m)
+	}
+	if m := said(`<object id="1">`, `<object id="1" pa:modelresolution="fullres"`+alt+`>`); m.StandIns {
+		t.Errorf("%+v", m)
+	}
+	if m := said(`<object id="1">`, `<object id="1"`+alt+`><pa:alternatives><pa:alternative objectid="1"/></pa:alternatives>`); !m.StandIns || len(m.Parts) != 1 {
+		t.Errorf("%+v", m)
+	}
+	if m := said(`<object id="1">`, `<object id="1" type="thing" partnumber=" A-7 "><metadatagroup/>`); len(m.Parts) != 1 || m.Parts[0].Role != Unclear || m.Parts[0].Number != "A-7" {
+		t.Errorf("%+v", m)
+	}
+	if m := said(`<item `, `<item printable="0" `); m.Off != 1 || len(m.Parts) != 1 {
+		t.Errorf("%+v", m)
+	}
+	if m := said(`<object id="1"`, `<object id="1" s:meshresolution="lowres" xmlns:s="http://schemas.microsoft.com/3dmanufacturing/slice/2015/07"`); !m.StandIns {
+		t.Errorf("%+v", m)
+	}
+	if m := said(wedge(), `<mesh><vertices/><triangles/><b:beamlattice xmlns:b="http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02"/></mesh>`); len(m.Parts) != 0 || m.Left != 1 || !strings.Contains(m.Broken[0], "a lattice of beams") {
+		t.Errorf("%+v", m)
+	}
+	// Blanks around numbers are allowed.
+	m := said(`x="3" y="0"`, "x=\" 3 \" y=\"\n0\"")
+	at(t, m, 0, 1, [3]float64{}, [3]float64{3, 2, 1})
+	m = said(`<item objectid="1"`, "<item objectid=\" 1 \" transform=\"\n 1 0 0  0 1 0 0 0 +1.0e0 .5 0 0 \"")
+	at(t, m, 0, 1, [3]float64{0.5, 0, 0}, [3]float64{3.5, 2, 1})
 	if m := said("</triangles>", `</triangles><b:beamlattice xmlns:b="http://schemas.microsoft.com/3dmanufacturing/beamlattice/2017/02"><b:beams/></b:beamlattice>`); !m.Beams || len(m.Parts) != 1 {
 		t.Errorf("%+v", m)
 	}
@@ -320,6 +378,8 @@ func TestReasons(t *testing.T) {
 		"tags in each other": {with(t, strings.Replace(good, "<resources>", "<resources>"+strings.Repeat("<a>", 70), 1)), "nested too deep"},
 		"another encoding":   {with(t, strings.Replace(good, "UTF-8", "UTF-16", 1)), "encoding"},
 		"a wrong check sum":  {wrong, "checksum"},
+		"two main models":    {packed(t, "_rels/.rels", strings.Replace(rels, "</Relationships>", `<Relationship Target="/3D/b.model" Id="r1" Type="`+relModel+`"/></Relationships>`, 1), "3D/3dmodel.model", good, "3D/b.model", good), "two main models"},
+		"a model outside":    {packed(t, "_rels/.rels", strings.Replace(rels, "<Relationship ", `<Relationship TargetMode="External" `, 1), "3D/3dmodel.model", good), ErrNot.Error()},
 	} {
 		if m, err := read(x.data); err == nil || !strings.Contains(err.Error(), x.want) {
 			t.Errorf("%s: %v, want %q; %+v", name, err, x.want, m)
@@ -332,6 +392,8 @@ func TestReasons(t *testing.T) {
 		"a place of words": {object, `<item objectid="1" transform="1 0 0 0 1 0 0 0 1 a b c"/>`, "can't be read"},
 		"flat":             {object, `<item objectid="1" transform="1 0 0 0 1 0 0 0 0 0 0 0"/>`, "flat"},
 		"empty":            {`<object id="1"/>`, `<item objectid="1"/>`, "no shape"},
+		"an empty mesh":    {`<object id="1"><mesh/></object>`, `<item objectid="1"/>`, "no triangles"},
+		"mesh and more":    {`<object id="2">` + wedge() + `</object><object id="1">` + wedge() + `<components><component objectid="2"/></components></object>`, `<item objectid="1"/>`, "a mesh and components"},
 		"in itself":        {`<object id="1"><components><component objectid="2"/></components></object><object id="2"><components><component objectid="1"/></components></object>`, `<item objectid="1"/>`, "contains itself"},
 	} {
 		if m, err := read(with(t, whole(x.resources, x.build))); err != nil || len(m.Parts) != 0 || m.Left != 1 || !strings.Contains(m.Broken[0], x.want) {
@@ -456,6 +518,55 @@ func stored(t testing.TB, files ...string) []byte {
 		t.Fatal(err)
 	}
 	return b.Bytes()
+}
+
+// TestSamples reads the files below THREEMF_SAMPLES, a copy of the 3MF
+// Consortium's 3mf-samples, and says what is in them.
+func TestSamples(t *testing.T) {
+	root := os.Getenv("THREEMF_SAMPLES")
+	if root == "" {
+		t.Skip("THREEMF_SAMPLES names no folder")
+	}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(path) != ".3mf" {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		m, err := Read(context.Background(), data, 1<<22)
+		if err != nil {
+			t.Logf("%s: REFUSED %v", d.Name(), err)
+			if !strings.HasPrefix(d.Name(), "MUSTFAIL") {
+				t.Errorf("%s: %v", d.Name(), err)
+			}
+			return nil
+		}
+		if err := check(m); err != nil {
+			t.Errorf("%s: %v", d.Name(), err)
+		}
+		tris, volume, lo, hi := 0, 0.0, [3]float64{}, [3]float64{}
+		for i := range m.Parts {
+			v, a, b := size(m, &m.Parts[i])
+			for k := range 3 {
+				if i == 0 || a[k] < lo[k] {
+					lo[k] = a[k]
+				}
+				if i == 0 || b[k] > hi[k] {
+					hi[k] = b[k]
+				}
+			}
+			tris, volume = tris+len(m.Parts[i].Triangles), volume+v
+		}
+		said := *m
+		said.Parts = nil
+		t.Logf("%s: %d parts, %d triangles, volume %.4f, %.4f to %.4f; %+v", d.Name(), len(m.Parts), tris, volume, lo, hi, said)
+		return nil
+	})
+	if err != nil {
+		t.Error(err)
+	}
 }
 
 func rich() string {

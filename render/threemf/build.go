@@ -103,20 +103,24 @@ func (r *reader) walk(f *file, u *use, around place, names []string, parent uint
 	if own != "" {
 		name = own
 	}
-	kind := m.kind
-	if kind == "" {
+	role := m.kind
+	if !t.composed { // else those of its components count
 		switch t.kind {
 		case "support", "solidsupport":
-			kind = Support
+			r.hide(name, Support)
+			return nil
 		case "other":
-			kind = Other
+			r.hide(name, Other)
+			return nil
+		case "", "model", "surface":
+		default:
+			role = Unclear
 		}
 	}
-	if kind != "" && kind != part {
-		r.hide(name, kind)
-		return nil
-	}
 	switch {
+	case t.composed && t.mesh != nil:
+		r.broken(name, errors.New("it has a mesh and components, of which only one is allowed"))
+		return nil
 	case t.active:
 		r.broken(name, errors.New("it contains itself"))
 		return nil
@@ -126,7 +130,7 @@ func (r *reader) walk(f *file, u *use, around place, names []string, parent uint
 	}
 	at := u.at.then(around)
 	if t.mesh != nil {
-		return r.place(f, t, at, name, names)
+		return r.place(f, t, at, name, names, role)
 	}
 	if len(t.uses) == 0 {
 		why := "it has no shape"
@@ -142,9 +146,14 @@ func (r *reader) walk(f *file, u *use, around place, names []string, parent uint
 	for i := range t.uses {
 		c := &t.uses[i]
 		// What a slicer wrote about the pieces of an object of the main file.
+		// They go by the number of the component's object. Where several files
+		// have an object of that number, it can't be told which is meant.
 		var of mark
-		if parent == 0 && main == r.files[r.pkg.main] {
+		if parent == 0 && f == r.files[r.pkg.main] && !t.mixed {
 			of = r.set.uses[[2]uint32{t.id, c.id}]
+		}
+		if of.kind == "" {
+			of.kind = role
 		}
 		if err := r.walk(f, c, at, names, t.id, of); err != nil {
 			return err
@@ -172,13 +181,20 @@ type piece struct {
 	tris   [][3]uint32
 }
 
-func (r *reader) place(f *file, t *thing, at place, name string, names []string) error {
+func (r *reader) place(f *file, t *thing, at place, name string, names []string, role Kind) error {
 	if !t.made {
 		t.made = true
 		r.cut(f, t)
 	}
-	if at.flat() {
+	switch {
+	case at.flat():
 		r.broken(name, errors.New("its place makes it flat"))
+		return nil
+	case len(t.pieces) == 0 && t.beams:
+		r.broken(name, errors.New("it is a lattice of beams, which can't be read yet"))
+		return nil
+	case len(t.pieces) == 0:
+		r.broken(name, errors.New("its mesh has no triangles"))
 		return nil
 	}
 	var in []string
@@ -194,9 +210,9 @@ func (r *reader) place(f *file, t *thing, at place, name string, names []string)
 		if p.name != "" {
 			called = p.name
 		}
-		if p.kind != part {
-			r.hide(called, p.kind)
-			continue
+		is := role
+		if p.kind != "" {
+			is = p.kind
 		}
 		if r.left -= len(p.tris); r.left < 0 || len(r.out.Parts) == maxParts {
 			return ErrLarge
@@ -204,7 +220,7 @@ func (r *reader) place(f *file, t *thing, at place, name string, names []string)
 		if err := r.ctx.Err(); err != nil {
 			return err
 		}
-		out := Part{Name: called, In: in, Surface: t.kind == "surface", Color: p.color, Colors: p.colors, Triangles: p.tris, Points: make([][3]float32, len(p.points))}
+		out := Part{Name: called, In: in, Number: t.number, Surface: t.kind == "surface", Role: is, Color: p.color, Colors: p.colors, Triangles: p.tris, Points: make([][3]float32, len(p.points))}
 		for j, q := range p.points {
 			v := at.apply([3]float64{t.mesh.base[0] + float64(q[0]), t.mesh.base[1] + float64(q[1]), t.mesh.base[2] + float64(q[2])})
 			if !(math.Abs(v[0]) < farAway && math.Abs(v[1]) < farAway && math.Abs(v[2]) < farAway) {
@@ -249,7 +265,7 @@ func (r *reader) cut(f *file, t *thing) {
 		next = m.to
 	}
 	if len(marks) == 0 || next != len(g.tris) {
-		marks = []stretch{{to: len(g.tris), mark: mark{kind: part}}}
+		marks = []stretch{{to: len(g.tris)}}
 	}
 	c := cutter{r: r, f: f, t: t, first: make([]int32, len(g.points))}
 	for _, m := range marks {
@@ -304,9 +320,7 @@ func (c *cutter) piece(m stretch) piece {
 			}
 		}
 		if !fits {
-			if m.kind == part {
-				c.r.out.Skipped++
-			}
+			c.r.out.Skipped++
 			continue
 		}
 		if x[0] == x[1] || x[1] == x[2] || x[0] == x[2] {
@@ -348,11 +362,19 @@ func (c *cutter) color(i, k int) (out [3]uint8, ok bool) {
 			pid = g.props[i].pid
 		}
 	}
+	if pid == 0 || index < 0 {
+		return out, false
+	}
 	g := c.f.groups[pid]
-	if g == nil || index < 0 {
+	if g == nil || g.kind == unclear {
+		c.r.out.Lost = true
 		return out, false
 	}
 	switch g.kind {
+	case materials:
+		if p := c.t.mesh.props; p != nil && p[i].p[0] >= 0 {
+			index = p[i].p[0]
+		}
 	case pictures:
 		c.r.out.Textures = true
 		return out, false
@@ -361,10 +383,11 @@ func (c *cutter) color(i, k int) (out [3]uint8, ok bool) {
 		return out, false
 	}
 	if int(index) >= len(g.colors) {
+		c.r.out.Lost = true
 		return out, false
 	}
 	v := g.colors[index]
-	if v[3] < 255 {
+	if v[3] < 255 && g.kind == materials { // those of a colour group are opaque
 		c.r.out.Transparent = true
 	}
 	return [3]uint8{v[0], v[1], v[2]}, true
@@ -372,13 +395,10 @@ func (c *cutter) color(i, k int) (out [3]uint8, ok bool) {
 
 // ---- what slicers write beside the model ------------------------------------
 
-// part is the kind of what is shown.
-const part Kind = "part"
-
 // mark is what a slicer's own file says about a piece of an object.
 type mark struct {
 	name string
-	kind Kind // empty for nothing
+	kind Kind // empty for a part
 }
 
 type stretch struct {
@@ -386,17 +406,26 @@ type stretch struct {
 	mark
 }
 
-// settings are from files that are not in the 3MF specification. They matter for
-// one thing here: which pieces of an object are no part of it, for in the model
-// itself these look like all others.
+// settings are from files that slicers put into the package. They are the only
+// place that says which pieces of an object are no part of it: in the model
+// itself these look like all others. But they are not in the 3MF specification,
+// and no other one is public. So nothing is left out for what they say: it
+// becomes the Role of a part.
 type settings struct {
 	ranges map[uint32][]stretch // by object: stretches of its mesh
 	uses   map[[2]uint32]mark   // by object and the object that is a component of it
 }
 
 var kinds = map[string]Kind{
-	"modelpart": part, "normal_part": part, "parametermodifier": Modifier, "modifier_part": Modifier, "negativevolume": Negative, "negative_part": Negative,
+	"": "", "modelpart": "", "normal_part": "", "parametermodifier": Modifier, "modifier_part": Modifier, "negativevolume": Negative, "negative_part": Negative,
 	"supportenforcer": Support, "support_enforcer": Support, "supportblocker": Support, "support_blocker": Support,
+}
+
+func kindOf(word string) Kind {
+	if k, ok := kinds[strings.ToLower(word)]; ok {
+		return k
+	}
+	return Unclear
 }
 
 func (r *reader) settings() error {
@@ -430,9 +459,6 @@ func (r *reader) setting(name string) error {
 		if piece != 0 {
 			r.set.uses[[2]uint32{id, piece}] = *now
 		} else {
-			if now.kind == "" {
-				now.kind = part
-			}
 			r.set.ranges[id] = append(r.set.ranges[id], stretch{int(from), int(to) + 1, *now})
 		}
 		now = nil
@@ -456,7 +482,7 @@ func (r *reader) setting(name string) error {
 			now, piece = &mark{}, 0
 			if e.Name.Local == "part" {
 				piece, _ = number(attr(e, "id"))
-				now.kind = kinds[strings.ToLower(attr(e, "subtype"))]
+				now.kind = kindOf(attr(e, "subtype"))
 				if piece == 0 {
 					now = nil
 				}
@@ -475,7 +501,7 @@ func (r *reader) setting(name string) error {
 			case "name":
 				now.name = short(attr(e, "value"))
 			case "volume_type":
-				now.kind = kinds[strings.ToLower(attr(e, "value"))]
+				now.kind = kindOf(attr(e, "value"))
 			case "modifier":
 				if attr(e, "value") == "1" && now.kind == "" {
 					now.kind = Modifier
