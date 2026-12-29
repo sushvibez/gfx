@@ -27,6 +27,7 @@ type View struct {
 	OnScroll func(y float32)
 
 	page *mdrender.Page
+	of   pageKey // what page was laid out from
 	rect ui.Rect
 
 	// The selection: anchor where the press was, caret where the pointer
@@ -62,12 +63,19 @@ var selColor = render.RGBA{R: 0.35, G: 0.55, B: 0.95, A: 0.35}
 // Element is the page for this frame's tree, w wide.
 func (v *View) Element(w float32) ui.Element {
 	el := Markdown(v.src, w, v.opts)
+	// The view keeps its page itself: more of them can be on a screen than the
+	// shared cache holds.
+	layout := func(r *render.Renderer2D, f *render.Font, w float32) *mdrender.Page {
+		if key := el.key(w); v.page == nil || v.of != key {
+			v.page, v.of = el.layout(r, f, w), key
+		}
+		return v.page
+	}
 	el.Canvas = ui.NewCanvasFlow(w, func(r *render.Renderer2D, f *render.Font, w float32) float32 {
-		return el.layout(r, f, w).H
+		return layout(r, f, w).H
 	}, func(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 		v.rect = rect
-		p := el.layout(r, f, rect.W)
-		v.page = p
+		p := layout(r, f, rect.W)
 		if v.hasSel {
 			for _, s := range p.Rects(v.anchor, v.caret) {
 				r.FillRect(rect.X+s.X, rect.Y+s.Y, s.W, s.H, selColor)

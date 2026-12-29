@@ -78,11 +78,16 @@ func (e *Element) Click(x, y float32) (string, bool) {
 	return dest, ok
 }
 
-func (e *Element) layout(r *render.Renderer2D, uiFont *render.Font, w float32) *mdrender.Page {
+func (e *Element) key(w float32) pageKey {
 	key := pageKey{src: e.src, w: w, st: *e.opts.Style, imgs: e.opts.Images}
 	if e.opts.Images != nil {
 		key.gen = e.opts.Images.Gen() // a picture that arrives relays the page
 	}
+	return key
+}
+
+func (e *Element) layout(r *render.Renderer2D, uiFont *render.Font, w float32) *mdrender.Page {
+	key := e.key(w)
 	cache.Lock()
 	p := cache.pages[key]
 	cache.Unlock()

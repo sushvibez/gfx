@@ -46,6 +46,7 @@ func parse(src string, gfm bool) *Node {
 		p.placeFootnotes(p.doc.node)
 		slugHeadings(p.doc.node)
 	}
+	p.doc.node.Unseen = p.unseen()
 	return p.doc.node
 }
 
@@ -62,6 +63,10 @@ type parser struct {
 	// order they were first referred to.
 	notes     map[string]*Node
 	noteOrder []*Node
+	// For Document.Unseen.
+	defs    []refDef
+	used    map[string]bool // labels of links
+	dropped []string
 	// The line being read: as written (orig), with its tabs expanded to
 	// four-column stops (exp), and where each byte of exp came from.
 	orig, exp string
@@ -579,6 +584,9 @@ func (p *parser) closeTable(b *block) {
 			}
 			row.Children = append(row.Children, cell)
 		}
+		if len(cells) > cols {
+			p.dropped = append(p.dropped, cells[cols:]...)
+		}
 		n.Children = append(n.Children, row)
 	}
 }
@@ -592,9 +600,11 @@ func (p *parser) takeRefs(text string) string {
 			return text
 		}
 		key := normLabel(label)
-		if _, seen := p.refs[key]; !seen {
+		_, seen := p.refs[key]
+		if !seen {
 			p.refs[key] = ref{dest, title}
 		}
+		p.defs = append(p.defs, refDef{key, strings.TrimSuffix(text, rest), seen})
 		text = rest
 	}
 }
@@ -935,6 +945,8 @@ func (p *parser) takeFootnotes(n *Node) {
 			}
 			if key := normLabel(c.Label); p.notes[key] == nil {
 				p.notes[key] = c
+			} else {
+				p.dropped = append(p.dropped, written(c))
 			}
 			continue
 		}

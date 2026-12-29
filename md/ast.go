@@ -113,6 +113,12 @@ type Node struct {
 	// GFM marks a Document parsed with GitHub's extensions, whose HTML
 	// filters the tags GitHub does not pass through (see HTML).
 	GFM bool
+	// Unseen, of a Document, is what its source says and a page does not
+	// show: definitions that nothing refers to, titles, what follows the
+	// language of a fence, cells beyond a table's columns, links with no
+	// text. A reader of a text by somebody else may have to know. HTML is not
+	// among it, since that is in the tree.
+	Unseen []string
 
 	Align  []Align // Table: one per column
 	Header bool    // TableRow: the header row

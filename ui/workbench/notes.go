@@ -31,6 +31,10 @@ type NotesOptions struct {
 	Targets func(*Workbench) []NoteTarget
 	// NoTarget is said when there is none.
 	NoTarget string
+	// Actions are more buttons beside it, those that can be used now.
+	Actions func(*Workbench) []NoteAction
+	// OpenLink shows what an action has made, also after a restart.
+	OpenLink func(*Workbench, NoteLink)
 	// Hint stands in the empty pad.
 	Hint string
 }
@@ -82,6 +86,11 @@ type pad struct {
 	ids      int
 	sentOpen bool
 	scroll   ui.ScrollState
+
+	links      []NoteLink // the latest at the end
+	linkScroll ui.ScrollState
+	standing   []NoteLink // those of the text standsIn, so as not to look in every frame
+	standsIn   *string
 }
 
 // pad is the notes of the open project.
@@ -107,6 +116,7 @@ func (s *Workbench) pad() *pad {
 	n.file.base = text
 	n.state.SetText(text)
 	n.readSent()
+	n.readLinks()
 	return n
 }
 
@@ -171,6 +181,7 @@ func (n *pad) save() {
 // refresh takes over what another window has written, unless there is
 // something here that is not saved: then save sorts it out.
 func (n *pad) refresh() {
+	n.readLinks()
 	if !n.since.IsZero() || n.sending {
 		return
 	}
@@ -203,6 +214,16 @@ func (s *Workbench) saveNotes() {
 
 // ---- sending ------------------------------------------------------------
 
+// chosen is the selection, or everything if nothing is selected.
+func (n *pad) chosen() (text string, from, end int) {
+	from, end = n.state.Selection()
+	if text = n.state.SelectedText(); strings.TrimSpace(text) == "" {
+		text = n.state.Text.Get()
+		from, end = 0, len([]rune(text))
+	}
+	return text, from, end
+}
+
 // send sends the selection, or everything, to a target; nil lets the user
 // choose if there are several.
 func (n *pad) send(to *NoteTarget) {
@@ -217,12 +238,7 @@ func (n *pad) send(to *NoteTarget) {
 		}
 		s.Redraw()
 	}()
-	from, end := n.state.Selection()
-	text := n.state.SelectedText()
-	if strings.TrimSpace(text) == "" {
-		text, from = n.state.Text.Get(), 0
-		end = len([]rune(text))
-	}
+	text, from, end := n.chosen()
 	if strings.TrimSpace(text) == "" {
 		n.notice = "There is nothing to send yet."
 		return
@@ -413,6 +429,8 @@ func (p *notesPane) View() ui.Element {
 
 	bar := ui.Div().Row().W(w).H(42).PadXY(12, 0).Gap(10).ItemsCenter()
 	room := w - 24
+	acts := p.actions()
+	after := "" // what is said beside the buttons
 	if n.o.Send != "" {
 		label, hint := n.o.Send, n.o.SendHint
 		if n.sending {
@@ -421,17 +439,39 @@ func (p *notesPane) View() ui.Element {
 			hint = "Only the selected text."
 		}
 		var b *ui.DivEl
-		b = s.outlineButton("up", label, func() { n.send(nil) })
+		// The other buttons need the width of an icon at least.
+		short, tip := s.elide(label, max(room-46-38*float32(len(acts)), 30)), n.o.SendHint
+		b = s.outlineButton("up", short, func() { n.send(nil) }).Role(ui.RoleButton, label)
+		if short != label {
+			tip = label + ". " + tip
+		}
 		n.menuAt = [2]float32{12, 100}
 		if r := p.button; r != nil {
 			n.menuAt = [2]float32{r.Rect().X, r.Rect().Y + r.Rect().H + 4}
 		}
 		p.button = b
-		room -= s.textWidth(label) + 60
-		bar.Children(b)
-		if room > 60 {
-			bar.Children(s.tip(ui.Div().Children(s.text(s.elide(hint, room), c.Muted)), hint))
+		room -= s.textWidth(short) + 60
+		after = hint
+		if len(acts) > 0 { // beside another button it would seem to be about that one
+			s.tip(b, tip)
+			if after == n.o.SendHint {
+				after = ""
+			}
 		}
+		bar.Children(b)
+	}
+	for _, a := range acts {
+		// In a narrow panel the icon has to do.
+		if wide := s.textWidth(a.Label) + 56; wide <= room {
+			bar.Children(s.tip(s.outlineButton(a.Icon, a.Label, func() { n.act(a) }), a.Hint))
+			room -= wide
+		} else {
+			bar.Children(s.button(a.Icon, a.Label, 28, c.Icon, func() { n.act(a) }))
+			room -= 38
+		}
+	}
+	if after != "" && room > 60 {
+		bar.Children(s.tip(ui.Div().Children(s.text(s.elide(after, room), c.Muted)), after))
 	}
 	h -= 42
 
@@ -456,6 +496,9 @@ func (p *notesPane) View() ui.Element {
 		h -= 34
 	}
 
+	links, lh := p.linksView(w)
+	h -= lh
+
 	var below ui.Element
 	if len(n.sent) > 0 {
 		sh := float32(30)
@@ -472,6 +515,9 @@ func (p *notesPane) View() ui.Element {
 	}
 	pad := ui.Div().Col().W(w).PadXY(4, 4).Children(area).OnSecondaryClick(func() { s.OpenMenu(p.x, p.y, p.menu()) })
 	col := ui.Div().Col().W(w).Children(pad)
+	if links != nil {
+		col.Children(links)
+	}
 	if note != nil {
 		col.Children(note)
 	}
@@ -495,10 +541,24 @@ func (p *notesPane) menu() []MenuItem {
 	items := []MenuItem{{Label: "Cut", Keys: "Ctrl+X", Disabled: none, Run: key('x')}, {Label: "Copy", Keys: "Ctrl+C", Disabled: none, Run: key('c')},
 		{Label: "Paste", Keys: "Ctrl+V", Run: key('v')}, {Label: "Select all", Keys: "Ctrl+A", Run: key('a')}, {},
 		{Label: "Undo", Keys: "Ctrl+Z", Disabled: !n.state.CanUndo(), Run: key('z')}, {Label: "Redo", Keys: "Ctrl+Y", Disabled: !n.state.CanRedo(), Run: key('y')}}
+	acts := p.actions()
+	if n.o.Send != "" || len(acts) > 0 {
+		items = append(items, MenuItem{})
+	}
 	if n.o.Send != "" {
-		items = append(items, MenuItem{}, MenuItem{Label: n.o.Send, Keys: "Ctrl+Enter", Run: func() { n.send(nil) }})
+		items = append(items, MenuItem{Label: n.o.Send, Keys: "Ctrl+Enter", Run: func() { n.send(nil) }})
+	}
+	for _, a := range acts {
+		items = append(items, MenuItem{Label: a.Label, Icon: a.Icon, Run: func() { n.act(a) }})
 	}
 	return items
+}
+
+func (p *notesPane) actions() []NoteAction {
+	if p.n.o.Actions == nil {
+		return nil
+	}
+	return p.n.o.Actions(p.s)
 }
 
 // sentView lists what was sent, the latest first.

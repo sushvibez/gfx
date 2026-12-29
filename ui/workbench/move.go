@@ -63,7 +63,7 @@ func MoveProject(configDir, from, to string) error {
 		done[c.layouts().Path(p)] = true
 		errs = append(errs, c.moveLayout(p, now, from, to))
 		a, b := c.notes(p), c.notes(now)
-		errs = append(errs, moveFile(a.pad, b.pad), moveFile(a.sent, b.sent))
+		errs = append(errs, moveFile(a.pad, b.pad), moveFile(a.sent, b.sent), moveFile(a.links, b.links))
 	}
 
 	follow := func(l []string) (out []string, news bool) {
