@@ -200,7 +200,7 @@ func (v *view) result() (says, lacks string) {
 		return "", ""
 	}
 	sum, before, left := 0, 0, 0
-	var blank, unknown, failed int
+	var blank, unknown, failed, unseen int
 	for i := range v.pages {
 		p := &v.pages[i]
 		if v.has1 && i == v.now.page {
@@ -211,6 +211,9 @@ func (v *view) result() (says, lacks string) {
 			continue
 		}
 		sum += p.found
+		if p.unseen {
+			unseen++
+		}
 		switch {
 		case p.failed:
 			failed++
@@ -238,6 +241,8 @@ func (v *view) result() (says, lacks string) {
 			l = append(l, fmt.Sprintf("%d pages %s", n, more))
 		}
 	}
+	// The first is what matters most: it is there to be read when the pane is narrow.
+	add(unseen, "has text that can differ from what is seen", "have text that can differ from what is seen")
 	add(blank, "has no text", "have no text")
 	add(unknown, "has characters that can't be told", "have characters that can't be told")
 	add(failed, "can't be read", "can't be read")

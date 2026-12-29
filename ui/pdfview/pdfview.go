@@ -93,6 +93,7 @@ type page struct {
 	failed  bool // that did not work
 	blank   bool // it has no text
 	unknown bool // some of it can't be told
+	unseen  bool // some of it draws nothing, so the page can show something else
 	folded  string
 	kept    bool // folded is there
 	found   int  // of the query, -1 while not known
@@ -674,6 +675,7 @@ func (v *view) gotText(i int, chars []pdf.Char, err error) {
 	folded, _ := pdf.Folded(chars)
 	p.blank = strings.TrimSpace(folded) == ""
 	p.unknown = strings.Contains(folded, pdf.Unknown)
+	p.unseen = slices.ContainsFunc(chars, func(c pdf.Char) bool { return c.Hidden })
 	if !p.kept && v.texts+len(folded) <= keepText {
 		p.folded, p.kept = folded, true
 		v.texts += len(folded)

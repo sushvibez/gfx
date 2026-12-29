@@ -467,6 +467,20 @@ func TestFind(t *testing.T) {
 	}
 }
 
+// TestFindUnseen: text that the page does not show is found, and that it can
+// be another one than what shows is said, also when nothing is found.
+func TestFindUnseen(t *testing.T) {
+	w := open(t, "light", sheets(line("Sheet 16"), "BT /F 20 Tf 3 Tr 30 340 Td (Sheet 10) Tj ET"))
+	w.key(app.KeyEvent{Rune: 'f', Ctrl: true})
+	w.write("10")
+	w.shows("1 of 1")
+	w.shows("1 page has text that can differ from what is seen")
+	w.save("find-unseen")
+	w.write("7")
+	w.shows("Not found")
+	w.shows("1 page has text that can differ from what is seen")
+}
+
 // TestSaid: what is not as it should be is said at the page.
 func TestSaid(t *testing.T) {
 	for _, theme := range []string{"dark", "light"} {
