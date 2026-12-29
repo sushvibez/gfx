@@ -424,8 +424,10 @@ func TestMoveWarns(t *testing.T) {
 	if w.s.dialog == nil || !strings.Contains(w.s.dialog.text, warn) || asked != at("dir") {
 		t.Fatalf("no warning: %+v", w.s.dialog)
 	}
-	w.press("Cancel")
-	never = "It is being saved."
+	never = "It is being saved." // only now, with the question open
+	w.press("Move")
+	w.frame()
+	w.refused(never)
 	w.cutTo(at("dir"), at("sub"))
 	w.refused(never)
 	if !there(at("dir/a.txt")) {

@@ -409,6 +409,11 @@ func (m *moving) begin() {
 	if s.copying != m.c {
 		return
 	}
+	// Something may have begun to work on it while the question was open.
+	if why := m.inTheWay(); why != "" {
+		m.fail(why)
+		return
+	}
 	m.c.began, m.tries = time.Now(), time.Now()
 	name := filepath.Base(m.from)
 	m.c.name.Store(&name)
