@@ -21,13 +21,13 @@ type fontRes struct {
 	ttf      []byte       // the embedded program, if we could use it
 	widths   map[int]float32
 	defWidth float32
-	toRune   map[int]rune // code -> text, for drawing with any face
-	encoded  map[int]rune // the same without ToUnicode
-	said     map[int]rune // ToUnicode by itself
-	several  map[int]bool // its codes for more than one character
-	unicode  bool         // the codes are the text
-	twoByte  bool         // a Type0 font with a 2-byte encoding
-	cidRange []cidRange   // Type0 mixed-width ranges
+	toRune   map[int]rune   // code -> text, for drawing with any face
+	encoded  map[int]rune   // the same without ToUnicode
+	said     map[int]rune   // ToUnicode by itself
+	several  map[int]string // its codes for more than one character
+	unicode  bool           // the codes are the text
+	twoByte  bool           // a Type0 font with a 2-byte encoding
+	cidRange []cidRange     // Type0 mixed-width ranges
 	vertical bool
 	sizes    map[int]*render.Font
 }

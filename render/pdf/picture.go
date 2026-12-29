@@ -43,6 +43,10 @@ func (p *Painter) drawPicture(s *Stream, res Dict, st *look) {
 		box.Max.Y++
 	}
 	part := box.Intersect(st.clip.box)
+	if f := s.filterNames(); len(f) > 0 && (f[len(f)-1] == "JPXDecode" || f[len(f)-1] == "JBIG2Decode") {
+		on := box.Intersect(p.sheet)
+		p.blind += float64(on.Dx()) * float64(on.Dy()) / (float64(p.sheet.Dx()) * float64(p.sheet.Dy()))
+	}
 	if !ok || part.Empty() {
 		return
 	}

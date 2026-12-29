@@ -248,7 +248,7 @@ func (f *textFont) shown(c int) rune {
 	} else if f.unicode {
 		return rune(c)
 	}
-	if f.several[c] {
+	if f.several[c] != "" {
 		return 0
 	}
 	return f.said[c]

@@ -21,7 +21,8 @@ type Lack string
 
 // What Paint may say.
 const (
-	LackText     Lack = "Some characters cannot be shown. A box stands in their place."
+	LackScan     Lack = "This page is a scan that can't be shown here."
+	LackText     Lack ="Some characters cannot be shown. A box stands in their place."
 	LackFont     Lack = "A font is not in the file. Another one stands in for it, so letters can look different."
 	LackPicture  Lack = "A picture is damaged or too large and is missing or not complete."
 	LackCodec    Lack = "A picture is of a kind that cannot be read here. It is grey or missing."
@@ -55,13 +56,16 @@ type Painter struct {
 	fill    filler
 	lay     *layer
 	region  image.Rectangle
-	lacks   []Lack
+	sheet   image.Rectangle // the whole page
+	lacks  []Lack
 	area    int // pixels touched
 	groups  int
 	off     map[int]bool // layers that are switched off, by object number
 	hidden  int          // how many of those the drawing is in
 
-	trace func(r rune, ok bool) // for tests: a character drawn, or its box
+	read  *reader // set while the text is read and nothing is drawn
+	boxes int     // characters that could not be shown
+	blind float64 // the share of the page under pictures that can't be read
 }
 
 const maxArea = 3 << 29
@@ -85,28 +89,7 @@ func (p *Painter) Paint(ctx context.Context, page int, scale float64, part image
 	case part.Empty() || !(scale > 0 && scale < 1000) || part.Dx() > maxSide || part.Dy() > maxSide || part.Dx()*part.Dy() > 32<<20:
 		return nil, nil, ErrLarge
 	}
-	if len(p.fonts) > 500 {
-		clear(p.fonts)
-	}
-	p.doc.begin(ctx)
-	p.bitmaps, p.masks, p.cells, p.held = map[bitmapKey]*bitmap{}, map[maskKey]*mask{}, map[cellKey]source{}, 0
-	p.lacks, p.area, p.fill.work, p.groups, p.hidden = nil, 0, 0, 0, 0
-	p.fill.stop = p.stopped
-	p.region = part
-	p.lay = newLayer(part)
-	for i := range p.lay.pix {
-		p.lay.pix[i] = 255
-	}
-	base := pg.base(scale)
-	w, h := pg.Size()
-	st := look{
-		ctm: base, fa: 1, la: 1, hscale: 1,
-		clip: clip{box: part.Intersect(image.Rect(0, 0, int(math.Ceil(float64(w)*scale)), int(math.Ceil(float64(h)*scale))))},
-		pen:  pen{width: 1, limit: 10},
-		fill: ink{col: col{a: 255}}, line: ink{col: col{a: 255}},
-	}
-	p.run(pg.Content(), pg.Resources, st, 0, false)
-	p.notes(pg, st)
+	p.draw(ctx, pg, scale, part)
 	if p.doc.stopped() {
 		return nil, nil, ctx.Err()
 	}
@@ -118,10 +101,45 @@ func (p *Painter) Paint(ctx context.Context, page int, scale float64, part image
 	} else if p.doc.rebuilt {
 		p.lack(LackTable)
 	}
-	p.bitmaps, p.masks, p.cells = nil, nil, nil
+	lacks = slices.Clone(p.lacks)
+	if i := slices.Index(lacks, LackCodec); i >= 0 && p.blind > 0.5 {
+		lacks[i] = lacks[0]
+		lacks[0] = LackScan // it says the same, and more
+	}
 	out := &image.RGBA{Pix: p.lay.pix, Stride: 4 * part.Dx(), Rect: part}
 	p.lay = nil
-	return out, slices.Clone(p.lacks), nil
+	return out, lacks, nil
+}
+
+// draw goes through a page. With p.read set it draws nothing.
+func (p *Painter) draw(ctx context.Context, pg *Page, scale float64, part image.Rectangle) {
+	if len(p.fonts) > 500 {
+		clear(p.fonts)
+	}
+	p.doc.begin(ctx)
+	p.bitmaps, p.masks, p.cells, p.held = map[bitmapKey]*bitmap{}, map[maskKey]*mask{}, map[cellKey]source{}, 0
+	p.lacks, p.area, p.fill.work, p.groups, p.hidden, p.boxes, p.blind = nil, 0, 0, 0, 0, 0, 0
+	p.fill.stop = p.stopped
+	p.region = part
+	p.lay = nil
+	if p.read == nil {
+		p.lay = newLayer(part)
+		for i := range p.lay.pix {
+			p.lay.pix[i] = 255
+		}
+	}
+	base := pg.base(scale)
+	w, h := pg.Size()
+	p.sheet = image.Rect(0, 0, int(math.Ceil(float64(w)*scale)), int(math.Ceil(float64(h)*scale)))
+	st := look{
+		ctm: base, fa: 1, la: 1, hscale: 1,
+		clip: clip{box: part.Intersect(p.sheet)},
+		pen:  pen{width: 1, limit: 10},
+		fill: ink{col: col{a: 255}}, line: ink{col: col{a: 255}},
+	}
+	p.run(pg.Content(), pg.Resources, st, 0, false)
+	p.notes(pg, st)
+	p.bitmaps, p.masks, p.cells = nil, nil, nil
 }
 
 // stopped reports that the drawing ends, cancelled or at its limits.
@@ -182,7 +200,7 @@ type look struct {
 
 // put paints src where m covers.
 func (p *Painter) put(m *mask, st *look, src source, alpha float64) {
-	if m == nil || p.hidden > 0 {
+	if m == nil || p.hidden > 0 || p.read != nil {
 		return
 	}
 	p.area += m.r.Dx() * m.r.Dy()
@@ -190,13 +208,13 @@ func (p *Painter) put(m *mask, st *look, src source, alpha float64) {
 }
 
 func (p *Painter) paintFill(s shape, st *look, evenOdd bool) {
-	if p.hidden == 0 {
+	if p.hidden == 0 && p.read == nil {
 		p.put(p.fill.fill(s, evenOdd, st.clip.box), st, st.fill.source(), st.fa)
 	}
 }
 
 func (p *Painter) paintLine(s shape, st *look) {
-	if p.hidden > 0 {
+	if p.hidden > 0 || p.read != nil {
 		return
 	}
 	n := st.pen
@@ -209,7 +227,7 @@ func (p *Painter) paintLine(s shape, st *look) {
 // paintBoth fills and strokes. The stroke lies on what was there before the
 // fill and not on the fill, which shows if it is not opaque.
 func (p *Painter) paintBoth(s shape, st *look, evenOdd bool) {
-	if p.hidden > 0 {
+	if p.hidden > 0 || p.read != nil {
 		return
 	}
 	if st.la >= 1 && st.blend == "" && st.line.pat == nil {
@@ -432,7 +450,7 @@ func (p *Painter) run(content []byte, res Dict, st look, depth int, plain bool) 
 				p.drawPicture(inline(o.inline), res, &st)
 			}
 		case "sh":
-			if p.hidden > 0 || st.clip.box.Empty() {
+			if p.hidden > 0 || p.read != nil || st.clip.box.Empty() {
 				break
 			}
 			if src := p.shading(dictGet(p.doc, res, "Shading", nameArg(o, 0)), res, st.ctm); src != nil {
@@ -734,7 +752,7 @@ func (p *Painter) extra(st *look, res Dict, name Name, depth int) {
 	}
 	if m, ok := d["SMask"]; ok {
 		st.clip.soft = nil
-		if md, ok := doc.Resolve(m).(Dict); ok {
+		if md, ok := doc.Resolve(m).(Dict); ok && p.read == nil {
 			st.clip.soft = p.softMask(md, st, depth)
 		}
 	}
@@ -821,7 +839,9 @@ func (p *Painter) object(res Dict, name Name, st *look, depth int) {
 	}
 	switch sub, _ := p.doc.Resolve(s.Dict["Subtype"]).(Name); sub {
 	case "Image":
-		p.drawPicture(s, res, st)
+		if p.read == nil {
+			p.drawPicture(s, res, st)
+		}
 	case "Form":
 		p.form(s, res, st, depth, false)
 	}
@@ -856,7 +876,7 @@ func (p *Painter) form(s *Stream, res Dict, st *look, depth int, bare bool) {
 	isolated, _ := doc.Resolve(grp["I"]).(bool)
 	knock, _ := doc.Resolve(grp["K"]).(bool)
 	kind, _ := doc.Resolve(grp["S"]).(Name)
-	if bare || kind != "Transparency" || !isolated && !knock && st.fa >= 1 && st.blend == "" && st.clip.soft == nil {
+	if bare || p.read != nil || kind != "Transparency" || !isolated && !knock && st.fa >= 1 && st.blend == "" && st.clip.soft == nil {
 		p.run(data, res, in, depth+1, false)
 		return
 	}
@@ -893,7 +913,7 @@ func (p *Painter) show(s String, st *look, t *text, res Dict, depth int) {
 		if f.vertical {
 			m = m.mul(matrix{a: 1, d: 1, e: -w / 2, f: -f.up})
 		}
-		if st.size != 0 && p.hidden == 0 {
+		if st.size != 0 && p.hidden == 0 && p.read == nil {
 			if f.procs != nil {
 				p.drawn(f, c, m, st, res, depth)
 			} else {
@@ -908,6 +928,9 @@ func (p *Painter) show(s String, st *look, t *text, res Dict, depth int) {
 			t.advance(0, f.down*st.size+gap)
 		} else {
 			t.advance((w*st.size+gap)*st.hscale, 0)
+		}
+		if st.size != 0 && p.hidden == 0 && p.read != nil {
+			p.read.add(f.says(c), m, w, st.ctm.mul(t.m).at(0, st.rise), st.mode == 3)
 		}
 	}
 }
@@ -978,12 +1001,6 @@ func (p *Painter) glyph(f *textFont, c char, m matrix, w float64, st *look, t *t
 		}
 		return
 	}
-	if p.trace != nil {
-		if r == 0 {
-			r = f.said[c.code]
-		}
-		p.trace(r, true)
-	}
 	if len(steps) == 0 || st.mode == 3 {
 		return
 	}
@@ -1012,9 +1029,7 @@ func (p *Painter) glyph(f *textFont, c char, m matrix, w float64, st *look, t *t
 // missing draws a box for a character that cannot be shown.
 func (p *Painter) missing(m matrix, w float64, st *look) {
 	p.lack(LackText)
-	if p.trace != nil {
-		p.trace(0, false)
-	}
+	p.boxes++
 	if w < 0.1 {
 		w = 0.5
 	}

@@ -4,7 +4,10 @@ package pdf
 // /Differences, and the /ToUnicode CMap a composite font carries. Only the
 // text matters here — the widths come from the PDF itself.
 
-import "strconv"
+import (
+	"strconv"
+	"unicode/utf16"
+)
 
 // encodingMap builds a font's code-to-rune map from its /Encoding.
 func encodingMap(doc *Document, dict Dict, base Name) map[int]rune {
@@ -112,9 +115,9 @@ func glyphRune(n Name) (rune, bool) {
 // toUnicode reads a /ToUnicode CMap: the "bfchar" and "bfrange" mappings
 // that give a code its text.
 //
-// Only the first character is kept; several has the codes that stand for
-// more than one, such as a ligature.
-func (rd *Renderer) toUnicode(dict Dict) (out map[int]rune, several map[int]bool) {
+// out has the first character; several has the whole text of the codes that
+// stand for more than one, such as a ligature.
+func (rd *Renderer) toUnicode(dict Dict) (out map[int]rune, several map[int]string) {
 	s, ok := rd.doc.Resolve(dict["ToUnicode"]).(*Stream)
 	if !ok {
 		return nil, nil
@@ -123,12 +126,14 @@ func (rd *Renderer) toUnicode(dict Dict) (out map[int]rune, several map[int]bool
 	if err != nil {
 		return nil, nil
 	}
-	out, several = map[int]rune{}, map[int]bool{}
+	out, several = map[int]rune{}, map[int]string{}
 	put := func(code int, dst String) {
 		r := firstRune(dst)
 		out[code] = r
 		if len(dst) > 4 || len(dst) > 2 && r < 0x10000 {
-			several[code] = true
+			if all := wideText(dst); rd.doc.spend(len(all)) {
+				several[code] = all
+			}
 		}
 	}
 	l := &lexer{b: data, doc: rd.doc}
@@ -177,10 +182,12 @@ func (rd *Renderer) toUnicode(dict Dict) (out map[int]rune, several map[int]bool
 				case String:
 					put(l0, dst)
 					r := out[l0]
+					all := []rune(several[l0])
 					for c := l0 + 1; c <= h0; c++ {
 						out[c] = r + rune(c-l0)
-						if several[l0] {
-							several[c] = true
+						if len(all) > 0 && rd.doc.spend(4*len(all)) {
+							all[len(all)-1]++ // the last one counts up
+							several[c] = string(all)
 						}
 					}
 				case Array:
@@ -211,6 +218,14 @@ func codeOf(s String) int {
 }
 
 // firstRune reads a UTF-16BE destination string's first character.
+func wideText(s String) string {
+	u := make([]uint16, 0, min(len(s)/2, 64))
+	for i := 0; i+1 < len(s) && len(u) < 64; i += 2 {
+		u = append(u, uint16(s[i])<<8|uint16(s[i+1]))
+	}
+	return string(utf16.Decode(u))
+}
+
 func firstRune(s String) rune {
 	if len(s) >= 4 {
 		hi := rune(s[0])<<8 | rune(s[1])

@@ -46,20 +46,26 @@ func TestCompareText(t *testing.T) {
 			continue
 		}
 		p := NewPainter(d, Options{Font: SystemFont})
-		boxes := 0
-		p.trace = func(r rune, ok bool) {
-			if ok {
-				ours[r]++
-			} else {
-				boxes++
-			}
-		}
 		var page int
 		fmt.Sscan(no, &page)
 		w, h := d.Page(page - 1).Size()
 		if _, _, err := p.Paint(context.Background(), page-1, 0.5, image.Rect(0, 0, int(w/2), int(h/2))); err != nil {
 			t.Error(path, err)
 			continue
+		}
+		boxes := p.boxes
+		text, err := p.Text(context.Background(), page-1)
+		if err != nil {
+			t.Error(path, err)
+			continue
+		}
+		for _, c := range text {
+			for _, r := range c.Text {
+				ours[r]++
+			}
+		}
+		if os.Getenv("PDF_TEXT") == "all" {
+			fmt.Println(Join(text))
 		}
 		pages++
 		diff := ""

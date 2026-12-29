@@ -32,7 +32,7 @@ type Document struct {
 	rebuilt        bool // the table of the objects was no use
 	crypt          *crypt
 	lockNum        int // the object that says how it is encrypted
-	deep           int  // objects read because another one needs them
+	deep           int // objects read because another one needs them
 	large, stop    bool
 }
 
