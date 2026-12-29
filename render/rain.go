@@ -246,6 +246,11 @@ func (r *Renderer3D) initRain() bool {
 // The particles (SetParticles) are drawn here too, first, soft against
 // the depth.
 func (r *Renderer3D) RenderRain(enc *gpu.CommandEncoder, color, depth *gpu.TextureView) {
+	if len(r.grid.list) > 0 {
+		pass := enc.BeginRenderPassOver(color, depth)
+		r.drawGrids(pass)
+		pass.End()
+	}
 	r.renderParticlesSoft(enc, color, depth)
 	if !r.precipOn() || !r.initRain() {
 		return
@@ -276,7 +281,7 @@ func (r *Renderer3D) precipOn() bool { return r.settings.Rain > 0 || r.settings.
 // settings), never from what the frame before prepared (pt.n is last
 // frame's count until Render has run).
 func (r *Renderer3D) drawsAfterLight() bool {
-	return len(r.pt.items) > 0 || r.precipOn() || r.emittersMayDraw()
+	return len(r.grid.list) > 0 || len(r.pt.items) > 0 || r.precipOn() || r.emittersMayDraw()
 }
 
 func (r *Renderer3D) releaseRain() {

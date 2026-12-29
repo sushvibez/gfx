@@ -279,6 +279,8 @@ type Renderer3D struct {
 	// owns its bind groups and releases them in Release.
 	defaultMat Material
 
+	grid gridPass
+
 	// vel is the frame's motion vectors (velocity.go): the target a Post
 	// asked the main pass to write them into, and what the frame before
 	// drew, to tell how far each thing moved. motionKey names the draws of
@@ -1014,6 +1016,7 @@ func (r *Renderer3D) Release() {
 	rel(r.matMaskTex)
 	rel(r.matMaskPL)
 	r.releaseRain()
+	r.releaseGrids()
 	r.releaseEmitters()
 	r.releaseParticles()
 	rel(r.traceNodes)
@@ -1411,6 +1414,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	r.items = r.items[:0]
 	r.data = r.data[:0]
 	r.mitems = r.mitems[:0]
+	r.grid.list = r.grid.list[:0]
 	r.velBegin() // r.minst starts empty; what it held may be kept as the frame before
 	r.mmats = r.mmats[:0]
 	r.matStamp = matStamps.Add(1)
@@ -1709,7 +1713,8 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 	// marked before they are written below.
 	vel := r.velPrepare()
 	r.simulateEmitters(enc)
-	if len(r.items) == 0 && len(r.mitems) == 0 {
+	r.prepareGrids()
+	if len(r.items) == 0 && len(r.mitems) == 0 && len(r.grid.list) == 0 {
 		if vel {
 			r.velPasses(enc, color, depth, clear) // nothing moves: the target says so
 			return nil
@@ -1802,6 +1807,8 @@ func (r *Renderer3D) Render(enc *gpu.CommandEncoder, color, depth *gpu.TextureVi
 	}
 	if len(r.mitems) > 0 {
 		r.drawMatItems(mp, true, 0)
+	} else if !r.DeferRain {
+		r.drawGrids(mp)
 	}
 	if !r.DeferRain {
 		r.drawParticles(mp)
@@ -2198,8 +2205,19 @@ func (r *Renderer3D) drawMatItems(pass *gpu.RenderPass, textures bool, vbit int)
 	}
 	variant := -1
 	var lastBind, lastPal *gpu.BindGroup
-	for _, i := range r.order {
+	// The grids come between the opaque and the see-through. A pass with
+	// motion vectors has another target, so there they are drawn after it.
+	grids := vbit == 0 && !r.DeferRain
+	if grids && r.opaque == len(r.order) {
+		defer r.drawGrids(pass)
+		grids = false
+	}
+	for k, i := range r.order {
 		it := r.mitems[i]
+		if grids && k == r.opaque {
+			r.drawGrids(pass)
+			variant = -1
+		}
 		if it.hidden {
 			continue // outside the view (cull.go); shadows still drew it
 		}
