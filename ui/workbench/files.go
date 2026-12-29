@@ -21,7 +21,9 @@ type files struct {
 	root   *fileNode
 	asking bool   // a file is being looked at before the question to delete it
 	show   string // what is new, to be selected once its folder has been read
-	over   string // the folder that files from another program are dragged over
+	over   string // the folder that files are dragged over
+	carry  carry
+	zone   *ui.DivEl // around the list, of the last frame
 }
 
 type fileNode struct {
@@ -60,6 +62,7 @@ func newFiles(c Context) (Pane, error) {
 		path, _, _ := strings.Cut(key, "\x00")
 		return f.over != "" && within(f.over, path)
 	}
+	f.Rows.drag = f.drag
 	if c.Project != "" {
 		f.root = &fileNode{name: filepath.Base(c.Project), path: c.Project, dir: true}
 		f.expand(f.root)
@@ -137,9 +140,10 @@ func (f *files) load(n *fileNode) {
 		return
 	}
 	n.reading = true
+	path := n.path
 	f.Shell.background(func() func() {
 		began := time.Now()
-		des, err := readDir(n.path)
+		des, err := readDir(path)
 		kids := make([]*fileNode, 0, len(des))
 		repos, looked := map[string][]string{}, 0
 		for _, d := range des {
@@ -148,24 +152,21 @@ func (f *files) load(n *fileNode) {
 			}
 			if d.IsDir() && looked < maxProbe {
 				looked++
-				if p := filepath.Join(n.path, d.Name()); repoAt(p) {
+				if p := filepath.Join(path, d.Name()); repoAt(p) {
 					repos[p] = gitDirs(p)
 				}
 			}
-			kids = append(kids, &fileNode{name: d.Name(), path: filepath.Join(n.path, d.Name()), dir: d.IsDir()})
+			kids = append(kids, &fileNode{name: d.Name(), path: filepath.Join(path, d.Name()), dir: d.IsDir()})
 		}
-		slices.SortFunc(kids, func(a, b *fileNode) int {
-			if a.dir != b.dir {
-				if a.dir {
-					return -1
-				}
-				return 1
-			}
-			return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
-		})
+		slices.SortFunc(kids, byName)
 		took := time.Since(began)
 		return func() {
 			n.pace.rest(8 * took)
+			if n.path != path { // it was moved meanwhile
+				n.reading, n.again = false, false
+				f.load(n)
+				return
+			}
 			if err != nil { // what was in it stays for its return
 				n.read, n.reading, n.err = true, false, "Could not read this folder: "+err.Error()
 				if n.again {
@@ -195,6 +196,17 @@ func (f *files) load(n *fileNode) {
 			f.shown(n)
 		}
 	})
+}
+
+// byName sorts folders first.
+func byName(a, b *fileNode) int {
+	if a.dir != b.dir {
+		if a.dir {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
 }
 
 // refresh reads the expanded folders again; the others at their next
@@ -249,9 +261,11 @@ func (f *files) collapse() {
 
 func (f *files) list() []Row {
 	var out []Row
+	cut := f.Shell.cutPath()
 	var visit func(n *fileNode, depth int)
 	visit = func(n *fileNode, depth int) {
-		r := Row{Depth: depth, Label: n.name, Key: n.path, Icon: f.icon(n), Expandable: n.dir, Expanded: n.dir && n.open}
+		r := Row{Depth: depth, Label: n.name, Key: n.path, Icon: f.icon(n), Expandable: n.dir, Expanded: n.dir && n.open,
+			Faded: cut != "" && within(cut, n.path)}
 		if n.dir {
 			r.Toggle = func() {
 				if n.open {
@@ -267,7 +281,7 @@ func (f *files) list() []Row {
 				}
 				return slices.Concat([]MenuItem{{Label: "Open as project", Icon: "projects", Run: func() { f.Shell.OpenProject(n.path) }},
 					{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, {}},
-					f.newItems(), []MenuItem{{}}, f.copyItems(n), []MenuItem{f.deleteItem(n), {}, f.propertiesItem(n)})
+					f.newItems(), []MenuItem{{}}, f.copyItems(n), []MenuItem{f.renameItem(n), f.deleteItem(n), {}, f.propertiesItem(n)})
 			}
 		} else {
 			r.Open = func() { f.Shell.OpenFile(n.path) }
@@ -278,7 +292,7 @@ func (f *files) list() []Row {
 				}
 				items = append(items, MenuItem{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, MenuItem{})
 				return slices.Concat(items, f.Shell.outsideItems(n.path), []MenuItem{{}}, f.newItems(), []MenuItem{{}},
-					f.copyItems(n), []MenuItem{f.deleteItem(n), {}, f.propertiesItem(n)})
+					f.copyItems(n), []MenuItem{f.renameItem(n), f.deleteItem(n), {}, f.propertiesItem(n)})
 			}
 		}
 		if depth == 0 {
@@ -364,10 +378,26 @@ func (f *files) HandleKey(ev app.KeyEvent) bool {
 		}
 		return n != nil
 	}
+	if ev.Down && !ev.Ctrl && !ev.Alt && !ev.Shift && f.root != nil {
+		switch n := f.chosen(); {
+		case ev.Key == app.KeyF2 && n != nil:
+			f.rename(n)
+			return true
+		case ev.Key == app.KeyEscape && f.Shell.cutPath() != "":
+			f.Shell.endCut()
+			return true
+		}
+	}
 	if ev.Down && ev.Ctrl && !ev.Alt && !ev.Shift && f.root != nil {
 		switch n := f.chosen(); {
 		case ev.Rune == 'c' && n != nil:
 			f.copyOut(n)
+			return true
+		case ev.Rune == 'x' && n != nil:
+			f.cutOut(n)
+			return true
+		case ev.Rune == 'z' && f.Shell.lastMove != nil:
+			f.Shell.undoMove()
 			return true
 		case ev.Rune == 'v':
 			f.paste()

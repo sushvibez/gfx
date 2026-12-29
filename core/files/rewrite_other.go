@@ -30,7 +30,10 @@ func keep(path, to string, old fs.FileInfo) error {
 func place(from, path string) error {
 	err := os.Link(from, path)
 	if err == nil {
-		return os.Remove(from)
+		if err = os.Remove(from); err != nil {
+			os.Remove(path) // it has one name again
+		}
+		return err
 	}
 	if errors.Is(err, fs.ErrExist) {
 		return err
@@ -40,3 +43,5 @@ func place(from, path string) error {
 	}
 	return os.Rename(from, path)
 }
+
+func moveOnce(from, path string) error { return place(from, path) }

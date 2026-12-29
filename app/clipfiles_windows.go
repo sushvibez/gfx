@@ -52,6 +52,33 @@ func FilesOnClipboard() (paths []string, cut bool) {
 	return hdropPaths(h), wasCut(getClipboardData(dropEffect()))
 }
 
+var clipboardNumber = syscall.NewLazyDLL("user32.dll").NewProc("GetClipboardSequenceNumber")
+
+// ClipboardCount is another number whenever something else has been put on the
+// clipboard, by any program. Always 0 on other platforms than Windows.
+func ClipboardCount() uint32 {
+	n, _, _ := clipboardNumber.Call()
+	return uint32(n)
+}
+
+// ClearClipboard takes everything off the clipboard. Windows only so far.
+func ClearClipboard() {
+	if loadWin32() == nil && clipboardOpened() {
+		emptyClipboard()
+		closeClipboard()
+	}
+}
+
+// CtrlHeld reports whether a Ctrl key is down now, also while no event says
+// so. known is false on other platforms than Windows.
+func CtrlHeld() (down, known bool) {
+	if loadWin32() != nil {
+		return false, false
+	}
+	_, ctrl, _ := modifiers()
+	return ctrl, true
+}
+
 // wasCut reads a preferred effect, 0 for none.
 func wasCut(h uintptr) bool {
 	if h == 0 {

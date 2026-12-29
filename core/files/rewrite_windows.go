@@ -19,7 +19,7 @@ var (
 	setNamedSecurityInfo = advapi32.NewProc("SetNamedSecurityInfoW")
 	getSecurityControl   = advapi32.NewProc("GetSecurityDescriptorControl")
 
-	moveFile        = kernel32.NewProc("MoveFileW")
+	moveFile        = kernel32.NewProc("MoveFileExW")
 	findFirstStream = kernel32.NewProc("FindFirstStreamW")
 	findNextStream  = kernel32.NewProc("FindNextStreamW")
 )
@@ -136,6 +136,18 @@ func exchange(from, path, aside string) error {
 
 // place moves a file to where there is none: fs.ErrExist.
 func place(from, path string) error {
+	for wait := time.Millisecond; ; wait *= 2 {
+		err := moveOnce(from, path)
+		if err == nil || !busy(err) || wait > 100*time.Millisecond {
+			return err
+		}
+		time.Sleep(wait)
+	}
+}
+
+// moveOnce is place without a second try. MoveFile would copy a file to
+// another drive and delete the old one for good; this fails there.
+func moveOnce(from, path string) error {
 	f, err := wide(from)
 	if err != nil {
 		return err
@@ -144,16 +156,10 @@ func place(from, path string) error {
 	if err != nil {
 		return err
 	}
-	for wait := time.Millisecond; ; wait *= 2 {
-		ok, _, err := moveFile.Call(uintptr(unsafe.Pointer(f)), uintptr(unsafe.Pointer(p)))
-		if ok != 0 {
-			return nil
-		}
-		if !busy(err) || wait > 100*time.Millisecond {
-			return &os.LinkError{Op: "rename", Old: from, New: path, Err: err}
-		}
-		time.Sleep(wait)
+	if ok, _, err := moveFile.Call(uintptr(unsafe.Pointer(f)), uintptr(unsafe.Pointer(p)), 0); ok == 0 {
+		return &os.LinkError{Op: "rename", Old: from, New: path, Err: err}
 	}
+	return nil
 }
 
 // settled is the sum of a file that was taken away, once nobody writes to it

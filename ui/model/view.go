@@ -127,7 +127,7 @@ func (v *view) Update(data []byte) error {
 	ctx, stop := context.WithCancel(context.Background())
 	v.stop, v.loading, v.err, v.says = stop, true, "", ""
 	v.turn++
-	turn := v.turn
+	turn, path := v.turn, v.path
 	say := func(s string) {
 		v.s.Post(func() {
 			if v.turn == turn && v.loading {
@@ -137,7 +137,7 @@ func (v *view) Update(data []byte) error {
 		})
 	}
 	v.s.Background(func() func() {
-		m, err := v.o.Read(ctx, v.path, data, say)
+		m, err := v.o.Read(ctx, path, data, say)
 		data = nil
 		var sc *scene
 		if err == nil {

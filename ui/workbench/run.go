@@ -71,7 +71,10 @@ type runBook struct {
 	foundAt time.Time
 	stale   bool // something has changed that counts for found
 	looking bool
+	at      map[string]ranIn // by ID, of what was started
 }
+
+type ranIn struct{ title, dir string }
 
 // SetRuns gives the main menu its entry Run, and the start button in the title
 // bar the programs of the project.
@@ -442,6 +445,10 @@ func (s *Workbench) startRun(r Run) {
 	if s.book().notes.Chosen != r.ID {
 		s.chooseRun(r.ID)
 	}
+	if s.runs.at == nil {
+		s.runs.at = map[string]ranIn{}
+	}
+	s.runs.at[r.ID] = ranIn{title: r.Title, dir: r.Program.Dir}
 	s.runs.Start(r)
 	s.Redraw()
 }

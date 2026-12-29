@@ -174,6 +174,7 @@ func (s *Workbench) View() ui.Element {
 	}
 	root.Children(at(s.statusBar(), 0, s.h-statusH))
 	s.dragView(root)
+	s.carryView(root)
 	switch {
 	case s.dialog != nil:
 		root.Children(s.dialogView())

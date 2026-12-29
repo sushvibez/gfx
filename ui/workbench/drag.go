@@ -88,6 +88,9 @@ func (s *Workbench) cancelDrag() {
 	if s.win != nil {
 		s.win.cancelCarry()
 	}
+	if f := s.carrying(); f != nil {
+		f.putDown()
+	}
 	if s.drag.id != "" {
 		s.drag = paneDrag{}
 		s.Redraw()
