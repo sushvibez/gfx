@@ -20,6 +20,7 @@ type bitmap struct {
 	fx, fy int // how many pixels became one
 	pw, ph int
 	pix    []uint8
+	hard   bool // enlarged so much that its pixels are to be seen
 }
 
 // rows gives the pixels x0 to x1 of row y, false where the picture ends.
@@ -117,12 +118,29 @@ func (s *pictureSource) at(x, y int) col {
 func (b *bitmap) sample(u, v float64) col {
 	x := (u*float64(b.w) - float64(b.x0)) / float64(b.fx)
 	y := (v*float64(b.h) - float64(b.y0)) / float64(b.fy)
+	if b.hard {
+		i, j := max(0, min(int(x), b.pw-1)), max(0, min(int(y), b.ph-1))
+		q := b.pix[4*(j*b.pw+i):]
+		return col{q[0], q[1], q[2], q[3]}
+	}
 	x, y = max(0, min(x, float64(b.pw))-0.5), max(0, min(y, float64(b.ph))-0.5)
 	ix, iy := int(x), int(y)
 	jx, jy := min(ix+1, b.pw-1), min(iy+1, b.ph-1)
 	kx, ky := int((x-float64(ix))*256), int((y-float64(iy))*256)
 	p00, p10 := b.pix[4*(iy*b.pw+ix):], b.pix[4*(iy*b.pw+jx):]
 	p01, p11 := b.pix[4*(jy*b.pw+ix):], b.pix[4*(jy*b.pw+jx):]
+	if a := p00[3]; a != p10[3] || a != p01[3] || a != p11[3] {
+		// What cannot be seen has no part in the colour.
+		w := [4]int{(256 - kx) * (256 - ky) * int(p00[3]), kx * (256 - ky) * int(p10[3]), (256 - kx) * ky * int(p01[3]), kx * ky * int(p11[3])}
+		sum := w[0] + w[1] + w[2] + w[3]
+		if sum == 0 {
+			return col{}
+		}
+		g := func(i int) uint8 {
+			return uint8((w[0]*int(p00[i]) + w[1]*int(p10[i]) + w[2]*int(p01[i]) + w[3]*int(p11[i]) + sum/2) / sum)
+		}
+		return col{g(0), g(1), g(2), uint8((sum + 1<<15) >> 16)}
+	}
 	f := func(i int) uint8 {
 		top := int(p00[i])*(256-kx) + int(p10[i])*kx
 		low := int(p01[i])*(256-kx) + int(p11[i])*kx
@@ -136,6 +154,7 @@ type bitmapKey struct {
 	part    image.Rectangle
 	fx, fy  int
 	stencil bool
+	hard    bool
 }
 
 // bitmap reads what of a picture shows in part.
@@ -143,6 +162,8 @@ func (p *Painter) bitmap(s *Stream, res Dict, st *look, part image.Rectangle, in
 	m := st.ctm
 	factor := func(n int, size float64) int { return max(1, min(int(float64(n)/max(size, 1)), n)) }
 	b := &bitmap{w: w, h: h, fx: factor(w, math.Hypot(m.a, m.b)), fy: factor(h, math.Hypot(m.c, m.d))}
+	smooth, _ := p.doc.Resolve(s.Dict["Interpolate"]).(bool)
+	b.hard = !smooth && math.Hypot(m.a, m.b) >= 3*float64(w) && math.Hypot(m.c, m.d) >= 3*float64(h)
 	c := [4]point{
 		inv.at(float64(part.Min.X), float64(part.Min.Y)), inv.at(float64(part.Max.X), float64(part.Min.Y)),
 		inv.at(float64(part.Max.X), float64(part.Max.Y)), inv.at(float64(part.Min.X), float64(part.Max.Y)),
@@ -161,7 +182,7 @@ func (p *Painter) bitmap(s *Stream, res Dict, st *look, part image.Rectangle, in
 	y0, y1 := span(1-hi.y, 1-lo.y, h, b.fy)
 	b.x0, b.y0 = x0, y0
 	b.pw, b.ph = (x1-x0+b.fx-1)/b.fx, (y1-y0+b.fy-1)/b.fy
-	key := bitmapKey{s, image.Rect(x0, y0, x1, y1), b.fx, b.fy, stencil}
+	key := bitmapKey{s, image.Rect(x0, y0, x1, y1), b.fx, b.fy, stencil, b.hard}
 	if old, ok := p.bitmaps[key]; ok {
 		return old
 	}

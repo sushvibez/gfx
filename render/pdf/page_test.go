@@ -132,17 +132,21 @@ func TestRotatedPage(t *testing.T) {
 	}
 }
 
-func TestTransparency(t *testing.T) {
+func transparent() []byte {
 	res := `/ExtGState << /H << /ca 0.5 >> /M << /BM /Multiply >> /S << /SMask << /S /Luminosity /G 5 0 R >> >> /N << /SMask /None >> >>
 /XObject << /G 6 0 R >>`
 	group := "/Type /XObject /Subtype /Form /BBox [0 0 200 100] /Group << /S /Transparency /CS /DeviceGray >>"
-	img, lacks := paint(t, sheet(res, `q /H gs 1 0 0 rg 0 0 20 20 re f Q
+	return sheet(res, `q /H gs 1 0 0 rg 0 0 20 20 re f Q
 q 1 1 0 rg 30 0 20 20 re f /M gs 0 1 1 rg 30 0 20 20 re f Q
 q /M gs 0.6 g 1 0 0 RG 4 w 60 10 20 20 re B Q
 q /H gs /G Do Q
 q /S gs 0 0 1 rg 120 0 40 40 re f /N gs 170 0 10 10 re f Q`,
 		stream(group, "1 g 120 0 20 40 re f"),
-		stream(strings.Replace(group, "Gray", "RGB", 1), "1 0 0 rg 90 0 20 20 re f 0 0 1 rg 95 5 10 10 re f")))
+		stream(strings.Replace(group, "Gray", "RGB", 1), "1 0 0 rg 90 0 20 20 re f 0 0 1 rg 95 5 10 10 re f"))
+}
+
+func TestTransparency(t *testing.T) {
+	img, lacks := paint(t, transparent())
 	if len(lacks) != 0 {
 		t.Error(lacks)
 	}
@@ -157,12 +161,16 @@ q /S gs 0 0 1 rg 120 0 40 40 re f /N gs 170 0 10 10 re f Q`,
 	wantColor(t, img, 175, 5, blue)
 }
 
-func TestGradientsAndTiles(t *testing.T) {
+func gradients() []byte {
 	fn := "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [0 0 1] >>"
-	img, lacks := paint(t, sheet(`/Shading << /A << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [10 0 90 0] /Function `+fn+` >>
+	return sheet(`/Shading << /A << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [10 0 90 0] /Function `+fn+` >>
 /R << /ShadingType 3 /ColorSpace /DeviceRGB /Coords [150 30 0 150 30 20] /Function `+fn+` >> >>
 /Pattern << /T 5 0 R >>`, `q 0 0 100 40 re W n /A sh Q q /R sh Q /Pattern cs /T scn 0 50 40 40 re f`,
-		stream("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>", "1 0 0 rg 0 0 5 10 re f 0 1 0 rg 5 0 5 10 re f")))
+		stream("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>", "1 0 0 rg 0 0 5 10 re f 0 1 0 rg 5 0 5 10 re f"))
+}
+
+func TestGradientsAndTiles(t *testing.T) {
+	img, lacks := paint(t, gradients())
 	if len(lacks) != 0 {
 		t.Error(lacks)
 	}
@@ -214,8 +222,8 @@ q 20 0 0 20 120 0 cm BI /W 2 /H 2 /BPC 8 /CS /G ID `+"\x00 EI"+` EI Q`,
 func ttf(n int, more string) []string {
 	return []string{
 		fmt.Sprintf("<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Some /FontDescriptor %d 0 R %s >>", n+1, more),
-		fmt.Sprintf("<< /Type /FontDescriptor /FontName /ABCDEF+Some /Flags 32 /FontFile2 %d 0 R >>", n+2),
-		packed("", string(goregular.TTF)),
+		fmt.Sprintf("<< /Type /FontDescriptor /FontName /ABCDEF+Some /Flags 32 /FontBBox [-200 -300 1200 1000] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 %d 0 R >>", n+2),
+		packed(fmt.Sprintf("/Length1 %d", len(goregular.TTF)), string(goregular.TTF)),
 	}
 }
 
@@ -445,7 +453,7 @@ q 30 5 -5 30 150 50 cm /I Do Q q /S gs /X Do Q /Pattern cs /P scn 10 10 30 30 re
 q BT 7 Tr /F 30 Tf 100 60 Td (Clip) Tj ET /A sh Q BT /C 12 Tf 10 30 Td <00240025> Tj ET q 20 0 0 20 100 0 cm BI /W 2 /H 2 /BPC 8 /CS /G /F /AHx ID 00ff7f33> EI Q`,
 		append(ttf(5, "/FirstChar 32 /LastChar 34 /Widths [250 300 300] /Encoding /WinAnsiEncoding"),
 			"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >>",
-			"<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 97 /Widths [1000] /Encoding << /Differences [97 /a] >> /CharProcs << /a 10 0 R >> >>",
+			"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 97 /LastChar 97 /Widths [1000] /Encoding << /Differences [97 /a] >> /CharProcs << /a 10 0 R >> >>",
 			stream("", "1000 0 0 0 900 900 d1 0 0 900 900 re f"),
 			packed("/Subtype /Image /Width 4 /Height 2 /BitsPerComponent 4 /ColorSpace [/Indexed /DeviceRGB 1 <ff000000ff00>] /Mask [0 0] /DecodeParms << /Predictor 15 /Colors 1 /BitsPerComponent 4 /Columns 4 >>", "\x00\x01\x01\x02\x10\x10"),
 			packed("/Subtype /Form /BBox [0 0 200 100] /Matrix [1 0 0 1 5 5] /Group << /S /Transparency /I true >> /Resources << >>", "0.7 g 100 0 50 50 re f 1 0 0 RG 100 0 m 150 50 l S"),
@@ -453,7 +461,7 @@ q BT 7 Tr /F 30 Tf 100 60 Td (Clip) Tj ET /A sh Q BT /C 12 Tf 10 30 Td <00240025
 			"null",
 			stream("/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]", "{ dup 0.5 mul exch 1 exch sub dup }"),
 			stream("/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [2] /BitsPerSample 8", "\x00\xff"),
-			"<< /Type /Font /Subtype /Type0 /BaseFont /Some /Encoding /Identity-H /DescendantFonts [<< /Subtype /CIDFontType2 /BaseFont /Some /CIDToGIDMap /Identity /DW 600 /W [36 [700] 37 40 650] /FontDescriptor 6 0 R >>] >>",
+			"<< /Type /Font /Subtype /Type0 /BaseFont /Some /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Some /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /CIDToGIDMap /Identity /DW 600 /W [36 [700] 37 40 650] /FontDescriptor 6 0 R >>] >>",
 		)...)
 }
 

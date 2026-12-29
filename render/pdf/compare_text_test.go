@@ -92,7 +92,7 @@ func TestWriteOwn(t *testing.T) {
 		t.Skip("only by hand")
 	}
 	put := func(name string, b []byte) {
-		f, err := os.OpenFile(filepath.Join(to, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		f, err := os.OpenFile(filepath.Join(to, filepath.Base(to)+strings.TrimPrefix(name, "own")), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -111,6 +111,16 @@ func TestWriteOwn(t *testing.T) {
 		return b
 	}
 	put("own-rich.pdf", rich())
+	put("own-transparent.pdf", transparent())
+	put("own-gradients.pdf", gradients())
+	put("own-lines.pdf", sheet(`/Pattern << /P 5 0 R /U 6 0 R >> /ColorSpace << /U [/Pattern /DeviceRGB] >> /Font << /F 7 0 R >>`,
+		`q /Pattern cs /P scn 10 10 30 30 re f Q q /U cs 0 0.5 1 /U scn 10 55 30 30 re f Q
+q 0.2 0.4 0.6 rg 3 w [4 2] 1 d 60 10 m 70 40 80 40 90 10 c b Q q 5 w 1 J 1 j 60 60 m 75 85 l 90 60 l S Q q 5 w 2 J 0 j 110 60 m 125 85 l 140 60 l S Q
+q 5 w 2 j 110 20 m 125 45 l 140 20 l s Q q 1 0 0 rg BT 7 Tr /F 30 Tf 150 40 Td (Hi) Tj ET 150 30 50 25 re f Q
+q 20 0 0 20 160 5 cm BI /W 2 /H 2 /BPC 8 /CS /G /F /AHx ID 00ff7f33> EI Q`,
+		stream("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 5 5] /XStep 5 /YStep 5 /Matrix [1 0.2 0 1 0 0] /Resources << >>", "1 0 1 rg 0 0 3 3 re f"),
+		stream("/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 8 8] /XStep 6 /YStep 6 /Resources << >>", "1 w 0 0 m 8 8 l S"),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"))
 	const text = "BT /F 20 Tf 10 70 Td (ABC abc 0123) Tj 0 -24 Td (456789 .,-+()) Tj 0 -24 Td (Q\\344\\366\\374\\337 fgjy) Tj ET"
 	widths := "/FirstChar 32 /LastChar 255 /Widths [" + strings.Repeat("600 ", 224) + "] /Encoding /WinAnsiEncoding"
 	put("own-truetype.pdf", sheet("/Font << /F 5 0 R >>", text, ttf(5, widths)...))
