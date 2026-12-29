@@ -214,7 +214,8 @@ func (v *view) titles() []string {
 // what is missing if it is none though the user or its name says so.
 func (v *view) kindOf(titles []string) (kind *Kind, fits []*Kind, lacks string) {
 	name := strings.ToLower(filepath.Base(v.path))
-	var said, named *Kind // named: the first of those with the file's name, or the first that fits too
+	var said, named *Kind // named: of those with the file's name the first that is sure, else the first that fits, else the first
+	best := 0
 	for i := range v.kinds.List {
 		k := &v.kinds.List[i]
 		ok := k.Lacks(titles) == ""
@@ -224,8 +225,17 @@ func (v *view) kindOf(titles []string) (kind *Kind, fits []*Kind, lacks string) 
 		if k.ID == v.choice {
 			said = k
 		}
-		if slices.ContainsFunc(k.Ends, func(end string) bool { return strings.HasSuffix(name, end) }) && (named == nil || ok && !slices.Contains(fits, named)) {
-			named = k
+		if slices.ContainsFunc(k.Ends, func(end string) bool { return strings.HasSuffix(name, end) }) {
+			good := 1
+			if ok {
+				good = 2
+			}
+			if ok && (k.Sure == nil || k.Sure(titles)) {
+				good = 3
+			}
+			if good > best {
+				named, best = k, good
+			}
 		}
 	}
 	if said == nil {

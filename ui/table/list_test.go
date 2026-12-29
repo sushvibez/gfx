@@ -87,6 +87,20 @@ func TestKinds(t *testing.T) {
 	}
 }
 
+// Of kinds that share a name, one that is sure goes before one that only fits.
+func TestSharedNameSure(t *testing.T) {
+	is := func(want string) func([]string) bool {
+		return func(titles []string) bool { return slices.Contains(titles, want) }
+	}
+	list := []Kind{{ID: "stock", Ends: []string{".list.csv"}, Lacks: lacks("Name"), Sure: is("Shelf")}, {ID: "team", Ends: []string{".list.csv"}, Lacks: lacks("Name"), Sure: is("Role")}}
+	for titles, want := range map[string]string{"Name": "stock", "Name,Role": "team", "Name,Shelf,Role": "stock"} {
+		v := &view{path: "a.list.csv", kinds: Kinds{List: list}}
+		if k, _, _ := v.kindOf(strings.Split(titles, ",")); k == nil || k.ID != want {
+			t.Errorf("%s: %v, want %s", titles, k, want)
+		}
+	}
+}
+
 // Kinds that share a name: the first that fits counts, else the first says what
 // is missing.
 func TestSharedName(t *testing.T) {
