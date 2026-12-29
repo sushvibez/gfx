@@ -87,6 +87,44 @@ func TestKinds(t *testing.T) {
 	}
 }
 
+// Kinds that share a name: the first that fits counts, else the first says what
+// is missing.
+func TestSharedName(t *testing.T) {
+	list := []Kind{{ID: "prices", Ends: []string{".list.csv"}, Lacks: lacks("Price")}, {ID: "plan", Ends: []string{".list.csv"}, Lacks: lacks("Start"), Sure: func([]string) bool { return false }}}
+	for title, want := range map[string]string{"Price": "prices", "Start": "plan", "Name": "Price"} {
+		v := &view{path: "a.list.csv", kinds: Kinds{List: list}}
+		k, _, why := v.kindOf([]string{title})
+		if k != nil && k.ID != want || k == nil && !strings.HasSuffix(why, want) {
+			t.Errorf("%s: %v, %q", title, k, why)
+		}
+	}
+}
+
+func TestOnly(t *testing.T) {
+	var x *Table
+	kinds := func() Kinds {
+		return Kinds{List: []Kind{{ID: "prices", Name: "Prices", Lacks: lacks("Price"), New: func(t *Table) List { x = t; return &prices{t: t} }}}}
+	}
+	w := openWith(t, "light", "parts.csv", parts, true, kinds)
+	some := func() {
+		x.Only("Those with a D", func(row int) bool { return strings.Contains(x.Data().Cell(row, 2), "D") })
+		w.draw()
+	}
+	some()
+	w.is("the rows", w.column(0), "D1")
+	w.shows("Show all rows")
+	w.press("Show all rows")
+	w.is("all", w.column(0), "R1,R2,R10 C1,C2 U1 J1 D1")
+	w.is("its label", x.Shown(), "")
+	some()
+	x.Goto(1)
+	w.draw()
+	w.is("the row that was hidden", w.v.current(), "0.01")
+	some()
+	w.press("Prices")
+	w.is("without the list", w.column(0), "R1,R2,R10 C1,C2 U1 J1 D1")
+}
+
 // A file whose columns don't keep what its name says is a table that says so;
 // one that is two things has a menu.
 func TestKindButton(t *testing.T) {

@@ -33,7 +33,8 @@ type Kind struct {
 	Tip  string // the button's
 	// Ends are the ends of the names of files that are of this kind:
 	// ".parts.csv". With other columns than it needs such a file is a plain
-	// table, and says why; of a workbook only the first sheet does.
+	// table, and says why; of a workbook only the first sheet does. Kinds may
+	// share an end: the first that fits counts.
 	Ends []string
 	// Lacks says in a sentence what is missing in a table with these titles,
 	// which are nil if it has none, and "" if nothing is.
@@ -99,6 +100,33 @@ func (t *Table) Titles() []string { return t.v.titles() }
 // ends.
 func (t *Table) Goto(row int) { t.v.goTo(row, -1) }
 
+// only is a filter that a list has set.
+type only struct {
+	label string
+	keep  func(row int) bool
+}
+
+// Only has the table show some rows. The label says which, on a button that
+// ends it; "" shows all again. keep runs on another goroutine. When the file
+// changes, all rows show again.
+func (t *Table) Only(label string, keep func(row int) bool) {
+	v := t.v
+	v.only = nil
+	if label != "" {
+		v.only = &only{label, keep}
+	}
+	v.sort()
+}
+
+// Shown is the label of what Only shows, "" when that is not set, also because
+// the user has ended it.
+func (t *Table) Shown() string {
+	if t.v.only == nil {
+		return ""
+	}
+	return t.v.only.label
+}
+
 // goTo chooses a cell, or with -1 the whole row.
 func (v *view) goTo(row, col int) {
 	if v.data == nil || row < v.first() || row >= v.data.Rows() {
@@ -108,7 +136,7 @@ func (v *view) goTo(row, col int) {
 	if i < 0 {
 		v.want, v.wantCol = row+1, col
 		v.q.SetText("")
-		v.find = ""
+		v.find, v.only = "", nil
 		v.sort()
 		return
 	}
@@ -141,15 +169,22 @@ func (v *view) titles() []string {
 // what is missing if it is none though the user or its name says so.
 func (v *view) kindOf(titles []string) (kind *Kind, fits []*Kind, lacks string) {
 	name := strings.ToLower(filepath.Base(v.path))
-	var said *Kind
+	var said, named *Kind // named: the first of those with the file's name, or the first that fits too
 	for i := range v.kinds.List {
 		k := &v.kinds.List[i]
-		if k.ID == v.choice || said == nil && slices.ContainsFunc(k.Ends, func(end string) bool { return strings.HasSuffix(name, end) }) {
-			said = k
-		}
-		if k.Lacks(titles) == "" {
+		ok := k.Lacks(titles) == ""
+		if ok {
 			fits = append(fits, k)
 		}
+		if k.ID == v.choice {
+			said = k
+		}
+		if slices.ContainsFunc(k.Ends, func(end string) bool { return strings.HasSuffix(name, end) }) && (named == nil || ok && !slices.Contains(fits, named)) {
+			named = k
+		}
+	}
+	if said == nil {
+		said = named
 	}
 	switch {
 	case v.choice == Plain:
@@ -190,6 +225,10 @@ func (v *view) closeList() {
 	if v.list != nil {
 		v.list.Close()
 		v.list = nil
+		if v.only != nil {
+			v.only = nil
+			v.sort()
+		}
 	}
 }
 

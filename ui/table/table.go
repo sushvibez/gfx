@@ -103,6 +103,7 @@ type view struct {
 	fits    []*Kind // what it could
 	lacks   string  // why it is not what it is said to be
 	list    List    // what kind makes of it
+	only    *only   // the rows that list wants to show, nil for all
 	want    int     // the row to choose, and one, once it is in order again
 	wantCol int     // its cell, -1 for all of it
 
@@ -121,6 +122,7 @@ type asked struct {
 	by   int
 	down bool
 	find string
+	only *only
 }
 
 // FileMoved keeps what is seen: see workbench.FileMover.
@@ -180,7 +182,7 @@ func (v *view) take(read func(context.Context) (*Data, error)) {
 				v.picked = picked{}
 				v.x, v.y = 0, 0
 			}
-			v.data, v.numbers, v.head, v.widths = d, numbers, head, nil
+			v.data, v.numbers, v.head, v.widths, v.only = d, numbers, head, nil, nil
 			if v.said < 0 {
 				v.head = -1
 			} else if i, ok := slices.BinarySearch(d.lines, uint32(v.said)); ok {
@@ -240,13 +242,16 @@ func (v *view) sort() {
 	if v.data == nil || v.busy {
 		return
 	}
-	a := asked{v.data, v.first(), v.by, v.down, v.find}
+	a := asked{v.data, v.first(), v.by, v.down, v.find, v.only}
 	if a == v.done {
 		return
 	}
 	v.busy = true
 	v.s.Background(func() func() {
 		order := a.data.Order(a.from, a.by, a.down, a.find)
+		if a.only != nil {
+			order = slices.DeleteFunc(order, func(r int32) bool { return !a.only.keep(int(r)) })
+		}
 		return func() {
 			v.busy = false
 			if v.data == nil { // closed
@@ -255,7 +260,7 @@ func (v *view) sort() {
 			if a.data == v.data {
 				v.keep(order)
 				v.done = a
-				if v.want > 0 && a.find == "" {
+				if v.want > 0 && a.find == "" && a.only == nil {
 					row := v.want - 1
 					v.want = 0
 					v.goTo(row, v.wantCol)
@@ -700,8 +705,10 @@ func (v *view) View() ui.Element {
 	}
 	col := ui.Div().Col().Grow().CrossFill().Shrink().Children(v.bar(c))
 	for _, s := range v.above() {
-		text := ui.Div().Row().H(23).ItemsCenter().Children(v.small(s, c.Muted).Truncate())
+		label := v.small(s, c.Muted)
+		text := ui.Div().Row().H(23).ItemsCenter().Children(label.Truncate())
 		if w := v.s.PaneWidth(); w > 20 {
+			label.W(w - 20)
 			if text.W(w - 20); v.s.TextWidth(s)*12/13 > w-20 {
 				v.s.Tip(text, s, "")
 			}
@@ -809,6 +816,12 @@ func (v *view) bar(c workbench.Colors) ui.Element {
 	}
 	row := ui.Div().Row().CrossFill().H(36).PadXY(6, 0).Gap(6).ItemsCenter().BorderBottom(1, c.Line).Children(
 		ui.Input(v.q, field).SizePx(13).Border(1, c.Outline).Bg(c.Panel).TextColor(c.Text).Placeholder("Only rows with...", c.Faint))
+	if v.only != nil {
+		x := ui.Div().Row().H(24).PadXY(8, 0).Gap(6).Rounded(5).ItemsCenter().Bg(c.RowFocus).Border(1, c.Outline).HoverBg(c.Hover).
+			OnClick(func() { v.only = nil; v.sort() }).Role(ui.RoleButton, "Show all rows").
+			Children(v.small(line(v.only.label), c.Text), workbench.Icon("close", 12, c.Icon))
+		row.Children(v.s.Tip(x, "Show all rows", ""))
+	}
 	if v.by >= 0 {
 		row.Children(v.button("The file's order", false, "Sorting changes only what is seen here, not the file", func() { v.sortBy(-1, false) }))
 	}
