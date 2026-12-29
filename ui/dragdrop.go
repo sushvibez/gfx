@@ -17,22 +17,56 @@ type Files []string
 
 // DropFiles gives the topmost zone at the drop's place its files.
 func (u *UI) DropFiles(d app.FileDrop) {
+	u.filesLeave()
 	u.drop(d.X, d.Y, Files(d.Paths))
 	core.BumpRevision()
 }
 
+// DragFiles tells the topmost zone at a place that files are being dragged
+// over it, and reports whether it takes them there.
+func (u *UI) DragFiles(d app.FileDrag) bool {
+	u.filesLeave()
+	core.BumpRevision()
+	if !d.Over {
+		return false
+	}
+	z := u.zoneAt(d.X, d.Y, Files(d.Paths))
+	if z == nil || z.over == nil {
+		return z != nil
+	}
+	u.filesOver = z
+	return z.over(Files(d.Paths), d.X-z.rect.X, d.Y-z.rect.Y)
+}
+
+func (u *UI) filesLeave() {
+	if z := u.filesOver; z != nil {
+		u.filesOver = nil
+		z.over(nil, 0, 0)
+	}
+}
+
 // drop gives the topmost accepting zone at a point the payload.
 func (u *UI) drop(x, y float32, payload any) {
+	z := u.zoneAt(x, y, payload)
+	switch {
+	case z == nil:
+	case z.onDropAt != nil:
+		z.onDropAt(payload, x-z.rect.X, y-z.rect.Y)
+	case z.onDrop != nil:
+		z.onDrop(payload)
+	}
+}
+
+// zoneAt is the topmost zone at a point that accepts the payload.
+func (u *UI) zoneAt(x, y float32, payload any) *DropZoneEl {
 	_, files := payload.(Files)
 	for i := len(u.ctx.dropZones) - 1; i >= 0; i-- {
 		z := u.ctx.dropZones[i]
 		if z.rect.contains(x, y) && (z.accept == nil && !files || z.accept != nil && z.accept(payload)) {
-			if z.onDrop != nil {
-				z.onDrop(payload)
-			}
-			return
+			return z
 		}
 	}
+	return nil
 }
 
 // DraggableEl is a drag source.
@@ -81,10 +115,12 @@ func (d *DraggableEl) bounds() Rect    { return d.rect }
 
 // DropZoneEl is a drop target.
 type DropZoneEl struct {
-	child  Element
-	onDrop func(payload any)
-	accept func(payload any) bool
-	rect   Rect
+	child    Element
+	onDrop   func(payload any)
+	onDropAt func(payload any, x, y float32)
+	accept   func(payload any) bool
+	over     func(files Files, x, y float32) bool
+	rect     Rect
 }
 
 // DropZone makes child a drop target; onDrop fires with the payload when a
@@ -95,6 +131,22 @@ func DropZone(child Element, onDrop func(payload any)) *DropZoneEl {
 
 // Accept restricts which payloads this zone will take (default: any).
 func (z *DropZoneEl) Accept(fn func(payload any) bool) *DropZoneEl { z.accept = fn; return z }
+
+// OnDropAt is called in place of DropZone's onDrop, with where in the zone it
+// was.
+func (z *DropZoneEl) OnDropAt(fn func(payload any, x, y float32)) *DropZoneEl {
+	z.onDropAt = fn
+	return z
+}
+
+// OnFilesOver is called while files from another program that the zone accepts
+// are dragged over it, with where in the zone they are, and says whether it
+// takes them there. It is called with no files once they have left or were
+// let go.
+func (z *DropZoneEl) OnFilesOver(fn func(files Files, x, y float32) bool) *DropZoneEl {
+	z.over = fn
+	return z
+}
 
 func (z *DropZoneEl) measure(ctx *Context) (float32, float32) { return z.child.measure(ctx) }
 func (z *DropZoneEl) layout(ctx *Context, r Rect) {

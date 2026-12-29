@@ -460,6 +460,10 @@ type Window struct {
 	keys           []KeyEvent
 	touch          []TouchEvent
 	drops          []FileDrop
+	dropper        *comObject // what the system calls while files are dragged
+	fileDrag       FileDrag
+	dragNews       bool // since FileDrag was last asked
+	dragTakes      bool // the place under them takes them (TakesFiles)
 	lastX          float32
 	lastY          float32
 	cursor         Cursor
@@ -1297,6 +1301,7 @@ func (w *Window) SetTitle(title string) {
 func (w *Window) Destroy() {
 	w.waker.stop()
 	if w.hwnd != 0 {
+		w.stopDrops()
 		destroyWindow(w.hwnd)
 		delete(windows, w.hwnd)
 		w.hwnd = 0
