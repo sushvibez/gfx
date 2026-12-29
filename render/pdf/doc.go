@@ -806,6 +806,17 @@ func (p *Page) Size() (float32, float32) {
 	return p.Width, p.Height
 }
 
+// UserUnit is how many points one unit of a page's Size stands for: 1, but for
+// sheets that are too large to be given in points.
+func (d *Document) UserUnit(page int) float32 {
+	if p := d.Page(page); p != nil {
+		if u := floatOr(d, p.dict["UserUnit"], 1); u > 0 && u < maxNumber {
+			return u
+		}
+	}
+	return 1
+}
+
 // Content is the page's content streams, concatenated as the spec requires
 // (a page may split its operators across several streams).
 func (p *Page) Content() []byte {
