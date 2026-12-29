@@ -6,6 +6,7 @@ package pdf
 
 import (
 	"strconv"
+	"strings"
 	"unicode/utf16"
 )
 
@@ -106,6 +107,15 @@ func glyphRune(n Name) (rune, bool) {
 	}
 	if len(s) == 1 {
 		return rune(s[0]), true
+	}
+	if s != "" {
+		if r, ok := olderName(s); ok {
+			return r, true
+		}
+	}
+	// "five.oldstyle" is a five that looks different.
+	if i := strings.IndexByte(s, '.'); i > 0 {
+		return glyphRune(n[:i])
 	}
 	// "gXX" / "cidXX" name their glyph by index, which says nothing about
 	// text; report nothing rather than a wrong character.

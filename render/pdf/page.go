@@ -22,7 +22,7 @@ type Lack string
 // What Paint may say.
 const (
 	LackScan     Lack = "This page is a scan that can't be shown here."
-	LackText     Lack ="Some characters cannot be shown. A box stands in their place."
+	LackText     Lack = "Some characters cannot be shown. A box stands in their place."
 	LackFont     Lack = "A font is not in the file. Another one stands in for it, so letters can look different."
 	LackPicture  Lack = "A picture is damaged or too large and is missing or not complete."
 	LackCodec    Lack = "A picture is of a kind that cannot be read here. It is grey or missing."
@@ -57,7 +57,7 @@ type Painter struct {
 	lay     *layer
 	region  image.Rectangle
 	sheet   image.Rectangle // the whole page
-	lacks  []Lack
+	lacks   []Lack
 	area    int // pixels touched
 	groups  int
 	off     map[int]bool // layers that are switched off, by object number
