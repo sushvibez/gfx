@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/gpu"
@@ -81,6 +82,7 @@ type view struct {
 	seen    box             // of the parts that show
 
 	paint   *painter
+	rest    *time.Timer // gives back what only drawing needs
 	noGPU   string
 	fresh   bool   // the scene is not on the GPU yet
 	packing *scene // is made ready for it again
@@ -212,6 +214,7 @@ func (v *view) turnPage(i int) {
 func (v *view) Close() error {
 	v.turn++
 	v.stop()
+	v.awake()
 	if v.paint != nil {
 		v.paint.release()
 		v.paint = nil
@@ -223,9 +226,32 @@ func (v *view) Close() error {
 // LetGo gives back what is in graphics memory; the next frame that shows the
 // model makes it again, so a model out of sight holds nothing.
 func (v *view) LetGo() {
+	v.awake()
 	if v.paint != nil {
 		v.paint.release()
 		v.paint = nil
+	}
+}
+
+// still is how long the picture has to stay as it is before the view gives back
+// what it was drawn in, which is several times as large.
+const still = 3 * time.Second
+
+func (v *view) rests() {
+	v.awake()
+	p := v.paint
+	v.rest = time.AfterFunc(still, func() {
+		v.s.Post(func() {
+			if v.paint == p { // and was not released
+				p.rest()
+			}
+		})
+	})
+}
+
+func (v *view) awake() {
+	if v.rest != nil {
+		v.rest.Stop()
 	}
 }
 
@@ -413,7 +439,9 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 		v.fitAll()
 	}
 	k := float64(v.ctx.App.R2.Scale())
-	if v.paint.resize(int(math.Round(float64(rect.W)*k)), int(math.Round(float64(rect.H)*k))) {
+	if fresh, err := v.paint.resize(int(math.Round(float64(rect.W)*k)), int(math.Round(float64(rect.H)*k))); err != nil {
+		return fail(err)
+	} else if fresh {
 		v.dirty = true
 	}
 	c := v.s.Colors()
@@ -448,6 +476,7 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 		v.paint.mark(&v.paint.hover, v.scene, viewHover, over)
 	}
 	v.paint.draw(enc, v.scene, v.cam, k, v.shows, look{ground: c.Panel, body: bodyColor, ink: ink(c), accent: c.Accent, edges: v.edges, wire: v.wire})
+	v.rests()
 	return nil
 }
 

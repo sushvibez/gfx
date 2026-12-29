@@ -17,6 +17,17 @@ struct Out { @location(0) color : vec4f, @location(1) pair : vec4f }
     o.color = vec4f(1.0, 0.5, 0.0, 1.0);
     o.pair = vec4f(-0.25, 3.0, 9.0, 9.0);
     return o;
+}
+@fragment fn one() -> @location(0) vec4f { return vec4f(1.0, 0.5, 0.0, 1.0); }
+
+@group(0) @binding(0) var deep : texture_depth_multisampled_2d;
+@vertex fn all(@builtin(vertex_index) i : u32) -> @builtin(position) vec4f {
+    var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+    return vec4f(p[i], 0.5, 1.0);
+}
+@fragment fn depths(@builtin(position) p : vec4f) -> @location(0) vec4f {
+    let c = vec2i(p.xy);
+    return vec4f(textureLoad(deep, c, 0), textureLoad(deep, c, 1), textureLoad(deep, c, 2), textureLoad(deep, c, 3));
 }`
 
 // targetsPass draws into two colour targets and a depth target in one
@@ -84,6 +95,61 @@ func targetsPass(t *testing.T, dev *Device, q *Queue) {
 	}
 	if c, p := at(w-2, h/2); c != [4]byte{0, 0, 255, 255} || p != [2]uint16{0x5640, 0xC000} {
 		t.Errorf("outside it: colour %v, pair %#x; want the clear values [0 0 255 255], [0x5640 0xc000]", c, p)
+	}
+
+	// With four samples: the average is in the one-sample target, and the
+	// depth of each sample can be read afterwards.
+	four, err := dev.CreateRenderPipeline(&RenderPipelineDesc{Shader: mod, VertexEntry: "vs", FragmentEntry: "one",
+		Format: FormatRGBA8Unorm, DepthTest: true, Samples: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer four.Release()
+	read, err := dev.CreateRenderPipeline(&RenderPipelineDesc{Shader: mod, VertexEntry: "all", FragmentEntry: "depths", Format: FormatRGBA8Unorm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Release()
+	many, deep := dev.CreateMSAATexture(w, h, FormatRGBA8Unorm, 4), dev.CreateMSAADepthTexture(w, h, 4)
+	defer many.Release()
+	defer deep.Release()
+	mv, ev := many.CreateView(), deep.CreateView()
+	defer mv.Release()
+	defer ev.Release()
+	enc = dev.CreateCommandEncoder()
+	rp = enc.BeginRenderPassTargets([]PassColor{{View: mv, Clear: Color{B: 1, A: 1}, Resolve: cv}}, &PassDepth{View: ev, Store: true})
+	rp.SetPipeline(four)
+	rp.Draw(3, 1, 0, 0)
+	rp.End()
+	q.Submit(enc.Finish())
+	if cpix, err = dev.ReadTexture(q, color, w, h); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := at(2, h/2); c != [4]byte{255, 128, 0, 255} {
+		t.Errorf("four samples, inside the triangle: %v", c)
+	}
+	if c, _ := at(w-2, h/2); c != [4]byte{0, 0, 255, 255} {
+		t.Errorf("four samples, outside it: %v", c)
+	}
+	layout := read.BindGroupLayout(0)
+	defer layout.Release()
+	bind := dev.CreateBindGroup(layout, BindGroupEntry{Binding: 0, TextureView: ev})
+	defer bind.Release()
+	enc = dev.CreateCommandEncoder()
+	rp = enc.BeginRenderPass(cv, Color{})
+	rp.SetPipeline(read)
+	rp.SetBindGroup(0, bind)
+	rp.Draw(3, 1, 0, 0)
+	rp.End()
+	q.Submit(enc.Finish())
+	if cpix, err = dev.ReadTexture(q, color, w, h); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := at(2, h/2); c != [4]byte{128, 128, 128, 128} {
+		t.Errorf("the depths inside the triangle: %v, want 0.5 in each", c)
+	}
+	if c, _ := at(w-2, h/2); c != [4]byte{255, 255, 255, 255} {
+		t.Errorf("the depths outside it: %v, want 1 in each", c)
 	}
 
 	// The same draw from a pipeline that keeps the extra target

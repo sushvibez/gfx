@@ -4,8 +4,10 @@
 package model
 
 import (
+	"cmp"
 	"errors"
 	"math"
+	"slices"
 
 	"github.com/sushvibez/gfx/ui"
 )
@@ -241,10 +243,18 @@ func (s *scene) build() {
 	for i := range s.parts {
 		p, out := &s.m.Parts[i], &s.parts[i]
 		out.line = len(s.lines) / lineWords
+		room := 0.0
+		if len(p.Edges) > 0 {
+			room = s.room(i)
+		}
 		for j := range p.Edges {
 			pts := p.Edges[j].Points
+			about := room
+			if room < far { // nor may a short edge be a blot
+				about = min(room, 2*out.edges[j].radius())
+			}
 			for k := 1; k < len(pts); k++ {
-				s.lines = appendLine(s.lines, pts[k-1], pts[k])
+				s.lines = appendLine(s.lines, pts[k-1], pts[k], float32(about))
 			}
 		}
 		out.lines = len(s.lines)/lineWords - out.line
@@ -320,10 +330,24 @@ func (s *scene) part(i int) error {
 	return nil
 }
 
-const lineWords = 6
+const lineWords = 7 // two places, and the room there is about the edge
 
-func appendLine(l []float32, a, b [3]float32) []float32 {
-	return append(l, a[0], a[1], a[2], b[0], b[1], b[2])
+func appendLine(l []float32, a, b [3]float32, room float32) []float32 {
+	return append(l, a[0], a[1], a[2], b[0], b[1], b[2], room)
+}
+
+// room is about how far a part's edges are from each other: that of a small
+// part or one with many edges is little. Without a surface none is too close.
+func (s *scene) room(i int) float64 {
+	p := &s.m.Parts[i]
+	if len(p.Triangles) == 0 {
+		return far
+	}
+	length := 0.0
+	for j := range p.Edges {
+		length += s.length(ref{int32(i), -1, int32(j)})
+	}
+	return 2 * s.area(ref{int32(i), -1, -1}) / max(length, 1e-12)
 }
 
 // pack puts a part's mesh into the last batch, or a new one.
@@ -470,8 +494,11 @@ func (r ray) nearSegment(a, b Point) (at Point, away, along float64) {
 // face hides, else the face.
 func (s *scene) pick(r ray, near float64, shows []bool) (hit, bool) {
 	face, ok := s.surface(r, shows)
-	best, found := hit{}, false
-	away := near
+	type close struct {
+		hit
+		away float64
+	}
+	var edges []close
 	for i := range s.parts {
 		ps := &s.parts[i]
 		if !shows[i] || !r.meets(ps.box, near) {
@@ -481,20 +508,34 @@ func (s *scene) pick(r ray, near float64, shows []bool) (hit, bool) {
 			if !r.meets(ps.edges[j], near) {
 				continue
 			}
+			best := close{away: near}
 			pts := s.m.Parts[i].Edges[j].Points
 			for k := 1; k < len(pts); k++ {
 				at, d, along := r.nearSegment(wide(pts[k-1]), wide(pts[k]))
-				if d < away && (!ok || along < face.along+2*near) {
-					away, found = d, true
-					best = hit{ref: ref{int32(i), -1, int32(j)}, at: at, along: along}
+				if d < best.away && (!ok || along < face.along+2*near) {
+					best = close{hit{ref: ref{int32(i), -1, int32(j)}, at: at, along: along}, d}
 				}
+			}
+			if best.away < near {
+				edges = append(edges, best)
 			}
 		}
 	}
-	if found {
-		return best, true
+	slices.SortStableFunc(edges, func(a, b close) int { return cmp.Compare(a.away, b.away) })
+	// Where a model is far away very many may be near, each hidden by another.
+	for _, e := range edges[:min(len(edges), 32)] {
+		if s.open(e.at, e.along, r.dir, shows) {
+			return e.hit, true
+		}
 	}
 	return face, ok
+}
+
+// open reports whether no face hides a place of an edge, which is so far along
+// a ray in the direction dir.
+func (s *scene) open(at Point, along float64, dir Point, shows []bool) bool {
+	h, ok := s.surface(ray{at.sub(dir.mul(along)), dir}, shows)
+	return !ok || h.along >= along-1e-4*s.box.radius()
 }
 
 // snap is the place that is measured at: an edge's end, middle or centre, or

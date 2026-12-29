@@ -390,11 +390,22 @@ func (d *Device) CreateRenderTexture(width, height int, format TextureFormat) *T
 // rendering; resolve it into a 1-sample texture in the render pass. It is a
 // transient attachment (not readable/copyable).
 func (d *Device) CreateMSAATexture(width, height int, format TextureFormat, samples int) *Texture {
+	return d.multisampled(width, height, format, samples, usageRenderAttachment)
+}
+
+// CreateMSAADepthTexture allocates a multisampled Depth32Float attachment
+// for BeginRenderPassTargets. With PassDepth.Store a shader can read it after
+// the pass, as a texture_depth_multisampled_2d.
+func (d *Device) CreateMSAADepthTexture(width, height, samples int) *Texture {
+	return d.multisampled(width, height, FormatDepth32Float, samples, usageRenderAttachment|uint64(TextureBinding))
+}
+
+func (d *Device) multisampled(width, height int, format TextureFormat, samples int, usage uint64) *Texture {
 	if samples < 1 {
 		samples = 1
 	}
 	desc := textureDescriptor{
-		usage:         usageRenderAttachment,
+		usage:         usage,
 		dimension:     dimension2D,
 		size:          extent3D{uint32(width), uint32(height), 1},
 		format:        uint32(format),
