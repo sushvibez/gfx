@@ -477,10 +477,14 @@ func (c *copying) copy() {
 	}
 }
 
+// placeFile is replaced in tests.
+var placeFile = disk.Place
+
 // place gives what has been copied its name. False ends everything.
 func (c *copying) place(it *copyItem, at string, whole bool) bool {
 	name := filepath.Base(it.from)
 	to, why := filepath.Join(c.to, name), ""
+	binned := false // the old one: whatever comes now, the user has to hear of it
 	if it.do == replaceOld {
 		switch old, err := os.Lstat(to); {
 		case errors.Is(err, fs.ErrNotExist):
@@ -493,7 +497,7 @@ func (c *copying) place(it *copyItem, at string, whole bool) bool {
 		case moveToBin(to) != nil:
 			why = "The " + binName() + " did not take it"
 		default:
-			c.replaced = true
+			c.replaced, binned = true, true
 		}
 	}
 	dir := false
@@ -502,17 +506,24 @@ func (c *copying) place(it *copyItem, at string, whole bool) bool {
 	}
 	for i := 1; ; i++ {
 		to := filepath.Join(c.to, numbered(name, i, dir))
-		err := disk.Place(at, to)
+		err := placeFile(at, to)
 		switch {
 		case err == nil:
 			c.placed = append(c.placed, to)
 			if why != "" {
 				c.notes = append(c.notes, name+" was not replaced: "+why+". The new one is "+filepath.Base(to)+".")
+			} else if binned && i > 1 {
+				c.notes = append(c.notes, name+" is in the "+binName()+", but the new one could not take its name. It is "+filepath.Base(to)+".")
 			}
 			return true
 		case errors.Is(err, fs.ErrExist) && i < 10000:
+		case binned && i == 1: // that name may be held, and the next one free
 		default:
-			c.miss(name, whyNot(err))
+			said := whyNot(err)
+			if binned {
+				said += " The old one is in the " + binName() + "."
+			}
+			c.miss(name, said)
 			_, gone := os.Stat(c.to)
 			return gone == nil
 		}

@@ -97,6 +97,7 @@ func (s *Workbench) editMenu() []MenuItem {
 	items = append(items, MenuItem{})
 	add("file.goto")
 	items = append(items, line("Go to line...", "Ctrl+G", ui.EditGoToLine, noText))
+	add("change.next", "change.previous", "change.old")
 	if s.commands["notes.add"] != nil {
 		items = append(items, MenuItem{})
 		add("notes.add")

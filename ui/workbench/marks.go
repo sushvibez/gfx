@@ -183,6 +183,8 @@ type innerRepo struct {
 	root  string
 	dirs  []string // where Git keeps its files
 	marks *marks
+	head  string // as in gitState, and so are files
+	files []gitFile
 	want  bool // it is to be looked at
 	pace  gitPace
 }
@@ -272,8 +274,9 @@ func (s *Workbench) readInner() {
 		out, _, err := askStatus(x.root, true)
 		took := time.Since(began)
 		var m *marks
+		var g gitState
 		if err == nil {
-			g := parseStatus(out)
+			g = parseStatus(out)
 			m = newMarks(g.files, g.ignored)
 		}
 		return func() {
@@ -282,9 +285,11 @@ func (s *Workbench) readInner() {
 			}
 			r.busy = false
 			news := !m.equal(x.marks)
-			if x.marks = m; news {
-				s.marksNew++
+			if news || x.head != g.head {
 				s.Redraw()
+			}
+			if x.marks, x.head, x.files = m, g.head, g.files; news {
+				s.marksNew++
 			}
 			x.pace.looked(took, news)
 			s.readInner()

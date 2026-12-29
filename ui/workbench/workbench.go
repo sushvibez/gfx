@@ -189,7 +189,8 @@ type Workbench struct {
 	commitText *ui.InputState
 
 	inner    innerRepos
-	marksNew int // counts the changes of git's and inner's marks
+	marksNew int               // counts the changes of git's and inner's marks
+	since    map[string]string // by pathKey: see OpenSince
 	gone     goneFiles
 	lent     map[string]string // by tool window (Lend): the one whose place it has
 	watch    fileWatch
@@ -419,7 +420,7 @@ func (s *Workbench) openProject(path string) {
 	s.unwatch()
 	s.dropInner()
 	s.project, s.focus, s.git, s.names = path, "", gitState{}, fileNames{} // unwatch has ended the old list
-	s.gitAsk, s.gitAsked, s.lent, s.commitText = nil, nil, nil, nil
+	s.gitAsk, s.gitAsked, s.lent, s.commitText, s.since = nil, nil, nil, nil, nil
 	s.firstLayout()
 	if s.cfg.dir != "" {
 		l, err := s.cfg.layouts().Load(path)
@@ -1080,7 +1081,7 @@ func (s *Workbench) addBuiltinCommands() {
 		{ID: "help.keys", Title: "Keys...", Run: s.showKeys},
 		{ID: "help.about", Title: strings.TrimSpace("About " + s.opts.Name), Icon: "info", Run: s.showAbout},
 		{ID: "app.quit", Title: "Exit", Icon: "close", Keys: "Ctrl+Q", Run: s.quit},
-	}, s.gitCommands()...) {
+	}, append(s.gitCommands(), s.changeCommands()...)...) {
 		if err := s.AddCommand(c); err != nil {
 			panic(err) // two built-in shortcuts clash
 		}

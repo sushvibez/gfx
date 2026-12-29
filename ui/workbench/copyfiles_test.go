@@ -231,6 +231,47 @@ func TestPasteOverNames(t *testing.T) {
 	noStages(t, dir)
 }
 
+// TestPasteLosesPlace: the old one is in the bin, and then the new one does not
+// get the name. The user hears where both are.
+func TestPasteLosesPlace(t *testing.T) {
+	for _, all := range []bool{false, true} {
+		dir, from := t.TempDir(), t.TempDir()
+		taken := bin(t)
+		write(t, dir, map[string]string{"a.txt": "old a"})
+		write(t, from, map[string]string{"a.txt": "new a"})
+		a := filepath.Join(dir, "a.txt")
+		was := placeFile
+		placeFile = func(at, to string) error {
+			if all || to == a {
+				return &os.LinkError{Op: "rename", Old: at, New: to, Err: os.ErrPermission}
+			}
+			return was(at, to)
+		}
+		w := open(t, Options{Project: dir})
+		w.s.copyInto(dir, []string{filepath.Join(from, "a.txt")}, false)
+		w.frame()
+		w.press("Replace")
+		w.frame()
+		placeFile = was
+		if content(filepath.Join(taken, "a.txt")) != "old a" || there(a) {
+			t.Fatal("the old one is not in the bin")
+		}
+		if w.s.dialog == nil {
+			t.Fatal("nothing is said")
+		}
+		text := w.s.dialog.text
+		if all {
+			contains(t, text, "a.txt: ", "The old one is in the "+binName()+".")
+		} else {
+			contains(t, text, "a.txt is in the "+binName(), "It is a (2).txt.")
+		}
+		if got := content(filepath.Join(dir, "a (2).txt")); got != "new a" && !all || got != "" && all {
+			t.Errorf("all %v: the new one has %q", all, got)
+		}
+		noStages(t, dir)
+	}
+}
+
 func TestPasteLeavesOut(t *testing.T) {
 	dir, from := t.TempDir(), t.TempDir()
 	write(t, from, map[string]string{"parts/one.txt": "1", "parts/two.txt": "2", "far/away.txt": "far"})
