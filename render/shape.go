@@ -1,5 +1,7 @@
 package render
 
+import "strings"
+
 // Shaping a run — deciding which glyph comes from which face and where
 // the pen stands before each — is the same work every frame for text
 // that has not changed, and a retained-mode page redraws the same
@@ -105,6 +107,9 @@ func (r *Renderer2D) shape(logical, metrics, raster *Font, s string, textMul, em
 	if r.shapes == nil {
 		r.shapes = map[shapeKey]*shapedRun{}
 	}
+	// A copy: s is often a piece of a long text, a line of a file say, and
+	// the key would keep all of that in memory.
+	key.s = strings.Clone(s)
 	r.shapes[key] = run
 	return run
 }

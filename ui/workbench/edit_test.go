@@ -3,6 +3,7 @@
 package workbench
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -250,7 +251,63 @@ func TestReadOnlyFiles(t *testing.T) {
 	if g.doc != nil || g.text == nil || !strings.HasPrefix(g.locked, "Read only: it has 64.0 MB") {
 		t.Errorf("a file too large: %q", g.locked)
 	}
+	// Nothing makes the file on disk what is shown of it.
+	w.typed("x")
+	w.key('s', 0, "c")
+	if st, err := os.Stat(big); err != nil || st.Size() != maxText+1 || g.toSave() || w.s.RunCommand("file.save") {
+		t.Errorf("the file is %v now, %v", st, err)
+	}
 }
+
+// TestCutPage: a viewer gets no more than the beginning of a large file, and
+// its page says so, also if it can make nothing of that.
+func TestCutPage(t *testing.T) {
+	dir := t.TempDir()
+	w := open(t, Options{Project: dir})
+	fails := false
+	w.register(FileTool(Viewer{Name: "page", Exts: []string{".md"}, New: func(d Document) (DocumentView, error) {
+		if len(d.Data) != maxText {
+			t.Errorf("the viewer gets %d bytes", len(d.Data))
+		}
+		if fails {
+			return nil, errors.New("It ends in the middle.")
+		}
+		return cutPage{}, nil
+	}}))
+	for _, name := range []string{"a.md", "b.md"} {
+		path := filepath.Join(dir, name)
+		h, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.WriteString(strings.Repeat("a line of text\n", 1000)); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Truncate(maxText + 1<<20); err != nil {
+			t.Fatal(err)
+		}
+		h.Close()
+		fails = name == "b.md"
+		w.s.OpenFile(path)
+		w.frame()
+		w.frame()
+		const says = "This file has 65.0 MB, and only the first 64.0 MB are read: its end is missing here."
+		f := w.document("file:" + name)
+		if f.cut() != says || (f.pageE != "") != fails || !fails && !w.named(says) {
+			t.Errorf("%s does not say that it is cut: %q, %q", name, f.cut(), f.pageE)
+		}
+		if w.s.RunCommand("file.save") {
+			t.Errorf("%s can be saved", name)
+		}
+	}
+}
+
+type cutPage struct{}
+
+func (cutPage) View() ui.Element            { return ui.Div() }
+func (cutPage) HandleKey(app.KeyEvent) bool { return false }
+func (cutPage) Update([]byte) error         { return nil }
+func (cutPage) Close() error                { return nil }
 
 // TestEncodings: a letter that the file's encoding does not have asks.
 func TestEncodings(t *testing.T) {
