@@ -121,11 +121,11 @@ func (rd *Renderer) toUnicode(dict Dict) map[int]rune {
 		return nil
 	}
 	out := map[int]rune{}
-	l := &lexer{b: data}
+	l := &lexer{b: data, doc: rd.doc}
 	var pending []Object
 	for {
 		l.skipSpace()
-		if l.pos >= len(data) {
+		if l.pos >= len(data) || !rd.doc.spend(1) {
 			break
 		}
 		c := data[l.pos]
@@ -160,7 +160,7 @@ func (rd *Renderer) toUnicode(dict Dict) map[int]rune {
 					continue
 				}
 				l0, h0 := codeOf(lo), codeOf(hi)
-				if h0 < l0 || h0-l0 > 65535 {
+				if h0 < l0 || h0-l0 > 65535 || !rd.doc.spend(16*(h0-l0)) {
 					continue
 				}
 				switch dst := pending[i+2].(type) {

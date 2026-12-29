@@ -146,7 +146,7 @@ func (rd *Renderer) readType0(f *fontRes, dict Dict) {
 					break
 				}
 				end := intOr(rd.doc, next, start)
-				if w, ok := numOf(rd.doc.Resolve(arr[i+2])); ok {
+				if w, ok := numOf(rd.doc.Resolve(arr[i+2])); ok && len(f.cidRange) < 4000 {
 					f.cidRange = append(f.cidRange, cidRange{lo: start, hi: end, w: float32(w)})
 				}
 				i += 3

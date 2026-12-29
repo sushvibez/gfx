@@ -14,15 +14,42 @@ type op struct {
 	inline *Stream
 }
 
+// maxOps is how many operators scanContent returns.
+const maxOps = 1 << 19
+
 // scanContent splits a content stream into operators.
 func scanContent(b []byte, doc *Document) []op {
-	l := &lexer{b: b}
+	s := newScanner(b, doc)
 	var ops []op
+	for len(ops) < maxOps {
+		o, ok := s.next()
+		if !ok {
+			break
+		}
+		ops = append(ops, o)
+	}
+	return ops
+}
+
+// scanner reads a content stream one operator at a time.
+type scanner struct {
+	l   *lexer
+	doc *Document
+}
+
+func newScanner(b []byte, doc *Document) *scanner {
+	return &scanner{l: &lexer{b: b, doc: doc}, doc: doc}
+}
+
+// next is the next operator, false at the end of the stream or of what may
+// be spent on it.
+func (s *scanner) next() (op, bool) {
+	l, b, doc := s.l, s.l.b, s.doc
 	var args []Object
 	for {
 		l.skipSpace()
-		if l.pos >= len(b) {
-			return ops
+		if l.pos >= len(b) || !doc.spend(8) {
+			return op{}, false
 		}
 		c := b[l.pos]
 		// An operand: anything that starts a PDF object.
@@ -43,7 +70,7 @@ func scanContent(b []byte, doc *Document) []op {
 		t := l.token()
 		switch t {
 		case "":
-			return ops
+			return op{}, false
 		case "true":
 			args = append(args, true)
 			continue
@@ -55,13 +82,12 @@ func scanContent(b []byte, doc *Document) []op {
 			continue
 		case "BI":
 			if s := scanInlineImage(l, doc); s != nil {
-				ops = append(ops, op{name: "INLINE_IMAGE", inline: s})
+				return op{name: "INLINE_IMAGE", inline: s}, true
 			}
 			args = args[:0]
 			continue
 		}
-		ops = append(ops, op{name: t, args: args})
-		args = nil
+		return op{name: t, args: args}, true
 	}
 }
 

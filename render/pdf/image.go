@@ -25,7 +25,7 @@ func (rd *Renderer) drawImageStream(s *Stream, st gstate) {
 	}
 	w := intOr(rd.doc, s.Dict["Width"], 0)
 	h := intOr(rd.doc, s.Dict["Height"], 0)
-	if w <= 0 || h <= 0 {
+	if w <= 0 || h <= 0 || w > maxSide || h > maxSide || w*h > maxPixels/2 {
 		return
 	}
 	// Where the unit square lands.
@@ -108,7 +108,7 @@ func (rd *Renderer) decodeImage(s *Stream, w, h int) []byte {
 	switch codec {
 	case "DCTDecode":
 		return rd.decodeStdImage(data, w, h, s)
-	case "JPXDecode":
+	case "JPXDecode", "CCITTFaxDecode", "JBIG2Decode":
 		// No JPEG 2000 decoder in the standard library: a flat mid-grey
 		// keeps the page's composition rather than leaving a hole.
 		return flatRGBA(w, h, render.RGBA{R: 0.6, G: 0.6, B: 0.6, A: 1})
@@ -119,10 +119,29 @@ func (rd *Renderer) decodeImage(s *Stream, w, h int) []byte {
 	return rd.decodeRaw(s, data, w, h)
 }
 
+// What a picture may measure.
+const (
+	maxSide   = 1 << 16
+	maxPixels = 100_000_000
+)
+
+// decodePicture is image.Decode for a picture of a size that can be held.
+func decodePicture(data []byte) (image.Image, error) {
+	c, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if c.Width <= 0 || c.Height <= 0 || c.Width > maxSide || c.Height > maxSide || c.Width*c.Height > maxPixels {
+		return nil, ErrLarge
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
+	return src, err
+}
+
 // decodeStdImage decodes a JPEG or PNG through the standard library and
 // converts it to RGBA at the size the PDF declares.
 func (rd *Renderer) decodeStdImage(data []byte, w, h int, s *Stream) []byte {
-	src, _, err := image.Decode(bytes.NewReader(data))
+	src, err := decodePicture(data)
 	if err != nil {
 		return nil
 	}
@@ -159,7 +178,7 @@ func (rd *Renderer) decodeRaw(s *Stream, data []byte, w, h int) []byte {
 		comps = 1
 	}
 	rowBytes := (w*comps*bpc + 7) / 8
-	if rowBytes == 0 {
+	if bpc < 1 || bpc > 16 || rowBytes == 0 {
 		return nil
 	}
 	out := make([]byte, w*h*4)
@@ -282,8 +301,11 @@ func (rd *Renderer) softMask(s *Stream, w, h int) []byte {
 		return nil
 	}
 	bpc := intOr(rd.doc, ms.Dict["BitsPerComponent"], 8)
+	if bpc < 1 || bpc > 16 {
+		return nil
+	}
 	if codec != "" { // a JPEG-coded mask: decode it as an image first
-		src, _, err := image.Decode(bytes.NewReader(data))
+		src, err := decodePicture(data)
 		if err != nil {
 			return nil
 		}
