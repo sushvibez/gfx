@@ -358,6 +358,15 @@ func TestDamageIsSaid(t *testing.T) {
 	}
 }
 
+func TestWrongTableIsSaid(t *testing.T) {
+	b := bytes.Replace(sheet("", "1 0 0 rg 0 0 20 20 re f"), []byte("%PDF-1.7\n"), []byte("%PDF-1.7\n%moved\n"), 1)
+	img, lacks := paint(t, b)
+	wantColor(t, img, 10, 10, red)
+	if !slices.Equal(lacks, []Lack{LackTable}) {
+		t.Errorf("%q", lacks)
+	}
+}
+
 func TestEncryptedIsRefused(t *testing.T) {
 	b := bytes.Replace(buildPDF("0 0 1 1 re f"), []byte("/Root 1 0 R"), []byte("/Root 1 0 R /Encrypt << /Filter /Standard >>"), 1)
 	if _, err := Load(b); !errors.Is(err, ErrEncrypted) {

@@ -28,6 +28,7 @@ const (
 	LackGradient Lack = "A colour gradient is shown as one colour or is missing."
 	LackForm     Lack = "A part of the page is damaged and is missing."
 	LackDamaged  Lack = "The file is damaged. Text and lines can be wrong or missing."
+	LackTable    Lack = "The file's own list of its parts is wrong. They were found without it, and one could be missing or out of date."
 	LackRest     Lack = "The page asks for too much, and the rest of it is missing."
 )
 
@@ -114,6 +115,8 @@ func (p *Painter) Paint(ctx context.Context, page int, scale float64, part image
 	}
 	if p.doc.damaged {
 		p.lack(LackDamaged)
+	} else if p.doc.rebuilt {
+		p.lack(LackTable)
 	}
 	p.bitmaps, p.masks, p.cells = nil, nil, nil
 	out := &image.RGBA{Pix: p.lay.pix, Stride: 4 * part.Dx(), Rect: part}

@@ -28,7 +28,8 @@ type Document struct {
 	kept           int // the work that went into what cache holds, about
 	nodes          int // of the page tree, so far
 	damaged        bool
-	deep           int // objects read because another one needs them
+	rebuilt        bool // the table of the objects was no use
+	deep           int  // objects read because another one needs them
 	large, stop    bool
 }
 
@@ -93,15 +94,14 @@ func Read(ctx context.Context, b []byte) (doc *Document, err error) {
 		// A broken or missing xref is common in the wild; scanning for
 		// "N G obj" recovers the file's objects directly.
 		d.scanObjects()
-		d.harm()
-		scanned = true
+		scanned, d.rebuilt = true, true
 	}
 	if _, ok := d.trailer["Encrypt"]; ok {
 		return nil, ErrEncrypted
 	}
 	err = d.readPages()
 	if err != nil && !scanned && !d.large && !d.stopped() {
-		d.harm()
+		d.rebuilt, d.damaged = true, false
 		// The table reads, but points at the wrong places.
 		clear(d.cache)
 		clear(d.strms)
