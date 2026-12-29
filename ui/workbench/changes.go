@@ -87,6 +87,12 @@ func (s *Workbench) baseOf(file string) (b marksBase, m mark, ok bool) {
 	m, _ = s.markOf(file, false)
 	since := s.Since(file)
 	b.commit = cmp.Or(since, b.head)
+	if x, ok := s.came[pathKey(file)]; ok && x.head == b.head && m != markIgnored { // moved here, which Git finds out later
+		if rel, err := filepath.Rel(b.dir, x.path); err == nil && filepath.IsLocal(rel) {
+			b.path = filepath.ToSlash(rel)
+			return b, markChanged, true
+		}
+	}
 	if since == "" && m == markChanged {
 		at := pathKey(strings.TrimPrefix(prefix+"/"+b.path, "/"))
 		for _, f := range files {

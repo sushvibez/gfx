@@ -147,6 +147,81 @@ func TestDocFile(t *testing.T) {
 	holds(d.String())
 }
 
+// TestDocMoved: the file gets another name while its document is open.
+func TestDocMoved(t *testing.T) {
+	dir := t.TempDir()
+	old, now := filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.go")
+	if err := os.WriteFile(old, []byte("package a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, err := OpenDoc(old, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := editor("a", "")
+	v.SetSource(d)
+	v.Select(9, 9)
+	v.write(t, "b")
+	move := func(from, to string) {
+		t.Helper()
+		release, ok := d.HoldFile()
+		if !ok {
+			t.Fatal("it is held")
+		}
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+		release(to)
+	}
+	look := d.StartCheck()() // has looked at the old place
+	save := d.StartSave()    // writes after the move
+	move(old, now)
+	if got, err := look(); got != DiskSame || err != nil {
+		t.Errorf("an old look says %v, %v", got, err)
+	}
+	if !d.Dirty() || d.Lang() == nil || d.Lang().Name != "Go" || !d.Buffer().CanUndo() {
+		t.Error("something was lost")
+	}
+	if err := save()(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(now); string(b) != "package ab\n" || d.Dirty() {
+		t.Errorf("saved %q", b)
+	}
+	if _, err := os.Stat(old); err == nil {
+		t.Error("the old file is back")
+	}
+	if v.Undo(); d.buf.Text().String() != "package a\n" || !d.Dirty() {
+		t.Error("undone")
+	}
+
+	// What another program has written, and is not decided about, goes along.
+	if err := os.WriteFile(now, []byte("theirs"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := d.Check(); got != DiskChanged {
+		t.Fatal(got)
+	}
+	move(now, old)
+	d.Keep()
+	if err := d.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(old); string(b) != "package a\n" {
+		t.Errorf("saved %q", b)
+	}
+	if _, err := os.Stat(now); err == nil || d.Lang() != nil {
+		t.Error("the first name")
+	}
+
+	// While it is written it can't be held.
+	d.disk.Lock()
+	if _, ok := d.HoldFile(); ok {
+		t.Error("held while the disk is at work")
+	}
+	d.disk.Unlock()
+}
+
 func TestDocFormat(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "a.txt")
 	if err := os.WriteFile(path, []byte("caf\xe9"), 0o644); err != nil {

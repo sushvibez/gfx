@@ -60,6 +60,8 @@ type settings struct {
 	// What System stands for, "" for our own.
 	Dark  string `json:"dark,omitempty"`
 	Light string `json:"light,omitempty"`
+	// MoveUnasked: files are moved in the tree without a question.
+	MoveUnasked bool `json:"moveUnasked,omitempty"`
 }
 
 // maxRecent is how many project folders are remembered.

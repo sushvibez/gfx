@@ -597,9 +597,10 @@ func TestSettings(t *testing.T) {
 		{Title: "Show them", Why: "w", On: func() bool { return on }, Set: func(v bool) { on = v }},
 		{Title: "Where", Why: "w", Pick: "Pick it", Folder: func() string { return folder }, SetFolder: func(p string) { folder = p }},
 		{Title: "Try", Text: func() string { return "a\nb" }, Button: "Try it", Run: func() { tried++ }}}}
+	n := len(w.s.pages)
 	w.s.AddSettings(page)
 	w.s.AddSettings(page)
-	if len(w.s.pages) != 1 {
+	if len(w.s.pages) != n+1 {
 		t.Fatal("a page of the same title replaces it")
 	}
 	w.press("Settings")

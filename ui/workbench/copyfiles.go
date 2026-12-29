@@ -33,6 +33,7 @@ type copying struct {
 	s     *Workbench
 	to    string // the folder
 	cut   bool   // the source was cut, which is not done here
+	moves bool   // it is a move: see moving
 	items []*copyItem
 
 	began time.Time
@@ -90,13 +91,25 @@ func (s *Workbench) clipFiles() (paths []string, cut bool) {
 	return app.FilesOnClipboard()
 }
 
-// copyOut puts a file or folder on the clipboard.
-func (f *files) copyOut(n *fileNode) {
+// toClipboard puts a file or folder there, for a copy.
+func (f *files) toClipboard(n *fileNode) bool {
 	s := f.Shell
 	if s.ownClip() {
 		s.clip.paths, s.clip.cut = []string{n.path}, false
+		s.clip.count++
 	} else if err := app.SetClipboardFiles([]string{n.path}); err != nil {
 		s.Say("Could not copy " + n.name + ": " + err.Error() + ".")
+		return false
+	}
+	s.cut = nil
+	s.Redraw()
+	return true
+}
+
+// copyOut puts a file or folder on the clipboard.
+func (f *files) copyOut(n *fileNode) {
+	s := f.Shell
+	if !f.toClipboard(n) {
 		return
 	}
 	where := "into a folder here"
@@ -115,6 +128,15 @@ func noClipFiles() string {
 
 func (f *files) paste() {
 	s := f.Shell
+	if from := s.cutPath(); from != "" {
+		to := filepath.Join(s.newIn(), filepath.Base(from))
+		if SamePath(from, to) {
+			s.Say(filepath.Base(from) + " is in this folder already.")
+			return
+		}
+		s.move(from, to, moveTo)
+		return
+	}
 	paths, cut := s.clipFiles()
 	if len(paths) == 0 {
 		s.Say(noClipFiles() + ". Only files and folders can be pasted into the tree.")
@@ -127,8 +149,8 @@ func (f *files) pasteItem() MenuItem {
 	it := MenuItem{Label: "Paste", Keys: "Ctrl+V", Run: f.paste}
 	if paths, _ := f.Shell.clipFiles(); len(paths) == 0 {
 		it.Disabled, it.Why = true, noClipFiles()
-	} else if f.Shell.copying != nil {
-		it.Disabled, it.Why = true, "Files are being copied"
+	} else if c := f.Shell.copying; c != nil {
+		it.Disabled, it.Why = true, c.already()
 	}
 	return it
 }
@@ -137,7 +159,12 @@ func (f *files) pasteItem() MenuItem {
 func (f *files) copyItems(n *fileNode) []MenuItem {
 	items := []MenuItem{{Label: "Copy", Keys: "Ctrl+C", Run: func() { f.copyOut(n) }}, f.pasteItem(),
 		{Label: "Copy the path", Run: func() { copyText(n.path) }}}
-	if p := f.Shell.pasted; p != nil {
+	if n != f.root {
+		items = append([]MenuItem{{Label: "Cut", Keys: "Ctrl+X", Run: func() { f.cutOut(n) }}}, items...)
+	}
+	if f.Shell.lastMove != nil {
+		items = append(items, f.Shell.undoMoveItem())
+	} else if p := f.Shell.pasted; p != nil {
 		it := MenuItem{Label: "Undo the paste...", Keys: "Ctrl+Z", Run: f.Shell.askUnpaste}
 		if !hasBin(p.paths[0]) {
 			it.Disabled, it.Why = true, "There is no "+binName()+" for this place"
@@ -177,12 +204,20 @@ func (f *files) dropZone(list ui.Element) ui.Element {
 		f.over = ""
 		s.copyInto(f.folderAt(y), v.(ui.Files), false)
 	})
-	return ui.Div().Grow().CrossFill().Shrink().AnchorMode().Children(ui.Anchored(zone, "", ui.Anchors{Fill: "parent"}))
+	f.zone = ui.Div().Grow().CrossFill().Shrink().AnchorMode().Children(ui.Anchored(zone, "", ui.Anchors{Fill: "parent"}))
+	return f.zone
+}
+
+// rowAt is the row at a height in the list, -1 for none.
+func (f *files) rowAt(y float32) int {
+	if i := int((y + f.Rows.list.Scroll().Y) / f.Rows.h); y >= 0 && i < len(f.Rows.rows) {
+		return i
+	}
+	return -1
 }
 
 func (f *files) folderAt(y float32) string {
-	i := int((y + f.Rows.list.Scroll().Y) / f.Rows.h)
-	if y >= 0 && i < len(f.Rows.rows) {
+	if i := f.rowAt(y); i >= 0 {
 		key, _ := f.Rows.rows[i].Key.(string)
 		key, _, _ = strings.Cut(key, "\x00")
 		if n := f.node(key); n != nil && n.dir {
@@ -210,10 +245,17 @@ func (s *Workbench) whenFree(f func()) {
 	f()
 }
 
+func (c *copying) already() string {
+	if c.moves {
+		return "Files are being moved"
+	}
+	return "Files are being copied"
+}
+
 // copyInto copies files and folders into a folder.
 func (s *Workbench) copyInto(to string, paths []string, cut bool) {
 	if s.copying != nil {
-		s.Say("Files are being copied already. Wait for that, or stop it first.")
+		s.Say(s.copying.already() + " already. Wait for that, or stop it first.")
 		return
 	}
 	c := &copying{s: s, to: to, cut: cut, began: time.Now(), ended: make(chan struct{})}
@@ -278,6 +320,8 @@ func (c *copying) look(paths []string) {
 const (
 	aLink  = "It is a link, and links are not copied."
 	noFile = "It is no file that can be copied."
+
+	sourceInIt = "What is to be copied is in it."
 )
 
 func (c *copying) miss(what, why string) { c.failed = append(c.failed, what+": "+why) }
@@ -329,7 +373,7 @@ func neverReplaced(path, from string, old, new fs.FileInfo) string {
 	case !old.IsDir() && new.IsDir():
 		return "It is a file, and the new one is a folder."
 	case old.IsDir() && below(old, filepath.Dir(from)):
-		return "What is to be copied is in it."
+		return sourceInIt
 	case !hasBin(path):
 		return "There is no " + binName() + " for this place."
 	}
@@ -656,7 +700,7 @@ func (c *copying) report() {
 	if n == 0 {
 		text = "Nothing was copied."
 	} else {
-		s.pasted = &pasted{paths: c.placed, replaced: c.replaced}
+		s.pasted, s.lastMove = &pasted{paths: c.placed, replaced: c.replaced}, nil
 		s.showInTree(c.placed[0])
 	}
 	if c.cut && n > 0 {
@@ -696,11 +740,14 @@ func (s *Workbench) copyBar() ui.Element {
 		return nil
 	}
 	w := max(s.partW, 160) - 24
-	text, name := "Looking at what there is to copy...", ""
+	text, name, doing := "Looking at what there is to copy...", "", "Copying "
+	if c.moves {
+		text, doing = "Looking at what there is to move...", "Moving "
+	}
 	part := float32(0)
 	if p := c.name.Load(); p != nil {
 		name = *p
-		text = "Copying " + filepath.Base(name)
+		text = doing + filepath.Base(name)
 		if c.total > 0 {
 			part = min(float32(float64(c.done.Load())/float64(c.total)), 1)
 		}

@@ -53,7 +53,8 @@ type Document struct {
 }
 
 // DocumentView is a Viewer's view of a file. It can be a FrameHandler, a
-// Renderer3D, an Animator and a Repacker as well, as a Pane can.
+// Renderer3D, an Animator and a Repacker as well, as a Pane can, and a
+// FileMover.
 type DocumentView interface {
 	View() ui.Element
 	HandleKey(app.KeyEvent) bool
@@ -245,9 +246,10 @@ type filePane struct {
 	s    *Workbench
 	path string
 
-	viewer *Viewer // nil: only text
-	mode   fileMode
-	sealed bool // only another program shows it
+	viewers []Viewer
+	viewer  *Viewer // nil: only text
+	mode    fileMode
+	sealed  bool // only another program shows it
 
 	read, reading, again bool // again: asked for while reading
 	err                  string
@@ -285,11 +287,8 @@ type fileInfo struct {
 func infoOf(st os.FileInfo) fileInfo { return fileInfo{st.Size(), st.ModTime(), st.Mode()} }
 
 func newFile(c Context, viewers []Viewer) (Pane, error) {
-	f := &filePane{c: c, s: c.Shell, path: filePath(c.Project, c.Arg), build: c.Shell.build}
-	ext := strings.ToLower(filepath.Ext(f.path))
-	if i := slices.IndexFunc(viewers, func(v Viewer) bool { return slices.Contains(v.Exts, ext) }); i >= 0 {
-		f.viewer = &viewers[i]
-	} else {
+	f := &filePane{c: c, s: c.Shell, path: filePath(c.Project, c.Arg), viewers: viewers, build: c.Shell.build}
+	if f.viewer = viewerOf(viewers, f.path); f.viewer == nil {
 		f.mode = asText
 	}
 	f.sealed = f.s.sealed(f.path)
@@ -297,6 +296,15 @@ func newFile(c Context, viewers []Viewer) (Pane, error) {
 		f.load()
 	}
 	return f, nil
+}
+
+// viewerOf is the one for a file, by its name's ending, nil for none.
+func viewerOf(viewers []Viewer, path string) *Viewer {
+	ext := strings.ToLower(filepath.Ext(path))
+	if i := slices.IndexFunc(viewers, func(v Viewer) bool { return slices.Contains(v.Exts, ext) }); i >= 0 {
+		return &viewers[i]
+	}
+	return nil
 }
 
 func (f *filePane) ID() string      { return f.c.ID }
@@ -478,9 +486,22 @@ func (f *filePane) load() {
 		took := time.Since(began)
 		return func() {
 			f.pace.rest(4 * took)
-			f.got(l)
+			if !f.elsewhere(path) {
+				f.got(l)
+			}
 		}
 	})
+}
+
+// elsewhere drops what was found at a path that the file has left meanwhile,
+// and looks at its new one.
+func (f *filePane) elsewhere(path string) bool {
+	if f.path == path {
+		return false
+	}
+	f.reading, f.again = false, false
+	f.load()
+	return true
 }
 
 // settling reports whether the file is probably being written just now: it
