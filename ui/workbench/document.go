@@ -170,9 +170,12 @@ func (s *Workbench) openDocument(path string) *filePane {
 		s.asked = map[string]bool{}
 	}
 	s.asked[id] = true
+	was := s.panes[id] != nil
 	s.Open(id)
 	f, _ := s.pane(id).pane.(*filePane)
-	if f != nil && !f.read {
+	// A tab that is there already looks again: its file may have been away, or
+	// be another one by now, and not every drive gives notice of that.
+	if f != nil && !f.reading && (was || !f.read) {
 		f.load()
 	}
 	return f
@@ -532,6 +535,14 @@ func (f *filePane) got(l loaded) {
 		f.s.checkGone()
 	case l.err != nil:
 		f.read, f.err = true, reason(l.err)
+		if errors.Is(l.err, os.ErrNotExist) { // the tree still had it; so does the tab for a moment
+			f.s.checkGone()
+			if h := f.s.panes[FilesID]; h != nil {
+				if t, ok := h.pane.(*files); ok {
+					t.changed([]string{filepath.Dir(f.path)})
+				}
+			}
+		}
 	case l.same:
 		f.gone = false
 	default:
@@ -734,7 +745,11 @@ func (f *filePane) View() ui.Element {
 		return col.Children(f.page.View())
 	}
 	if f.binary {
-		return s.Choices(name+" can't be shown here.", kindName(f.path)+", "+sizeText(f.info.size), s.outsideItems(f.path)...)
+		hint := kindName(f.path) + ", " + sizeText(f.info.size)
+		if app.RunsCode(f.path) {
+			return s.Choices(name+" is not started from here.", hint+". "+cmp.Or(s.opts.Name, "This window")+" does not start programs from the tree.", s.outsideItems(f.path)...)
+		}
+		return s.Choices(name+" can't be shown here.", hint, s.outsideItems(f.path)...)
 	}
 	if f.text == nil {
 		return s.Empty("Reading "+name+"...", "", "", nil)

@@ -133,6 +133,11 @@ func (s *Workbench) foundGone(open map[string]string, away map[string]bool) {
 		if !away[id] {
 			delete(g.since, id)
 			delete(g.kept, id)
+			if h := s.panes[id]; h != nil && open[id] == s.fileOf(id) { // it is back
+				if f, ok := h.pane.(*filePane); ok && (f.err != "" || f.gone) {
+					f.load()
+				}
+			}
 		}
 	}
 	var over []string

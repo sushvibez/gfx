@@ -1,5 +1,5 @@
 // Package mesh shows mesh files in the tabs of ui/workbench, on the canvas of
-// ui/model: glTF (.glb, .gltf) and PLY.
+// ui/model: glTF (.glb, .gltf), PLY, STL and 3MF.
 package mesh
 
 import (
@@ -27,7 +27,7 @@ const maxFile = 128 << 20
 
 // Viewer is for workbench.FileTool.
 func Viewer() workbench.Viewer {
-	return model.Viewer(model.Options{Name: "model", Exts: []string{".glb", ".gltf", ".ply"}, Limit: maxFile, Read: read})
+	return model.Viewer(model.Options{Name: "model", Exts: []string{".glb", ".gltf", ".ply", ".stl", ".3mf"}, Limit: maxFile, Read: read})
 }
 
 // sentence is an error that the user can read as it is.
@@ -36,8 +36,13 @@ type sentence string
 func (s sentence) Error() string { return string(s) }
 
 func read(ctx context.Context, path string, data []byte, _ func(string)) (*model.Model, error) {
-	if strings.EqualFold(filepath.Ext(path), ".ply") {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".ply":
 		return readPLY(ctx, path, data)
+	case ".stl":
+		return readSTL(ctx, path, data)
+	case ".3mf":
+		return read3MF(ctx, path, data)
 	}
 	return readGLTF(ctx, path, data)
 }
