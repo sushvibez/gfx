@@ -53,7 +53,7 @@ type Document struct {
 }
 
 // DocumentView is a Viewer's view of a file. It can be a FrameHandler, a
-// Renderer3D and an Animator as well, as a Pane can.
+// Renderer3D, an Animator and a Repacker as well, as a Pane can.
 type DocumentView interface {
 	View() ui.Element
 	HandleKey(app.KeyEvent) bool
@@ -626,6 +626,20 @@ func (f *filePane) Frame(dt float32, mouse []app.MouseEvent) {
 func (f *filePane) Encode3D(enc *gpu.CommandEncoder) error {
 	if p, ok := f.shownPage().(Renderer3D); ok {
 		return p.Encode3D(enc)
+	}
+	return nil
+}
+
+// LetGo and MakeAgain are the viewer's too, also while its text shows.
+func (f *filePane) LetGo() {
+	if p, ok := f.page.(Repacker); ok {
+		p.LetGo()
+	}
+}
+
+func (f *filePane) MakeAgain() error {
+	if p, ok := f.page.(Repacker); ok {
+		return p.MakeAgain()
 	}
 	return nil
 }

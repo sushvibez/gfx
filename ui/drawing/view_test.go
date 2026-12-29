@@ -299,6 +299,33 @@ func TestReload(t *testing.T) {
 	w.shows("Size 200 x 60 in")
 }
 
+// TestMemory: a window that gives graphics memory back takes the drawing's
+// too, and shows it as it was.
+func TestMemory(t *testing.T) {
+	w := open(t, "dark", func(context.Context, string, []byte) (*Drawing, error) { return sample(), nil })
+	picture := func() []byte {
+		w.send(nil)
+		m, err := w.c.Image()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.Pix
+	}
+	before := picture()
+	for range 2 {
+		w.v.LetGo()
+		if w.v.paint != nil {
+			t.Fatal("it keeps its buffers")
+		}
+		if err := w.v.MakeAgain(); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, picture()) {
+			t.Error("the picture is another one")
+		}
+	}
+}
+
 // TestFails: a file that can't be read, and one with nothing in it.
 func TestFails(t *testing.T) {
 	w := open(t, "dark", func(context.Context, string, []byte) (*Drawing, error) { return nil, errors.New("It is no drawing.") })

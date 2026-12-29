@@ -59,6 +59,7 @@ type scene struct {
 	layers []layerScene
 	refs   []ref
 	prims  []prim // until they are on the GPU
+	sent   bool   // they are, or were
 	origin Point
 	box    Box // of all shapes
 	size   Box // of those that are no notes

@@ -166,6 +166,20 @@ func (v *view) Close() error {
 	return nil
 }
 
+// LetGo gives back what is in graphics memory; the next frame that shows the
+// drawing makes it again, so a drawing out of sight holds nothing.
+func (v *view) LetGo() {
+	if v.paint != nil {
+		v.paint.release()
+		v.paint = nil
+	}
+}
+
+func (v *view) MakeAgain() error {
+	v.touch()
+	return nil
+}
+
 // touch draws the picture again.
 func (v *view) touch() {
 	v.dirty = true
@@ -248,6 +262,16 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 	}
 	c := v.s.Colors()
 	if v.fresh {
+		if v.scene.sent { // its forms went to graphics memory, and from there
+			again, err := newScene(v.scene.d)
+			if err != nil {
+				v.noGPU = err.Error()
+				v.s.Redraw()
+				return nil
+			}
+			v.scene.prims = again.prims
+		}
+		v.scene.sent = true
 		v.paint.setScene(v.scene)
 	}
 	if v.fresh || c != v.colors {
