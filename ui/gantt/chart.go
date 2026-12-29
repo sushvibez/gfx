@@ -60,6 +60,7 @@ type chart struct {
 	on     bool
 	keep   map[int]bool // the rows that the filter leaves
 	shown  []int        // tasks of each group that it leaves
+	late   bool         // only what is overdue
 	made   bool
 	folded map[string]bool // groups, by their names
 
@@ -129,6 +130,15 @@ func (g *chart) layout() {
 		keep[int(r)] = true
 	}
 	p := g.p
+	if g.late = g.late && g.countOverdue() > 0; g.late {
+		g.keep = map[int]bool{}
+		for i := range p.tasks {
+			if t := &p.tasks[i]; t.overdue(today()) > 0 && (!on || keep[t.row]) {
+				g.keep[t.row] = true
+			}
+		}
+		keep, on = g.keep, true
+	}
 	g.lines, g.at = g.lines[:0], make([]int, len(p.tasks))
 	for i := range g.at {
 		g.at[i] = -1
@@ -156,7 +166,7 @@ func (g *chart) layout() {
 }
 
 // hidden says that the filter leaves a task out.
-func (g *chart) hidden(i int) bool { return g.on && !g.keep[g.p.tasks[i].row] }
+func (g *chart) hidden(i int) bool { return (g.on || g.late) && !g.keep[g.p.tasks[i].row] }
 
 func (g *chart) fold(k int) {
 	n := g.p.groups[k].name
@@ -215,7 +225,7 @@ func (g *chart) Head() ui.Element {
 	if p.cut {
 		says = fmt.Sprintf("The first %d tasks", len(p.tasks))
 	}
-	if g.layout(); g.on {
+	if g.layout(); g.on || g.late {
 		n := 0
 		for _, k := range g.shown {
 			n += k
@@ -231,6 +241,9 @@ func (g *chart) Head() ui.Element {
 		label := fmt.Sprintf("%d to check", n)
 		b := g.button(label, "What does not fit together, with a click to its task", g.listing, false, func() { g.listing = !g.listing; g.s.Redraw() })
 		row.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(workbench.Icon("warning", 14, c.Yellow), b))
+	}
+	if b := g.overdueButton(); b != nil {
+		row.Children(b)
 	}
 	if p.made > 0 && wide {
 		what := fmt.Sprintf("%d ends from the duration", p.made)
@@ -277,6 +290,7 @@ func (g *chart) checks(c workbench.Colors) ui.Element {
 		text := short(g.p.tasks[x.task].title()) + ": " + x.text
 		row := ui.Div().Col().W(w).PadXY(10, 4).Role(ui.RoleButton, text).HoverBg(c.Hover).OnClick(func() {
 			if g.hidden(x.task) {
+				g.late, g.made = false, false
 				g.t.Goto(g.p.tasks[x.task].row) // this ends the filter
 			}
 			g.choose(x.task, true)
@@ -353,6 +367,9 @@ func (g *chart) details(c workbench.Colors, t *task) ui.Element {
 	body := ui.Div().Col().Gap(4)
 	for _, n := range t.notes {
 		body.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(workbench.Icon("warning", 14, c.Yellow), g.small(n, c.Text).W(max(w-50, 60)).Truncate()))
+	}
+	if n := t.overdue(today()); n > 0 {
+		body.Children(g.small(late(n)+".", c.Text))
 	}
 	if t.made {
 		body.Children(g.small(fmt.Sprintf("Its end, %v, is worked out from the duration.", t.end), c.Muted))

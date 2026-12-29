@@ -272,6 +272,7 @@ func (g *chart) names(r *render.Renderer2D, f *render.Font, c workbench.Colors, 
 	r.PushClip(x, y, g.left-1, g.rect.H)
 	defer r.PopClip()
 	r.FillRect(x, y, g.left, headH, c.Back)
+	now := today()
 	_, th := r.MeasureTextSize(f, "Ag", textPx)
 	r.DrawTextSize(f, x+10, y+headH-th-6, "Task", c.Muted, textPx)
 	ids := float32(0)
@@ -320,7 +321,12 @@ func (g *chart) names(r *render.Renderer2D, f *render.Font, c workbench.Colors, 
 				ink := c.Muted
 				r.DrawTextSize(f, at+ids-8-w, top+(rowH-h)/2, s, ink, smallPx)
 			}
-			s, _ := fit(r, f, t.title(), textPx, x+g.left-at-ids-10)
+			room := x + g.left - at - ids - 10
+			if t.overdue(now) > 0 {
+				room -= 18
+				overdueMark(r, x+g.left-14, top+rowH/2-0.5, c.Red)
+			}
+			s, _ := fit(r, f, t.title(), textPx, room)
 			r.DrawTextSize(f, at+ids, ty, s, c.Text, textPx)
 		}
 		r.FillRect(x, top+rowH-1, g.left, 1, c.Line)
@@ -482,7 +488,13 @@ func (g *chart) bar(r *render.Renderer2D, c workbench.Colors, t *task, top float
 // room, else on it. It shows whenever a part of the bar does, as the colour
 // alone would not say enough.
 func (g *chart) barText(r *render.Renderer2D, f *render.Font, c workbench.Colors, t *task, top float32, back ui.RGBA) {
-	s := beside(t)
+	s, ink := beside(t), c.Muted
+	if t.overdue(today()) > 0 && plain(t.status) != "overdue" {
+		if ink = c.Text; s != "" {
+			s = ", " + s
+		}
+		s = "overdue" + s
+	}
 	if !t.dated || s == "" {
 		return
 	}
@@ -498,7 +510,7 @@ func (g *chart) barText(r *render.Renderer2D, f *render.Font, c workbench.Colors
 		return
 	}
 	r.FillRoundRect(x-2, top+4, w+4, rowH-9, 2, back) // no line runs through it
-	r.DrawTextSize(f, x, top+(rowH-h)/2, s, c.Muted, smallPx)
+	r.DrawTextSize(f, x, top+(rowH-h)/2, s, ink, smallPx)
 }
 
 // textAt is where a text of width w goes that belongs to a bar from x0 to x1,
@@ -657,6 +669,9 @@ func (g *chart) tip(r *render.Renderer2D, f *render.Font, c workbench.Colors) {
 	}
 	t := &g.p.tasks[g.hover]
 	lines := []string{t.title(), t.lasts()}
+	if n := t.overdue(today()); n > 0 {
+		lines = append(lines, late(n))
+	}
 	if s := beside(t); s != "" {
 		lines = append(lines, s)
 	}

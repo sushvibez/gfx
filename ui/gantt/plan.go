@@ -123,7 +123,8 @@ var states = map[string]state{
 	"inprogress": active, "started": active, "ongoing": active, "active": active, "running": active, "wip": active, "underway": active, "doing": active,
 	"done": done, "complete": done, "completed": done, "finished": done, "closed": done, "delivered": done,
 	"blocked": stuck, "stuck": stuck, "late": stuck, "delayed": stuck, "overdue": stuck, "onhold": stuck, "waiting": stuck, "atrisk": stuck,
-	"cancelled": dropped, "canceled": dropped, "dropped": dropped,
+	"received": done, "shipped": done, "installed": done,
+	"cancelled": dropped, "canceled": dropped, "dropped": dropped, "abandoned": dropped, "givenup": dropped, "skipped": dropped, "obsolete": dropped,
 }
 
 // link is what a task depends on. The two letters are which ends meet: "FS" is
