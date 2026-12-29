@@ -527,7 +527,10 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 	v.left += 18
 	v.rect, v.w, v.h = rect, max(rect.W-v.left, 1), max(rect.H-headH, 1)
 	if fresh {
-		if v.on {
+		switch {
+		case v.on && v.from.col == 0 && v.to.col == v.data.Cols-1: // whole rows: their beginning is as good
+			v.revealRow()
+		case v.on:
 			v.reveal()
 		}
 		v.clamp()

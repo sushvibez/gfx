@@ -510,7 +510,7 @@ func (p *plan) links(c columns, cell func(r, c int) string) {
 		for _, l := range t.after {
 			b := &p.tasks[l.task]
 			if l.ends == "FS" && t.dated && b.dated && !b.backwards && !round[[2]int{i, l.task}] && t.start < b.end {
-				t.note("It starts on %v, before %s ends on %v", t.start, b.label(), b.end)
+				t.note("It starts on %v, before %s ends on %v", t.start, b.full(), b.end)
 			}
 		}
 	}
@@ -522,6 +522,14 @@ func (t *task) label() string {
 		return short(t.id)
 	}
 	return "“" + short(t.name) + "”"
+}
+
+// full is a task's name, with its ID.
+func (t *task) full() string {
+	if t.name == "" || t.id == "" {
+		return t.label()
+	}
+	return "“" + short(t.name) + "” (" + short(t.id) + ")"
 }
 
 // circles finds tasks that depend on each other all around, and says so at the
@@ -599,7 +607,8 @@ func (p *plan) circles() map[[2]int]bool {
 	return links
 }
 
-// around is the shortest way from a task back to itself, as "3, 5, 3".
+// around is the shortest way from a task back to itself: 3, 5, 3, with
+// their names.
 func (p *plan) around(from int, in []int) string {
 	came := map[int]int{}
 	queue := []int{from}
@@ -612,12 +621,12 @@ func (p *plan) around(from int, in []int) string {
 				continue
 			}
 			if w == from {
-				way := []string{p.tasks[from].label()}
+				way := []string{p.tasks[from].full()}
 				for ; v != from; v = came[v] {
-					way = append(way, p.tasks[v].label())
+					way = append(way, p.tasks[v].full())
 				}
 				slices.Reverse(way)
-				way = append([]string{p.tasks[from].label()}, way...)
+				way = append([]string{p.tasks[from].full()}, way...)
 				if len(way) > 8 {
 					way = append(append(way[:4:4], "…"), way[len(way)-3:]...)
 				}

@@ -10,6 +10,7 @@ package gantt
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,7 +39,7 @@ const (
 	byDay   = 28
 	byWeek  = 11
 	byMonth = 3.2
-	least   = 0.02
+	least   = 0.004
 	largest = 60
 )
 
@@ -57,6 +58,8 @@ type chart struct {
 	at     []int   // the line of each task, -1 for one that does not show
 	rows   []int32 // the filter that they were made with
 	on     bool
+	keep   map[int]bool // the rows that the filter leaves
+	shown  []int        // tasks of each group that it leaves
 	made   bool
 	folded map[string]bool // groups, by their names
 
@@ -71,6 +74,9 @@ type chart struct {
 	bring  bool    // the chosen task into view, once there is a size
 	scroll ui.ScrollState
 	pointer
+
+	listing bool // what does not fit, in place of the chosen task
+	list    ui.ScrollState
 }
 
 func (g *chart) Close() { g.turn++ }
@@ -118,6 +124,7 @@ func (g *chart) layout() {
 	}
 	g.made, g.rows, g.on = true, rows, on
 	keep := map[int]bool{}
+	g.keep, g.shown = keep, make([]int, len(g.p.groups))
 	for _, r := range rows {
 		keep[int(r)] = true
 	}
@@ -131,7 +138,7 @@ func (g *chart) layout() {
 		if on {
 			tasks = slices.DeleteFunc(slices.Clone(tasks), func(i int) bool { return !keep[p.tasks[i].row] })
 		}
-		if len(tasks) == 0 {
+		if g.shown[k] = len(tasks); len(tasks) == 0 {
 			continue
 		}
 		if len(p.groups) > 1 || x.name != "" {
@@ -148,6 +155,9 @@ func (g *chart) layout() {
 	g.clamp()
 }
 
+// hidden says that the filter leaves a task out.
+func (g *chart) hidden(i int) bool { return g.on && !g.keep[g.p.tasks[i].row] }
+
 func (g *chart) fold(k int) {
 	n := g.p.groups[k].name
 	g.folded[n] = !g.folded[n]
@@ -157,7 +167,7 @@ func (g *chart) fold(k int) {
 
 // choose has a task chosen, and in view.
 func (g *chart) choose(i int, scroll bool) {
-	g.chosen, g.scroll.Y = i, 0
+	g.chosen, g.scroll.Y, g.listing, g.next = i, 0, false, -1
 	if i >= 0 {
 		if n := g.p.groups[g.p.tasks[i].group].name; g.folded[n] {
 			delete(g.folded, n)
@@ -205,6 +215,13 @@ func (g *chart) Head() ui.Element {
 	if p.cut {
 		says = fmt.Sprintf("The first %d tasks", len(p.tasks))
 	}
+	if g.layout(); g.on {
+		n := 0
+		for _, k := range g.shown {
+			n += k
+		}
+		says = fmt.Sprintf("%d of %s", n, count(len(p.tasks), "task"))
+	}
 	row.Children(g.small(says, c.Text))
 	wide := g.s.PaneWidth() == 0 || g.s.PaneWidth() > 760
 	if p.from <= p.to && wide {
@@ -212,8 +229,7 @@ func (g *chart) Head() ui.Element {
 	}
 	if n := len(p.checks); n > 0 {
 		label := fmt.Sprintf("%d to check", n)
-		b := g.button(label, "What does not fit together, with a click to its task", false, false, nil)
-		b.OnClick(func() { g.checks(b.Rect()) })
+		b := g.button(label, "What does not fit together, with a click to its task", g.listing, false, func() { g.listing = !g.listing; g.s.Redraw() })
 		row.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(workbench.Icon("warning", 14, c.Yellow), b))
 	}
 	if p.made > 0 && wide {
@@ -248,20 +264,39 @@ func (g *chart) Head() ui.Element {
 		}))
 }
 
-// checks is a menu of what does not fit.
-func (g *chart) checks(r ui.Rect) {
-	const most = 25
-	var items []workbench.MenuItem
+// checks lists what does not fit, below the chart. It stays while the user goes
+// through it.
+func (g *chart) checks(c workbench.Colors) ui.Element {
+	const most = 200
+	w := g.s.PaneWidth()
+	head := ui.Div().Row().CrossFill().H(32).PadXY(10, 0).Gap(10).ItemsCenter().Children(
+		ui.Text("What does not fit", c.Text).SizePx(13).Bold(), ui.Div().Grow(),
+		g.close(c, func() { g.listing = false; g.s.Redraw() }))
+	list := ui.Div().Col()
 	for i, x := range g.p.checks[:min(len(g.p.checks), most)] {
-		items = append(items, workbench.MenuItem{Label: short(g.p.tasks[x.task].title()) + ": " + x.text, Checked: i == g.next, Run: func() {
-			g.next = i
+		text := short(g.p.tasks[x.task].title()) + ": " + x.text
+		row := ui.Div().Col().W(w).PadXY(10, 4).Role(ui.RoleButton, text).HoverBg(c.Hover).OnClick(func() {
+			if g.hidden(x.task) {
+				g.t.Goto(g.p.tasks[x.task].row) // this ends the filter
+			}
 			g.choose(x.task, true)
-		}})
+			g.listing, g.next = true, i
+		}).Children(ui.Wrapped(text, c.Text, max(w-30, 60)).SizePx(12).LineHeight(1.4))
+		if i == g.next {
+			row.Bg(c.RowFocus)
+		}
+		list.Children(row)
 	}
 	if n := len(g.p.checks) - most; n > 0 {
-		items = append(items, workbench.MenuItem{Label: fmt.Sprintf("and %d more, marked in the chart", n), Disabled: true})
+		list.Children(ui.Div().PadXY(10, 4).Children(g.small(fmt.Sprintf("and %d more, marked in the chart", n), c.Muted)))
 	}
-	g.s.OpenMenu(r.X, r.Y+r.H+2, items)
+	return ui.Div().Col().CrossFill().BorderTop(1, c.Outline).Bg(c.Panel).Children(head,
+		ui.Scroll(&g.list).W(w).H(min(float32(len(g.p.checks))*25+8, 150)).Children(list))
+}
+
+func (g *chart) close(c workbench.Colors, run func()) ui.Element {
+	return g.s.Tip(ui.Div().W(24).H(24).Rounded(5).ItemsCenter().JustifyCenter().HoverBg(c.Hover).PressBg(c.Press).Role(ui.RoleButton, "Close").
+		OnClick(run).Children(workbench.Icon("close", 12, c.Icon)), "Close", "Esc")
 }
 
 // title is a task's name, with its ID where that is all it has.
@@ -300,7 +335,9 @@ func (g *chart) Body() ui.Element {
 		box.Cursor(app.CursorEW)
 	}
 	col := ui.Div().Col().Grow().CrossFill().Shrink().Children(box)
-	if g.chosen >= 0 {
+	if g.listing && len(p.checks) > 0 {
+		col.Children(g.checks(c))
+	} else if g.chosen >= 0 && !g.hidden(g.chosen) {
 		col.Children(g.details(c, &p.tasks[g.chosen]))
 	}
 	return col
@@ -312,8 +349,7 @@ func (g *chart) details(c workbench.Colors, t *task) ui.Element {
 	head := ui.Div().Row().CrossFill().H(32).PadXY(10, 0).Gap(10).ItemsCenter().Children(
 		ui.Div().W(max(w-230, 60)).Children(ui.Text(t.title(), c.Text).SizePx(13).Bold().W(max(w-230, 60)).Truncate()), ui.Div().Grow(),
 		g.button("Show in the table", "Goes back to the table, to this row", false, false, func() { g.t.ShowTable(t.row) }),
-		g.s.Tip(ui.Div().W(24).H(24).Rounded(5).ItemsCenter().JustifyCenter().HoverBg(c.Hover).PressBg(c.Press).Role(ui.RoleButton, "Close").
-			OnClick(func() { g.choose(-1, false) }).Children(workbench.Icon("close", 12, c.Icon)), "Close", "Esc"))
+		g.close(c, func() { g.choose(-1, false) }))
 	body := ui.Div().Col().Gap(4)
 	for _, n := range t.notes {
 		body.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(workbench.Icon("warning", 14, c.Yellow), g.small(n, c.Text).W(max(w-50, 60)).Truncate()))
@@ -327,7 +363,8 @@ func (g *chart) details(c workbench.Colors, t *task) ui.Element {
 		ui.Scroll(&g.scroll).W(w).H(h).Children(ui.Div().Col().PadXY(10, 0).Children(body)))
 }
 
-// cells are the titles and texts of a task's row.
+// cells are the titles and texts of a task's row. A column with a number for a
+// title is left out: it is a week or a day of a chart that is drawn in cells.
 func (g *chart) cells(t *task, between string) string {
 	d := g.t.Data()
 	if d == nil || t.row >= d.Rows() { // the file has changed, and is being read
@@ -335,6 +372,9 @@ func (g *chart) cells(t *task, between string) string {
 	}
 	var out []string
 	for i, n := range g.t.Titles() {
+		if _, err := strconv.ParseFloat(strings.TrimSpace(n), 64); err == nil {
+			continue
+		}
 		if s := strings.Join(strings.Fields(d.Cell(t.row, i)), " "); s != "" {
 			out = append(out, strings.Join(strings.Fields(n), " ")+": "+s)
 		}

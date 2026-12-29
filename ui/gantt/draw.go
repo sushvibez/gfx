@@ -147,8 +147,10 @@ func (g *chart) barAt(x, y float32) int {
 
 // reveal brings the chosen task into view.
 func (g *chart) reveal() {
-	g.bring = false
-	if g.chosen < 0 || g.at[g.chosen] < 0 {
+	if g.chosen >= 0 && g.at[g.chosen] < 0 {
+		return // once the filter is gone
+	}
+	if g.bring = false; g.chosen < 0 {
 		return
 	}
 	y := float64(g.at[g.chosen]) * rowH
@@ -234,17 +236,22 @@ func (g *chart) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 		if l := g.lines[i]; l.group >= 0 {
 			g.groupBar(r, c, &g.p.groups[l.group], g.top(i))
 		} else {
-			back := c.Panel
-			if l.task == g.chosen {
-				back = theme.Mix(c.Panel, c.RowFocus, 0.5)
-			}
-			g.bar(r, f, c, &g.p.tasks[l.task], g.top(i), back)
+			g.bar(r, c, &g.p.tasks[l.task], g.top(i))
 		}
 	}
 	r.FillRect(float32(math.Round(float64(g.xAt(today()))+g.px/2))-1, rect.Y+headH, 2, g.h(), c.Accent)
+	for i := from; i < to; i++ { // over all lines
+		if k := g.lines[i].task; k >= 0 {
+			back := c.Panel
+			if k == g.chosen {
+				back = theme.Mix(c.Panel, c.RowFocus, 0.5)
+			}
+			g.barText(r, f, c, &g.p.tasks[k], g.top(i), back)
+		}
+	}
 	r.PopClip()
 	r.FillRect(rect.X, rect.Y+headH-1, rect.W, 1, c.Outline)
-	if x := g.xAt(today()) + float32(g.px/2); x > x0 { // today's line has a head on the scale
+	if x := g.xAt(today()) + float32(g.px/2); x > x0 && g.px < 20 { // today's line has a head on the scale, or a coloured day
 		var p render.Path
 		p.MoveTo(x-5, rect.Y+headH-6)
 		p.LineTo(x+5, rect.Y+headH-6)
@@ -290,7 +297,7 @@ func (g *chart) names(r *render.Renderer2D, f *render.Font, c workbench.Colors, 
 			if name == "" {
 				name = "Without a group"
 			}
-			n := fmt.Sprint(len(q.tasks))
+			n := fmt.Sprint(g.shown[l.group])
 			nw, nh := r.MeasureTextSize(f, n, smallPx)
 			s, _ := fit(r, f, name, textPx, g.left-24-nw-22)
 			r.DrawTextSize(f, x+24, ty, s, c.Text, textPx)
@@ -434,12 +441,12 @@ func hue(c workbench.Colors, s state) ui.RGBA {
 	return c.Blue
 }
 
-func (g *chart) bar(r *render.Renderer2D, f *render.Font, c workbench.Colors, t *task, top float32, back ui.RGBA) {
+func (g *chart) bar(r *render.Renderer2D, c workbench.Colors, t *task, top float32) {
 	if !t.dated {
 		return
 	}
 	x0, x1 := g.extent(t)
-	if x1 < g.rect.X+g.left-600 || x0 > g.rect.X+g.rect.W { // with the text beside it
+	if x1 < g.rect.X+g.left-12 || x0 > g.rect.X+g.rect.W {
 		return
 	}
 	y := top + (rowH-barH)/2 - 0.5
@@ -469,21 +476,56 @@ func (g *chart) bar(r *render.Renderer2D, f *render.Font, c workbench.Colors, t 
 	default:
 		r.FillRoundRect(x0, y, x1-x0, barH, 3, theme.Mix(c.Panel, col, 0.6))
 	}
-	if s := beside(t); s != "" {
-		_, h := r.MeasureTextSize(f, s, smallPx)
-		if t.open {
-			x1 = max(x1, x0+12)
-		}
-		s, w := fit(r, f, s, smallPx, 240)
-		r.FillRect(x1+gap+1, top+4, w+4, rowH-9, back) // no line runs through it
-		r.DrawTextSize(f, x1+8, top+(rowH-h)/2, s, c.Muted, smallPx)
-	}
 }
 
-// beside is the text at a bar's end.
+// barText is the text at a bar's end: behind it, before it where there is no
+// room, else on it. It shows whenever a part of the bar does, as the colour
+// alone would not say enough.
+func (g *chart) barText(r *render.Renderer2D, f *render.Font, c workbench.Colors, t *task, top float32, back ui.RGBA) {
+	s := beside(t)
+	if !t.dated || s == "" {
+		return
+	}
+	x0, x1 := g.extent(t)
+	if t.open {
+		x1 = max(x1, x0+12)
+	}
+	left, right := g.rect.X+g.left, g.rect.X+g.rect.W-barRoom
+	_, h := r.MeasureTextSize(f, s, smallPx)
+	s, w := fit(r, f, s, smallPx, min(240, g.w()-2*barRoom))
+	x, ok := textAt(x0, x1, w, left, right)
+	if !ok {
+		return
+	}
+	r.FillRoundRect(x-2, top+4, w+4, rowH-9, 2, back) // no line runs through it
+	r.DrawTextSize(f, x, top+(rowH-h)/2, s, c.Muted, smallPx)
+}
+
+// textAt is where a text of width w goes that belongs to a bar from x0 to x1,
+// whole within the chart from left to right. There is none for a bar out of
+// view.
+func textAt(x0, x1, w, left, right float32) (x float32, ok bool) {
+	if x1 <= left || x0 >= right {
+		return 0, false
+	}
+	if x = x1 + gap + 6; x+w <= right { // clear of where its lines turn
+		return x, true
+	}
+	if x = x0 - 2*gap - w; x >= left+4 {
+		return x, true
+	}
+	return max(min(x1, right)-w-6, left+4), true
+}
+
+// beside is the text at a bar's end, the status first: that is never cut for
+// the owner's name.
 func beside(t *task) string {
 	var out []string
-	for _, s := range []string{t.owner, t.status} {
+	status := t.status
+	if status == "" && t.state == done { // the column of the progress says so
+		status = "done"
+	}
+	for _, s := range []string{status, t.owner} {
 		if s != "" {
 			out = append(out, s)
 		}
@@ -859,6 +901,11 @@ func (g *chart) HandleKey(ev app.KeyEvent) bool {
 	case app.KeyEnd:
 		g.move(g.contentW(), g.contentH())
 	case app.KeyEscape:
+		if g.listing {
+			g.listing = false
+			g.s.Redraw()
+			return true
+		}
 		if g.chosen < 0 {
 			return false
 		}

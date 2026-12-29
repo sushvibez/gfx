@@ -114,7 +114,7 @@ func TestPlan(t *testing.T) {
 				"“Buy” [The drive] 2 Mar 2027 to 2 Mar 2027, open, 0%, FS “Weld”; The duration “x” can't be read; It has no end; It depends on “Glue”, which is not there; It starts on 2 Mar 2027, before “Weld” ends on 5 Mar 2027"},
 		"what does not fit": {"No.,Task,Start,End,Predecessors,Progress\n" +
 			"1,a,2027-03-10,2027-03-01,3,\n2,b,soon,2027-03-05,1FS+2d,40\n3,c,2027-03-01,2027-03-02,2 1,101\n4,d,,,4,\n4,e,2027-03-01,2027-03-02,-,some\n5,f,2027-03-01,2027-03-02,4,1\n",
-			"1 [] 10 Mar 2027 to 1 Mar 2027, backwards, FS 3; It ends on 1 Mar 2027, before it starts on 10 Mar 2027; It depends on itself through others: 1, 3, 1\n" +
+			"1 [] 10 Mar 2027 to 1 Mar 2027, backwards, FS 3; It ends on 1 Mar 2027, before it starts on 10 Mar 2027; It depends on itself through others: “a” (1), “c” (3), “a” (1)\n" +
 				"2 [] 5 Mar 2027 to 5 Mar 2027, milestone, 40%, FS 1; The start “soon” can't be read as a date\n" +
 				"3 [] 1 Mar 2027 to 2 Mar 2027, 100%, FS 2, FS 1; The progress 101 is more than all of it\n" +
 				"4 []; It has no date; The ID 4 stands more than once; It depends on 4, which stands more than once\n" +

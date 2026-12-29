@@ -43,8 +43,9 @@ func open(t *testing.T, theme, name, data string) *window {
 		w.g = l.(*chart)
 		return l
 	}
+	kinds := func() table.Kinds { return table.Kinds{List: []table.Kind{k}} }
 	w.s = workbench.New(workbench.Options{Name: "tests", Project: dir, Theme: theme, Sync: true, Tools: []workbench.Tool{workbench.FilesTool(),
-		workbench.FileTool(table.Viewer(func() table.Kinds { return table.Kinds{List: []table.Kind{k}} }))}})
+		workbench.FileTool(table.Viewer(kinds), table.Books(kinds))}})
 	c, err := workbench.NewCapture(w.s, 1400, 800, 1)
 	if err != nil {
 		t.Skip("no GPU to draw with: ", err)
@@ -230,9 +231,14 @@ func TestChart(t *testing.T) {
 		// What does not fit.
 		w.press("1 to check")
 		w.save("checks-" + theme)
-		w.press("Walls and door: It starts on 12 May 2027, before 9 ends on 16 May 2027")
-		if w.chosen() != "10" {
-			t.Errorf("the check leads to %q", w.chosen())
+		w.press("Walls and door: It starts on 12 May 2027, before “Frame and roof” (9) ends on 16 May 2027")
+		if w.chosen() != "10" || !w.g.listing {
+			t.Errorf("the check leads to %q, and the list stays: %v", w.chosen(), w.g.listing)
+		}
+		w.save("checks-chosen-" + theme)
+		w.key(app.KeyEvent{Key: app.KeyEscape})
+		if w.chosen() != "10" || w.g.listing {
+			t.Error("Escape does more than close the list, or less")
 		}
 
 		// A group folds, and what is filtered away is not there.
@@ -251,7 +257,15 @@ func TestChart(t *testing.T) {
 			t.Errorf("%d lines for one owner", len(w.g.lines))
 		}
 		w.save("filtered-" + theme)
-		w.key(app.KeyEvent{Key: app.KeyEscape})
+		if w.node("Show in the table") != nil {
+			t.Error("a task that is filtered away shows below")
+		}
+		// A click on what does not fit there ends the filter.
+		w.press("1 to check")
+		w.press("Walls and door: It starts on 12 May 2027, before “Frame and roof” (9) ends on 16 May 2027")
+		if len(w.g.lines) != 15 || w.chosen() != "10" {
+			t.Errorf("%d lines, %q is chosen", len(w.g.lines), w.chosen())
+		}
 
 		// Back to the table, and here again.
 		w.g.choose(8, true)
@@ -266,6 +280,29 @@ func TestChart(t *testing.T) {
 		w.press("Gantt chart")
 		if w.g == old || w.chosen() != "9" {
 			t.Errorf("%q is chosen in the chart again", w.chosen())
+		}
+	}
+}
+
+// TestTextAt: the text of a bar is whole wherever a part of the bar shows.
+func TestTextAt(t *testing.T) {
+	for _, x := range []struct {
+		x0, x1, want float32
+		ok           bool
+	}{
+		{200, 300, 313, true},  // behind it
+		{-50, 120, 133, true},  // it begins out of view
+		{-50, 90, 0, false},    // it ends before the chart begins
+		{700, 760, 606, true},  // no room behind it
+		{-50, 2000, 714, true}, // it goes through all of the view
+		{110, 790, 704, true},  // no room on either side
+		{900, 1000, 0, false},  // later than the view
+		{-50, 101, 114, true},  // a last bit of it
+		{799, 2000, 705, true}, // a first bit of it
+	} {
+		got, ok := textAt(x.x0, x.x1, 80, 100, 800)
+		if got != x.want || ok != x.ok || ok && (got < 100 || got+80 > 800) {
+			t.Errorf("%v to %v: %v %v", x.x0, x.x1, got, ok)
 		}
 	}
 }
