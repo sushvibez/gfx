@@ -293,6 +293,10 @@ func Run(o Options, hooks Hooks) error {
 	if dropped != nil && o.AcceptFiles {
 		dropped.AcceptFiles(true)
 	}
+	dragged, _ := any(win).(interface {
+		FileDrag() (app.FileDrag, bool)
+		TakesFiles(bool)
+	})
 
 	// What the shell makes it releases, in reverse, however Run ends (a
 	// failed step of start-up included). Not in the browser, where Run
@@ -579,6 +583,11 @@ func Run(o Options, hooks Hooks) error {
 		u.Mouse(mouse)
 		u.Touch(a.Touches) // pinches (OnPinch)
 		if dropped != nil {
+			if dragged != nil {
+				if d, news := dragged.FileDrag(); news {
+					dragged.TakesFiles(u.DragFiles(d))
+				}
+			}
 			for _, d := range dropped.FileDrops() {
 				u.DropFiles(d)
 			}

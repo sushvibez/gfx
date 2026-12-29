@@ -32,13 +32,17 @@ var loadShellFiles = sync.OnceValue(func() error {
 })
 
 // AcceptFiles says whether files can be dropped on the window; at first
-// they cannot.
+// they cannot. Call it on the window's goroutine.
 func (w *Window) AcceptFiles(on bool) {
 	if loadShellFiles() != nil {
 		return
 	}
+	if on && w.startDrops() {
+		return
+	}
+	w.stopDrops()
 	n := int32(0)
-	if on {
+	if on { // the older way, which says nothing before the files are let go
 		n = 1
 	}
 	shellFiles.dragAcceptFiles(w.hwnd, n)
@@ -50,6 +54,18 @@ func (w *Window) FileDrops() []FileDrop {
 	w.drops = nil
 	return d
 }
+
+// FileDrag is what is being dragged over the window, and whether that is news
+// since the last call.
+func (w *Window) FileDrag() (d FileDrag, news bool) {
+	news = w.dragNews
+	w.dragNews = false
+	return w.fileDrag, news
+}
+
+// TakesFiles says whether the place that FileDrag last named takes the files:
+// the pointer shows it.
+func (w *Window) TakesFiles(on bool) { w.dragTakes = on }
 
 // dropped is a WM_DROPFILES.
 func (w *Window) dropped(drop uintptr) {
@@ -75,18 +91,4 @@ func hdropPaths(drop uintptr) []string {
 		}
 	}
 	return out
-}
-
-// ClipboardFiles returns the paths of the files that were copied in a file
-// manager; nil when there are none, and on other platforms than Windows.
-func ClipboardFiles() []string {
-	if loadWin32() != nil || loadShellFiles() != nil || openClipboard(0) == 0 {
-		return nil
-	}
-	defer closeClipboard()
-	h := getClipboardData(cfHDrop)
-	if h == 0 {
-		return nil
-	}
-	return hdropPaths(h)
 }

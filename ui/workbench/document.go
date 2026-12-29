@@ -186,6 +186,7 @@ func (s *Workbench) CodeStyle() codeview.Style {
 	st := codeview.Style{Family: FamilyCode, Size: 13, Back: c.Panel, Text: s.theme.Kinds[syntax.Plain], Number: c.Faint, Muted: c.Muted,
 		Field: c.Back, FieldLine: c.Line, Bar: barColor, HunkText: c.Muted, Kinds: s.theme.Kinds,
 		Select: c.Select, Found: c.Found, FoundNow: c.FoundNow, Caret: c.Text, Line: c.Hover, Match: c.Found}
+	st.New, st.Made, st.Gone = c.New, c.Changed, c.Conflict
 	d := s.theme.Diff
 	st.AddBack, st.DelBack, st.AddEmph, st.DelEmph, st.HunkBack = d.Added, d.Removed, d.AddedPart, d.RemovedPart, d.Hunk
 	return st
@@ -270,6 +271,9 @@ type filePane struct {
 	pace   pace
 	twice  bool   // see settling
 	after  func() // once the file is read, see whenRead
+
+	marks   lineMarks
+	toFirst bool // to go to the first change once they are known
 }
 
 type fileInfo struct {
@@ -340,6 +344,7 @@ func linesOf(v *codeview.View) string {
 }
 
 func (f *filePane) Close() error {
+	delete(f.s.since, pathKey(f.path))
 	if f.page == nil {
 		return nil
 	}
@@ -595,6 +600,10 @@ func (f *filePane) HandleKey(ev app.KeyEvent) bool {
 	case f.mode == asPage && f.page != nil:
 		return f.page.HandleKey(ev)
 	case f.mode == asText && f.text != nil && !f.binary:
+		if f.marks.open > 0 && ev.Down && ev.Key == app.KeyEscape {
+			f.openOld(-1)
+			return true
+		}
 		return f.text.HandleKey(ev)
 	}
 	return false
@@ -664,6 +673,9 @@ func (f *filePane) View() ui.Element {
 	case f.err != "":
 		return s.Empty("Could not read "+name+".", f.err, "Try again", f.load)
 	}
+	if f.mode == asText {
+		f.mark()
+	}
 	col := ui.Div().Col().Grow().CrossFill().Shrink()
 	f.notes(col)
 	if f.mode == asPage {
@@ -702,7 +714,11 @@ func (f *filePane) View() ui.Element {
 	f.text.ReadOnly = f.locked != ""
 	f.text.SetFocused(s.focus == f.c.ID)
 	f.text.SetStyle(s.CodeStyle())
-	return col.Children(f.text.View())
+	col.Children(f.text.View())
+	if old := f.oldPanel(); old != nil {
+		col.Children(old)
+	}
+	return col
 }
 
 // refreshDocuments reads the files that show again, if they have changed.

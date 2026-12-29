@@ -24,6 +24,8 @@ type UI struct {
 	ctx Context
 	// clickHook sees every pointer click before its handler (OnClick).
 	clickHook func(Element)
+	// filesOver is the zone that was last told of files over it (DragFiles).
+	filesOver *DropZoneEl
 	// layerSeen is when each layer was last painted, in RenderLayers
 	// calls (layerTick), so idle targets can be freed (layer.go).
 	layerSeen map[*LayerState]uint64

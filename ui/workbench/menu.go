@@ -365,27 +365,9 @@ func (s *Workbench) commandItem(id string) MenuItem {
 	return it
 }
 
+// projectMenu has the ways to another project.
 func (s *Workbench) projectMenu(x, y float32) {
-	var list []*openProject
-	if w := s.win; w != nil {
-		list = w.ordered(w.list)
-	}
-	s.projectMenuOf(x, y, list)
-}
-
-// projectMenuOf lists the open projects in this order, which stays while the
-// menu does.
-func (s *Workbench) projectMenuOf(x, y float32, list []*openProject) {
-	items := []MenuItem{s.commandItem("project.open")}
-	if s.project != "" {
-		items = append(items, s.commandItem("project.close"))
-	}
-	if w := s.win; w != nil {
-		items = append(items, w.openItems(list, func() {
-			// It is off the list, and the menu goes on without it.
-			w.cur.wb.projectMenuOf(x, y, slices.DeleteFunc(list, func(p *openProject) bool { return !slices.Contains(w.list, p) }))
-		})...)
-	}
+	items := []MenuItem{s.commandItem("project.open"), s.commandItem("project.new")}
 	if recent := s.recentItems(); len(recent) > 0 {
 		items = append(append(items, MenuItem{}, MenuItem{Label: "Recent projects"}), recent...)
 	}

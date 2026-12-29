@@ -4,6 +4,7 @@ package workbench
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -194,54 +195,230 @@ func TestHiddenProjectWorksAndDrawsNothing(t *testing.T) {
 	x.place(ProblemsID, dock.Bottom)
 }
 
-func TestProjectDropdown(t *testing.T) {
-	dirs := folders(t, "alpha", "beta")
+// tab is the title bar's tab of a project, nil without one.
+func (x *site) tab(name string) (hit *ui.AccessNode) {
+	var visit func(n *ui.AccessNode)
+	visit = func(n *ui.AccessNode) {
+		if n.Role == ui.RoleTab && n.Name == "Project "+name {
+			hit = n
+		}
+		for _, c := range n.Children {
+			visit(c)
+		}
+	}
+	visit(x.u.AccessTree())
+	return hit
+}
+
+func TestProjectTabs(t *testing.T) {
+	dirs := folders(t, "alpha", "beta", "gamma")
 	x := newSite(t, dirs[0])
+	x.config.Activity = func(string) Activity { return Activity{Runs: true} }
+	works := ""
+	x.win.o.Activity = func(p string) Activity { return Activity{Runs: true, Works: p == works} }
 	x.s.OpenProject(dirs[1])
+	x.s.OpenProject(dirs[2])
 	x.frame()
-	x.press("Switch project")
-	x.press("alpha")
-	if x.s.Project() != dirs[0] {
+	x.press("Project alpha")
+	if x.s.Project() != dirs[0] || !x.tab("alpha").Selected || x.tab("beta").Selected {
 		t.Fatalf("in %s", x.s.Project())
 	}
 
-	// Something is done in beta that nobody has looked at.
-	rev := core.Revision()
+	// What there is to say about beta is on its tab, without being asked.
+	says := func(what string) {
+		t.Helper()
+		rev := core.Revision()
+		x.win.Workbenches()[1].Post(func() {})
+		x.send(nil)
+		if core.Revision() == rev {
+			t.Errorf("nobody drew %q", what)
+		}
+		if got := x.tab("beta").Description; got != what {
+			t.Errorf("the tab says %q, not %q", got, what)
+		}
+	}
+	works = dirs[1]
+	says("At work")
 	x.news[dirs[1]] = "Finished"
-	x.win.Workbenches()[1].Post(func() {})
-	x.send(nil)
-	if core.Revision() == rev {
-		t.Error("nobody drew the ring")
-	}
-	x.press("Switch project: another one has news")
-	if !slices.ContainsFunc(x.s.menu.items, func(it MenuItem) bool {
-		return it.Label == "beta" && it.Note == "Finished" && it.Sign == News
-	}) {
-		t.Errorf("the list has no news: %+v", x.s.menu.items)
-	}
-	x.key(0, app.KeyEscape, "")
-
-	// beta begins to wait, which counts more: the button says so without
-	// being asked.
-	rev = core.Revision()
+	says("Finished")
 	x.waits[dirs[1]] = "Needs input"
-	x.win.Workbenches()[1].Post(func() {})
-	x.send(nil)
-	if core.Revision() == rev {
-		t.Error("nobody drew the dot")
+	says("Needs input")
+
+	// Tabs stay where they are, whatever happens, and go where they are put.
+	order := func(want ...string) {
+		t.Helper()
+		var names []string
+		for _, b := range x.win.boxes {
+			names = append(names, filepath.Base(b.p.path))
+		}
+		var open []string
+		for _, p := range x.win.Projects() {
+			open = append(open, filepath.Base(p))
+		}
+		if !slices.Equal(names, want) || !slices.Equal(open, want) {
+			t.Errorf("tabs %v, projects %v, want %v", names, open, want)
+		}
 	}
-	x.find("Switch project: another one waits for you")
-	// The project that shows needs no dot at its own button.
+	order("alpha", "beta", "gamma")
+	ax, ay := x.find("Project alpha")
+	gx, _ := x.find("Project gamma")
+	x.drag(ax, ay, gx+20, ay, true)
+	order("beta", "gamma", "alpha")
+	if x.s.Project() != dirs[0] {
+		t.Error("carrying a tab has switched")
+	}
+	ax, _ = x.find("Project alpha")
+	x.drag(ax, ay, 60, ay, false)
+	order("alpha", "beta", "gamma")
+	x.key(0, app.KeyEscape, "")
+	order("beta", "gamma", "alpha")
+	x.send([]app.MouseEvent{{Kind: app.MouseUp, Button: 1, X: 60, Y: ay}})
+	order("beta", "gamma", "alpha")
+
+	// The order is there again after a restart.
+	x.win.Close()
+	x.start(t)
+	order("beta", "gamma", "alpha")
+
+	// A project that gets another name keeps its place.
 	x.s.OpenProject(dirs[1])
 	x.frame()
-	x.find("Switch project")
-	x.press("Switch project")
-	found := false
-	for _, it := range x.s.menu.items {
-		found = found || it.Label == "beta" && it.Note == "Needs input" && it.Checked
+	to := filepath.Join(filepath.Dir(dirs[1]), "bravo")
+	x.win.CloseProjectThen(dirs[1], "Rename", func() {
+		if err := os.Rename(dirs[1], to); err != nil {
+			t.Fatal(err)
+		}
+		if err := x.win.ProjectMoved(dirs[1], to); err != nil {
+			t.Fatal(err)
+		}
+		x.win.OpenProject(to)
+	})
+	x.frame()
+	order("bravo", "gamma", "alpha")
+
+	// The middle button closes, and asks as every way does.
+	x.s.Open(canvasID)
+	x.panes[to][canvasID].busy = "An export is running."
+	middle := func(name string) {
+		mx, my := x.find("Project " + name)
+		x.send([]app.MouseEvent{{Kind: app.MouseDown, Button: 2, X: mx, Y: my}})
+		x.send([]app.MouseEvent{{Kind: app.MouseUp, Button: 2, X: mx, Y: my}})
+		x.send(nil)
 	}
-	if !found {
-		t.Errorf("the list does not say who waits: %+v", x.s.menu.items)
+	middle("bravo")
+	if !x.win.Asking() {
+		t.Fatal("no question")
+	}
+	x.key(0, app.KeyEscape, "")
+	order("bravo", "gamma", "alpha")
+	middle("gamma")
+	order("bravo", "alpha")
+
+	// The x of the one that shows, and of the one under the pointer.
+	x.find("Close project bravo")
+	ax, ay = x.find("Project alpha")
+	x.send([]app.MouseEvent{{Kind: app.MouseMove, X: ax, Y: ay}})
+	x.frame()
+	x.press("Close project alpha")
+	order("bravo")
+
+	// Its menu.
+	x.s.OpenProject(dirs[0])
+	x.frame()
+	x.secondary(x.find("Project bravo"))
+	for _, want := range []string{"Close", "Close others", "Project properties...", showLabel()} {
+		if !x.menuItem(want).can() {
+			t.Errorf("%q can't be done", want)
+		}
+	}
+	x.menuItem("Project properties...").Run()
+	x.frame()
+	if x.s.Project() != to || x.s.dialog == nil {
+		t.Errorf("properties: in %s, %v", x.s.Project(), x.s.dialog)
+	}
+	x.key(0, app.KeyEscape, "")
+	x.secondary(x.find("Project alpha"))
+	x.panes[to][canvasID].busy = ""
+	x.menuItem("Close others").Run()
+	x.frame()
+	order("alpha")
+
+	// Another one, from the last button.
+	x.press("Open another project")
+	if got := x.menuLabels(); !slices.Contains(got, "Open project...") || !slices.Contains(got, "New project...") || !slices.Contains(got, "bravo") || slices.Contains(got, "alpha") {
+		t.Errorf("the menu has %q", got)
+	}
+}
+
+// TestProjectRoom: names are shortened first, then only pictures stay, and
+// what has no place is in a menu. The rest of the title bar keeps its own.
+func TestProjectRoom(t *testing.T) {
+	var names []string
+	for i := range 14 {
+		names = append(names, fmt.Sprintf("a project with number %d", i))
+	}
+	dirs := folders(t, names...)
+	x := newSite(t, dirs[0])
+	for _, d := range dirs[1:] {
+		x.s.OpenProject(d)
+	}
+	x.win.SetTitleButton(&TitleButton{Label: "Update to 1.2.3", Icon: "up", Run: func() {}})
+	had := map[string]bool{}
+	at := func(width float32) {
+		x.s = x.win.Current()
+		x.win.app.W, x.win.app.H = int(width), 700
+		x.u.Layout(width, 700)
+		x.u.Layout(width, 700)
+	}
+	for width := float32(3600); width >= 420; width -= 20 {
+		at(width)
+		l, r := x.s.titleL.Rect(), x.s.titleR.Rect()
+		if free := r.X - (l.X + l.W); free < titleFree-12 && width >= 500 {
+			t.Errorf("at %v only %v is free to move the window by", width, free)
+		}
+		small, front := 0, false
+		for _, b := range x.win.boxes {
+			front = front || b.p == x.win.cur
+			if b.w == ptabSmall {
+				small++
+			}
+			if n := x.tab(filepath.Base(b.p.path)); n == nil || n.Bounds.X != b.x || n.Bounds.W != b.w {
+				t.Fatalf("at %v a tab is at %+v, not %+v", width, n, b)
+			}
+		}
+		if !front {
+			t.Errorf("at %v the one that shows has no tab", width)
+		}
+		switch {
+		case len(x.win.boxes) < len(dirs):
+			had["menu"] = true
+		case small > 0:
+			had["pictures"] = true
+		default:
+			had["names"] = true
+		}
+	}
+	if len(had) != 3 {
+		t.Errorf("seen: %v", had)
+	}
+
+	// One in the menu waits: the arrow says so and leads there.
+	x.waits[dirs[12]] = "Needs input"
+	x.win.OpenProject(dirs[0])
+	at(700)
+	i := slices.IndexFunc(x.win.boxes, func(b projectBox) bool { return b.p.path == dirs[12] })
+	if i >= 0 {
+		t.Fatal("it has a tab")
+	}
+	mx, my := x.find("More projects: one waits for you")
+	x.u.Mouse([]app.MouseEvent{{Kind: app.MouseDown, Button: 1, X: mx, Y: my}, {Kind: app.MouseUp, Button: 1, X: mx, Y: my}})
+	it := x.menuItem(filepath.Base(dirs[12]))
+	if it.Sign != Waits || it.Note != "Needs input" {
+		t.Errorf("the menu says %+v", it)
+	}
+	it.Run()
+	if x.win.Current().Project() != dirs[12] {
+		t.Error("the menu leads elsewhere")
 	}
 }
 
@@ -600,10 +777,39 @@ func TestThemeIsTheWindows(t *testing.T) {
 	}
 }
 
-// TestWindowScreens draws the dropdown. WORKBENCH_SHOTS keeps the
-// pictures.
+// TestWindowScreens draws the tabs of two projects, and of eight in little
+// room. WORKBENCH_SHOTS keeps the pictures.
 func TestWindowScreens(t *testing.T) {
-	dirs := folders(t, "firmware", "sensor-board", "website", "old-tests", "sketches", "notes")
+	dirs := folders(t, "firmware", "sensor-board", "website", "old-tests", "sketches", "notes", "gearbox", "enclosure", "bench")
+	for _, theme := range []string{"dark", "light"} {
+		for _, n := range []int{2, 8} {
+			x := newSite(t, dirs[0])
+			x.s.SetTheme(theme)
+			for _, d := range dirs[1:n] {
+				x.win.OpenProject(d)
+			}
+			x.win.OpenProject(dirs[1])
+			x.waits[dirs[0]], x.news[dirs[2]] = "Needs input", "Finished"
+			x.win.o.Activity = func(p string) Activity { return Activity{Runs: true, Works: p == dirs[1] || p == dirs[4]} }
+			x.win.Current().OpenFile("none")
+			width := 1200
+			if n == 8 {
+				width = 1000
+			}
+			c, err := NewWindowCapture(x.win, width, 500, 1)
+			if err != nil {
+				t.Skip("no GPU to draw with: ", err)
+			}
+			if out := os.Getenv("WORKBENCH_SHOTS"); out != "" {
+				if err := c.Save(filepath.Join(out, fmt.Sprintf("tabs-%d-%s.png", n, theme))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.Close(); err != nil {
+				t.Error(err)
+			}
+		}
+	}
 	for _, theme := range []string{"dark", "light"} {
 		x := newSite(t, dirs[1])
 		x.waits[dirs[0]], x.news[dirs[1]] = "Needs input", "Finished"
@@ -629,14 +835,14 @@ func TestWindowScreens(t *testing.T) {
 			}
 		}
 		x.u = c.UI()
-		px, py := x.find("Switch project: another one waits for you")
+		px, py := x.find("Open another project")
 		for _, k := range []app.MouseKind{app.MouseDown, app.MouseUp} {
 			if err := c.Send([]app.MouseEvent{{Kind: k, Button: 1, X: px, Y: py}}, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
 		if x.win.Current().menu == nil {
-			t.Error("the dropdown is not open")
+			t.Error("the menu is not open")
 		}
 		if out := os.Getenv("WORKBENCH_SHOTS"); out != "" {
 			if err := c.Save(filepath.Join(out, "projects-"+theme+".png")); err != nil {

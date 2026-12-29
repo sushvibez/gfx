@@ -76,6 +76,11 @@ type RowList struct {
 	// part this one.
 	keys *string
 	part string
+	// blank is the menu of the free part below the rows, nil for none.
+	blank func() []MenuItem
+	// marked: this row is where something would be dropped. nil for never.
+	marked func(*Row) bool
+
 	list ui.ListState
 	rows []Row
 	// How wide the widest row is, of those that were looked at, and what
@@ -312,6 +317,12 @@ func (l *RowList) View(dbl bool) ui.Element {
 	if line := l.titles(); line != nil {
 		col.Children(line)
 	}
+	if l.blank != nil {
+		col.OnSecondaryClick(func() {
+			l.take()
+			s.OpenMenu(s.at[0], s.at[1], l.blank())
+		})
+	}
 	return col.Children(ui.List(&l.list, l.h, len(rows), func(i int) ui.Element {
 		r := rows[i]
 		dbl := all && !r.Button
@@ -329,6 +340,8 @@ func (l *RowList) View(dbl bool) ui.Element {
 		box := ui.Div().Key(r.Key).Row().H(l.height(r)).Padding(0, rowEnd+hidden, 0, indent(r)).Gap(rowGap).Rounded(5).ItemsCenter().Clip().
 			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Description: l.describe(&r), Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
 		switch {
+		case l.marked != nil && l.marked(&r):
+			box.Bg(c.DropFill)
 		case r.Key == l.Selected && focused:
 			box.Bg(c.RowFocus)
 		case r.Key == l.Selected:

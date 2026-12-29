@@ -156,12 +156,14 @@ type Workbench struct {
 	sysDark bool   // what the system said last
 	sysSeen uint32 // app.SystemSettings then
 	rev     core.Property[int]
-	w, h    float32 // window size, logical
+	w, h    float32    // window size, logical
+	at      [2]float32 // the pointer
 
 	tools     map[string]*Tool
 	toolOrder []string
 	panes     map[string]*held
-	focus     string // the pane with the keyboard
+	focus     string   // the pane with the keyboard
+	focusWas  []string // those that had it before, the last one last
 
 	project     string
 	layout      *dock.Layout
@@ -187,7 +189,8 @@ type Workbench struct {
 	commitText *ui.InputState
 
 	inner    innerRepos
-	marksNew int // counts the changes of git's and inner's marks
+	marksNew int               // counts the changes of git's and inner's marks
+	since    map[string]string // by pathKey: see OpenSince
 	gone     goneFiles
 	lent     map[string]string // by tool window (Lend): the one whose place it has
 	watch    fileWatch
@@ -221,6 +224,10 @@ type Workbench struct {
 	pressedIn *ui.InputState // the text field that had the keyboard at the last press
 	palette   *palette
 	dialog    *dialog
+	copying   *copying // files into the project, from the paste to its report
+	writing   *copying // it, while there may be something half copied
+	pasted    *pasted
+	later     []func() // for when no question is open; see whenFree
 	// pointing: the pointer has moved in this frame.
 	pointing bool
 	pages    []SettingsPage
@@ -413,7 +420,7 @@ func (s *Workbench) openProject(path string) {
 	s.unwatch()
 	s.dropInner()
 	s.project, s.focus, s.git, s.names = path, "", gitState{}, fileNames{} // unwatch has ended the old list
-	s.gitAsk, s.gitAsked, s.lent, s.commitText = nil, nil, nil, nil
+	s.gitAsk, s.gitAsked, s.lent, s.commitText, s.since = nil, nil, nil, nil, nil
 	s.firstLayout()
 	if s.cfg.dir != "" {
 		l, err := s.cfg.layouts().Load(path)
@@ -607,9 +614,29 @@ func (s *Workbench) ToggleTool(id string) {
 	}
 }
 
+// clickTool is a click on a tool's icon: it hides a tool window that is in
+// sight, whatever has the keyboard, and shows any other.
+func (s *Workbench) clickTool(id string) {
+	if s.layout.PlaceOf(id) != dock.Main && s.Showing(id) {
+		s.hide(id)
+		return
+	}
+	s.Open(id)
+}
+
+// hide takes a tool window off the screen. If it had the keyboard, that goes
+// back to where it was before.
 func (s *Workbench) hide(id string) {
 	s.layout.Hide(id)
 	s.layoutChanged()
+	if on := s.shownNow(); !slices.Contains(on, s.focus) {
+		for _, was := range slices.Backward(s.focusWas) {
+			if slices.Contains(on, was) {
+				s.setFocus(was)
+				return
+			}
+		}
+	}
 	s.focusShown()
 }
 
@@ -743,6 +770,12 @@ func (s *Workbench) setFocus(id string) {
 	if h := s.panes[s.focus]; h != nil && h.pane != nil && !s.hidden {
 		h.pane.SetFocused(false)
 	}
+	if was := s.focus; was != "" {
+		s.focusWas = append(slices.DeleteFunc(s.focusWas, func(x string) bool { return x == was }), was)
+		if n := len(s.focusWas); n > 16 {
+			s.focusWas = slices.Delete(s.focusWas, 0, n-16)
+		}
+	}
 	s.focus = id
 	if s.app != nil && s.app.UI != nil && s.app.UI.TextFocused() {
 		if s.naming != nil {
@@ -787,6 +820,11 @@ func (s *Workbench) Refresh() {
 // a pane used are blanked in place: the runner hands the same slice on.
 func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) {
 	s.runPosted()
+	if len(s.later) > 0 && s.dialog == nil && !s.hidden {
+		f := s.later[0]
+		s.later = s.later[1:]
+		f()
+	}
 	if s.app != nil && s.app.Win != nil {
 		if on := s.app.Win.Focused(); on != s.inFront {
 			if s.inFront = on; on {
@@ -806,6 +844,12 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 	}
 	s.pointing = false
 	for _, m := range mouse {
+		if m.Kind != app.MouseCancel {
+			s.at = [2]float32{m.X, m.Y}
+		}
+		if m.Button == 2 && s.win != nil && !s.popup() && (m.Kind == app.MouseDown || m.Kind == app.MouseUp) {
+			s.win.middle(m)
+		}
 		switch m.Kind {
 		case app.MouseMove:
 			s.pointing = true
@@ -872,7 +916,7 @@ func (s *Workbench) animating() bool {
 
 // Key routes one key, reporting whether the window or a pane used it.
 func (s *Workbench) Key(ev app.KeyEvent) bool {
-	if s.drag.on {
+	if s.drag.on || s.win != nil && s.win.carried.on {
 		if ev.Down && ev.Key == app.KeyEscape {
 			s.cancelDrag()
 		}
@@ -992,6 +1036,7 @@ func (s *Workbench) addBuiltinCommands() {
 	for _, c := range append([]Command{
 		{ID: "palette", Title: "Search commands", Icon: "search", Keys: "Ctrl+Shift+P", Reserved: true, Run: s.openPalette},
 		{ID: "file.new", Title: "New file...", Icon: "plus", Keys: "Ctrl+N", Enabled: func() bool { return inProject() && !web }, Why: noFolder, Run: s.newFile},
+		{ID: "file.newFolder", Title: "New folder...", Icon: "files", Enabled: func() bool { return inProject() && !web }, Why: noFolder, Run: s.newFolder},
 		{ID: "file.open", Title: "Open file...", Icon: "file", Keys: "Ctrl+O", Enabled: func() bool { return inProject() && !web }, Why: noFolder, Run: s.chooseFile},
 		{ID: "file.goto", Title: "Go to file...", Icon: "file", Keys: "Ctrl+P", Enabled: inProject, Why: noFolder, Run: s.openGoToFile},
 		{ID: "file.save", Title: "Save", Icon: "save", Keys: "Ctrl+S", Enabled: func() bool { return s.toSave() != nil }, Why: say("Nothing to save"), Run: func() {
@@ -1036,7 +1081,7 @@ func (s *Workbench) addBuiltinCommands() {
 		{ID: "help.keys", Title: "Keys...", Run: s.showKeys},
 		{ID: "help.about", Title: strings.TrimSpace("About " + s.opts.Name), Icon: "info", Run: s.showAbout},
 		{ID: "app.quit", Title: "Exit", Icon: "close", Keys: "Ctrl+Q", Run: s.quit},
-	}, s.gitCommands()...) {
+	}, append(s.gitCommands(), s.changeCommands()...)...) {
 		if err := s.AddCommand(c); err != nil {
 			panic(err) // two built-in shortcuts clash
 		}

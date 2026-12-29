@@ -35,6 +35,7 @@ type dialog struct {
 	typing   bool                           // view has a text field, which gets the keys
 	key      func(app.Key) bool             // of view, before anything else
 	line     *ui.InputState                 // of Prompt
+	more     func(width float32) ui.Element // below the text
 	settings *settingsView
 	wide     bool           // view has much in it
 	runs     *runEditor     // that view shows
@@ -207,6 +208,9 @@ func (s *Workbench) dialogView() ui.Element {
 	}
 	if d.line != nil {
 		box.Children(ui.Input(d.line, w-36).SizePx(fontPx).Border(1, c.Outline).Bg(c.Panel).Focus())
+	}
+	if d.more != nil {
+		box.Children(d.more(w - 36))
 	}
 	if d.wrong != "" {
 		box.Children(ui.Wrapped(d.wrong, c.Red, w-36).SizePx(fontPx))

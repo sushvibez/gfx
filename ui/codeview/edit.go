@@ -159,6 +159,44 @@ func (v *View) put(kind textbuf.Kind, s string) {
 	v.apply(kind, from+len(s), from+len(s), textbuf.Edit{From: from, To: to, Text: s})
 }
 
+// ReplaceLines puts lines, given without their ends, in place of the lines
+// from..to, which count from 0, as a step of its own. The line ends are those
+// of the text around. It reports whether something has changed.
+func (v *View) ReplaceLines(from, to int, lines []string) bool {
+	if v.doc == nil || v.ReadOnly {
+		return false
+	}
+	t := v.doc.text
+	n := t.Lines()
+	if from < 0 || to < from || to > n || from == to && len(lines) == 0 {
+		return false
+	}
+	at := func(line int) int {
+		if line == n {
+			return t.Len()
+		}
+		return t.LineStart(line)
+	}
+	a, b := at(from), at(to)
+	br := t.Break(t.LineStart(min(from, n-1)))
+	s := strings.Join(lines, br)
+	caret := a
+	switch {
+	case to < n && len(lines) > 0:
+		s += br
+	case to < n:
+	case from == n: // after the last line, which has no end
+		s = br + s
+		caret += len(br)
+	case len(lines) == 0 && from > 0: // the line before is the last now
+		a = t.LineEnd(from - 1)
+		caret = a
+	}
+	was := v.doc.buf.State()
+	v.apply(textbuf.Other, caret, caret, textbuf.Edit{From: a, To: b, Text: s})
+	return v.doc.buf.State() != was
+}
+
 // Undo and Redo take a step back, or do it again.
 func (v *View) Undo() bool { return v.history((*textbuf.Buffer).Undo) }
 func (v *View) Redo() bool { return v.history((*textbuf.Buffer).Redo) }

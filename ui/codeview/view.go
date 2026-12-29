@@ -79,6 +79,8 @@ type Style struct {
 	// For editing: the cursor (Text without it), the row it is in (nothing)
 	// and a bracket with its partner (Select).
 	Caret, Line, Match ui.RGBA
+
+	New, Made, Gone ui.RGBA // the marks of SetChanges
 }
 
 // Options configures a View.
@@ -108,6 +110,8 @@ func (a Pos) less(b Pos) bool { return a.Row < b.Row || a.Row == b.Row && a.Byte
 type View struct {
 	// ReadOnly keeps a Doc from being changed here. Cursor and keys stay.
 	ReadOnly bool
+	// OnChange is told of a click on a mark of SetChanges.
+	OnChange func(i int)
 
 	o   Options
 	src Source
@@ -134,6 +138,8 @@ type View struct {
 	away  bool    // it does not have the keyboard: see SetFocused
 	pair  [2]int  // the brackets at the caret, in the text; -1 for none
 	pairs pairKey // what pair was found for
+
+	changes []Change
 
 	finding
 	want int // row to bring into view once the size is known, -1
@@ -282,6 +288,9 @@ func (v *View) measure(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 // numbers is the width of the column of line numbers.
 func (v *View) numbers() float32 {
 	n := v.src.Rows()
+	if p, ok := v.src.(*part); ok {
+		n = p.t.Lines()
+	}
 	w := float32(max(digits(n), 3)) * v.cw
 	if two, ok := v.src.(interface{ Numbers() int }); ok {
 		w = float32(max(digits(two.Numbers()), 3))*v.cw*2 + v.cw
@@ -403,6 +412,7 @@ func (v *View) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 		}
 		r.PopClip()
 	}
+	v.drawChanges(r)
 	v.drawBars(r)
 }
 
@@ -636,6 +646,10 @@ func (v *View) pointer(x, y float32, phase ui.DragPhase) {
 				v.grab = across.W / 2
 				v.dragBar(x, y)
 			}
+			return
+		}
+		if i := v.pressedChange(x, y); i >= 0 && v.OnChange != nil {
+			v.OnChange(i)
 			return
 		}
 		p, now := v.posAt(x, y), time.Now()

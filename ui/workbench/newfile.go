@@ -14,8 +14,7 @@ import (
 func (s *Workbench) newIn() string {
 	if h := s.panes[FilesID]; h != nil {
 		if f, ok := h.pane.(*files); ok && f.root != nil {
-			path, _ := f.Rows.Selected.(string)
-			if n := f.node(path); path != "" && n != nil {
+			if n := f.chosen(); n != nil {
 				if n.dir {
 					return n.path
 				}
@@ -24,6 +23,16 @@ func (s *Workbench) newIn() string {
 		}
 	}
 	return s.project
+}
+
+// chosen is what is selected in the tree, nil for nothing. "Empty folder" and
+// the like stand for the folder they are in.
+func (f *files) chosen() *fileNode {
+	path, _ := f.Rows.Selected.(string)
+	if path, _, _ = strings.Cut(path, "\x00"); path == "" {
+		return nil
+	}
+	return f.node(path)
 }
 
 // badName says what is wrong with a name for a new file or folder, "" for
@@ -70,8 +79,21 @@ func (s *Workbench) shortPath(path string) string {
 }
 
 func (s *Workbench) newFile() {
+	s.newNamed("New file", s.makeFile, func(path string) {
+		s.showInTree(path)
+		s.OpenFile(path)
+	})
+}
+
+func (s *Workbench) newFolder() {
+	s.newNamed("New folder", func(path string) error { return os.Mkdir(path, 0o777) }, s.showInTree)
+}
+
+// newNamed asks for the name of something new in the chosen folder. What is
+// there is not touched: make has to refuse then.
+func (s *Workbench) newNamed(title string, make func(path string) error, made func(path string)) {
 	dir := s.newIn()
-	s.Prompt("New file", "It is made in "+s.shortPath(dir)+".", "", "Create", nil)
+	s.Prompt(title, "It is made in "+s.shortPath(dir)+".", "", "Create", nil)
 	d := s.dialog
 	d.check = func() string {
 		name := strings.TrimSpace(d.line.Text.Get())
@@ -82,10 +104,10 @@ func (s *Workbench) newFile() {
 		if why := free(path); why != "" {
 			return why
 		}
-		if err := s.makeFile(path); err != nil {
+		if err := make(path); err != nil {
 			return "It could not be made. " + notMade(err)
 		}
-		d.run = func() { s.made(path) }
+		d.run = func() { made(path) }
 		return ""
 	}
 }
@@ -103,18 +125,41 @@ func (s *Workbench) makeFile(path string) error {
 	return f.Close()
 }
 
-// made shows a new file in the tree and opens it.
-func (s *Workbench) made(path string) {
+// showInTree has the tree read a folder in which something is new, and selects
+// that. A new folder is opened.
+func (s *Workbench) showInTree(path string) {
 	if h := s.panes[FilesID]; h != nil {
 		if f, ok := h.pane.(*files); ok {
-			if n := f.node(filepath.Dir(path)); n != nil {
+			if n := f.node(filepath.Dir(path)); n != nil && n.dir {
+				for up := f.node(filepath.Dir(n.path)); up != nil && !up.open; up = f.node(filepath.Dir(up.path)) {
+					up.open = true
+				}
+				f.Rows.Selected, f.show = path, path
 				n.read = false
 				f.expand(n)
-				f.Rows.Selected = path
 			}
 		}
 	}
-	s.OpenFile(path)
+}
+
+// shown opens and scrolls to what showInTree waits for, once its folder has
+// been read.
+func (f *files) shown(in *fileNode) {
+	if f.show == "" || filepath.Dir(f.show) != in.path {
+		return
+	}
+	n, picked := f.node(f.show), f.Rows.Selected == f.show
+	f.show = ""
+	if n == nil || !picked { // it has gone, or the user is at something else
+		return
+	}
+	if n.dir {
+		f.expand(n)
+	}
+	f.Rows.rows = f.list()
+	if i := f.Rows.index(); i >= 0 {
+		f.Rows.pick(i)
+	}
 }
 
 // newProject asks for a name, makes a folder of that name and opens it.

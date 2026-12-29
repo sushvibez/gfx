@@ -306,6 +306,9 @@ func (f *filePane) notes(col *ui.DivEl) {
 	if f.locked != "" && f.mode == asText {
 		line("info", c.Muted, f.locked)
 	}
+	if f.mode == asText && f.doc != nil {
+		f.changeNotes(line)
+	}
 }
 
 // Status is the file, and where the cursor is in it.
@@ -318,6 +321,9 @@ func (f *filePane) Status() string {
 	case f.doc != nil:
 		line, column := f.text.Caret()
 		out = append(out, fmt.Sprintf("Line %d, column %d", line, column), f.doc.Format().Encoding.String(), f.ends)
+		if x := f.changeStatus(); x != "" {
+			out = append(out, x)
+		}
 	default:
 		if t, ok := f.text.Source().(*codeview.Text); ok {
 			out = append(out, sizeText(f.info.size), t.Encoding, count(t.Lines(), "line"))

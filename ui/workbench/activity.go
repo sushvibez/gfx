@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -120,48 +119,6 @@ func (w *Window) ByActivity() []string {
 }
 
 const idleHeading = "Open, nothing running"
-
-// openItems are the open projects for a menu, in the order of list. again
-// opens the menu anew after one has been closed there without a question.
-func (w *Window) openItems(list []*openProject, again func()) []MenuItem {
-	item := func(p *openProject) MenuItem {
-		it := MenuItem{Label: nameOf(p.path), Avatar: nameOf(p.path), Checked: p == w.cur, Run: func() {
-			if err := w.show(p); err != nil {
-				w.cur.wb.Say(err.Error())
-			}
-		}}
-		if p.path != "" {
-			it.Detail = filepath.Dir(p.path)
-		}
-		it.Note, it.Sign = w.sign(p.path)
-		return it
-	}
-	var items []MenuItem
-	rest, idle := w.split(list)
-	if len(rest) > 0 {
-		items = append(items, MenuItem{}, MenuItem{Label: "Open projects"})
-		for _, p := range rest {
-			items = append(items, item(p))
-		}
-	}
-	if len(idle) > 0 {
-		items = append(items, MenuItem{}, MenuItem{Label: idleHeading})
-		for _, p := range idle {
-			it := item(p)
-			it.Close = func() {
-				w.cur.wb.closeMenu()
-				done := false
-				w.close([]*openProject{p}, func() { done = true })
-				if done {
-					again()
-				}
-			}
-			items = append(items, it)
-		}
-		items = append(items, MenuItem{Label: closeIdle, Icon: "close", Run: func() { w.close(idle, nil) }})
-	}
-	return items
-}
 
 const closeIdle = "Close all of these"
 

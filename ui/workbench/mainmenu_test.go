@@ -113,7 +113,7 @@ func TestMenuByKeys(t *testing.T) {
 		t.Fatalf("F: %q, at %d", got, w.s.menu.hl)
 	}
 	w.key(0, app.KeyRight, "")
-	if got := w.items(); !slices.Equal(got, []string{"File...", "Project..."}) {
+	if got := w.items(); !slices.Equal(got, []string{"File...", "Folder...", "Project..."}) {
 		t.Fatalf("the submenu %q", got)
 	}
 	w.key(0, app.KeyEscape, "")

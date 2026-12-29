@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/image/font/gofont/goregular"
@@ -507,6 +508,25 @@ func TestDragAndDrop(t *testing.T) {
 	u.DropFiles(app.FileDrop{Paths: []string{"a.txt"}, X: 170, Y: 40})
 	if f, ok := dropped.(Files); !ok || len(f) != 1 || f[0] != "a.txt" {
 		t.Fatalf("dropped = %v, want the file", dropped)
+	}
+
+	// While they are over it, it hears where, and says whether it takes them.
+	var told []string
+	z := u.ctx.dropZones[0]
+	z.OnFilesOver(func(f Files, x, y float32) bool {
+		told = append(told, fmt.Sprint(len(f), x, y))
+		return x > 5
+	}).OnDropAt(func(_ any, x, y float32) { told = append(told, fmt.Sprint("drop ", x, y)) })
+	at := func(x, y float32) app.FileDrag {
+		return app.FileDrag{FileDrop: app.FileDrop{Paths: []string{"a", "b"}, X: z.rect.X + x, Y: z.rect.Y + y}, Over: true}
+	}
+	if u.DragFiles(at(2, 3)) || !u.DragFiles(at(8, 3)) || u.DragFiles(app.FileDrag{}) {
+		t.Error("the wrong places take files")
+	}
+	u.DragFiles(at(9, 3))
+	u.DropFiles(at(9, 3).FileDrop)
+	if got := strings.Join(told, "; "); got != "2 2 3; 0 0 0; 2 8 3; 0 0 0; 2 9 3; 0 0 0; drop 9 3" {
+		t.Errorf("the zone heard %q", got)
 	}
 }
 

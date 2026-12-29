@@ -205,7 +205,7 @@ func (s *Workbench) fileMenu() []MenuItem {
 		project = append(project, s.commandItem("project.rename"))
 	}
 	return slices.Concat([]MenuItem{
-		{Label: "New", Icon: "plus", Items: []MenuItem{s.line("file.new", "File..."), s.line("project.new", "Project...")}},
+		{Label: "New", Icon: "plus", Items: []MenuItem{s.line("file.new", "File..."), s.line("file.newFolder", "Folder..."), s.line("project.new", "Project...")}},
 		{Label: "Open", Icon: "files", Items: []MenuItem{s.line("file.open", "File..."), s.line("project.open", "Project...")}},
 		recent, {},
 	}, project, []MenuItem{{},

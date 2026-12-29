@@ -1,6 +1,7 @@
 package codeview
 
 import (
+	"strings"
 	"unicode/utf8"
 
 	"github.com/sushvibez/gfx/core/textbuf"
@@ -64,3 +65,32 @@ func (t *Text) Row(i int) Row {
 	}
 	return r
 }
+
+// part is some lines of a Text.
+type part struct {
+	t              *Text
+	from, n, width int // rows
+}
+
+// Part is the lines from..to of it, which count from 0, with their numbers and
+// colours as they are there.
+func (t *Text) Part(from, to int) Source {
+	from = min(max(from, 0), t.Lines())
+	to = min(max(to, from), t.Lines())
+	at := func(line int) int {
+		if line == t.Lines() {
+			return t.Rows()
+		}
+		return t.rowOf(line)
+	}
+	p := &part{t: t, from: at(from), n: at(to) - at(from)}
+	for i := range min(p.n, 10_000) {
+		s := t.row(p.from + i)
+		p.width = max(p.width, len(s)+(tabCols-1)*strings.Count(s, "\t"))
+	}
+	return p
+}
+
+func (p *part) Rows() int     { return p.n }
+func (p *part) Row(i int) Row { return p.t.Row(p.from + i) }
+func (p *part) Width() int    { return p.width }

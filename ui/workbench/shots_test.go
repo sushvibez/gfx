@@ -245,9 +245,31 @@ func TestScreens(t *testing.T) {
 			s.dragTo(860, 500)
 		}},
 		{"noproject", []size{std}, func(s *Workbench) { s.openProject("") }},
+		{"paste", []size{std}, func(s *Workbench) {
+			dir, from := t.TempDir(), t.TempDir()
+			write(t, dir, map[string]string{"a.txt": "old", "b.txt": "old"})
+			write(t, from, map[string]string{"a.txt": "new", "b.txt": "new"})
+			bin(t)
+			s.openProject(dir)
+			s.copyInto(dir, []string{filepath.Join(from, "a.txt"), filepath.Join(from, "b.txt")}, false)
+		}},
+		{"pasting", []size{std}, func(s *Workbench) {
+			dir := t.TempDir()
+			write(t, dir, map[string]string{"parts/one.txt": "1", "parts/two.txt": "2", "other/x.txt": "x", "z.txt": "z"})
+			s.openProject(dir)
+			s.w, s.h = 1437, 851
+			s.View() // makes the pane
+			f := s.panes[FilesID].pane.(*files)
+			f.expand(f.node(filepath.Join(dir, "parts")))
+			f.over = filepath.Join(dir, "parts")
+			name := "gearbox/housing with a long name.step"
+			s.copying = &copying{s: s, total: 100}
+			s.copying.name.Store(&name)
+			s.copying.done.Store(60)
+		}},
 	} {
 		for _, theme := range []string{"dark", "light"} {
-			if theme == "light" && sc.name != "first" && sc.name != "full" && sc.name != "notes" && sc.name != "tabs" && sc.name != "tabsbar" && sc.name != "filemenu" && sc.name != "export" && sc.name != "newfile" && sc.name != "settings" && sc.name != "editmenu" && sc.name != "runedit" {
+			if theme == "light" && sc.name != "paste" && sc.name != "pasting" && sc.name != "first" && sc.name != "full" && sc.name != "notes" && sc.name != "tabs" && sc.name != "tabsbar" && sc.name != "filemenu" && sc.name != "export" && sc.name != "newfile" && sc.name != "settings" && sc.name != "editmenu" && sc.name != "runedit" {
 				continue // the same shapes in the same colours as those
 			}
 			for _, z := range sc.sizes {

@@ -19,7 +19,9 @@ import (
 type files struct {
 	ListPane
 	root   *fileNode
-	asking bool // a file is being looked at before the question to delete it
+	asking bool   // a file is being looked at before the question to delete it
+	show   string // what is new, to be selected once its folder has been read
+	over   string // the folder that files from another program are dragged over
 }
 
 type fileNode struct {
@@ -49,6 +51,15 @@ func FilesTool() Tool {
 func newFiles(c Context) (Pane, error) {
 	f := &files{ListPane: NewListPane(c, 24)}
 	f.Rows.Build = f.list
+	f.Rows.blank = func() []MenuItem { // the free part below stands for the project's folder
+		f.Rows.Selected = f.root.path
+		return f.rootMenu()
+	}
+	f.Rows.marked = func(r *Row) bool { // the folder with all that shows of it
+		key, _ := r.Key.(string)
+		path, _, _ := strings.Cut(key, "\x00")
+		return f.over != "" && within(f.over, path)
+	}
 	if c.Project != "" {
 		f.root = &fileNode{name: filepath.Base(c.Project), path: c.Project, dir: true}
 		f.expand(f.root)
@@ -179,7 +190,9 @@ func (f *files) load(n *fileNode) {
 			if n.again {
 				n.again = false
 				f.load(n)
+				return
 			}
+			f.shown(n)
 		}
 	})
 }
@@ -250,11 +263,11 @@ func (f *files) list() []Row {
 			}
 			r.Menu = func() []MenuItem {
 				if n.path == f.root.path {
-					return []MenuItem{f.Shell.commandItem("project.properties")}
+					return f.rootMenu()
 				}
-				return []MenuItem{{Label: "Open as project", Icon: "projects", Run: func() { f.Shell.OpenProject(n.path) }},
-					{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, {}, f.deleteItem(n),
-					{}, f.propertiesItem(n)}
+				return slices.Concat([]MenuItem{{Label: "Open as project", Icon: "projects", Run: func() { f.Shell.OpenProject(n.path) }},
+					{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, {}},
+					f.newItems(), []MenuItem{{}}, f.copyItems(n), []MenuItem{f.deleteItem(n), {}, f.propertiesItem(n)})
 			}
 		} else {
 			r.Open = func() { f.Shell.OpenFile(n.path) }
@@ -264,7 +277,8 @@ func (f *files) list() []Row {
 					items = append(items, MenuItem{Label: "Open as text", Icon: "code", Run: func() { f.Shell.OpenAsText(n.path) }})
 				}
 				items = append(items, MenuItem{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, MenuItem{})
-				return append(append(items, f.Shell.outsideItems(n.path)...), MenuItem{}, f.deleteItem(n), MenuItem{}, f.propertiesItem(n))
+				return slices.Concat(items, f.Shell.outsideItems(n.path), []MenuItem{{}}, f.newItems(), []MenuItem{{}},
+					f.copyItems(n), []MenuItem{f.deleteItem(n), {}, f.propertiesItem(n)})
 			}
 		}
 		if depth == 0 {
@@ -293,16 +307,29 @@ func (f *files) list() []Row {
 		case n.reading && !n.read:
 			out = append(out, Row{Depth: depth + 1, Label: "Reading...", LabelColor: f.Shell.colors.Faint, Key: n.path + "\x00reading"})
 		case len(n.kids) == 0:
-			out = append(out, Row{Depth: depth + 1, Label: "Empty folder", LabelColor: f.Shell.colors.Faint, Key: n.path + "\x00empty"})
+			out = append(out, Row{Depth: depth + 1, Label: "Empty folder", LabelColor: f.Shell.colors.Faint, Key: n.path + "\x00empty", Menu: func() []MenuItem {
+				return append(f.newItems(), MenuItem{}, f.pasteItem())
+			}})
 		}
 		for _, k := range n.kids {
-			visit(k, depth+1)
+			if !f.Shell.half(k.path) {
+				visit(k, depth+1)
+			}
 		}
 	}
 	if f.root != nil {
 		visit(f.root, 0)
 	}
 	return out
+}
+
+// newItems make something new in the chosen folder, or beside the file.
+func (f *files) newItems() []MenuItem {
+	return []MenuItem{f.Shell.commandItem("file.new"), f.Shell.commandItem("file.newFolder")}
+}
+
+func (f *files) rootMenu() []MenuItem {
+	return slices.Concat(f.newItems(), []MenuItem{{}}, f.copyItems(f.root), []MenuItem{f.Shell.commandItem("project.properties")})
 }
 
 func (f *files) icon(n *fileNode) string {
@@ -337,6 +364,19 @@ func (f *files) HandleKey(ev app.KeyEvent) bool {
 		}
 		return n != nil
 	}
+	if ev.Down && ev.Ctrl && !ev.Alt && !ev.Shift && f.root != nil {
+		switch n := f.chosen(); {
+		case ev.Rune == 'c' && n != nil:
+			f.copyOut(n)
+			return true
+		case ev.Rune == 'v':
+			f.paste()
+			return true
+		case ev.Rune == 'z' && f.Shell.pasted != nil:
+			f.Shell.askUnpaste()
+			return true
+		}
+	}
 	return f.ListPane.HandleKey(ev)
 }
 
@@ -361,5 +401,9 @@ func (f *files) View() ui.Element {
 	if f.root == nil {
 		return f.Shell.offerFolder("No folder is open.", "Open a folder to see its files.")
 	}
-	return f.Rows.View(true)
+	col := ui.Div().Col().Grow().Children(f.dropZone(f.Rows.View(true)))
+	if bar := f.Shell.copyBar(); bar != nil {
+		col.Children(bar)
+	}
+	return col
 }
