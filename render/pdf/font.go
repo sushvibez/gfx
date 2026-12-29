@@ -10,6 +10,8 @@ package pdf
 // lands where the document says even when the face substitutes.
 
 import (
+	"maps"
+
 	"github.com/sushvibez/gfx/render"
 )
 
@@ -19,9 +21,13 @@ type fontRes struct {
 	ttf      []byte       // the embedded program, if we could use it
 	widths   map[int]float32
 	defWidth float32
-	toRune   map[int]rune // code -> text, for drawing with any face
-	twoByte  bool         // a Type0 font with a 2-byte encoding
-	cidRange []cidRange   // Type0 mixed-width ranges
+	toRune   map[int]rune   // code -> text, for drawing with any face
+	encoded  map[int]rune   // the same without ToUnicode
+	said     map[int]rune   // ToUnicode by itself
+	several  map[int]string // its codes for more than one character
+	unicode  bool           // the codes are the text
+	twoByte  bool           // a Type0 font with a 2-byte encoding
+	cidRange []cidRange     // Type0 mixed-width ranges
 	vertical bool
 	sizes    map[int]*render.Font
 }
@@ -69,11 +75,9 @@ func (rd *Renderer) fontFromDict(dict Dict, key string) *fontRes {
 	if f.toRune == nil {
 		f.toRune = map[int]rune{}
 	}
-	if cmap := rd.toUnicode(dict); cmap != nil {
-		for code, r := range cmap { // an explicit ToUnicode wins
-			f.toRune[code] = r
-		}
-	}
+	f.encoded = maps.Clone(f.toRune)
+	f.said, f.several = rd.toUnicode(dict)
+	maps.Copy(f.toRune, f.said) // an explicit ToUnicode wins
 	return f
 }
 
@@ -146,7 +150,7 @@ func (rd *Renderer) readType0(f *fontRes, dict Dict) {
 					break
 				}
 				end := intOr(rd.doc, next, start)
-				if w, ok := numOf(rd.doc.Resolve(arr[i+2])); ok {
+				if w, ok := numOf(rd.doc.Resolve(arr[i+2])); ok && len(f.cidRange) < 4000 {
 					f.cidRange = append(f.cidRange, cidRange{lo: start, hi: end, w: float32(w)})
 				}
 				i += 3
@@ -260,6 +264,9 @@ func (f *fontRes) runeOf(code int) rune {
 	}
 	if r, ok := f.toRune[code]; ok {
 		return r
+	}
+	if f.unicode {
+		return rune(code)
 	}
 	if !f.twoByte && code >= 32 && code < 127 {
 		return rune(code) // an unencoded simple font is ASCII often enough

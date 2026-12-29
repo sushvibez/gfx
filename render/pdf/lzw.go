@@ -7,7 +7,8 @@ package pdf
 
 // lzwDecode expands an LZW stream. earlyChange 1 (the default) grows the
 // code width one code sooner, which is what almost every producer emits.
-func lzwDecode(b []byte, earlyChange int) []byte {
+// It stops at limit bytes.
+func lzwDecode(b []byte, earlyChange, limit int) []byte {
 	const (
 		clearCode = 256
 		eodCode   = 257
@@ -40,7 +41,7 @@ func lzwDecode(b []byte, earlyChange int) []byte {
 	}
 	for {
 		code, ok := read()
-		if !ok || code == eodCode {
+		if !ok || code == eodCode || len(out) >= limit {
 			return out
 		}
 		if code == clearCode {

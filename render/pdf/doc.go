@@ -5,8 +5,11 @@ package pdf
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 )
 
@@ -19,6 +22,18 @@ type Document struct {
 	trailer Dict
 	pages   []*Page
 	strms   map[int][]Object // decoded object streams, by stream object number
+
+	// See limits.go.
+	ctx            context.Context
+	work, unpacked int
+	kept           int // the work that went into what cache holds, about
+	nodes          int // of the page tree, so far
+	damaged        bool
+	rebuilt        bool // the table of the objects was no use
+	crypt          *crypt
+	lockNum        int // the object that says how it is encrypted
+	deep           int // objects read because another one needs them
+	large, stop    bool
 }
 
 // compressed locates an object inside an object stream.
@@ -50,14 +65,23 @@ func Open(path string) (*Document, error) {
 }
 
 // Load reads a PDF from memory.
-func Load(b []byte) (*Document, error) {
+func Load(b []byte) (*Document, error) { return Read(context.Background(), b) }
+
+// Read is Load that ends early, with the context's error, when ctx does. The
+// file may come from anywhere: a damaged or hostile one is an error, and
+// what it may cost is limited (see limits.go).
+//
+// A Document fills itself while its pages are drawn: use it from one
+// goroutine at a time.
+func Read(ctx context.Context, b []byte) (doc *Document, err error) {
+	defer caught(&err)
 	if !bytes.HasPrefix(b, []byte("%PDF-")) {
 		// Some files carry junk before the header; find it within the first
 		// kilobyte, as readers are expected to.
 		if i := bytes.Index(b[:min(1024, len(b))], []byte("%PDF-")); i > 0 {
 			b = b[i:]
 		} else {
-			return nil, fmt.Errorf("pdf: not a PDF file")
+			return nil, ErrNot
 		}
 	}
 	d := &Document{
@@ -67,18 +91,37 @@ func Load(b []byte) (*Document, error) {
 		cache:   map[int]Object{},
 		strms:   map[int][]Object{},
 	}
+	d.begin(ctx)
+	scanned := false
 	if err := d.readXref(); err != nil {
 		// A broken or missing xref is common in the wild; scanning for
 		// "N G obj" recovers the file's objects directly.
 		d.scanObjects()
+		scanned, d.rebuilt = true, true
 	}
-	if len(d.offsets) == 0 && len(d.inStrm) == 0 {
-		return nil, fmt.Errorf("pdf: no objects found")
+	if err := d.unlock(); err != nil {
+		return nil, err
 	}
-	if _, ok := d.trailer["Encrypt"]; ok {
-		return nil, fmt.Errorf("pdf: encrypted documents are not supported")
+	err = d.readPages()
+	if err != nil && !scanned && !d.large && !d.stopped() {
+		d.rebuilt, d.damaged = true, false
+		// The table reads, but points at the wrong places.
+		clear(d.cache)
+		clear(d.strms)
+		d.trailer, d.crypt = nil, nil
+		d.scanObjects()
+		if err := d.unlock(); err != nil {
+			return nil, err
+		}
+		err = d.readPages()
 	}
-	if err := d.readPages(); err != nil {
+	switch {
+	case d.stopped():
+		return nil, ctx.Err()
+	case d.large:
+		return nil, ErrLarge
+	}
+	if err != nil {
 		return nil, err
 	}
 	return d, nil
@@ -124,6 +167,11 @@ func (d *Document) object(num int) Object {
 	if o, ok := d.cache[num]; ok {
 		return o
 	}
+	if d.deep >= 100 { // a length that is in an object with a length that is …
+		return nil
+	}
+	d.deep++
+	defer func() { d.deep-- }()
 	d.cache[num] = nil // break cycles while this object is being read
 	var out Object
 	if off, ok := d.offsets[num]; ok {
@@ -143,12 +191,13 @@ func (d *Document) objectAt(off int64, want int) Object {
 	if off < 0 || off >= int64(len(d.buf)) {
 		return nil
 	}
-	l := &lexer{b: d.buf, pos: int(off)}
+	l := &lexer{b: d.buf, pos: int(off), doc: d}
+	defer func() { d.spend(l.pos - int(off)) }()
 	num, err := strconv.Atoi(l.token())
 	if err != nil {
 		return nil
 	}
-	l.token() // generation
+	gen, _ := strconv.Atoi(l.token())
 	if l.token() != "obj" {
 		return nil
 	}
@@ -160,6 +209,10 @@ func (d *Document) objectAt(off int64, want int) Object {
 	obj, err := l.object()
 	if err != nil {
 		return nil
+	}
+	locked := d.crypt != nil && num != d.lockNum
+	if locked {
+		obj = d.openAll(obj, num, gen)
 	}
 	// A stream follows its dictionary.
 	if dict, ok := obj.(Dict); ok && l.peekToken() == "stream" {
@@ -180,8 +233,13 @@ func (d *Document) objectAt(off int64, want int) Object {
 		if n < 0 || end > len(d.buf) || !d.endstreamNear(end) {
 			// A wrong or missing /Length: find the real end.
 			end = d.findEndstream(start)
+			d.spend((end - start) / 4)
 		}
-		return &Stream{Dict: dict, Raw: d.buf[start:end], doc: d}
+		s := &Stream{Dict: dict, Raw: d.buf[start:end], doc: d}
+		if locked {
+			d.openStream(s, num, gen)
+		}
+		return s
 	}
 	return obj
 }
@@ -233,8 +291,8 @@ func (d *Document) objectStream(num int) []Object {
 	}
 	// The header is N pairs of "objnum offset", offsets relative to First.
 	head := &lexer{b: data[:first]}
-	offs := make([]int, 0, n)
-	for i := 0; i < n; i++ {
+	offs := make([]int, 0, min(n, first/4+1))
+	for i := 0; i < min(n, maxObjects); i++ {
 		if _, err := strconv.Atoi(head.token()); err != nil {
 			break
 		}
@@ -249,9 +307,12 @@ func (d *Document) objectStream(num int) []Object {
 		if off < 0 || off >= len(data) {
 			continue
 		}
-		l := &lexer{b: data, pos: off}
+		l := &lexer{b: data, pos: off, doc: d}
 		if o, err := l.object(); err == nil {
 			objs[i] = o
+		}
+		if !d.spend(l.pos - off) {
+			break
 		}
 	}
 	d.strms[num] = objs
@@ -321,7 +382,7 @@ func (d *Document) readXrefSection(off int64) (Dict, error) {
 	if off < 0 || off >= int64(len(d.buf)) {
 		return nil, fmt.Errorf("pdf: xref offset out of range")
 	}
-	l := &lexer{b: d.buf, pos: int(off)}
+	l := &lexer{b: d.buf, pos: int(off), doc: d}
 	if l.peekToken() == "xref" {
 		return d.readXrefTable(l)
 	}
@@ -365,6 +426,9 @@ func (d *Document) readXrefTable(l *lexer) (Dict, error) {
 		for i := 0; i < count; i++ {
 			offTok, genTok, kind := l.token(), l.token(), l.token()
 			_ = genTok
+			if kind == "" || !d.spend(20) {
+				return nil, fmt.Errorf("pdf: the xref table is cut off")
+			}
 			num := start + i
 			if kind != "n" {
 				continue // a free entry
@@ -392,9 +456,12 @@ func (d *Document) readXrefStream(s *Stream) error {
 	total := 0
 	for i, o := range ws {
 		w[i] = intOr(d, o, 0)
+		if w[i] < 0 || w[i] > 8 {
+			return fmt.Errorf("pdf: xref stream with a wrong /W")
+		}
 		total += w[i]
 	}
-	if total == 0 {
+	if w[0]+w[1]+w[2] == 0 {
 		return fmt.Errorf("pdf: xref stream with zero-width entries")
 	}
 	// /Index pairs (first, count); the default covers the whole /Size.
@@ -420,7 +487,7 @@ func (d *Document) readXrefStream(s *Stream) error {
 	}
 	for i := 0; i+1 < len(index); i += 2 {
 		first, count := index[i], index[i+1]
-		for j := 0; j < count && pos < len(data); j++ {
+		for j := 0; j < count && pos < len(data) && d.spend(8); j++ {
 			num := first + j
 			kind := int64(1) // a zero-width type field means "normal"
 			if w[0] > 0 {
@@ -444,17 +511,26 @@ func (d *Document) setOffset(num int, off int64) {
 	if _, ok := d.offsets[num]; ok {
 		return
 	}
-	if _, ok := d.inStrm[num]; ok {
+	if _, ok := d.inStrm[num]; ok || d.full() {
 		return
 	}
 	d.offsets[num] = off
+}
+
+// full reports that no more objects are taken.
+func (d *Document) full() bool {
+	if len(d.offsets)+len(d.inStrm) < maxObjects {
+		return false
+	}
+	d.large = true
+	return true
 }
 
 func (d *Document) setInStream(num, strm, idx int) {
 	if _, ok := d.offsets[num]; ok {
 		return
 	}
-	if _, ok := d.inStrm[num]; ok {
+	if _, ok := d.inStrm[num]; ok || idx < 0 || d.full() {
 		return
 	}
 	d.inStrm[num] = compressed{strm: strm, idx: idx}
@@ -474,12 +550,15 @@ func (d *Document) scanObjects() {
 		// Walk back over "N G " to the start of the object number.
 		k := at
 		for f := 0; f < 2; f++ {
-			for k > 0 && isWhite(d.buf[k-1]) {
+			for k > max(at-40, 0) && isWhite(d.buf[k-1]) {
 				k--
 			}
-			for k > 0 && d.buf[k-1] >= '0' && d.buf[k-1] <= '9' {
+			for k > max(at-40, 0) && d.buf[k-1] >= '0' && d.buf[k-1] <= '9' {
 				k--
 			}
+		}
+		if d.stopped() || d.full() {
+			return
 		}
 		if num, err := strconv.Atoi(string(fieldAt(d.buf, k))); err == nil {
 			d.offsets[num] = int64(k) // later definitions overwrite earlier ones
@@ -491,12 +570,33 @@ func (d *Document) scanObjects() {
 	if d.trailer == nil {
 		d.trailer = d.findTrailer()
 	}
-	// Object streams hold objects the scan cannot see; register their contents.
+	// Object streams hold objects the scan cannot see; register their
+	// contents, those of the later streams over those of the earlier ones.
+	var packs []int
 	for num := range d.offsets {
 		if s, ok := d.Resolve(Ref{Num: num}).(*Stream); ok {
-			if n, _ := d.Resolve(s.Dict["Type"]).(Name); n == "ObjStm" {
-				d.registerObjStm(num, s)
+			switch n, _ := d.Resolve(s.Dict["Type"]).(Name); n {
+			case "ObjStm":
+				packs = append(packs, num)
+			case "XRef": // its dictionary is a trailer too
+				if d.trailer == nil {
+					d.trailer = Dict{}
+				}
+				for _, k := range []Name{"Root", "Info", "Encrypt", "ID"} {
+					if v := s.Dict[k]; v != nil && d.trailer[k] == nil {
+						d.trailer[k] = v
+					}
+				}
 			}
+		}
+	}
+	if d.unlock() != nil {
+		return // Read says why
+	}
+	slices.SortFunc(packs, func(a, b int) int { return cmp.Compare(d.offsets[a], d.offsets[b]) })
+	for _, num := range packs {
+		if s, ok := d.Resolve(Ref{Num: num}).(*Stream); ok {
+			d.registerObjStm(num, s)
 		}
 	}
 }
@@ -518,7 +618,7 @@ func (d *Document) registerObjStm(num int, s *Stream) {
 		if err != nil {
 			return
 		}
-		if _, err := strconv.Atoi(head.token()); err != nil {
+		if _, err := strconv.Atoi(head.token()); err != nil || d.full() || !d.spend(16) {
 			return
 		}
 		if _, ok := d.offsets[objNum]; !ok {
@@ -531,9 +631,9 @@ func (d *Document) registerObjStm(num int, s *Stream) {
 // object, so a file with no usable trailer still opens.
 func (d *Document) findTrailer() Dict {
 	if i := bytes.LastIndex(d.buf, []byte("trailer")); i >= 0 {
-		l := &lexer{b: d.buf, pos: i + len("trailer")}
+		l := &lexer{b: d.buf, pos: i + len("trailer"), doc: d}
 		if obj, err := l.object(); err == nil {
-			if t, ok := obj.(Dict); ok {
+			if t, ok := obj.(Dict); ok && t["Root"] != nil {
 				return t
 			}
 		}
@@ -571,7 +671,7 @@ func (d *Document) readPages() error {
 		// what a damaged file leaves behind.
 		d.collectLoosePages()
 		if len(d.pages) == 0 {
-			return fmt.Errorf("pdf: no page tree")
+			return ErrDamaged
 		}
 		return nil
 	}
@@ -580,7 +680,7 @@ func (d *Document) readPages() error {
 		d.collectLoosePages()
 	}
 	if len(d.pages) == 0 {
-		return fmt.Errorf("pdf: no pages")
+		return ErrDamaged
 	}
 	return nil
 }
@@ -589,7 +689,9 @@ func (d *Document) readPages() error {
 var inheritable = []Name{"Resources", "MediaBox", "CropBox", "Rotate"}
 
 func (d *Document) walkPages(node Dict, inherited Dict, depth int) {
-	if depth > 64 || node == nil { // a cyclic tree must not hang the reader
+	d.nodes++
+	if depth > 64 || node == nil || d.nodes > maxNodes || !d.spend(200) { // a cyclic tree must not hang the reader
+		d.harm()
 		return
 	}
 	// This node's own values override what it inherited.
@@ -611,6 +713,8 @@ func (d *Document) walkPages(node Dict, inherited Dict, depth int) {
 	for _, kid := range kids {
 		if kd, ok := d.Resolve(kid).(Dict); ok {
 			d.walkPages(kd, own, depth+1)
+		} else {
+			d.harm()
 		}
 	}
 }
@@ -624,8 +728,11 @@ func (d *Document) collectLoosePages() {
 	for num := range d.inStrm {
 		nums = append(nums, num)
 	}
-	slicesSort(nums)
+	slices.Sort(nums)
 	for _, num := range nums {
+		if d.stopped() || d.large {
+			return
+		}
 		if dict, ok := d.Resolve(Ref{Num: num}).(Dict); ok {
 			if n, _ := d.Resolve(dict["Type"]).(Name); n == "Page" {
 				d.addPage(dict, Dict{})
@@ -636,21 +743,44 @@ func (d *Document) collectLoosePages() {
 
 // addPage appends a page, resolving its geometry.
 func (d *Document) addPage(dict, inherited Dict) {
+	if len(d.pages) >= maxPages {
+		d.large = true
+		return
+	}
 	p := &Page{doc: d, dict: dict, Index: len(d.pages), Width: 612, Height: 792}
 	box := dict["MediaBox"]
 	if box == nil {
 		box = inherited["MediaBox"]
 	}
-	if arr, ok := d.Resolve(box).(Array); ok && len(arr) == 4 {
-		x0, y0 := floatOr(d, arr[0], 0), floatOr(d, arr[1], 0)
-		x1, y1 := floatOr(d, arr[2], 612), floatOr(d, arr[3], 792)
-		if w := absf(x1 - x0); w > 1 {
+	corners := func(box Object) (x0, y0, x1, y1 float32, ok bool) {
+		arr, _ := d.Resolve(box).(Array)
+		if len(arr) != 4 {
+			return
+		}
+		x0, y0 = floatOr(d, arr[0], 0), floatOr(d, arr[1], 0)
+		x1, y1 = floatOr(d, arr[2], 612), floatOr(d, arr[3], 792)
+		return min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1), true
+	}
+	if x0, y0, x1, y1, ok := corners(box); ok {
+		if w := x1 - x0; w > 1 {
 			p.Width = w
 		}
-		if h := absf(y1 - y0); h > 1 {
+		if h := y1 - y0; h > 1 {
 			p.Height = h
 		}
-		p.originX, p.originY = minf(x0, x1), minf(y0, y1)
+		p.originX, p.originY = x0, y0
+	}
+	// What is shown of it.
+	crop := dict["CropBox"]
+	if crop == nil {
+		crop = inherited["CropBox"]
+	}
+	if x0, y0, x1, y1, ok := corners(crop); ok {
+		x0, y0 = max(x0, p.originX), max(y0, p.originY)
+		x1, y1 = min(x1, p.originX+p.Width), min(y1, p.originY+p.Height)
+		if x1-x0 > 1 && y1-y0 > 1 {
+			p.originX, p.originY, p.Width, p.Height = x0, y0, x1-x0, y1-y0
+		}
 	}
 	rot := dict["Rotate"]
 	if rot == nil {
@@ -676,24 +806,48 @@ func (p *Page) Size() (float32, float32) {
 	return p.Width, p.Height
 }
 
+// UserUnit is how many points one unit of a page's Size stands for: 1, but for
+// sheets that are too large to be given in points.
+func (d *Document) UserUnit(page int) float32 {
+	if p := d.Page(page); p != nil {
+		if u := floatOr(d, p.dict["UserUnit"], 1); u > 0 && u < maxNumber {
+			return u
+		}
+	}
+	return 1
+}
+
 // Content is the page's content streams, concatenated as the spec requires
 // (a page may split its operators across several streams).
 func (p *Page) Content() []byte {
 	var out []byte
+	add := func(o Object) {
+		s, ok := p.doc.Resolve(o).(*Stream)
+		if !ok {
+			p.doc.harm()
+			return
+		}
+		b, err := s.Decode()
+		if err != nil {
+			p.doc.harm()
+			return
+		}
+		out = append(out, b...)
+		out = append(out, '\n')
+	}
 	switch c := p.doc.Resolve(p.dict["Contents"]).(type) {
 	case *Stream:
-		b, err := c.Decode()
-		if err == nil {
-			out = b
+		if b, err := c.Decode(); err == nil {
+			return b
 		}
+		p.doc.harm()
 	case Array:
 		for _, o := range c {
-			if s, ok := p.doc.Resolve(o).(*Stream); ok {
-				if b, err := s.Decode(); err == nil {
-					out = append(out, b...)
-					out = append(out, '\n')
-				}
-			}
+			add(o)
+		}
+	default:
+		if p.dict["Contents"] != nil {
+			p.doc.harm()
 		}
 	}
 	return out
@@ -705,9 +859,9 @@ func (p *Page) Content() []byte {
 func numOf(o Object) (float64, bool) {
 	switch v := o.(type) {
 	case int64:
-		return float64(v), true
+		return number(float64(v)), true
 	case float64:
-		return v, true
+		return number(v), true
 	}
 	return 0, false
 }
@@ -738,16 +892,6 @@ func minf(a, b float32) float32 {
 		return a
 	}
 	return b
-}
-
-// slicesSort is an insertion sort over a small int slice (page recovery
-// only, so the simplest thing that cannot allocate surprises).
-func slicesSort(v []int) {
-	for i := 1; i < len(v); i++ {
-		for j := i; j > 0 && v[j-1] > v[j]; j-- {
-			v[j-1], v[j] = v[j], v[j-1]
-		}
-	}
 }
 
 // decodeTextString converts a PDF text string to Go text: UTF-16BE when it

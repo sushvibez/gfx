@@ -7,7 +7,9 @@ package pdf
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/zlib"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -29,15 +31,35 @@ func (s *Stream) DecodeImage() ([]byte, string, error) { return s.decode() }
 func (s *Stream) decode() ([]byte, string, error) {
 	data := s.Raw
 	filters := s.filterNames()
+	if len(filters) > maxFilters {
+		return nil, "", fmt.Errorf("pdf: %d filters on one stream", len(filters))
+	}
 	parms := s.decodeParms(len(filters))
+	if len(filters) == 0 {
+		return data, "", s.doc.unpack(0)
+	}
 	for i, f := range filters {
+		if i > 0 {
+			if err := s.doc.unpack(len(data)); err != nil {
+				return nil, "", err
+			}
+		}
+		room := s.doc.room()
 		switch f {
 		case "FlateDecode", "Fl":
-			out, err := inflate(data)
+			out, whole, err := inflate(data, room)
 			if err != nil {
 				return nil, "", err
 			}
+			if !whole {
+				s.doc.harm()
+			}
 			data = applyPredictor(out, parms[i], s.doc)
+		case "CCITTFaxDecode", "CCF":
+			s.last = parms[i]
+			return data, "CCITTFaxDecode", nil
+		case "JBIG2Decode":
+			return data, string(f), nil
 		case "LZWDecode", "LZW":
 			early := 1
 			if p := parms[i]; p != nil {
@@ -45,14 +67,16 @@ func (s *Stream) decode() ([]byte, string, error) {
 					early = int(v)
 				}
 			}
-			data = applyPredictor(lzwDecode(data, early), parms[i], s.doc)
+			data = applyPredictor(lzwDecode(data, early, room+1), parms[i], s.doc)
 		case "ASCIIHexDecode", "AHx":
 			data = asciiHexDecode(data)
 		case "ASCII85Decode", "A85":
-			data = ascii85Decode(data)
+			data = ascii85Decode(data, room+1)
 		case "RunLengthDecode", "RL":
-			data = runLengthDecode(data)
-		case "DCTDecode", "DCT", "JPXDecode":
+			data = runLengthDecode(data, room+1)
+		case "DCTDecode", "DCT":
+			return data, "DCTDecode", nil
+		case "JPXDecode":
 			return data, string(f), nil
 		case "Crypt":
 			// Identity crypt filters are a no-op; anything else means the
@@ -61,7 +85,7 @@ func (s *Stream) decode() ([]byte, string, error) {
 			return nil, "", fmt.Errorf("pdf: unsupported filter %s", f)
 		}
 	}
-	return data, "", nil
+	return data, "", s.doc.unpack(len(data))
 }
 
 // filterNames is the stream's filter chain, as names.
@@ -71,7 +95,7 @@ func (s *Stream) filterNames() []Name {
 	case Name:
 		out = append(out, f)
 	case Array:
-		for _, o := range f {
+		for _, o := range f[:min(len(f), maxFilters+1)] {
 			if n, ok := s.doc.Resolve(o).(Name); ok {
 				out = append(out, n)
 			}
@@ -104,8 +128,10 @@ func (s *Stream) decodeParms(n int) []Dict {
 
 // flate inflates zlib data, tolerating the missing header some producers
 // emit and returning whatever was decoded before a truncation error (a
-// clipped stream still draws most of its page).
-func inflate(b []byte) ([]byte, error) {
+// clipped stream still draws most of its page). More than limit bytes are
+// ErrLarge. whole is false if the data ends early or its checksum is another
+// one; a missing checksum is common and says nothing.
+func inflate(b []byte, limit int) (out []byte, whole bool, err error) {
 	for _, body := range [][]byte{b, skipToZlib(b)} {
 		if len(body) == 0 {
 			continue
@@ -114,17 +140,33 @@ func inflate(b []byte) ([]byte, error) {
 		if err != nil {
 			continue
 		}
-		out, err := io.ReadAll(zr)
+		out, err := io.ReadAll(io.LimitReader(zr, int64(limit)+1))
 		zr.Close()
+		if len(out) > limit {
+			return nil, false, ErrLarge
+		}
+		if errors.Is(err, io.ErrUnexpectedEOF) && len(body) > 2 {
+			fr := flate.NewReader(bytes.NewReader(body[2:]))
+			if _, e := io.Copy(io.Discard, io.LimitReader(fr, int64(limit)+1)); e == nil {
+				err = nil
+			}
+			fr.Close()
+		}
 		if len(out) > 0 || err == nil {
-			return out, nil
+			return out, err == nil, nil
 		}
 	}
 	// No zlib header at all: try a bare deflate stream.
-	if out, err := rawInflate(b); err == nil || len(out) > 0 {
-		return out, nil
+	fr := flate.NewReader(bytes.NewReader(b))
+	defer fr.Close()
+	out, err = io.ReadAll(io.LimitReader(fr, int64(limit)+1))
+	if len(out) > limit {
+		return nil, false, ErrLarge
 	}
-	return nil, fmt.Errorf("pdf: FlateDecode: not a zlib stream")
+	if err == nil || len(out) > 0 {
+		return out, err == nil, nil
+	}
+	return nil, false, fmt.Errorf("pdf: FlateDecode: not a zlib stream")
 }
 
 // skipToZlib finds a zlib header a few bytes in — some writers leave
@@ -173,12 +215,12 @@ func asciiHexDecode(b []byte) []byte {
 	return out
 }
 
-// ascii85Decode reads base-85 groups up to "~>".
-func ascii85Decode(b []byte) []byte {
+// ascii85Decode reads base-85 groups up to "~>", and stops at limit bytes.
+func ascii85Decode(b []byte, limit int) []byte {
 	var out []byte
 	var group [5]byte
 	n := 0
-	for i := 0; i < len(b); i++ {
+	for i := 0; i < len(b) && len(out) < limit; i++ {
 		c := b[i]
 		switch {
 		case isWhite(c):
@@ -220,10 +262,10 @@ flush:
 
 // runLengthDecode expands the byte-run encoding: a length < 128 copies the
 // next length+1 bytes, > 128 repeats the next byte 257-length times, and
-// 128 ends the data.
-func runLengthDecode(b []byte) []byte {
+// 128 ends the data. It stops at limit bytes.
+func runLengthDecode(b []byte, limit int) []byte {
 	var out []byte
-	for i := 0; i < len(b); {
+	for i := 0; i < len(b) && len(out) < limit; {
 		n := int(b[i])
 		i++
 		switch {
@@ -259,18 +301,26 @@ func applyPredictor(data []byte, parms Dict, doc *Document) []byte {
 	colors := intOr(doc, parms["Colors"], 1)
 	bpc := intOr(doc, parms["BitsPerComponent"], 8)
 	columns := intOr(doc, parms["Columns"], 1)
+	if colors < 1 || colors > 64 || bpc < 1 || bpc > 16 || columns < 1 || columns > 1<<24 {
+		return data
+	}
 	bpp := max((colors*bpc+7)/8, 1)        // bytes per pixel
 	rowLen := (columns*colors*bpc + 7) / 8 // bytes per row
 	if int(pred) == 2 {
 		return tiffPredictor(data, rowLen, bpp, bpc)
 	}
 	// PNG predictors: each row is prefixed by its filter type.
-	var out []byte
+	rows := (len(data) + rowLen) / (rowLen + 1)
+	if rowLen > 1<<16 && rowLen > 2*len(data) {
+		return data
+	}
+	out := make([]byte, 0, rows*rowLen)
 	prev := make([]byte, rowLen)
 	for pos := 0; pos+1 <= len(data); pos += rowLen + 1 {
 		ft := data[pos]
 		end := min(pos+1+rowLen, len(data))
-		row := make([]byte, rowLen)
+		out = out[:len(out)+rowLen]
+		row := out[len(out)-rowLen:]
 		copy(row, data[pos+1:end])
 		switch ft {
 		case 1: // Sub
@@ -299,7 +349,6 @@ func applyPredictor(data []byte, parms Dict, doc *Document) []byte {
 				row[i] += byte(paeth(a, b, c))
 			}
 		}
-		out = append(out, row...)
 		prev = row
 		if end == len(data) {
 			break

@@ -6,6 +6,8 @@ package pdf
 // plus the coordinate flip (PDF's origin is bottom-left, ours top-left).
 
 import (
+	"context"
+
 	"github.com/sushvibez/gfx/render"
 )
 
@@ -60,6 +62,7 @@ type Renderer struct {
 	// maskDepth guards against a soft mask whose own drawing carries a
 	// soft mask, which a file is free to nest without end.
 	maskDepth int
+	fnDepth   int // of the function being read
 }
 
 // NewRenderer returns a renderer that draws doc's pages through r.
@@ -116,6 +119,7 @@ func (rd *Renderer) drawPageAt(p *Page, x, y, scale float32) {
 	}
 	clip := Rect{X: x, Y: y, W: pw * scale, H: ph * scale}
 	rd.budget = 300000 // operators; a book page runs in the low thousands
+	rd.doc.begin(context.Background())
 	st := gstate{
 		ctm: base, lineWidth: 1, fillAlpha: 1, strokeAlph: 1, hscale: 1,
 		clip: clip, fill: render.RGBA{A: 1}, stroke: render.RGBA{A: 1},
@@ -131,6 +135,7 @@ func (rd *Renderer) run(content []byte, res Dict, st gstate, depth int) {
 	if depth > 12 || len(content) == 0 { // recursive forms must terminate
 		return
 	}
+	rd.budget -= len(content) / 64
 	ops := scanContent(content, rd.doc)
 	var stack []gstate
 	path := render.NewPath()

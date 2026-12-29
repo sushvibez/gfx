@@ -41,12 +41,15 @@ type Stream struct {
 	Dict Dict
 	Raw  []byte
 	doc  *Document // for /Length given as an indirect reference
+	last Dict      // the parameters of the codec that DecodeImage ended at
 }
 
 // lexer scans PDF syntax out of a byte slice.
 type lexer struct {
-	b   []byte
-	pos int
+	b     []byte
+	pos   int
+	depth int       // of the object being read
+	doc   *Document // whose limits count, if there is one
 }
 
 func isWhite(c byte) bool {
@@ -235,6 +238,14 @@ func (l *lexer) hexString() String {
 // object parses one object at the current position. Indirect references
 // ("12 0 R") are recognised by lookahead, as the grammar requires.
 func (l *lexer) object() (Object, error) {
+	if l.depth >= maxDepth {
+		return nil, fmt.Errorf("pdf: nested too deeply")
+	}
+	if !l.doc.spend(16) {
+		return nil, ErrLarge
+	}
+	l.depth++
+	defer func() { l.depth-- }()
 	l.skipSpace()
 	if l.pos >= len(l.b) {
 		return nil, fmt.Errorf("pdf: unexpected end of file")
@@ -296,12 +307,14 @@ func (l *lexer) object() (Object, error) {
 		l.pos = mark
 		return n, nil
 	}
-	if f, err := strconv.ParseFloat(t, 64); err == nil {
-		return f, nil
-	}
-	// PDF numbers like ".5" or "4." and stray keywords land here.
-	if f, err := parseLooseNumber(t); err == nil {
-		return f, nil
+	if c := t[0]; c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.' { // not "nan" or "inf"
+		if f, err := strconv.ParseFloat(t, 64); err == nil {
+			return number(f), nil
+		}
+		// PDF numbers like ".5" or "4." land here.
+		if f, err := parseLooseNumber(t); err == nil {
+			return number(f), nil
+		}
 	}
 	l.pos = save
 	return nil, fmt.Errorf("pdf: unexpected token %q", t)
@@ -311,6 +324,7 @@ func (l *lexer) object() (Object, error) {
 // follow it.
 func (l *lexer) dict() (Object, error) {
 	d := Dict{}
+	l.doc.spend(48)
 	for {
 		l.skipSpace()
 		if l.pos >= len(l.b) {

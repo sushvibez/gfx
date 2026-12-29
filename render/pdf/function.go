@@ -4,6 +4,8 @@ package pdf
 // into colour components: sampled (0), exponential (2), stitching (3),
 // PostScript calculator (4), and an array of functions (one per output).
 
+import "math"
+
 // function evaluates a PDF function.
 type function struct {
 	kind    int
@@ -14,7 +16,8 @@ type function struct {
 	funcs   []*function
 	bounds  []float32 // type 3
 	encode  []float32
-	samples []byte // type 0
+	decode  []float32 // type 0: what its samples stand for, else rng
+	samples []byte    // type 0
 	size    []int
 	bps     int
 	outputs int
@@ -24,10 +27,16 @@ type function struct {
 // function builds a function from its object (a dict, a stream, or an
 // array of functions — one per output component).
 func (rd *Renderer) function(o Object) *function {
+	// Functions can hold functions, themselves included.
+	if rd.fnDepth >= 5 || !rd.doc.spend(500) {
+		return nil
+	}
+	rd.fnDepth++
+	defer func() { rd.fnDepth-- }()
 	switch v := rd.doc.Resolve(o).(type) {
 	case Array:
 		f := &function{kind: -1}
-		for _, el := range v {
+		for _, el := range v[:min(len(v), 32)] {
 			if sub := rd.function(el); sub != nil {
 				f.funcs = append(f.funcs, sub)
 			}
@@ -60,7 +69,8 @@ func (rd *Renderer) functionFrom(d Dict, data []byte) *function {
 		}
 		f.bps = intOr(rd.doc, d["BitsPerSample"], 8)
 		f.encode = rd.floats(d["Encode"])
-		f.outputs = len(f.rng) / 2
+		f.decode = rd.floats(d["Decode"])
+		f.outputs = min(len(f.rng)/2, 32)
 	case 2:
 		f.c0 = rd.floats(d["C0"])
 		f.c1 = rd.floats(d["C1"])
@@ -76,7 +86,7 @@ func (rd *Renderer) functionFrom(d Dict, data []byte) *function {
 		}
 	case 3:
 		if arr, ok := rd.doc.Resolve(d["Functions"]).(Array); ok {
-			for _, el := range arr {
+			for _, el := range arr[:min(len(arr), 1000)] {
 				f.funcs = append(f.funcs, rd.function(el))
 			}
 		}
@@ -166,7 +176,7 @@ func (f *function) eval(in []float32) []float32 {
 		}
 		return f.funcs[i].eval([]float32{interp(x, subLo, subHi, e0, e1)})
 	case 0:
-		return f.sample(x)
+		return f.sample(in)
 	case 4:
 		return f.calculate(in)
 	}
@@ -197,37 +207,69 @@ func (f *function) calculate(in []float32) []float32 {
 	return out
 }
 
-// sample reads a type-0 (sampled) function at x, with linear interpolation
-// between the two nearest samples of the first input dimension.
-func (f *function) sample(x float32) []float32 {
-	if len(f.size) == 0 || f.outputs == 0 || len(f.samples) == 0 {
+// sample reads a type-0 (sampled) function, with linear interpolation
+// between the nearest samples of every input dimension.
+func (f *function) sample(in []float32) []float32 {
+	dims := len(f.size)
+	if dims == 0 || dims > 6 || len(in) < dims || f.outputs == 0 || len(f.samples) == 0 {
 		return nil
 	}
-	size := f.size[0]
-	if size < 1 {
-		return nil
-	}
-	lo, hi := float32(0), float32(1)
-	if len(f.domain) >= 2 {
-		lo, hi = f.domain[0], f.domain[1]
-	}
-	e0, e1 := float32(0), float32(size-1)
-	if len(f.encode) >= 2 {
-		e0, e1 = f.encode[0], f.encode[1]
-	}
-	pos := clampf(interp(x, lo, hi, e0, e1), 0, float32(size-1))
-	i0 := int(pos)
-	i1 := min(i0+1, size-1)
-	frac := pos - float32(i0)
-	out := make([]float32, f.outputs)
-	for j := 0; j < f.outputs; j++ {
-		v0 := f.sampleAt(i0*f.outputs + j)
-		v1 := f.sampleAt(i1*f.outputs + j)
-		v := v0 + frac*(v1-v0)
-		if len(f.rng) >= 2*j+2 {
-			v = f.rng[2*j] + v*(f.rng[2*j+1]-f.rng[2*j])
+	var at, step [6]int // of the sample before, and to the one after it
+	var frac [6]float32
+	stride := 1
+	for d, size := range f.size {
+		if size < 1 || size > 1<<16 || stride > 1<<28 {
+			return nil
 		}
-		out[j] = v
+		lo, hi := float32(0), float32(1)
+		if len(f.domain) >= 2*d+2 {
+			lo, hi = f.domain[2*d], f.domain[2*d+1]
+		}
+		e0, e1 := float32(0), float32(size-1)
+		if len(f.encode) >= 2*d+2 {
+			e0, e1 = f.encode[2*d], f.encode[2*d+1]
+		}
+		pos := clampf(interp(clampf(in[d], lo, hi), lo, hi, e0, e1), 0, float32(size-1))
+		if pos != pos {
+			return nil
+		}
+		i := int(pos)
+		at[d], frac[d] = i*stride, pos-float32(i)
+		if i+1 < size {
+			step[d] = stride
+		}
+		stride *= size
+	}
+	dec := f.decode
+	if len(dec) < 2*f.outputs {
+		dec = f.rng
+	}
+	out := make([]float32, f.outputs)
+	for corner := range 1 << dims {
+		w, idx := float32(1), 0
+		for d := range dims {
+			idx += at[d]
+			if corner>>d&1 == 1 {
+				w *= frac[d]
+				idx += step[d]
+			} else {
+				w *= 1 - frac[d]
+			}
+		}
+		if w == 0 {
+			continue
+		}
+		for j := range out {
+			out[j] += w * f.sampleAt(idx*f.outputs+j)
+		}
+	}
+	for j := range out {
+		if len(dec) >= 2*j+2 {
+			out[j] = dec[2*j] + out[j]*(dec[2*j+1]-dec[2*j])
+		}
+		if len(f.rng) >= 2*j+2 {
+			out[j] = clampf(out[j], f.rng[2*j], f.rng[2*j+1])
+		}
 	}
 	return out
 }
@@ -235,6 +277,9 @@ func (f *function) sample(x float32) []float32 {
 // sampleAt reads sample number i as a 0..1 value, at whatever bit depth
 // the function declares.
 func (f *function) sampleAt(i int) float32 {
+	if i < 0 {
+		return 0
+	}
 	switch f.bps {
 	case 8:
 		if i < len(f.samples) {
@@ -293,27 +338,5 @@ func powf(x, n float32) float32 {
 	case n == 3:
 		return x * x * x
 	}
-	// A general exponent: repeated multiplication for the integer part,
-	// then a square-root refinement for a half, which covers N: 0.5.
-	out := float32(1)
-	i := int(n)
-	for k := 0; k < i; k++ {
-		out *= x
-	}
-	if frac := n - float32(i); frac > 0 {
-		out *= sqrtf(x)
-	}
-	return out
-}
-
-// sqrtf is a few Newton steps — enough for a colour component.
-func sqrtf(x float32) float32 {
-	if x <= 0 {
-		return 0
-	}
-	g := x
-	for i := 0; i < 12; i++ {
-		g = 0.5 * (g + x/g)
-	}
-	return g
+	return float32(number(math.Pow(float64(x), float64(n))))
 }

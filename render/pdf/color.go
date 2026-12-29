@@ -6,7 +6,11 @@ package pdf
 // engine); a Separation or DeviceN runs its tint transform if it is a
 // function we evaluate, else it darkens like ink.
 
-import "github.com/sushvibez/gfx/render"
+import (
+	"math"
+
+	"github.com/sushvibez/gfx/render"
+)
 
 // colorSpace converts component values to a colour.
 type colorSpace struct {
@@ -52,7 +56,12 @@ func (cs *colorSpace) color(args []Object) (render.RGBA, bool) {
 			g := clamp01f(vals[len(vals)-1])
 			return render.RGBA{R: g, G: g, B: g, A: 1}, true
 		}
-	case "DeviceRGB", "CalRGB", "Lab", "RGB":
+	case "Lab":
+		if len(vals) >= 3 {
+			v := vals[len(vals)-3:]
+			return labRGB(v[0], v[1], v[2]), true
+		}
+	case "DeviceRGB", "CalRGB", "RGB":
 		if len(vals) >= 3 {
 			v := vals[len(vals)-3:]
 			return render.RGBA{R: clamp01f(v[0]), G: clamp01f(v[1]), B: clamp01f(v[2]), A: 1}, true
@@ -102,6 +111,31 @@ func (cs *colorSpace) color(args []Object) (render.RGBA, bool) {
 		return render.RGBA{R: 0.5, G: 0.5, B: 0.5, A: 1}, true
 	}
 	return byComponentCount(args)
+}
+
+// labRGB converts L*a*b* to sRGB, taking white as white whatever the file's
+// white point is.
+func labRGB(l, a, b float32) render.RGBA {
+	g := func(t float64) float64 {
+		if t > 6.0/29 {
+			return t * t * t
+		}
+		return 108.0 / 841 * (t - 4.0/29)
+	}
+	m := (float64(l) + 16) / 116
+	x, y, z := 0.9505*g(m+float64(a)/500), g(m), 1.089*g(m-float64(b)/200)
+	enc := func(v float64) float32 {
+		if v <= 0.0031308 {
+			return clamp01f(float32(12.92 * v))
+		}
+		return clamp01f(float32(1.055*math.Pow(v, 1/2.4) - 0.055))
+	}
+	return render.RGBA{
+		R: enc(3.2406*x - 1.5372*y - 0.4986*z),
+		G: enc(-0.9689*x + 1.8758*y + 0.0415*z),
+		B: enc(0.0557*x - 0.2040*y + 1.0570*z),
+		A: 1,
+	}
 }
 
 // indexed looks a palette entry up.
@@ -183,8 +217,10 @@ func (rd *Renderer) colorSpaceObj(o Object, res Dict, depth int) *colorSpace {
 		cs := &colorSpace{kind: kind, n: componentsOf(kind)}
 		switch kind {
 		case "ICCBased":
-			if s, ok := rd.doc.Resolve(v[1]).(*Stream); ok && len(v) > 1 {
-				cs.n = intOr(rd.doc, s.Dict["N"], 3)
+			if len(v) > 1 {
+				if s, ok := rd.doc.Resolve(v[1]).(*Stream); ok {
+					cs.n = max(1, min(intOr(rd.doc, s.Dict["N"], 3), 4))
+				}
 			}
 		case "Indexed", "I":
 			cs.kind = "Indexed"
@@ -208,10 +244,10 @@ func (rd *Renderer) colorSpaceObj(o Object, res Dict, depth int) *colorSpace {
 				cs.fn = rd.function(v[3])
 			}
 		case "DeviceN":
-			if names, ok := rd.doc.Resolve(v[1]).(Array); ok {
-				cs.n = len(names)
-			}
 			if len(v) >= 4 {
+				if names, ok := rd.doc.Resolve(v[1]).(Array); ok {
+					cs.n = max(1, min(len(names), 32))
+				}
 				cs.base = rd.colorSpaceObj(v[2], res, depth+1)
 				cs.fn = rd.function(v[3])
 			}

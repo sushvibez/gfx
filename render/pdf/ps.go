@@ -332,7 +332,7 @@ func (m *psMachine) exec(op string) {
 		m.push(v)
 	case "copy":
 		n := int(m.popNum())
-		if n <= 0 || n > len(m.stack) || n > 100 {
+		if n <= 0 || n > len(m.stack) || n > 100 || len(m.stack)+n > 1000 {
 			return
 		}
 		m.stack = append(m.stack, m.stack[len(m.stack)-n:]...)
