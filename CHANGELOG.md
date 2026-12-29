@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `render`: **fixed** a leak that ended in a lost device: a `Material` made for one draw and never released kept a bind group. Materials without textures share one now.
+- `ui/table`: of kinds that share a file name, one that is `Sure` goes before one that only fits.
 - `ui/gantt` marks tasks that are overdue, by a clock and the word, and counts them; a click shows only them.
 - `ui/gantt`: a table of tasks as a Gantt chart, to look at: `gantt.Kind()` for `table.Kinds`. Bars under their groups, milestones, progress, lines for what depends on what, a line for today, and a list of what does not fit (an end before its start, a circle, a task that is not there, no date). A date that can be read in two ways is asked for. `ui/table`: a list that is also a `Body` draws in place of the rows; `Table.ShowTable`, `Row` and `Filtered` are for it, and `Data.Date` is the day in a cell (`xlsx.Day`).
 - `ui/table`: the first columns of a sheet stay in view when the others scroll, as the file asks, and in every table up to the column that the user chooses in the menu. Sheets show the colours of their cells, with a switch in the toolbar. `core/xlsx` reads them (`Row.Paint`, `Sheet.Cols`), also of empty cells, with the colours of the file's theme; `Sheet.Rules` says that there are others that come from rules. `ui/theme`: `Colors.FromPage` brings colours that were chosen for a white page into a theme, where text on them can be read and none glares; `ReadableOn` does the first for any text.

@@ -405,6 +405,32 @@ func TestMaterialTriplanar(t *testing.T) {
 	}
 }
 
+// Materials made for one draw each, as programs do, make no bind groups of their
+// own: nothing would free them, and after some thousand frames the device was
+// out of memory.
+func TestMaterialsShareTheirBinding(t *testing.T) {
+	var made []*Material
+	add := func(m *Material) *Material { made = append(made, m); return m }
+	materialScene(t, func(r *Renderer3D) {}, func(r *Renderer3D, ground *Mesh, m *Material) {
+		for i := range 4 {
+			at := core.Mat4Translate(core.V3(float32(i), 0, 0))
+			r.DrawMaterial(r.CubeMesh(), at, add(&Material{Color: RGBA{R: 1, A: 1}, Alpha: 0.3, DoubleSided: true}))
+			r.DrawMaterial(r.CubeMesh(), at, add(&Material{Color: RGBA{G: 1, A: 0.5}, AlphaCutoff: 0.4}))
+		}
+		r.DrawMaterial(ground, core.Mat4Identity(), m)
+	})
+	for i, m := range made {
+		if m.mask != nil {
+			t.Errorf("material %d has a mask's bind group", i)
+		}
+		for v, b := range m.bind {
+			if b != nil {
+				t.Errorf("material %d has a bind group for variant %d", i, v)
+			}
+		}
+	}
+}
+
 // A translucent material is drawn in the blended variant after the opaques;
 // the surface behind it must still show through.
 func TestMaterialAlphaBlend(t *testing.T) {

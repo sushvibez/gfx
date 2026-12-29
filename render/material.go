@@ -450,7 +450,15 @@ func (m *Material) resolve() resolved {
 // bindGroup returns (building or rebuilding as needed) the group-1 bind
 // group holding this material's four texture views plus the mip/aniso
 // sampler, for one material pipeline variant.
+//
+// Materials without textures share the group of the renderer's own: only the
+// colour tells them apart, and a program may well make one for each draw and
+// never release it.
 func (r *Renderer3D) bindGroup(m *Material, variant int) *gpu.BindGroup {
+	if m != &r.defaultMat && m.Albedo == nil && m.Normal == nil && m.ARM == nil && m.RoughnessMap == nil && m.Emissive == nil &&
+		(m.Splat == nil || m.Splat.Albedo == nil && m.Splat.Normal == nil && m.Splat.ARM == nil) {
+		return r.bindGroup(&r.defaultMat, variant)
+	}
 	pick := func(img, fallback *Image3D) *Image3D {
 		if img == nil {
 			return fallback
@@ -498,6 +506,9 @@ func (r *Renderer3D) bindGroup(m *Material, variant int) *gpu.BindGroup {
 // maskBind is a masked material's group 1 for the masked shadow pipeline:
 // its base colour and the sampler, which is all fs_shadow_mask reads.
 func (r *Renderer3D) maskBind(m *Material) *gpu.BindGroup {
+	if m.Albedo == nil {
+		m = &r.defaultMat
+	}
 	albedo := m.Albedo
 	if albedo == nil {
 		albedo = r.white
