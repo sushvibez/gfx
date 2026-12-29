@@ -43,7 +43,16 @@ func (s *Workbench) editMenu() []MenuItem {
 	if field != nil {
 		own = nil
 	}
+	tree := s.tree()
 	line := func(label, keys string, a ui.EditAction, why string) MenuItem {
+		if tree != nil && field == nil { // files, not text
+			switch n := tree.chosen(); {
+			case a == ui.EditPaste:
+				return tree.pasteItem()
+			case a == ui.EditCopy && n != nil:
+				return MenuItem{Label: label, Keys: keys, Run: func() { tree.copyOut(n) }}
+			}
+		}
 		var run func()
 		if field != nil {
 			run = field.EditAction(a)

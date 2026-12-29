@@ -8,44 +8,24 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sushvibez/gfx/app"
 )
 
-// lines are a menu's or a list's, up to what was opened before.
-func lines(labels []string) string {
-	text := strings.Join(labels, " ")
-	text, _, _ = strings.Cut(text, " Recent")
-	return text
-}
-
-func (x *site) menuLines() string {
-	x.t.Helper()
-	if x.s.menu == nil {
-		return "no menu"
-	}
-	var out []string
-	for _, it := range x.s.menu.items {
-		if it.Label != "" && it.Label != x.s.commands["project.open"].Title && it.Label != x.s.commands["project.close"].Title {
-			out = append(out, it.Label)
-		}
-	}
-	return lines(out)
-}
-
+// rowLines are those of the Projects tool, up to what was opened before.
 func (x *site) rowLines() string {
 	var out []string
 	for _, r := range x.s.panes[ProjectsID].pane.(*projects).list() {
 		out = append(out, r.Label)
 	}
-	return lines(out)
+	text, _, _ := strings.Cut(strings.Join(out, " "), " Recent")
+	return text
 }
 
-func (x *site) openMenu() string {
-	x.s.projectMenu(10, 40)
+// listed opens the tool anew.
+func (x *site) listed() string {
+	x.s.Open(ProjectsID)
 	x.frame()
-	defer x.key(0, app.KeyEscape, "")
-	return x.menuLines()
+	x.s.panes[ProjectsID].pane.(*projects).entered = -1
+	return x.rowLines()
 }
 
 // TestProjectOrder: open projects are listed by what happened in them last,
@@ -70,49 +50,41 @@ func TestProjectOrder(t *testing.T) {
 	does[dirs[2]] = Activity{Runs: true, At: hour.Add(2 * time.Minute)}
 	check := func(what, want string) {
 		t.Helper()
-		if got := x.openMenu(); got != want {
+		if got := x.listed(); got != want {
 			t.Errorf("%s:\n%s\nwant\n%s", what, got, want)
 		}
 	}
 	const idle = " Open, nothing running omega beta delta Close all of these"
 	x.win.use(x.win.find(dirs[4])) // delta and beta: as they were opened
-	check("by the program's times", "Open projects gamma alpha"+idle)
+	check("by the program's times", "Open gamma alpha"+idle)
 
 	// A key or a click counts where it goes.
 	x.s.OpenProject(dirs[0])
 	x.frame()
 	x.win.find(dirs[2]).used = time.Now()
 	x.key('a', 0, "")
-	check("typed", "Open projects alpha gamma"+idle)
+	check("typed", "Open alpha gamma"+idle)
 	does[dirs[2]] = Activity{Runs: true, At: time.Now().Add(time.Second)}
-	check("a turn that ended", "Open projects gamma alpha"+idle)
+	check("a turn that ended", "Open gamma alpha"+idle)
 	does[dirs[0]] = Activity{Runs: true, Works: true, At: hour}
-	check("at work", "Open projects alpha gamma"+idle)
+	check("at work", "Open alpha gamma"+idle)
 	x.waits[dirs[1]] = "Needs input" // though nothing runs any more
-	check("needs the user", "Open projects beta alpha gamma Open, nothing running omega delta Close all of these")
+	check("needs the user", "Open beta alpha gamma Open, nothing running omega delta Close all of these")
 	if got := x.win.ByActivity(); !slices.Equal(got, []string{dirs[1], dirs[0], dirs[2], dirs[4], dirs[3]}) {
 		t.Errorf("ByActivity: %v", got)
 	}
 
-	// While it is open it stays as it is, the menu and the tool.
-	x.s.Open(ProjectsID)
+	// While it is open it stays as it is.
 	x.frame()
 	rows := x.rowLines()
-	if rows != "Open beta alpha gamma Open, nothing running omega delta Close all of these" {
-		t.Errorf("the tool has %s", rows)
-	}
-	x.s.projectMenu(10, 40)
-	x.frame()
-	before := x.menuLines()
 	delete(x.waits, dirs[1])
 	does[dirs[1]] = Activity{Runs: true}
 	does[dirs[2]] = Activity{Runs: true, Works: true, At: time.Now()}
 	x.send(nil)
 	x.frame()
-	if x.menuLines() != before || x.rowLines() != rows {
-		t.Errorf("the order changed under the pointer: %s; %s", x.menuLines(), x.rowLines())
+	if x.rowLines() != rows {
+		t.Errorf("the order changed under the pointer: %s", x.rowLines())
 	}
-	x.key(0, app.KeyEscape, "")
 
 	// The times are there again after a restart.
 	x.win.Close()
@@ -122,14 +94,7 @@ func TestProjectOrder(t *testing.T) {
 	}
 	x.config.Project = dirs[3]
 	x.start(t)
-	check("after a restart", "Open projects delta alpha gamma omega beta") // the keys above went to alpha
-	if x.s.panes[ProjectsID] == nil {
-		x.s.Open(ProjectsID)
-		x.frame()
-	}
-	if got := x.rowLines(); got != "Open delta alpha gamma omega beta" {
-		t.Errorf("the tool has %s", got)
-	}
+	check("after a restart", "Open delta gamma alpha omega beta") // gamma did something after the key in alpha
 }
 
 // TestCloseIdle closes projects in which nothing runs, one and all.
@@ -142,13 +107,9 @@ func TestCloseIdle(t *testing.T) {
 		x.s.OpenProject(d)
 		x.frame()
 	}
-	x.s.projectMenu(10, 40)
+	x.win.CloseProject(dirs[2])
 	x.frame()
-	if n := len(x.s.menu.items); n < 8 {
-		t.Fatalf("%d lines", n)
-	}
-	x.press("Close gamma")
-	if got := x.menuLines(); got != "Open projects beta Open, nothing running delta alpha Close all of these" {
+	if got := x.listed(); got != "Open beta Open, nothing running delta alpha Close all of these" {
 		t.Errorf("after closing gamma: %s", got)
 	}
 	// The one that shows goes too. What is unsaved is asked about.
@@ -162,7 +123,6 @@ func TestCloseIdle(t *testing.T) {
 		t.Fatal("cancelled, and it closed")
 	}
 	x.panes[dirs[0]][canvasID].busy = ""
-	x.s.projectMenu(10, 40)
 	x.frame()
 	x.press("Close all of these")
 	x.s = x.win.Current()
@@ -171,7 +131,7 @@ func TestCloseIdle(t *testing.T) {
 		t.Errorf("open: %v, in %s", x.win.Projects(), filepath.Base(x.s.Project()))
 	}
 	// The recent ones have those that were closed, and no open one.
-	if got := x.openMenu(); got != "Open projects beta" {
+	if got := x.listed(); got != "Open beta" {
 		t.Errorf("then: %s", got)
 	}
 	recent := 0

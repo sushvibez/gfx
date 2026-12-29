@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -205,36 +204,18 @@ func (s *Workbench) titleBar() ui.Element {
 		left.Children(logo)
 	}
 	left.Children(s.button("menu", "Main menu", railBtn, c.Icon, func() { s.openBar(true) }))
-	name, nameW := "No folder open", float32(220)
-	if s.w < 700 {
-		nameW = 90
-	}
-	var els []ui.Element
-	tip := "Open a project"
-	if s.project != "" {
-		tip, name = "Switch project", filepath.Base(s.project)
-		els = append(els, s.avatar(name, 20))
-	}
-	els = append(els, s.text(s.elide(name, nameW), c.Text))
-	if s.win != nil {
-		x := s.win.others()
-		switch x {
-		case Waits:
-			tip = "Switch project: another one waits for you"
-		case News:
-			tip = "Switch project: another one has news"
-		}
-		if x != NoSign {
-			els = append(els, s.Sign(x))
-		}
-	}
-	if s.bar == nil { // else its titles are here
-		left.Children(pill(tip, s.projectMenu, append(els, chev())...))
-	}
 	s.gitPill = nil
-	if s.w >= branchWide && s.bar == nil {
-		if b := s.branchPill(pill); b != nil {
-			left.Children(b)
+	if s.bar == nil { // else its titles are here
+		var branch ui.Element
+		wide := float32(0)
+		if s.w >= branchWide {
+			if branch = s.branchPill(pill); branch != nil {
+				wide = pillAround + min(s.textWidth(s.branchName()), 200)
+			}
+		}
+		left.Children(s.projectTabs(s.projectsRoom(wide)))
+		if branch != nil {
+			left.Children(branch)
 		}
 	}
 

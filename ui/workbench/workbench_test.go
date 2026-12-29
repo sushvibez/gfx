@@ -701,7 +701,7 @@ func TestTitleBarDrag(t *testing.T) {
 	if !w.s.dragRegion(600, 20) || w.s.dragRegion(600, 60) {
 		t.Error("the empty title bar moves the window, a panel does not")
 	}
-	for _, name := range []string{"Main menu", "Switch project", "Settings", "Close"} {
+	for _, name := range []string{"Main menu", "Project " + filepath.Base(w.s.Project()), "Open another project", "Settings", "Close"} {
 		if x, y := w.find(name); w.s.dragRegion(x, y) {
 			t.Errorf("%q moves the window", name)
 		}

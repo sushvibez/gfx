@@ -187,6 +187,9 @@ func (w *Window) ProjectMoved(from, to string) error {
 			p.path, _ = Moved(p.path, from, to) // one that was not shown yet
 		}
 	}
+	if w.back.path != "" {
+		w.back.path, _ = Moved(w.back.path, from, to)
+	}
 	w.changed()
 	return err
 }
@@ -198,7 +201,9 @@ func (w *Window) ProjectMoved(from, to string) error {
 func (w *Window) CloseProjectThen(path, what string, then func()) {
 	if p := w.find(path); p != nil && path != "" {
 		w.settle([]*openProject{p}, what, func() {
+			at := slices.Index(w.list, p)
 			if w.remove([]*openProject{p}) {
+				w.back.path, w.back.at = p.path, at // when it is opened again, under a new name too
 				then()
 			}
 		})

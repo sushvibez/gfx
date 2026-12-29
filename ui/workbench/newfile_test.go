@@ -85,7 +85,7 @@ func TestNewFolder(t *testing.T) {
 
 	// On what stands in for its content.
 	w.secondary(w.find("Empty folder"))
-	if got := w.menuLabels(); !slices.Equal(got, []string{"New file...", "New folder..."}) {
+	if got := w.menuLabels(); !slices.Equal(got, []string{"New file...", "New folder...", "", "Paste"}) {
 		t.Errorf("in an empty folder: %q", got)
 	}
 	w.menuItem("New folder...").Run()

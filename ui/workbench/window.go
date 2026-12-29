@@ -85,8 +85,17 @@ type TitleButton struct {
 type Window struct {
 	o       WindowConfig
 	shared  *shared
-	list    []*openProject // as opened
+	list    []*openProject // in the order of their tabs
 	cur     *openProject
+	boxes   []projectBox // their tabs, as drawn last
+	carried projectDrag
+	overTab *openProject // under the pointer
+	pressed *openProject // with the middle button
+	// back is where a project that was closed for a moment has its tab again.
+	back struct {
+		path string
+		at   int
+	}
 	app     *uishell.App
 	signs   []string // what Attention and News last said, by project
 	closing bool     // the window may close without asking
@@ -181,6 +190,11 @@ type openProject struct {
 type shared struct {
 	recent []string
 	win    *Window // nil for a workbench by itself
+	// clip is what was copied in a file tree; see ownClip.
+	clip struct {
+		paths []string
+		cut   bool
+	}
 }
 
 // openFile remembers the open projects.
@@ -312,7 +326,12 @@ func (w *Window) show(p *openProject) error {
 		}
 	}
 	if !slices.Contains(w.list, p) {
-		w.list = append(w.list, p)
+		at := len(w.list)
+		if w.back.path != "" && SamePath(w.back.path, p.path) {
+			at = min(w.back.at, at)
+			w.back.path = ""
+		}
+		w.list = slices.Insert(w.list, at, p)
 	}
 	old := w.cur
 	if old != nil {
@@ -600,8 +619,10 @@ func (w *Window) attention(path string) (string, bool) {
 func (w *Window) look() {
 	now := make([]string, len(w.list))
 	for i, p := range w.list {
-		if text, x := w.sign(p.path); x != NoSign {
+		if text, x := w.projectSign(p); x == Waits || x == News {
 			now[i] = p.path + "\x00" + string(rune('0'+x)) + text
+		} else if x == Works {
+			now[i] = p.path + "\x00works"
 		}
 		if w.o.Activity != nil && w.group(p) == nothingRuns { // the list of projects has these apart
 			now[i] += "\x00"

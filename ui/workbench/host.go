@@ -230,6 +230,7 @@ func (s *Workbench) Run() error { return uishell.Run(s.WindowOptions(), s.Hooks(
 // Close closes every pane, and then what OnClose was given.
 func (s *Workbench) Close() error {
 	s.build++
+	s.stopCopying()
 	s.dropTips()
 	core.SetExternalAnimation(s, false)
 	if s.mark != nil {

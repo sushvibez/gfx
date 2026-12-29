@@ -223,7 +223,7 @@ func (f *files) askDelete(n *fileNode) {
 			case s.hidden || s.dialog != nil:
 				return // the user is at something else
 			}
-			open, unsaved := f.openBelow(n.path)
+			open, unsaved := s.openBelow(n.path)
 			s.AskCareful("Delete "+n.name+"?", d.question(open, unsaved), "Delete", func() { f.delete(n, d, d.bin) })
 		}
 	})
@@ -231,13 +231,13 @@ func (f *files) askDelete(n *fileNode) {
 
 // openBelow counts the tabs with a file at or below a path that will close,
 // and says what is unsaved in the others.
-func (f *files) openBelow(path string) (closing int, unsaved string) {
+func (s *Workbench) openBelow(path string) (closing int, unsaved string) {
 	var texts []string
-	for id, p := range f.Shell.openFiles() {
+	for id, p := range s.openFiles() {
 		if !within(path, p) {
 			continue
 		}
-		if _, text := f.Shell.keepers(id); text != "" {
+		if _, text := s.keepers(id); text != "" {
 			if !slices.Contains(texts, text) {
 				texts = append(texts, text)
 			}

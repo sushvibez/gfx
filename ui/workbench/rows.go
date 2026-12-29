@@ -78,6 +78,8 @@ type RowList struct {
 	part string
 	// blank is the menu of the free part below the rows, nil for none.
 	blank func() []MenuItem
+	// marked: this row is where something would be dropped. nil for never.
+	marked func(*Row) bool
 
 	list ui.ListState
 	rows []Row
@@ -338,6 +340,8 @@ func (l *RowList) View(dbl bool) ui.Element {
 		box := ui.Div().Key(r.Key).Row().H(l.height(r)).Padding(0, rowEnd+hidden, 0, indent(r)).Gap(rowGap).Rounded(5).ItemsCenter().Clip().
 			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Description: l.describe(&r), Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
 		switch {
+		case l.marked != nil && l.marked(&r):
+			box.Bg(c.DropFill)
 		case r.Key == l.Selected && focused:
 			box.Bg(c.RowFocus)
 		case r.Key == l.Selected:

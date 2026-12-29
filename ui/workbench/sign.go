@@ -12,6 +12,8 @@ const (
 	Waits
 	// News, a ring: something is there that the user has not looked at yet.
 	News
+	// Works, three small dots: something is at work.
+	Works
 )
 
 const signSize = 8
@@ -24,6 +26,11 @@ func (s *Workbench) Sign(x Sign) ui.Element {
 		d.Rounded(signSize / 2).Bg(s.colors.Yellow)
 	case News:
 		d.Rounded(signSize/2).Border(2, s.colors.Blue)
+	case Works:
+		d.Row().Gap(1).ItemsCenter()
+		for range 3 {
+			d.Children(ui.Div().Size(2, 2).Rounded(1).Bg(s.colors.Text))
+		}
 	}
 	return d
 }
@@ -39,21 +46,4 @@ func (w *Window) sign(path string) (string, Sign) {
 		}
 	}
 	return "", NoSign
-}
-
-// others is the most pressing sign of the projects that do not show.
-func (w *Window) others() Sign {
-	out := NoSign
-	for _, p := range w.list {
-		if p == w.cur {
-			continue
-		}
-		switch _, x := w.sign(p.path); x {
-		case Waits:
-			return x
-		case News:
-			out = x
-		}
-	}
-	return out
 }
