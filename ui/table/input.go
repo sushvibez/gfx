@@ -276,6 +276,7 @@ func (v *view) menu() {
 		{Label: "Smallest first", Checked: v.by == c && !v.down, Run: func() { v.sortBy(c, false) }},
 		{Label: "Largest first", Checked: v.by == c && v.down, Run: func() { v.sortBy(c, true) }},
 		{Label: "The file's order", Checked: v.by < 0, Run: func() { v.sortBy(-1, false) }}}
+	items = append(items, v.holdMenu(c)...)
 	if s := strings.TrimSpace(v.current()); !title && s != "" && len(s) < 200 && !strings.ContainsAny(s, "\r\n") {
 		items = append(items, workbench.MenuItem{}, workbench.MenuItem{Label: "Only rows with this text", Run: func() {
 			v.q.SetText(s)

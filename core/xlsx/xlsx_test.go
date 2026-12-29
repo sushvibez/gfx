@@ -242,6 +242,7 @@ func FuzzSheet(f *testing.F) {
 	f.Add(`<sheetData><row r="2"><c r="B2" t="s" s="1"><f>HYPERLINK("a")</f><v>1</v></c></row></sheetData><mergeCells><mergeCell ref="A1:B2"/></mergeCells>`)
 	f.Add(`<sheetData><row><c t="inlineStr"><is><t>_x0041_</t></is></c></row>`)
 	f.Add(`<c><v>0</v></c></sheetData>`)
+	f.Add(`<sheetView topLeftCell="C4"><pane xSplit="2" state="frozen"/></sheetView><cols><col min="2" max="9" style="1"/></cols><sheetData><row s="1" customFormat="1"><c r="C1" s="1"/><c r="B1"><v>1</v></c></row></sheetData>`)
 	f.Fuzz(func(t *testing.T, s string) {
 		b, err := Open(bg, pack(t, parts(s)))
 		if err != nil {
@@ -264,6 +265,13 @@ func FuzzSheet(f *testing.F) {
 				}
 				col = c.Col
 			}
+			col = -1
+			for _, s := range r.Paint.Spans {
+				if s.From <= col || s.To < s.From {
+					t.Fatalf("colours %v", r.Paint.Spans)
+				}
+				col = s.To
+			}
 		}
 	})
 }
@@ -283,6 +291,26 @@ func FuzzFormat(f *testing.F) {
 		}
 		x.text(code)
 		x.date(v)
+	})
+}
+
+func FuzzStyles(f *testing.F) {
+	f.Add(`<styleSheet><fonts><font><color theme="1"/></font></fonts><fills><fill><patternFill patternType="solid"><fgColor indexed="2" tint="0.4"/></patternFill></fill></fills><cellXfs><xf fillId="0" fontId="0"/></cellXfs></styleSheet>`,
+		`<x><clrScheme><dk1><srgbClr val="44546A"/></dk1></clrScheme></x>`)
+	f.Fuzz(func(t *testing.T, style, theme string) {
+		files := parts(`<sheetData><row><c s="0"><v>1</v></c><c s="1"><v>1</v></c></row></sheetData>`)
+		files["xl/styles.xml"], files["xl/theme.xml"] = style, theme
+		files["xl/_rels/workbook.xml.rels"] = strings.Replace(files["xl/_rels/workbook.xml.rels"], "</Relationships>", `<Relationship Id="th" Type="`+relType+`theme" Target="theme.xml"/></Relationships>`, 1)
+		b, err := Open(bg, pack(t, files))
+		if err != nil {
+			return
+		}
+		b.Read(bg, 0)
+		for _, l := range b.looks {
+			if l.Fill != 0 && l.Fill>>24 != 0xFF || l.Ink != 0 && l.Ink>>24 != 0xFF {
+				t.Fatalf("%08X", l)
+			}
+		}
 	})
 }
 

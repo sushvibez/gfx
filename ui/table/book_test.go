@@ -18,7 +18,8 @@ import (
 )
 
 // makeBook writes a workbook. A sheet is its name and its XML; the styles are
-// 0 as it is, 1 whole with thousands, 2 a date, 3 percent.
+// 0 as it is, 1 whole with thousands, 2 a date, 3 percent, and coloured 4
+// yellow, 5 green, 6 red, 7 dark blue with white text, 8 pale blue.
 func makeBook(t testing.TB, sheets ...[2]string) string {
 	t.Helper()
 	const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
@@ -47,7 +48,13 @@ func makeBook(t testing.TB, sheets ...[2]string) string {
 	}
 	put("xl/workbook.xml", `<workbook><sheets>`+list+`</sheets></workbook>`)
 	put("xl/_rels/workbook.xml.rels", `<Relationships>`+rels+`</Relationships>`)
-	put("xl/styles.xml", `<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="3"/><xf numFmtId="15"/><xf numFmtId="9"/></cellXfs></styleSheet>`)
+	fills, looks := `<fill/>`, ""
+	for i, c := range []string{"FFF2CC", "E2EFDA", "FFC7CE", "1F3864", "DDEBF7"} { // yellow, green, red, dark blue, pale blue
+		fills += `<fill><patternFill patternType="solid"><fgColor rgb="FF` + c + `"/></patternFill></fill>`
+		looks += fmt.Sprintf(`<xf fillId="%d" fontId="%d"/>`, i+1, map[int]int{2: 1, 3: 2}[i])
+	}
+	put("xl/styles.xml", `<styleSheet><fonts><font/><font><color rgb="FF9C0006"/></font><font><color rgb="FFFFFFFF"/></font></fonts><fills>`+fills+
+		`</fills><cellXfs><xf numFmtId="0"/><xf numFmtId="3"/><xf numFmtId="15"/><xf numFmtId="9"/>`+looks+`</cellXfs></styleSheet>`)
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -434,6 +441,7 @@ func FuzzFromSheet(f *testing.F) {
 				d.Cell(r, c)
 				d.Number(r, c)
 				d.Link(r, c)
+				d.look(r, c)
 				if m, ok := d.span(r, c); ok && int(m.to) >= d.Cols {
 					t.Fatal("a merged cell goes beyond the columns")
 				}

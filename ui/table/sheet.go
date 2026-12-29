@@ -18,7 +18,13 @@ type sheet struct {
 	again  map[place]bool    // a merged cell's text in the rows below it
 	hints  []int             // numbers of rows that may have the titles
 	notes  []string
-	hidden string // for the user
+	quiet  string // for the user, where nothing more is to be said
+
+	hold    int // columns that the file keeps in view
+	paint   []xlsx.Paint
+	cols    []xlsx.Span
+	tops    map[place]int32 // the first row of a cell merged with those below it
+	colored int             // the last row with colours, -1 for none
 }
 
 type place struct{ row, col int32 }
@@ -31,7 +37,7 @@ const maxText = 256 << 20
 
 // fromSheet puts a sheet into the form of a file of rows.
 func fromSheet(s *xlsx.Sheet) *Data {
-	x := &sheet{links: map[place]xlsx.Link{}, merged: map[int32][]merge{}, again: map[place]bool{}}
+	x := &sheet{links: map[place]xlsx.Link{}, merged: map[int32][]merge{}, again: map[place]bool{}, tops: map[place]int32{}, hold: s.FrozenCols, cols: s.Cols, colored: -1}
 	d := &Data{Cut: s.Cut, sheet: x}
 	for _, r := range s.Rows {
 		d.Cols = max(d.Cols, int(r.Cells[len(r.Cells)-1].Col)+1)
@@ -72,7 +78,9 @@ func fromSheet(s *xlsx.Sheet) *Data {
 		x.values = append(x.values, math.NaN())
 		d.rows = append(d.rows, uint32(len(d.cells)))
 		d.lines = append(d.lines, uint32(r.Number))
+		x.paint = append(x.paint, r.Paint)
 	}
+	x.findColors(d.Cols)
 	d.text = text.String()
 
 	// What a filter's buttons or the frozen part stand on are the titles, as a
@@ -99,9 +107,14 @@ func fromSheet(s *xlsx.Sheet) *Data {
 	if s.HiddenCols > 0 {
 		hidden = append(hidden, count(s.HiddenCols, "column"))
 	}
+	var quiet []string
 	if len(hidden) > 0 {
-		x.hidden = "Hidden in the file: " + strings.Join(hidden, ", ")
+		quiet = append(quiet, "Hidden in the file: "+strings.Join(hidden, ", "))
 	}
+	if s.Rules && d.Rows() > 0 {
+		quiet = append(quiet, "Colours that the file sets by rules (conditional formatting) are not shown")
+	}
+	x.quiet = strings.Join(quiet, ". ")
 	return d
 }
 
@@ -127,6 +140,9 @@ func (x *sheet) merge(s *xlsx.Sheet, cols int) map[int][]xlsx.Cell {
 		for i := first; i < len(s.Rows) && s.Rows[i].Number <= m.To.Row+1; i++ {
 			if work++; work > xlsx.MaxCols*1000 {
 				return below
+			}
+			if i > first && s.Rows[first].Number == m.From.Row+1 {
+				x.tops[place{int32(i), from}] = int32(first)
 			}
 			if to > from {
 				x.merged[int32(i)] = append(x.merged[int32(i)], merge{from, to})

@@ -19,6 +19,7 @@ import (
 	"github.com/sushvibez/gfx/core/xlsx"
 	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/ui"
+	"github.com/sushvibez/gfx/ui/theme"
 	"github.com/sushvibez/gfx/ui/workbench"
 )
 
@@ -96,6 +97,11 @@ type view struct {
 	busy   bool
 	widths []float32
 	wide   map[int]float32 // those that the user has set
+	hold   int             // columns that stay in view, and one; 0: as the file says
+
+	white   bool // without the file's colours
+	shades  map[shadeKey]shades
+	shadeOf workbench.Colors
 
 	kinds   Kinds
 	choice  string  // the user's, for this file
@@ -180,7 +186,7 @@ func (v *view) take(read func(context.Context) (*Data, error)) {
 			if v.data == nil || v.data.Cols != d.Cols || v.data.Sep != d.Sep {
 				v.by, v.down, v.wide = -1, false, map[int]float32{}
 				v.picked = picked{}
-				v.x, v.y = 0, 0
+				v.x, v.y, v.hold = 0, 0, 0
 			}
 			v.data, v.numbers, v.head, v.widths, v.only = d, numbers, head, nil, nil
 			if v.said < 0 {
@@ -397,11 +403,11 @@ func (v *view) clamp() {
 
 // colAt is where a column begins in the window.
 func (v *view) colAt(c int) float32 {
-	x := float64(v.rect.X+v.left) - v.x
-	for _, w := range v.widths[:c] {
-		x += float64(w)
+	p := part{off: v.x}
+	if n, _ := v.holds(); c < n {
+		p.off = 0
 	}
-	return float32(x)
+	return v.start(p, c)
 }
 
 // cellAt is the cell at a place of the window, or the one nearest to it.
@@ -411,9 +417,13 @@ func (v *view) cellAt(x, y float32) cell {
 }
 
 func (v *view) columnAt(x float32) int {
-	at := v.colAt(0)
+	n, room := v.holds()
+	at := v.rect.X + v.left
+	if x >= at+room {
+		at -= float32(v.x)
+	}
 	for c, w := range v.widths {
-		if at += w; x < at {
+		if at += w; x < at && (c < n || x >= v.rect.X+v.left+room) {
 			return c
 		}
 	}
@@ -425,9 +435,14 @@ func (v *view) edgeAt(x, y float32) int {
 	if y < v.rect.Y || y >= v.rect.Y+headH || x < v.rect.X+v.left || x >= v.rect.X+v.rect.W {
 		return -1
 	}
-	at := v.colAt(0)
+	n, room := v.holds()
+	at := v.rect.X + v.left
+	border := at + room
 	for c, w := range v.widths {
-		if at += w; math.Abs(float64(x-at)) <= 4 {
+		if c == n {
+			at -= float32(v.x)
+		}
+		if at += w; math.Abs(float64(x-at)) <= 4 && (c < n || at > border) {
 			return c
 		}
 	}
@@ -440,12 +455,16 @@ func (v *view) reveal() {
 		return
 	}
 	v.revealRow()
+	n, room := v.holds()
+	if v.to.col < n {
+		return
+	}
 	x := 0.0
 	for _, w := range v.widths[:v.to.col] {
 		x += float64(w)
 	}
 	v.x = max(v.x, x+float64(v.widths[v.to.col])+barRoom-float64(v.w))
-	v.x = min(v.x, x) // its beginning counts more
+	v.x = min(v.x, x-float64(room)) // its beginning counts more
 	v.clamp()
 }
 
@@ -523,40 +542,45 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 	top := func(i int) float32 { return rect.Y + headH + float32(float64(i)*rowH-v.y) }
 
 	// The cells.
-	r.PushClip(rect.X+v.left, rect.Y+headH, v.w, v.h)
-	a, b := v.block()
-	x := v.colAt(0)
-	for col, w := range v.widths {
-		if x+w > rect.X+v.left && x < rect.X+rect.W {
-			if v.on && col >= a.col && col <= b.col {
-				for i := max(from, a.row); i < min(to, b.row+1); i++ {
-					r.FillRect(x, top(i), w, rowH, c.RowFocus)
+	parts := v.parts()
+	for _, p := range parts {
+		r.PushClip(p.x, rect.Y+headH, p.w, v.h)
+		r.FillRect(p.x, rect.Y+headH, p.w, v.h, c.Panel)
+		x := v.start(p, p.from)
+		for col := p.from; col < p.to; col++ {
+			w := v.widths[col]
+			if x+w > p.x && x < p.x+p.w {
+				for i := from; i < to; i++ {
+					if back := v.shade(v.data.look(int(v.order[i]), col), v.chose(i, col)).back; back != c.Panel {
+						r.FillRect(x, top(i), w, rowH, back)
+					}
 				}
-			}
-			r.FillRect(x+w-1, rect.Y+headH, 1, min(v.h, top(to)-rect.Y-headH), c.Line)
-		}
-		x += w
-	}
-	for i := from; i < to; i++ {
-		r.FillRect(rect.X+v.left, top(i)+rowH-1, min(v.w, x-rect.X-v.left), 1, c.Line)
-	}
-	for i := from; i < to; i++ {
-		row := int(v.order[i])
-		v.drawMerged(r, f, i, top(i)+(rowH-th)/2)
-		x := v.colAt(0)
-		for col, w := range v.widths {
-			if x+w > rect.X+v.left && x < rect.X+rect.W {
-				if _, wide := v.data.span(row, col); !wide {
-					v.drawText(r, f, row, col, x, top(i)+(rowH-th)/2, w, v.on && i >= a.row && i <= b.row && col >= a.col && col <= b.col)
-				}
+				r.FillRect(x+w-1, rect.Y+headH, 1, min(v.h, top(to)-rect.Y-headH), c.Line)
 			}
 			x += w
 		}
+		for i := from; i < to; i++ {
+			r.FillRect(p.x, top(i)+rowH-1, min(p.w, x-p.x), 1, c.Line)
+		}
+		for i := from; i < to; i++ {
+			row := int(v.order[i])
+			v.drawMerged(r, f, p, i, top(i)+(rowH-th)/2)
+			x := v.start(p, p.from)
+			for col := p.from; col < p.to; col++ {
+				w := v.widths[col]
+				if x+w > p.x && x < p.x+p.w {
+					if _, wide := v.data.span(row, col); !wide {
+						v.drawText(r, f, row, col, x, top(i)+(rowH-th)/2, w, v.chose(i, col))
+					}
+				}
+				x += w
+			}
+		}
+		if v.on && v.to.row >= from && v.to.row < to {
+			r.Quad(v.start(p, v.to.col), top(v.to.row), v.widths[v.to.col]-1, rowH-1, ui.RGBA{}, 0, 1, c.Accent)
+		}
+		r.PopClip()
 	}
-	if v.on && v.to.row >= from && v.to.row < to {
-		r.Quad(v.colAt(v.to.col), top(v.to.row), v.widths[v.to.col]-1, rowH-1, ui.RGBA{}, 0, 1, c.Accent)
-	}
-	r.PopClip()
 
 	// The rows' numbers: the lines of the file.
 	r.PushClip(rect.X, rect.Y+headH, v.left, v.h)
@@ -575,28 +599,34 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 
 	// The titles.
 	r.FillRect(rect.X, rect.Y, rect.W, headH, c.Back)
-	r.PushClip(rect.X+v.left, rect.Y, v.w, headH)
-	x = v.colAt(0)
-	for col, w := range v.widths {
-		if x+w > rect.X+v.left && x < rect.X+rect.W {
-			room := w - 2*cellPad
-			if col == v.by {
-				room -= 14
+	for _, p := range parts {
+		r.PushClip(p.x, rect.Y, p.w, headH)
+		x := v.start(p, p.from)
+		for col := p.from; col < p.to; col++ {
+			w := v.widths[col]
+			if x+w > p.x && x < p.x+p.w {
+				room := w - 2*cellPad
+				if col == v.by {
+					room -= 14
+				}
+				ink := c.Text
+				if v.head < 0 {
+					ink = c.Muted
+				}
+				s, n := fit(r, f, line(v.name(col)), room)
+				r.DrawTextSize(f, x+cellPad, rect.Y+(headH-th)/2, s, ink, textPx)
+				if col == v.by {
+					arrow(r, x+cellPad+n+8, rect.Y+headH/2, v.down, c.Text)
+				}
+				r.FillRect(x+w-1, rect.Y+6, 1, headH-12, c.Outline)
 			}
-			ink := c.Text
-			if v.head < 0 {
-				ink = c.Muted
-			}
-			s, n := fit(r, f, line(v.name(col)), room)
-			r.DrawTextSize(f, x+cellPad, rect.Y+(headH-th)/2, s, ink, textPx)
-			if col == v.by {
-				arrow(r, x+cellPad+n+8, rect.Y+headH/2, v.down, c.Text)
-			}
-			r.FillRect(x+w-1, rect.Y+6, 1, headH-12, c.Outline)
+			x += w
 		}
-		x += w
+		r.PopClip()
 	}
-	r.PopClip()
+	if n, w := v.holds(); n > 0 {
+		r.FillRect(rect.X+v.left+w-1, rect.Y, 1, headH+min(v.h, top(to)-rect.Y-headH), c.Outline)
+	}
 	r.FillRect(rect.X, rect.Y+headH-1, rect.W, 1, c.Outline)
 	r.FillRect(rect.X+v.left-1, rect.Y, 1, rect.H, c.Outline)
 	v.drawBars(r)
@@ -610,21 +640,27 @@ func (v *view) drawText(r *render.Renderer2D, f *render.Font, row, col int, x, y
 		return
 	}
 	c := v.s.Colors()
-	ink, right := c.Text, v.numbers[col]
+	look := d.look(row, col)
+	cell := v.shade(look, chosen)
+	ink, right := cell.ink, v.numbers[col]
 	if d.sheet != nil {
 		_, right = d.Number(row, col)
 		if d.Again(row, col) {
-			ink = c.Faint
+			if ink = c.Faint; cell.back != c.Panel && !chosen {
+				ink = theme.Mix(cell.ink, cell.back, 0.35)
+			}
 		}
 	}
 	// In a chosen cell a link's colour is hard to read; the foot has the link.
 	if _, ok := d.Link(row, col); ok && !chosen {
-		ink = c.Accent
+		if ink = c.Accent; cell.back != c.Panel {
+			ink = theme.ReadableOn(cell.back, ink)
+		}
 	}
 	room := w - 2*cellPad
 	n, _ := r.MeasureTextSize(f, s, textPx)
 	if d.sheet != nil && !right { // on over what is empty, as in a spreadsheet
-		for next := col + 1; n > room && next < d.Cols && d.raw(row, next) == ""; next++ {
+		for next := col + 1; n > room && next < d.Cols && d.raw(row, next) == "" && (v.white || d.look(row, next).Fill == look.Fill); next++ {
 			room += v.widths[next]
 		}
 	}
@@ -639,28 +675,30 @@ func (v *view) drawText(r *render.Renderer2D, f *render.Font, row, col int, x, y
 
 // drawMerged draws the merged cells of a row that shows, without the lines
 // between them.
-func (v *view) drawMerged(r *render.Renderer2D, f *render.Font, i int, y float32) {
+func (v *view) drawMerged(r *render.Renderer2D, f *render.Font, p part, i int, y float32) {
 	row := int(v.order[i])
 	if v.data.sheet == nil {
 		return
 	}
-	c := v.s.Colors()
 	a, b := v.block()
 	for _, m := range v.data.sheet.merged[int32(row)] {
-		x, w := v.colAt(int(m.from)), float32(0)
+		x, w := v.start(p, int(m.from)), float32(0)
 		for _, n := range v.widths[m.from : m.to+1] {
 			w += n
 		}
-		if x+w <= v.rect.X+v.left || x >= v.rect.X+v.rect.W {
+		if x+w <= p.x || x >= p.x+p.w {
 			continue
 		}
-		back := c.Panel
-		if v.on && i >= a.row && i <= b.row && int(m.to) >= a.col && int(m.from) <= b.col {
-			back = c.RowFocus
-		}
-		r.FillRect(x, v.rect.Y+headH+float32(float64(i)*rowH-v.y), w-1, rowH-1, back)
-		v.drawText(r, f, row, int(m.from), x, y, w, back != c.Panel)
+		chosen := v.on && i >= a.row && i <= b.row && int(m.to) >= a.col && int(m.from) <= b.col
+		r.FillRect(x, v.rect.Y+headH+float32(float64(i)*rowH-v.y), w-1, rowH-1, v.shade(v.data.look(row, int(m.from)), chosen).back)
+		v.drawText(r, f, row, int(m.from), x, y, w, chosen)
 	}
+}
+
+// chose is whether a cell is among the chosen ones.
+func (v *view) chose(row, col int) bool {
+	a, b := v.block()
+	return v.on && row >= a.row && row <= b.row && col >= a.col && col <= b.col
 }
 
 func arrow(r *render.Renderer2D, x, y float32, down bool, c ui.RGBA) {
@@ -778,8 +816,8 @@ func (v *view) foot(c workbench.Colors, at, note string) ui.Element {
 		foot.Children(v.small("Not read again: "+v.err, c.Red))
 	case v.busy:
 		foot.Children(v.small("Sorting...", c.Muted))
-	case v.data.sheet != nil && v.data.sheet.hidden != "" && at == "":
-		foot.Children(v.small(v.data.sheet.hidden, c.Muted))
+	case v.data.sheet != nil && v.data.sheet.quiet != "" && at == "":
+		foot.Children(v.small(v.data.sheet.quiet, c.Muted).Truncate())
 	}
 	if note != "" { // it counts more than the cell, which can be seen above
 		return foot.Children(workbench.Icon("warning", 14, c.Yellow), v.small(note, c.Text).Truncate())
@@ -830,6 +868,9 @@ func (v *view) bar(c workbench.Colors) ui.Element {
 		row.Children(kind)
 	}
 	if v.sheet != "" {
+		if v.colored() {
+			row.Children(v.button("Colours", !v.white, "The colours that the file has for its cells", v.switchColors))
+		}
 		return row.Children(v.button("Titles", v.head >= 0, "Which row has the columns' titles", v.chooseTitles))
 	}
 	row.Children(

@@ -46,6 +46,7 @@ type Book struct {
 	zip      *zip.Reader
 	strings  []string
 	formats  []*format // of each style
+	looks    []Look    // the same
 	date1904 bool
 }
 
@@ -80,6 +81,7 @@ type Cell struct {
 type Row struct {
 	Number int // from 1
 	Cells  []Cell
+	Paint  Paint
 }
 
 // Place is a cell; both are from 0.
@@ -110,8 +112,16 @@ type Sheet struct {
 	Links  map[Place]Link
 	Merged []Area
 
-	Frozen int // rows that stay in view at the top
-	Filter int // the row with the filter's buttons, from 1; 0 for none
+	Frozen     int // rows that stay in view at the top
+	FrozenCols int // columns that do at the left
+	Filter     int // the row with the filter's buttons, from 1; 0 for none
+
+	// Cols are the colours of whole columns, for rows and cells that have none
+	// of their own.
+	Cols []Span
+	// Rules says that the file also colours cells by rules, which are not
+	// worked out here.
+	Rules bool
 
 	HiddenRows, HiddenCols int
 	// NoResult counts formulas without a stored result; the first is First.
@@ -159,17 +169,25 @@ func Open(ctx context.Context, data []byte) (*Book, error) {
 	if err := b.workbook(ctx, home, rels); err != nil {
 		return nil, err
 	}
+	parts := map[string]string{}
 	for _, r := range rels {
-		if r.outside {
-			continue
+		if !r.outside {
+			parts[r.kind[strings.LastIndexByte(r.kind, '/')+1:]] = r.target
 		}
-		switch r.kind[strings.LastIndexByte(r.kind, '/')+1:] {
-		case "sharedStrings":
-			err = b.readStrings(ctx, r.target)
-		case "styles":
-			err = b.readStyles(ctx, r.target)
+	}
+	if p := parts["sharedStrings"]; p != "" {
+		if err := b.readStrings(ctx, p); err != nil {
+			return nil, err
 		}
-		if err != nil {
+	}
+	var theme []Color
+	if p := parts["theme"]; p != "" {
+		if theme, err = b.readTheme(ctx, p); err != nil && ctx.Err() != nil {
+			return nil, err // otherwise only colours are missing
+		}
+	}
+	if p := parts["styles"]; p != "" {
+		if err := b.readStyles(ctx, p, theme); err != nil {
 			return nil, err
 		}
 	}
@@ -347,14 +365,21 @@ func escaped(s string) (r rune, size int) {
 	return rune(n), 7
 }
 
-func (b *Book) readStyles(ctx context.Context, part string) error {
+func (b *Book) readStyles(ctx context.Context, part string, theme []Color) error {
 	f := b.file(part)
 	if f == nil {
 		return nil
 	}
 	codes, cells := map[int]string{}, false
 	made := map[int]*format{}
+	// A file's own colours by number stand at the end, after what uses them.
+	first := styles{}
+	if err := walk(ctx, f, func(tag string, a attrs) error { first.open(tag, a); return nil }, func(tag string) error { first.close(tag); return nil }, nil); err != nil {
+		return err
+	}
+	x := styles{palette: palette{theme: theme, indexed: first.indexed}}
 	return walk(ctx, f, func(tag string, a attrs) error {
+		x.open(tag, a)
 		switch tag {
 		case "numFmt":
 			if id, err := strconv.Atoi(a.get("numFmtId")); err == nil && len(codes) < maxStyles {
@@ -375,9 +400,11 @@ func (b *Book) readStyles(ctx context.Context, part string) error {
 				made[id] = parseFormat(code)
 			}
 			b.formats = append(b.formats, made[id])
+			b.looks = append(b.looks, x.look(a))
 		}
 		return nil
 	}, func(tag string) error {
+		x.close(tag)
 		if tag == "cellXfs" {
 			cells = false
 		}
@@ -419,9 +446,10 @@ type reader struct {
 	s    *Sheet
 	rels map[string]relation
 
-	row   Row
-	cells int
-	full  bool
+	row    Row
+	corner Place // the first cell in view
+	cells  int
+	full   bool
 
 	at      Place // of the cell
 	in      bool  // in a cell
@@ -444,17 +472,32 @@ func (r *reader) open(tag string, a attrs) error {
 		}
 		r.row = Row{Number: n}
 		r.at = Place{n - 1, -1}
+		if yes(a.get("customFormat")) {
+			n, _ := strconv.Atoi(a.get("s"))
+			r.row.Paint.Rest, r.row.Paint.All = r.b.look(n), true
+		}
 		if yes(a.get("hidden")) {
 			r.s.HiddenRows++
 		}
 	case "col":
-		if yes(a.get("hidden")) {
-			from, _ := strconv.Atoi(a.get("min"))
-			to, _ := strconv.Atoi(a.get("max"))
-			if from = max(from, 1); to >= from && from <= MaxCols {
-				r.s.HiddenCols += min(to, MaxCols) - from + 1
-			}
+		from, _ := strconv.Atoi(a.get("min"))
+		to, _ := strconv.Atoi(a.get("max"))
+		if from, to = max(from, 1), min(to, MaxCols); to < from {
+			break
 		}
+		if yes(a.get("hidden")) {
+			r.s.HiddenCols += to - from + 1
+		}
+		n, _ := strconv.Atoi(a.get("style"))
+		if l, last := r.b.look(n), len(r.s.Cols)-1; l != (Look{}) && (last < 0 || int(r.s.Cols[last].To) < from-1) {
+			r.s.Cols = append(r.s.Cols, Span{int32(from - 1), int32(to - 1), l})
+		}
+	case "sheetView":
+		if p, ok := place(a.get("topLeftCell")); ok {
+			r.corner = p
+		}
+	case "conditionalFormatting":
+		r.s.Rules = true
 	case "c":
 		r.in, r.formula, r.valued, r.kind = true, false, false, a.get("t")
 		r.value, r.source, r.inside = r.value[:0], r.source[:0], ""
@@ -472,8 +515,12 @@ func (r *reader) open(tag string, a attrs) error {
 		r.inside = tag
 	case "pane":
 		if st := a.get("state"); st == "frozen" || st == "frozenSplit" {
+			// They are counted from the first cell in view.
 			if n, err := strconv.ParseFloat(a.get("ySplit"), 64); err == nil && n > 0 && n < 1000 {
-				r.s.Frozen = int(n)
+				r.s.Frozen = r.corner.Row + int(n)
+			}
+			if n, err := strconv.ParseFloat(a.get("xSplit"), 64); err == nil && n > 0 && n < 1000 {
+				r.s.FrozenCols = min(r.corner.Col+int(n), MaxCols)
 			}
 		}
 	case "autoFilter":
@@ -557,9 +604,10 @@ func (r *reader) endRow() {
 			slices.SortStableFunc(l, by)
 		}
 		l = slices.CompactFunc(l, func(a, b Cell) bool { return a.Col == b.Col })
-		r.s.Rows = append(r.s.Rows, Row{r.row.Number, slices.Clip(l)})
+		r.row.Cells, r.row.Paint.Spans = slices.Clip(l), slices.Clip(r.row.Paint.Spans)
+		r.s.Rows = append(r.s.Rows, r.row)
 	}
-	r.row.Cells = nil
+	r.row.Cells, r.row.Paint = nil, Paint{}
 	if len(r.s.Rows) >= maxRows || r.cells >= maxCells {
 		r.full = true // what follows the cells is still of use
 	}
@@ -576,6 +624,10 @@ func (r *reader) keep() {
 	if r.cells++; r.cells > maxCells {
 		r.s.Cut, r.full = true, true
 		return
+	}
+	// A cell without a look of its own counts where its row or column has one.
+	if l := r.b.look(r.style); l != (Look{}) || r.row.Paint.All || len(r.s.Cols) > 0 {
+		r.row.Paint.add(int32(r.at.Col), l)
 	}
 	c, ok := r.cell()
 	if !ok {
