@@ -462,6 +462,8 @@ func TestBroken(t *testing.T) {
 		"faces with a gap":           func(p *Part) { p.Faces[1].From++ },
 		"faces past the end":         func(p *Part) { p.Faces[5].To += 9 },
 		"faces that leave some out":  func(p *Part) { p.Faces = p.Faces[:4] },
+		"ends that are not its own":  func(p *Part) { p.Ends = [2]Point{{0, 0, 0}, {2, 1, 1}} },
+		"ends that are no numbers":   func(p *Part) { p.Ends[1].X = math.NaN() },
 		"an edge far away":           func(p *Part) { p.Edges[0].Points[1][0] = float32(math.Inf(1)) },
 	} {
 		m := good()
@@ -471,6 +473,11 @@ func TestBroken(t *testing.T) {
 		}
 	}
 	m := good()
+	m.Parts[0].Ends = [2]Point{{-0.001, 0, 0}, {1, 1, 1.001}}
+	if s, err := newScene(m); err != nil || s.box != (box{m.Parts[0].Ends[0], m.Parts[0].Ends[1]}) {
+		t.Errorf("exact ends: %v, %v", s, err)
+	}
+	m = good()
 	m.Parts[0].Triangles = make([][3]uint32, maxTriangles+1)
 	m.Parts[0].Faces = nil
 	if _, err := newScene(m); !errors.Is(err, ErrMany) {

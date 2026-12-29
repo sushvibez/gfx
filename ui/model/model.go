@@ -87,6 +87,10 @@ type Part struct {
 	Faces []Face
 	Edges []Edge
 	Facts []Fact
+	// Ends are the corners of the box that the body fills exactly, from
+	// Model.Origin, where the mesh only comes close to it: the part's size.
+	// Without them (both are the same) the mesh says it.
+	Ends [2]Point
 }
 
 // Fact is a line of text about the model.
@@ -304,6 +308,13 @@ func (s *scene) part(i int) error {
 		}
 		out.edges[j] = b
 		out.box = out.box.union(b)
+	}
+	if e := (box{p.Ends[0], p.Ends[1]}); e.lo != e.hi && !out.box.empty() {
+		slack := 0.02 * out.box.radius()
+		if !(e.lo.sub(out.box.lo).len() <= slack && e.hi.sub(out.box.hi).len() <= slack) {
+			return bad
+		}
+		out.box = e
 	}
 	s.box = s.box.union(out.box)
 	return nil
