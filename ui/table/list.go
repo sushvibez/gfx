@@ -37,6 +37,10 @@ type Kind struct {
 	// Lacks says in a sentence what is missing in a table with these titles,
 	// which are nil if it has none, and "" if nothing is.
 	Lacks func(titles []string) string
+	// Sure says whether the titles alone make a table one, for files that
+	// neither the user nor their name says anything of. If not, the button
+	// only offers it. nil: whenever nothing is missing.
+	Sure func(titles []string) bool
 	// New makes what reads a file, for as long as the user wants it.
 	New func(t *Table) List
 }
@@ -130,8 +134,12 @@ func (v *view) kindOf(titles []string) (kind *Kind, fits []*Kind, lacks string) 
 		kind = said
 	case said != nil:
 		return nil, fits, said.Lacks(titles)
-	case len(fits) > 0:
-		kind = fits[0]
+	default:
+		for _, k := range fits {
+			if k.Sure == nil || k.Sure(titles) {
+				return k, fits, ""
+			}
+		}
 	}
 	return kind, fits, ""
 }

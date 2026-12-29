@@ -52,7 +52,7 @@ func lacks(title string) func([]string) string {
 // What a file is: the user's choice, then its name, then its columns.
 func TestKinds(t *testing.T) {
 	list := []Kind{{ID: "prices", Name: "Prices", Ends: []string{".prices.csv", ".prices.tsv"}, Lacks: lacks("Price")},
-		{ID: "plan", Name: "Plan", Ends: []string{".plan.csv"}, Lacks: lacks("Start")}}
+		{ID: "plan", Name: "Plan", Ends: []string{".plan.csv"}, Lacks: lacks("Start"), Sure: func(titles []string) bool { return !slices.Contains(titles, "Stop") }}}
 	for _, c := range []struct{ name, choice, titles, kind, lacks string }{
 		{"a.csv", "", "Name", "", ""},
 		{"a.csv", "", "Price", "prices", ""},
@@ -66,6 +66,10 @@ func TestKinds(t *testing.T) {
 		{"plan.csv", "", "Name", "", ""},
 		{"a.csv", "plan", "Price", "", "Start"},
 		{"a.csv", "gone", "Price", "prices", ""},
+		{"a.csv", "", "Start", "plan", ""},
+		{"a.csv", "", "Start,Stop", "", ""},
+		{"a.csv", "plan", "Start,Stop", "plan", ""},
+		{"a.plan.csv", "", "Start,Stop", "plan", ""},
 	} {
 		var titles []string
 		if c.titles != "" {
