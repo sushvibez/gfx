@@ -90,6 +90,8 @@ type RowList struct {
 
 	list ui.ListState
 	rows []Row
+	// The Keys of the last click and of the one before.
+	last, before any
 	// How wide the widest row is, of those that were looked at, and what
 	// says that the rows are others now.
 	widest float32
@@ -361,13 +363,18 @@ func (l *RowList) View(dbl bool) ui.Element {
 		box.OnClick(func() {
 			l.take()
 			l.Selected = r.Key
+			l.before, l.last = l.last, r.Key
 			if !dbl {
 				l.activate(r)
 			}
 			s.Redraw()
 		})
 		if dbl {
-			box.OnDoubleClick(func() { l.activate(r) })
+			box.OnDoubleClick(func() {
+				if l.before == r.Key { // else another row has come to this place between the clicks
+					l.activate(r)
+				}
+			})
 		}
 		if l.drag != nil {
 			box.OnPointer(func(x, y float32, ph ui.DragPhase) { l.drag(&r, x, y, ph) })

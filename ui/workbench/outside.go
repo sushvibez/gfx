@@ -35,12 +35,14 @@ func (s *Workbench) ShowOutside(path string) {
 	}
 }
 
-func showLabel() string {
+func managerName() string {
 	if runtime.GOOS == "windows" {
-		return "Show in Explorer"
+		return "Explorer"
 	}
-	return "Show in the file manager"
+	return "the file manager"
 }
+
+func showLabel() string { return "Show in " + managerName() }
 
 // outsideItems are the ways to a file's contents through other programs. A
 // file that would be run is not offered to be opened.
