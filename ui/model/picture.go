@@ -1,6 +1,8 @@
 package model
 
 import (
+	"math"
+
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/gpu"
 	"github.com/sushvibez/gfx/ui"
@@ -144,6 +146,107 @@ func (p *Picture) From(q *Picture) {
 	}
 	p.v.home, p.v.fit = false, false
 	p.v.look(q.v.cam)
+}
+
+// Side is where a model is seen from.
+type Side struct{ yaw, pitch float64 }
+
+// side is one of the viewer's, by its angles in degrees.
+func side(yaw, pitch float64, yUp bool) Side {
+	if !yUp {
+		yaw -= 90
+	}
+	return Side{yaw * math.Pi / 180, pitch * math.Pi / 180}
+}
+
+// Side is where the picture is seen from now.
+func (p *Picture) Side() Side {
+	if v := p.v; !v.home {
+		return Side{v.cam.yaw, v.cam.pitch}
+	}
+	return side(sides[0].yaw, sides[0].pitch, p.v.cam.yUp)
+}
+
+// Turn sees the model from a side, with the same place in the middle.
+func (p *Picture) Turn(s Side) {
+	v := p.v
+	if v.scene == nil {
+		return
+	}
+	if v.home { // the first look, before it has a size
+		v.home, v.fit = false, true
+	}
+	c := v.cam
+	c.yaw, c.pitch = s.yaw, s.pitch
+	v.look(c)
+}
+
+// maxSeen is how many places of the marks are looked at from each side.
+const maxSeen = 60
+
+// SeenFrom finds a side from which the most of some faces and parts is seen: now if that
+// is about as good as any, else one of the corners. It takes a while in a large
+// model, so it is for the time before the picture is shown.
+func (m *Ready) SeenFrom(l []Marked, now Side) Side {
+	s := m.s
+	type spot struct {
+		ref
+		at, n Point // n is as long as the triangle is large
+	}
+	var spots []spot
+	count := 0
+	each := func(do func(part int, face int32, tri [3]uint32)) {
+		for _, x := range l {
+			if x.Part < 0 || x.Part >= len(s.parts) {
+				continue
+			}
+			for _, c := range s.parts[x.Part].chunks {
+				if x.Face < 0 || int(c.face) == x.Face {
+					for _, t := range s.m.Parts[x.Part].Triangles[c.from:c.to] {
+						do(x.Part, c.face, t)
+					}
+				}
+			}
+		}
+	}
+	each(func(int, int32, [3]uint32) { count++ })
+	i := 0
+	each(func(part int, face int32, t [3]uint32) {
+		if i++; i%(count/maxSeen+1) != 0 && count > 1 {
+			return
+		}
+		p := s.m.Parts[part].Points
+		a, b, c := wide(p[t[0]]), wide(p[t[1]]), wide(p[t[2]])
+		spots = append(spots, spot{ref{int32(part), face, -1}, a.add(b).add(c).mul(1.0 / 3), b.sub(a).cross(c.sub(a))})
+	})
+	shows := make([]bool, len(s.parts))
+	for i := range shows {
+		shows[i] = !s.m.Parts[i].Hidden
+	}
+	far := 2*s.box.radius() + 1
+	seen := func(d Side) (sum float64) {
+		c := camera{yaw: d.yaw, pitch: d.pitch, yUp: s.m.YUp}
+		_, _, back := c.axes()
+		for _, x := range spots {
+			area := math.Abs(x.n.dot(back))
+			if area == 0 {
+				continue
+			}
+			if h, ok := s.surface(ray{x.at.add(back.mul(far)), back.mul(-1)}, shows); ok && (h.ref == x.ref || math.Abs(h.along-far) < 1e-4*far) {
+				sum += area
+			}
+		}
+		return sum
+	}
+	best, most := now, seen(now)*1.5
+	for _, pitch := range []float64{28, -28} {
+		for _, yaw := range []float64{35, -35, 145, -145} {
+			if d := side(yaw, pitch, s.m.YUp); seen(d) > most*1.001 {
+				best, most = d, seen(d)
+			}
+		}
+	}
+	return best
 }
 
 // follow has the others see what this one does.
