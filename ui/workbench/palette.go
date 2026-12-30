@@ -62,6 +62,7 @@ func (s *Workbench) paletteItems() []paletteItem {
 		}
 		out = append(out, paletteItem{title: c.name(), icon: c.Icon, keys: s.keymap.Text(id), run: c.Run})
 	}
+	out = append(out, s.paneItems()...)
 	for _, g := range s.layout.Groups() {
 		for _, id := range g.Tabs {
 			if s.known(id) {
@@ -73,6 +74,41 @@ func (s *Workbench) paletteItems() []paletteItem {
 		if s.project == "" || !SamePath(p, s.project) {
 			out = append(out, paletteItem{title: p, detail: "Project", icon: "projects", run: func() { s.OpenProject(p) }})
 		}
+	}
+	return out
+}
+
+// paneItems is what the tab in front has in its menus, and its other commands.
+func (s *Workbench) paneItems() []paletteItem {
+	h := s.panes[s.frontTab()]
+	if h == nil {
+		return nil
+	}
+	var out []paletteItem
+	var add func(items []MenuItem, of string)
+	add = func(items []MenuItem, of string) {
+		for _, it := range items {
+			switch {
+			case it.Disabled || it.Label == "":
+			case it.Items != nil:
+				add(it.Items, of)
+			case it.Run != nil:
+				keys, detail := it.Keys, it.Detail
+				if detail == "" && keys == "" {
+					detail = of
+				}
+				out = append(out, paletteItem{title: it.Label, detail: detail, icon: it.Icon, keys: keys, run: it.Run})
+			}
+		}
+	}
+	if m, ok := h.pane.(Menuer); ok {
+		_, menus := m.Menus()
+		for _, m := range menus {
+			add(m.Items(), m.Title)
+		}
+	}
+	if c, ok := h.pane.(Commander); ok {
+		add(c.Commands(), "")
 	}
 	return out
 }

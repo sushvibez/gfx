@@ -30,6 +30,42 @@ func (w *window) titles() (list []string) {
 	return list
 }
 
+func (p *sheet) Commands() []MenuItem {
+	return []MenuItem{{Label: "Count the shapes", Detail: "Shapes", Run: func() { p.ran = "count" }}, {Label: "Not now", Disabled: true, Run: func() {}}}
+}
+
+// TestPaneCommands: the command search has what is in the menus of the tab in front, and
+// its other commands.
+func TestPaneCommands(t *testing.T) {
+	p := &sheet{}
+	w := open(t, Options{})
+	w.register(Tool{ID: "drawing", Title: "Drawing", New: func(Context) (Pane, error) { return p, nil }})
+	find := func(q string) []paletteItem {
+		w.s.openPalette()
+		w.s.palette.input.Text.Set(q)
+		w.s.filterPalette()
+		return slices.Clone(w.s.palette.hits)
+	}
+	if h := find("Do styles"); len(h) != 0 {
+		t.Errorf("without the tab: %+v", h)
+	}
+	w.s.closePalette()
+	w.s.Open("drawing")
+	w.frame()
+	for q, want := range map[string]string{"Do styles": "styles", "Count the": "count"} {
+		h := find(q)
+		if len(h) != 1 {
+			t.Fatalf("%s: %+v", q, h)
+		}
+		if w.s.pickPalette(0); p.ran != want {
+			t.Errorf("%s ran %q", q, p.ran)
+		}
+	}
+	if h := find("Not now"); len(h) != 0 {
+		t.Errorf("a disabled one: %+v", h)
+	}
+}
+
 // TestLend: a tool window that is lent its side leaves it to the one before,
 // unless the user has had a say meanwhile.
 func TestLend(t *testing.T) {

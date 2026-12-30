@@ -95,6 +95,10 @@ type (
 	Menuer interface {
 		Menus() (group string, menus []Menu)
 	}
+	// Commander has commands for the command search, while it is the tab in
+	// front. What is in a Menuer's menus is found there anyhow, except for
+	// disabled items: this is for the rest.
+	Commander interface{ Commands() []MenuItem }
 	// Busier names work that closing the pane would stop ("an export is
 	// running"), or "". The workbench asks before it closes such a pane, or the
 	// window.
