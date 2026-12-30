@@ -440,6 +440,7 @@ func (s *Workbench) openProject(path string) {
 	s.gone.stop()
 	s.unwatch()
 	s.dropInner()
+	s.saveCommits()
 	s.project, s.focus, s.git, s.names = path, "", gitState{}, fileNames{} // unwatch has ended the old list
 	s.gitAsk, s.gitAsked, s.lent, s.commitTexts, s.commitText, s.since = nil, nil, nil, nil, nil, nil
 	s.here = gitChoice{dir: path}
@@ -895,7 +896,7 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 				s.Refresh() // other programs had their turn
 				s.askSystem(false)
 			} else {
-				s.saveNotes()
+				s.saveTyped()
 			}
 		}
 	}

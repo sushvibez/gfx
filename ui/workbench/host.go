@@ -241,7 +241,7 @@ func (s *Workbench) Close() error {
 	s.watch.none = true // from here on
 	s.unwatch()
 	err := s.closePanesOf("")
-	s.saveNotes()
+	s.saveTyped()
 	list := s.onClose
 	s.onClose = nil
 	for _, f := range slices.Backward(list) {

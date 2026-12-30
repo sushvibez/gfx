@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -19,6 +20,57 @@ type commitForm struct {
 	staged  bool // it is of what is staged, not of the ticked files
 	ticked  map[string]bool
 	list    ui.ListState
+}
+
+// commitsFile has the messages whose commits were not made yet.
+const commitsFile = "commits.json"
+
+// messageOf is the message that is being written for a repository, begun with
+// what was left of it when the window was closed.
+func (s *Workbench) messageOf(dir string) *ui.InputState {
+	key := pathKey(dir)
+	if s.commitTexts[key] == nil {
+		if s.commitTexts == nil {
+			s.commitTexts = map[string]*ui.InputState{}
+		}
+		var kept map[string]string
+		_ = s.cfg.read(commitsFile, &kept) // else it begins empty
+		s.commitTexts[key] = ui.NewInput(kept[key]).Multiline()
+	}
+	return s.commitTexts[key]
+}
+
+// saveCommits keeps the messages for the next window, those that were sent
+// not any more.
+func (s *Workbench) saveCommits() {
+	if len(s.commitTexts) == 0 || s.cfg.dir == "" {
+		return
+	}
+	kept := map[string]string{}
+	_ = s.cfg.read(commitsFile, &kept) // of other projects
+	was := maps.Clone(kept)
+	for key, in := range s.commitTexts {
+		if text := in.Text.Get(); strings.TrimSpace(text) != "" {
+			if kept == nil {
+				kept = map[string]string{}
+			}
+			kept[key] = text
+		} else {
+			delete(kept, key)
+		}
+	}
+	if maps.Equal(kept, was) {
+		return
+	}
+	if err := s.cfg.write(commitsFile, kept); err != nil {
+		s.Say("The message of the commit is not kept for the next start: " + reason(err))
+	}
+}
+
+// saveTyped keeps what was typed and has no file of the user's.
+func (s *Workbench) saveTyped() {
+	s.saveNotes()
+	s.saveCommits()
 }
 
 // gitCommit reads what there is to commit, and asks for the message.
@@ -56,14 +108,7 @@ func (s *Workbench) askCommit(dir string, w git.Work, was *commitForm, wrong str
 		s.tell(title, why)
 		return
 	}
-	key := pathKey(dir)
-	if s.commitTexts[key] == nil {
-		if s.commitTexts == nil {
-			s.commitTexts = map[string]*ui.InputState{}
-		}
-		s.commitTexts[key] = ui.NewInput("").Multiline()
-	}
-	s.commitText = s.commitTexts[key]
+	s.commitText = s.messageOf(dir)
 	f := &commitForm{dir: dir, work: w, message: s.commitText, staged: len(w.Staged) > 0, ticked: map[string]bool{}}
 	for _, x := range w.Files {
 		f.ticked[x.Path] = x.Status != '?' // a new file may be there by mistake
@@ -87,7 +132,7 @@ func (s *Workbench) askCommit(dir string, w git.Work, was *commitForm, wrong str
 		}
 		return ""
 	}
-	d.run = func() { s.commit(f) }
+	d.run, d.undo = func() { s.commit(f) }, s.saveCommits
 }
 
 // files are the ticked ones.
@@ -116,6 +161,7 @@ func (s *Workbench) commit(f *commitForm) {
 				if strings.TrimSpace(f.message.Text.Get()) == message {
 					f.message.SetText("")
 				}
+				s.saveCommits()
 				s.Say("Committed to " + f.work.Branch + in + ": " + oneLine(subject, 90))
 			}, repo.Commit(f.work, message, files)
 		}})

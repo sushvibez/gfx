@@ -210,6 +210,7 @@ more methods:
 | `Workbench.OnClose`, `Shown`, `Choose`, `Prompt`, `ChooseFolder` | to free what belongs to a project; whether it is the one that shows; a question with several answers beside Cancel; one that is answered with a line of text, or with a folder |
 | `Workbench.OnProject` | a call after the project folder has changed (never in a `Window`) |
 | `Filer` | for a pane that shows a file it chose itself: its tab closes when the file is deleted and does not come back within two seconds, but not over unsaved work of the tool's `Keeper` |
+| `FileFollower` | for a `Filer`: it is told when that file may have changed on disk, also behind another tab |
 | `Workbench.FilesChanged` | the Files tool reads the open folders again, after the program has written there. Not needed where the system tells of changes (Windows, Linux): the tree, open files, the Git window and the notes of the project that shows follow them by themselves (`core/watch`) |
 | `AddCommand` | the command palette, a shortcut, the title bar's run list (`Runner`) |
 | `FilesTool`, `ProjectsTool`, `ProblemsTool`, `GitTool` | ready-made tool windows, each added only if asked for; set `Keys`, `Slot` or `Open` on the result |
@@ -219,7 +220,8 @@ more methods:
 Keys go to the focused pane first, except shortcuts marked `Reserved`, which
 work over a terminal or a 3D view as well: keep them few. `ConfigDir` holds
 `settings.json`, `projects.json`, `keymap.json` (command id to shortcuts, the
-user's own) and `layouts/`, one file per project folder; nothing is written
+user's own), `commits.json` (messages of commits that were not made yet) and
+`layouts/`, one file per project folder; nothing is written
 into a project. A damaged layout file is set aside, and a pane whose tool is
 not registered keeps its place for the day it is.
 

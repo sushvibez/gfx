@@ -763,7 +763,7 @@ func (s *Workbench) leave() {
 	if s.app != nil && s.app.UI != nil {
 		s.app.UI.Focus(nil)
 	}
-	s.saveNotes()
+	s.saveTyped()
 	s.hidden = true
 	s.unwatch() // enter looks at everything again
 	for _, f := range s.onShow {
