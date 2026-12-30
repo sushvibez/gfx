@@ -94,8 +94,9 @@ type view struct {
 	colors  workbench.Colors
 
 	cam  camera
-	home bool // the first look at it is to come
-	fit  bool // it is to be made to fit
+	fits camera // the last that fitted the model
+	home bool   // the first look at it is to come
+	fit  bool   // it is to be made to fit
 	w, h float32
 	box  *ui.DivEl
 	rect ui.Rect
@@ -337,7 +338,12 @@ func (v *view) fitAll() {
 	c.center = b.center()
 	c.scale = min(float64(v.w)/2/across(r), float64(v.h)/2/across(u)) / 1.12
 	v.look(c)
+	v.fits = v.cam
 }
+
+// whole reports whether the model is seen as it was fitted: the user has not
+// moved it since.
+func (v *view) whole() bool { return v.home || v.fit || v.w >= 2 && v.cam == v.fits }
 
 // turnTo looks from a side; both angles are in degrees, 0 is the front.
 func (v *view) turnTo(yaw, pitch float64) {
@@ -436,6 +442,7 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 		v.paint, v.fresh = p, true
 	}
 	if v.rect = rect; rect.W != v.w || rect.H != v.h {
+		v.fit = v.whole() // what was seen whole stays so
 		v.w, v.h, v.dirty = rect.W, rect.H, true
 	}
 	if v.home {

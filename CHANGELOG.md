@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `ui/model`: a model that is seen whole stays whole when its picture gets another size; one that was moved is left where it is. `Picture.Whole` tells, `Picture.From` takes it over, and `Picture.LookAt` without `near` leaves a whole model alone unless the box would be tiny.
 - `ui/changes`: a list of what has changed between two states of something, with a sign and a colour for each kind, switches for the kinds, and what is of little weight in grey. `DrawSign` draws the signs for pictures beside it.
 - `ui/model`: `Picture` is a model in a pane that shows more than that: without buttons, with faces and parts marked in a colour, a call for a click on a face, `LookAt` for a box, `SeenFrom` for a side from which something is seen, and several that are seen from the same place (`Together`). `Prepare` makes a model ready beside the UI.
 - `ui/workbench`: `SetDiffer` names a tool that shows what changed in a kind of file in its own way, wherever the lines would be compared for others; `ShowTextDiff` still shows the lines. `OpenDiff` and `DiffTitle` are for the panes of such a tool (`Differ`). The file tree's menu of a changed file has "Compare with the last commit". `ui/git`: `Repo.Sides` gives the two states of a difference, from which whole files are read without checking anything out.

@@ -119,6 +119,10 @@ func (p *Picture) Look(of func(part int) Look) {
 // Fit shows the whole model.
 func (p *Picture) Fit() { p.v.fitAll() }
 
+// Whole reports whether the model is seen as it was fitted, and nobody has
+// moved it since. It then stays fitted when the picture's size changes.
+func (p *Picture) Whole() bool { return p.v.whole() }
+
 // Box is the box around some faces and parts, from the model's origin; ok is
 // false for none.
 func (p *Picture) Box(l []Marked) (lo, hi Point, ok bool) {
@@ -146,10 +150,11 @@ func (p *Picture) Box(l []Marked) (lo, hi Point, ok bool) {
 
 // LookAt brings a box to the middle, from the side that the viewer is on. With
 // near it fills the part of the picture that share says (0.5 is half of it);
-// else the zoom stays, unless the box would be tiny or not fit.
+// else the zoom stays, unless the box would be tiny or not fit. Without near a
+// model that is seen whole is left as it is, unless the box would be tiny.
 func (p *Picture) LookAt(lo, hi Point, share float64, near bool) {
 	v := p.v
-	if v.scene == nil || v.w < 2 || v.h < 2 || v.home {
+	if v.scene == nil || v.w < 2 || v.h < 2 || v.home || v.fit && !near {
 		p.later = func() { p.LookAt(lo, hi, share, near) }
 		v.touch()
 		return
@@ -160,17 +165,21 @@ func (p *Picture) LookAt(lo, hi Point, share float64, near bool) {
 	k := share * float64(min(v.w, v.h)) / max(2*b.radius(), 1e-3*v.room().radius(), 1e-9)
 	if near || k > 6*c.scale || k*0.9/share < c.scale {
 		c.scale = k
+	} else if v.whole() {
+		return
 	}
+	v.fit = false
 	v.look(c)
 }
 
-// From sees the model from where another picture does.
+// From sees the model from where another picture does, whole if that one is.
 func (p *Picture) From(q *Picture) {
 	if q.v.home || p.v.scene == nil {
 		return
 	}
-	p.v.home, p.v.fit = false, false
+	p.v.home = false
 	p.v.look(q.v.cam)
+	p.v.fit = q.v.whole()
 }
 
 // Side is where a model is seen from.

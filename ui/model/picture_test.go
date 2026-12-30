@@ -13,13 +13,20 @@ import (
 )
 
 // pair is a pane with two pictures that are seen from the same place.
-type pair struct{ a, b *Picture }
+type pair struct {
+	a, b *Picture
+	low  bool // with something else below
+}
 
 func (p *pair) ID() string      { return "pair" }
 func (p *pair) Title() string   { return "pair" }
 func (p *pair) SetFocused(bool) {}
 func (p *pair) View() ui.Element {
-	return ui.Div().Row().Grow().CrossFill().Children(p.a.View("before"), p.b.View("now"))
+	all := ui.Div().Col().Grow().CrossFill().Children(ui.Div().Row().Grow().CrossFill().Shrink().Children(p.a.View("before"), p.b.View("now")))
+	if p.low {
+		all.Children(ui.Div().CrossFill().H(400))
+	}
+	return all
 }
 func (p *pair) Encode3D(enc *gpu.CommandEncoder) error {
 	if err := p.a.Encode3D(enc); err != nil {
@@ -37,7 +44,7 @@ func TestPicture(t *testing.T) {
 	var p *pair
 	s := workbench.New(workbench.Options{Name: "tests", Project: t.TempDir(), Theme: "dark", Sync: true, Tools: []workbench.Tool{{
 		ID: "pair", Title: "pair", Icon: "file", Scene3D: true, Open: true, New: func(c workbench.Context) (workbench.Pane, error) {
-			p = &pair{NewPicture(c), NewPicture(c)}
+			p = &pair{a: NewPicture(c), b: NewPicture(c)}
 			Together(p.a, p.b)
 			return p, nil
 		}}}})
@@ -133,6 +140,51 @@ func TestPicture(t *testing.T) {
 	if r2, g2, b2 := pixel(top); r2 != r0 || g2 != g0 || b2 != b0 {
 		t.Errorf("not as before: %d %d %d", r2, g2, b2)
 	}
+
+	// A model that is seen whole stays so in a smaller window, and a part that
+	// is seen anyway moves nothing. One that was moved is left alone.
+	size := func(low bool) {
+		p.low = low
+		s.Redraw()
+		send()
+	}
+	inside := func() bool {
+		b := p.a.v.shownBox()
+		for i := range 8 {
+			q := Point{b.lo.X, b.lo.Y, b.lo.Z}
+			if i&1 != 0 {
+				q.X = b.hi.X
+			}
+			if i&2 != 0 {
+				q.Y = b.hi.Y
+			}
+			if i&4 != 0 {
+				q.Z = b.hi.Z
+			}
+			x, y := p.a.v.cam.toScreen(q, p.a.v.w, p.a.v.h)
+			if x < 0 || y < 0 || x > p.a.v.w || y > p.a.v.h {
+				return false
+			}
+		}
+		return true
+	}
+	if b, _, ok := p.a.Box([]Marked{{1, -1}}); !p.a.Whole() || !inside() || !ok {
+		t.Error("not whole at first")
+	} else if p.a.LookAt(b, b.add(Point{8, 8, 20}), 0.4, false); !p.a.Whole() {
+		t.Error("moved to a part that is seen")
+	}
+	size(true)
+	if !p.a.Whole() || !inside() || p.a.v.cam.scale >= cam.scale {
+		t.Errorf("lower: whole %v, inside %v, %v", p.a.Whole(), inside(), p.a.v.cam)
+	}
+	p.a.v.zoom(1.4, 50, 50)
+	moved := p.a.v.cam
+	size(false)
+	if p.a.Whole() || p.a.v.cam != moved {
+		t.Errorf("a moved model is moved again: %v, %v", p.a.v.cam, moved)
+	}
+	p.a.Fit()
+	send()
 
 	lo, hi, ok := p.a.Box([]Marked{{1, -1}})
 	if !ok || hi.Z != 25 || lo.Z != 0 {
