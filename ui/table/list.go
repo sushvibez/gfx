@@ -193,6 +193,9 @@ func (v *view) goTo(row, col int) {
 	} else {
 		v.to = cell{i, min(col, v.data.Cols-1)}
 		v.from = v.to
+		if v.hidden[v.to.col] { // it is asked for
+			v.unhide(v.to.col)
+		}
 		v.reveal()
 	}
 	v.s.Redraw()

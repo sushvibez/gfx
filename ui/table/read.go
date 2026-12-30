@@ -380,18 +380,23 @@ func (d *Data) Numbers(from int) []bool {
 // Order are the rows from a row on that have a text in them, in the order of
 // a column, -1 for the file's own. Empty cells come last either way.
 func (d *Data) Order(from, by int, down bool, find string) []int32 {
-	return d.order(from, by, down, listed{data: d, find: find}.keep(-1))
+	var one []sorted
+	if by >= 0 {
+		one = []sorted{{by, down}}
+	}
+	return d.order(from, one, listed{data: d, find: find}.keep(-1))
 }
 
-// order is Order for the rows that keep leaves.
-func (d *Data) order(from, by int, down bool, keep func(r int) bool) []int32 {
+// order is Order for the rows that keep leaves, by several columns: the next one
+// counts where those before are equal.
+func (d *Data) order(from int, by []sorted, keep func(r int) bool) []int32 {
 	var out []int32
 	for r := from; r < d.Rows(); r++ {
 		if keep(r) {
 			out = append(out, int32(r))
 		}
 	}
-	if by < 0 {
+	if len(by) == 0 {
 		return out
 	}
 	type key struct {
@@ -399,19 +404,26 @@ func (d *Data) order(from, by int, down bool, keep func(r int) bool) []int32 {
 		v      float64
 		number bool
 	}
-	// A workbook says of each cell what it is, so numbers can stand before
-	// the texts of the same column.
-	numbers := by < d.Cols && (d.sheet != nil || d.Numbers(from)[by])
-	keys := make(map[int32]key, len(out))
-	for _, r := range out {
-		k := key{s: strings.TrimSpace(d.Cell(int(r), by))}
-		if numbers {
-			k.v, k.number = d.Number(int(r), by)
-		}
-		keys[r] = k
+	var typed []bool
+	if d.sheet == nil {
+		typed = d.Numbers(from)
 	}
-	slices.SortStableFunc(out, func(a, b int32) int {
-		x, y := keys[a], keys[b]
+	columns := make([]map[int32]key, len(by))
+	for i, one := range by {
+		// A workbook says of each cell what it is, so numbers can stand before
+		// the texts of the same column.
+		numbers := one.by < d.Cols && (d.sheet != nil || typed[one.by])
+		keys := make(map[int32]key, len(out))
+		for _, r := range out {
+			k := key{s: strings.TrimSpace(d.Cell(int(r), one.by))}
+			if numbers {
+				k.v, k.number = d.Number(int(r), one.by)
+			}
+			keys[r] = k
+		}
+		columns[i] = keys
+	}
+	compare := func(x, y key, down bool) int {
 		if x.s == "" || y.s == "" {
 			return cmp.Compare(b2i(x.s == ""), b2i(y.s == ""))
 		}
@@ -428,6 +440,14 @@ func (d *Data) order(from, by int, down bool, keep func(r int) bool) []int32 {
 			return -n
 		}
 		return n
+	}
+	slices.SortStableFunc(out, func(a, b int32) int {
+		for i, keys := range columns {
+			if n := compare(keys[a], keys[b], by[i].down); n != 0 {
+				return n
+			}
+		}
+		return 0
 	})
 	return out
 }

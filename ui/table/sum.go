@@ -40,6 +40,9 @@ func (v *view) sum() string {
 	for i := a.row; i <= b.row; i++ {
 		row := int(v.order[i])
 		for c := a.col; c <= b.col; c++ {
+			if v.hidden[c] {
+				continue
+			}
 			s := strings.TrimSpace(v.data.Cell(row, c))
 			if s == "" {
 				continue

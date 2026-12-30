@@ -192,14 +192,7 @@ func (v *view) pressed(m app.MouseEvent) {
 		if m.X < r.X+v.left || m.X >= v.colAt(c)+v.widths[c] {
 			return
 		}
-		switch { // up, down, and the file's order again
-		case v.by != c:
-			v.sortBy(c, false)
-		case !v.down:
-			v.sortBy(c, true)
-		default:
-			v.sortBy(-1, false)
-		}
+		v.titlePressed(c, m.Shift)
 	case len(v.order) == 0 || float64(m.Y-r.Y-headH)+v.y >= v.contentH():
 		v.on = false
 		v.s.Redraw()
@@ -304,11 +297,10 @@ func (v *view) menu() {
 	}
 	items := []workbench.MenuItem{
 		{Label: "Copy", Keys: "Ctrl+C", Disabled: !v.on, Run: v.copy},
-		{Label: "Select all", Keys: "Ctrl+A", Run: v.selectAll}, {},
-		{Label: "Smallest first", Checked: v.by == c && !v.down, Run: func() { v.sortBy(c, false) }},
-		{Label: "Largest first", Checked: v.by == c && v.down, Run: func() { v.sortBy(c, true) }},
-		{Label: "The file's order", Checked: v.by < 0, Run: func() { v.sortBy(-1, false) }}}
-	items = append(append(items, v.filterMenu(c, !title)...), v.holdMenu(c)...)
+		{Label: "Select all", Keys: "Ctrl+A", Run: v.selectAll}}
+	for _, more := range [][]workbench.MenuItem{v.sortMenu(c), v.filterMenu(c, !title), v.holdMenu(c), v.hideMenu(c)} {
+		items = append(items, more...)
+	}
 	if s := strings.TrimSpace(v.current()); !title && s != "" && len(s) < 200 && !strings.ContainsAny(s, "\r\n") {
 		items = append(items, workbench.MenuItem{}, workbench.MenuItem{Label: "Only rows with this text", Run: func() {
 			v.q.SetText(s)
@@ -357,10 +349,14 @@ func (v *view) chosen(limit int) (text string, rows int, all bool) {
 		if rows > 0 {
 			out.WriteByte('\n')
 		}
-		for c := a.col; c <= b.col; c++ {
-			if c > a.col {
+		for c, some := a.col, false; c <= b.col; c++ {
+			if v.hidden[c] {
+				continue
+			}
+			if some {
 				out.WriteByte('\t')
 			}
+			some = true
 			s := v.data.Cell(int(v.order[i]), c)
 			if strings.ContainsAny(s, "\t\r\n\"") {
 				s = `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
@@ -381,6 +377,8 @@ func (v *view) copy() {
 	switch {
 	case all && rows > 1 && len(v.order) < v.data.Rows()-v.first():
 		v.s.Say(fmt.Sprintf("Copied %d rows: only those that show.", rows))
+	case all && v.across():
+		v.s.Say("Copied, without the hidden columns.")
 	case all:
 		v.s.Say("Copied.")
 	default:
@@ -436,7 +434,7 @@ func (v *view) HandleKey(ev app.KeyEvent) bool {
 			col = v.to.col
 			v.reveal()
 		}
-		v.openPick(col)
+		v.openPick(v.step(col, 1, v.step(col, -1, col)))
 		return true
 	}
 	if !ev.Down || ev.Alt || v.data == nil {
@@ -476,20 +474,20 @@ func (v *view) HandleKey(ev app.KeyEvent) bool {
 	case app.KeyDown:
 		to.row++
 	case app.KeyLeft:
-		to.col--
+		to.col = v.step(to.col-1, -1, to.col)
 	case app.KeyRight:
-		to.col++
+		to.col = v.step(to.col+1, 1, to.col)
 	case app.KeyPageUp:
 		to.row -= page
 	case app.KeyPageDown:
 		to.row += page
 	case app.KeyHome:
-		to.col = 0
+		to.col = v.step(0, 1, 0)
 		if ev.Ctrl {
 			to.row = 0
 		}
 	case app.KeyEnd:
-		to.col = last.col
+		to.col = v.step(last.col, -1, last.col)
 		if ev.Ctrl {
 			to.row = last.row
 		}

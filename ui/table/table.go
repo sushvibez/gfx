@@ -2,8 +2,8 @@
 //
 //	workbench.FileTool(table.Viewer(nil), table.Books(nil))
 //
-// Rows can be sorted and filtered, and cells copied. That changes what is
-// seen and never the file. Cells show the file's own text, in a workbook as
+// Rows can be sorted, by two columns, and filtered, columns hidden, and cells
+// copied. That changes what is seen and never the file. Cells show the file's own text, in a workbook as
 // it is formatted there.
 package table
 
@@ -93,6 +93,7 @@ type view struct {
 	added  summed
 	by     int // the column that it is sorted by, -1 for the file's order
 	down   bool
+	then   int // the column for rows that are equal in it, and one; 0 for none
 	find   string
 	q      *ui.InputState
 	done   asked // what order is for
@@ -100,6 +101,9 @@ type view struct {
 	widths []float32
 	wide   map[int]float32 // those that the user has set
 	hold   int             // columns that stay in view, and one; 0: as the file says
+	hidden map[int]bool    // columns that the user has taken out of view
+
+	thenDown bool
 
 	white   bool // without the file's colours
 	shades  map[shadeKey]shades
@@ -131,10 +135,12 @@ type asked struct {
 	from int
 	by   int
 	down bool
+	then int
 	find string
 	only *only
 
-	filters *filters
+	thenDown bool
+	filters  *filters
 }
 
 // FileMoved keeps what is seen: see workbench.FileMover.
@@ -189,17 +195,22 @@ func (v *view) take(read func(context.Context) (*Data, error)) {
 				v.err = "It could not be read: " + err.Error() + "."
 				return
 			}
+			titles := head
+			if v.said < 0 {
+				titles = -1
+			} else if i, ok := slices.BinarySearch(d.lines, uint32(v.said)); ok {
+				titles = i
+			}
+			if len(v.hidden) > 0 {
+				v.hidden = v.hiddenIn(d, titles)
+			}
 			if v.data == nil || v.data.Cols != d.Cols || v.data.Sep != d.Sep {
 				v.by, v.down, v.wide = -1, false, map[int]float32{}
+				v.then, v.thenDown = 0, false
 				v.picked = picked{}
 				v.x, v.y, v.hold = 0, 0, 0
 			}
-			v.data, v.numbers, v.head, v.widths, v.only = d, numbers, head, nil, nil
-			if v.said < 0 {
-				v.head = -1
-			} else if i, ok := slices.BinarySearch(d.lines, uint32(v.said)); ok {
-				v.head = i
-			}
+			v.data, v.numbers, v.head, v.widths, v.only = d, numbers, titles, nil, nil
 			if v.seek != nil {
 				v.goPlace(*v.seek)
 			}
@@ -254,14 +265,14 @@ func (v *view) sort() {
 	if v.data == nil || v.busy {
 		return
 	}
-	a := asked{v.data, v.first(), v.by, v.down, v.find, v.only, v.filters}
+	a := asked{data: v.data, from: v.first(), by: v.by, down: v.down, then: v.then, thenDown: v.thenDown, find: v.find, only: v.only, filters: v.filters}
 	if a == v.done {
 		return
 	}
 	v.busy = true
 	v.s.Background(func() func() {
 		fs, ended := a.filters.on(a.data, a.from)
-		order := a.data.order(a.from, a.by, a.down, listed{a.data, a.from, a.find, a.only, fs}.keep(-1))
+		order := a.data.order(a.from, a.sortings(), listed{a.data, a.from, a.find, a.only, fs}.keep(-1))
 		return func() {
 			v.busy = false
 			if v.data == nil { // closed
@@ -369,12 +380,15 @@ func (v *view) measure(r *render.Renderer2D, f *render.Font) {
 		}
 	}
 	for c := range v.widths {
+		if v.hidden[c] {
+			continue
+		}
 		if w, ok := v.wide[c]; ok {
 			v.widths[c] = w
 			continue
 		}
 		w, _ := r.MeasureTextSize(f, line(v.name(c)), textPx)
-		w += 14 + signW // for the arrow of the order and the sign of the filter
+		w += 14 + 8 + signW // for the arrow of the order, its number and the sign of the filter
 		for i := v.first(); i < last && w < usualW; i++ {
 			if _, wide := v.data.span(i, c); wide || alone[place{int32(i), int32(c)}] {
 				continue
@@ -426,7 +440,7 @@ func (v *view) columnAt(x float32) int {
 			return c
 		}
 	}
-	return len(v.widths) - 1
+	return v.step(len(v.widths)-1, -1, len(v.widths)-1)
 }
 
 // edgeAt is the column whose right edge is at a place in the titles, or -1.
@@ -441,7 +455,7 @@ func (v *view) edgeAt(x, y float32) int {
 		if c == n {
 			at -= float32(v.x)
 		}
-		if at += w; math.Abs(float64(x-at)) <= 4 && (c < n || at > border) {
+		if at += w; w > 0 && math.Abs(float64(x-at)) <= 4 && (c < n || at > border) {
 			return c
 		}
 	}
@@ -551,7 +565,7 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 		x := v.start(p, p.from)
 		for col := p.from; col < p.to; col++ {
 			w := v.widths[col]
-			if x+w > p.x && x < p.x+p.w {
+			if w > 0 && x+w > p.x && x < p.x+p.w {
 				for i := from; i < to; i++ {
 					if back := v.shade(v.data.look(int(v.order[i]), col), v.chose(i, col)).back; back != c.Panel {
 						r.FillRect(x, top(i), w, rowH, back)
@@ -570,7 +584,7 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 			x := v.start(p, p.from)
 			for col := p.from; col < p.to; col++ {
 				w := v.widths[col]
-				if x+w > p.x && x < p.x+p.w {
+				if w > 0 && x+w > p.x && x < p.x+p.w {
 					if _, wide := v.data.span(row, col); !wide {
 						v.drawText(r, f, row, col, x, top(i)+(rowH-th)/2, w, v.chose(i, col))
 					}
@@ -578,7 +592,7 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 				x += w
 			}
 		}
-		if v.on && v.to.row >= from && v.to.row < to {
+		if v.on && v.to.row >= from && v.to.row < to && v.widths[v.to.col] > 0 {
 			r.Quad(v.start(p, v.to.col), top(v.to.row), v.widths[v.to.col]-1, rowH-1, ui.RGBA{}, 0, 1, c.Accent)
 		}
 		r.PopClip()
@@ -606,14 +620,18 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 		x := v.start(p, p.from)
 		for col := p.from; col < p.to; col++ {
 			w := v.widths[col]
-			if x+w > p.x && x < p.x+p.w {
+			if w > 0 && x+w > p.x && x < p.x+p.w {
 				room := w - 2*cellPad
+				nth, down, by := v.placed(col)
 				if v.signed(col) {
 					room -= signW - 4
 					v.drawSign(r, c, col, x+w, rect.Y+headH/2)
 				}
-				if col == v.by {
+				if by {
 					room -= 14
+				}
+				if nth > 0 {
+					room -= 8
 				}
 				ink := c.Text
 				if v.head < 0 {
@@ -621,8 +639,11 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 				}
 				s, n := fit(r, f, line(v.name(col)), room)
 				r.DrawTextSize(f, x+cellPad, rect.Y+(headH-th)/2, s, ink, textPx)
-				if col == v.by {
-					arrow(r, x+cellPad+n+8, rect.Y+headH/2, v.down, c.Text)
+				if by {
+					arrow(r, x+cellPad+n+8, rect.Y+headH/2, down, c.Text)
+				}
+				if nth > 0 {
+					r.DrawTextSize(f, x+cellPad+n+14, rect.Y+(headH-th)/2+2, fmt.Sprint(nth), c.Muted, 10)
 				}
 				r.FillRect(x+w-1, rect.Y+6, 1, headH-12, c.Outline)
 			}
@@ -697,7 +718,7 @@ func (v *view) drawMerged(r *render.Renderer2D, f *render.Font, p part, i int, y
 		for _, n := range v.widths[m.from : m.to+1] {
 			w += n
 		}
-		if x+w <= p.x || x >= p.x+p.w {
+		if w <= 0 || x+w <= p.x || x >= p.x+p.w {
 			continue
 		}
 		chosen := v.on && i >= a.row && i <= b.row && int(m.to) >= a.col && int(m.from) <= b.col
@@ -839,7 +860,7 @@ func (v *view) foot(c workbench.Colors, at, note string) ui.Element {
 		says = fmt.Sprintf("%d of %s", n, says)
 	}
 	foot := ui.Div().Row().CrossFill().H(24).PadXY(10, 0).Gap(12).ItemsCenter().BorderTop(1, c.Line).
-		Children(v.small(says, c.Muted), v.small(count(v.data.Cols, "column"), c.Muted))
+		Children(v.small(says, c.Muted), v.colsSaid(c))
 	switch {
 	case v.loading:
 		foot.Children(v.small("Reading it again...", c.Muted))
@@ -1023,9 +1044,4 @@ func (v *view) chooseSep() {
 		add("Cells by "+sepName(b), b)
 	}
 	v.s.OpenMenu(v.mx, v.my, items)
-}
-
-func (v *view) sortBy(col int, down bool) {
-	v.by, v.down = col, down
-	v.sort()
 }
