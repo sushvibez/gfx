@@ -91,6 +91,31 @@ func (p *Picture) Marks(l []Marked) {
 	v.touch()
 }
 
+// Look is how a part of a picture is drawn.
+type Look uint8
+
+const (
+	Full   Look = iota // in its own colour
+	Pale               // with only a little of it
+	Absent             // not at all
+)
+
+// Look sets how each part is drawn, until the next Show. The view stays.
+func (p *Picture) Look(of func(part int) Look) {
+	v := p.v
+	if v.scene == nil {
+		return
+	}
+	v.pale = make([]bool, len(v.shows))
+	for i := range v.shows {
+		l := of(i)
+		v.shows[i], v.pale[i] = l != Absent, l == Pale
+	}
+	v.over = false
+	v.seen = v.shownBox()
+	v.touch()
+}
+
 // Fit shows the whole model.
 func (p *Picture) Fit() { p.v.fitAll() }
 

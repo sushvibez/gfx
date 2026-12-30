@@ -304,8 +304,8 @@ type painter struct {
 
 	// The view for the model, its edges, and what is selected and hovered:
 	// faces and edges.
-	views [6]*gpu.Buffer
-	binds [6]*gpu.BindGroup // of the lines' pipeline, while there is a depth
+	views [numViews]*gpu.Buffer
+	binds [numViews]*gpu.BindGroup // of the lines' pipeline, while there is a depth
 
 	w, h  int
 	tex   *gpu.Texture
@@ -328,6 +328,8 @@ const (
 	viewSelEdges
 	viewHover
 	viewHoverEdges
+	viewPale
+	numViews
 )
 
 func newPainter(dev *gpu.Device, r2 *render.Renderer2D) (*painter, error) {
@@ -633,8 +635,9 @@ func (r *painter) put(b *gpu.Buffer, v ...float32) {
 	r.q.WriteBuffer(b, 0, out[:viewSize])
 }
 
-// draw draws the parts that show. k is physical pixels to a logical one.
-func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, shows []bool, l look) {
+// draw draws the parts that show; pale may be nil. k is physical pixels to a
+// logical one.
+func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, shows, pale []bool, l look) {
 	r.draws++
 	r.targets()
 	right, up, back := c.axes()
@@ -671,6 +674,7 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 	set(viewSelEdges, mark(1), none, off, 0, 1.6, 0)
 	set(viewHover, l.ink, mark(0.28), 2*step, wire, 0, 0)
 	set(viewHoverEdges, mark(1), none, off, 0, 1.2, 0)
+	set(viewPale, l.ink, ui.RGBA{R: l.body.R, G: l.body.G, B: l.body.B, A: 0.72}, 0, wire, 0, 0)
 
 	target := gpu.PassColor{View: r.texV, Clear: gpu.Color{R: float64(l.ground.R), G: float64(l.ground.G), B: float64(l.ground.B), A: 1}}
 	if r.samples > 1 {
@@ -678,7 +682,13 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 	}
 	pass := enc.BeginRenderPassTargets([]gpu.PassColor{target}, &gpu.PassDepth{View: r.depV, Store: true})
 	pass.SetPipeline(r.tri)
-	at := -1
+	at, faint := -1, false
+	var paler map[int]*gpu.BindGroup // by batch
+	defer func() {
+		for _, g := range paler {
+			g.Release()
+		}
+	}()
 	// Parts beside each other are drawn at once.
 	from, n := 0, 0
 	flush := func() {
@@ -693,11 +703,22 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 		if !shows[i] || count == 0 {
 			continue
 		}
-		if p.batch != at || p.first != from+n {
+		dim := pale != nil && pale[i]
+		if p.batch != at || p.first != from+n || dim != faint {
 			flush()
-			if p.batch != at {
-				at = p.batch
-				pass.SetBindGroup(0, r.batches[at].bind)
+			if p.batch != at || dim != faint {
+				at, faint = p.batch, dim
+				g := r.batches[at].bind
+				if dim {
+					if paler[at] == nil {
+						if paler == nil {
+							paler = map[int]*gpu.BindGroup{}
+						}
+						paler[at] = r.bindTo(&r.batches[at], viewPale)
+					}
+					g = paler[at]
+				}
+				pass.SetBindGroup(0, g)
 			}
 			from = p.first
 		}

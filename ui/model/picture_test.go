@@ -62,7 +62,9 @@ func TestPicture(t *testing.T) {
 	}
 	send() // without a model
 	for _, x := range []*Picture{p.a, p.b} {
-		m, err := Prepare(sample())
+		green := sample()
+		green.Parts[0].Color = ui.RGBA{R: 0.1, G: 0.8, B: 0.2, A: 1}
+		m, err := Prepare(green)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,6 +91,47 @@ func TestPicture(t *testing.T) {
 	click(Point{20, 15, 20})
 	if part != 0 || face != 1 || len(p.a.v.sel) != 2 {
 		t.Errorf("clicked part %d, face %d, marks %v", part, face, p.a.v.sel)
+	}
+
+	// A part that is absent is neither drawn nor clicked, a pale one is.
+	p.a.Marks(nil)
+	pixel := func(q Point) (r, g, b int) {
+		x, y := p.a.v.cam.toScreen(q, p.a.v.w, p.a.v.h)
+		x, y = x+p.a.Rect().X, y+p.a.Rect().Y
+		send(app.MouseEvent{Kind: app.MouseMove, X: 2, Y: 2})
+		img, err := c.Image()
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := img.RGBAAt(int(x), int(y))
+		return int(at.R), int(at.G), int(at.B)
+	}
+	top := Point{20, 15, 20}
+	r0, g0, b0 := pixel(top)
+	cam := p.a.v.cam
+	look := func(l Look) {
+		p.a.Look(func(i int) Look {
+			if i == 0 {
+				return l
+			}
+			return Full
+		})
+	}
+	look(Pale)
+	r1, g1, b1 := pixel(top)
+	spread := func(r, g, b int) int { return max(r, g, b) - min(r, g, b) }
+	if spread(r1, g1, b1) >= spread(r0, g0, b0) {
+		t.Errorf("not paler: %d %d %d, then %d %d %d", r0, g0, b0, r1, g1, b1)
+	}
+	look(Absent)
+	part = -2
+	click(top)
+	if r2, g2, b2 := pixel(top); part == 0 || r2 == r1 && g2 == g1 && b2 == b1 || p.a.v.cam != cam {
+		t.Errorf("part %d is clicked, colour %d %d %d", part, r2, g2, b2)
+	}
+	look(Full)
+	if r2, g2, b2 := pixel(top); r2 != r0 || g2 != g0 || b2 != b0 {
+		t.Errorf("not as before: %d %d %d", r2, g2, b2)
 	}
 
 	lo, hi, ok := p.a.Box([]Marked{{1, -1}})

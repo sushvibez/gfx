@@ -78,6 +78,7 @@ type view struct {
 	err     string
 	scene   *scene
 	shows   []bool          // by part
+	pale    []bool          // the same, nil for none
 	hidden  map[string]bool // what the user has switched, by number and name
 	unit    string          // that the user has chosen
 	one     int             // the part that shows of a model whose parts are apart
@@ -181,7 +182,7 @@ func (v *view) show(sc *scene, err error) {
 	}
 	v.scene, v.fresh = sc, true
 	v.sel, v.over, v.stage, v.one = nil, false, 0, 0
-	v.shows = make([]bool, len(sc.m.Parts))
+	v.shows, v.pale = make([]bool, len(sc.m.Parts)), nil
 	for i := range sc.m.Parts {
 		hidden, set := v.hidden[v.key(i)]
 		v.shows[i] = !hidden && (set || !sc.m.Parts[i].Hidden)
@@ -488,7 +489,7 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 	if v.of != nil && v.of.Mark.A > 0 {
 		accent = v.of.Mark
 	}
-	v.paint.draw(enc, v.scene, v.cam, k, v.shows, look{ground: c.Panel, body: bodyColor, ink: ink(c), accent: accent, edges: v.edges, wire: v.wire, grid: v.ground(k)})
+	v.paint.draw(enc, v.scene, v.cam, k, v.shows, v.pale, look{ground: c.Panel, body: bodyColor, ink: ink(c), accent: accent, edges: v.edges, wire: v.wire, grid: v.ground(k)})
 	v.rests()
 	return nil
 }
