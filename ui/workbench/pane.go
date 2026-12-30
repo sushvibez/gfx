@@ -130,7 +130,8 @@ type (
 // workbench asks whether to save it before it closes the tool's pane, the
 // project or the window, whether or not the tool has been shown. A tool has
 // one (Tool.Keeper), or each of its panes is one, for what it shows itself;
-// its tab then has a mark while there is something to save.
+// its tab then has a mark while there is something to save. The mark is asked
+// for whenever the tabs are drawn: see Marker.
 type Keeper interface {
 	// Unsaved says what would be lost ("plan.txt has changes that are not
 	// saved."), "" for nothing.
@@ -140,6 +141,12 @@ type Keeper interface {
 	// Discard drops it, back to what is on disk.
 	Discard()
 }
+
+// Marker is for a tool's Keeper whose Unsaved takes long, such as one that
+// compares the whole document: HasUnsaved is what the mark on the tab goes by,
+// and has to be cheap. It may be behind for a moment; Unsaved still decides
+// what is asked before something closes.
+type Marker interface{ HasUnsaved() bool }
 
 // Action is a button with an icon.
 type Action struct {

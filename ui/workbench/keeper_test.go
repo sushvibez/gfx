@@ -36,6 +36,46 @@ func (d *draft) Save() error {
 
 func (d *draft) Discard() { d.discarded++; d.unsaved = false }
 
+// quick is a draft that says cheaply whether there is something.
+type quick struct {
+	draft
+	asked int
+}
+
+func (q *quick) Unsaved() string  { q.asked++; return q.draft.Unsaved() }
+func (q *quick) HasUnsaved() bool { return q.unsaved }
+
+// TestToolTabIsMarked: the tab of a tool with unsaved work has the dot that a
+// file's tab has, and none again once it is saved.
+func TestToolTabIsMarked(t *testing.T) {
+	w := open(t, Options{})
+	d, q := &draft{}, &quick{}
+	addDemo(t, w.s, Tool{ID: canvasID, Title: "Canvas", Keeper: d})
+	addDemo(t, w.s, Tool{ID: "sheet", Title: "Sheet", Keeper: q})
+	addDemo(t, w.s, Tool{ID: "plain", Title: "Plain"})
+	for _, id := range []string{canvasID, "sheet", "plain"} {
+		w.s.Open(id)
+	}
+	w.frame()
+	is := func(canvas, sheet bool) {
+		t.Helper()
+		w.frame()
+		if w.s.unsaved(canvasID) != canvas || w.s.unsaved("sheet") != sheet || w.s.unsaved("plain") {
+			t.Errorf("marked: %v, %v, %v", w.s.unsaved(canvasID), w.s.unsaved("sheet"), w.s.unsaved("plain"))
+		}
+	}
+	is(false, false)
+	d.unsaved = true
+	is(true, false)
+	q.unsaved = true
+	is(true, true)
+	if q.asked != 0 {
+		t.Errorf("drawing the tabs asked %d times for all of it", q.asked)
+	}
+	_, _ = d.Save(), q.Save()
+	is(false, false)
+}
+
 func TestUnsavedWorkIsAskedAbout(t *testing.T) {
 	w := open(t, Options{})
 	d := &draft{unsaved: true}

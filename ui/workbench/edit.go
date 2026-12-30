@@ -289,10 +289,22 @@ func (s *Workbench) ownKeepers(id string) (out []Keeper) {
 // unsaved reports whether a tab gets the mark for unsaved work.
 func (s *Workbench) unsaved(id string) bool {
 	if h := s.panes[id]; h != nil && h.pane != nil {
-		k, ok := h.pane.(Keeper)
-		return ok && k.Unsaved() != ""
+		if k, ok := h.pane.(Keeper); ok && k.Unsaved() != "" {
+			return true
+		}
 	}
-	return false
+	tool, arg := kindOf(id)
+	if arg != "" {
+		return false // which of the tool's documents it is, only their panes know
+	}
+	switch k := s.tools[tool].Keeper.(type) {
+	case nil:
+		return false
+	case Marker:
+		return k.HasUnsaved()
+	default:
+		return k.Unsaved() != ""
+	}
 }
 
 // ---- what the pane says -------------------------------------------------------
