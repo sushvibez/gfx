@@ -69,6 +69,7 @@ type view struct {
 	ctx  workbench.Context
 	s    *workbench.Workbench
 	path string
+	of   *Picture // nil in a tab of its own
 
 	stop    context.CancelFunc
 	turn    int // of reading
@@ -311,6 +312,9 @@ func (v *view) look(c camera) {
 	}
 	v.cam = c
 	v.dirty = true
+	if v.of != nil {
+		v.of.follow(c)
+	}
 	v.s.Redraw()
 }
 
@@ -480,7 +484,11 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 		}
 		v.paint.mark(&v.paint.hover, v.scene, viewHover, over)
 	}
-	v.paint.draw(enc, v.scene, v.cam, k, v.shows, look{ground: c.Panel, body: bodyColor, ink: ink(c), accent: c.Accent, edges: v.edges, wire: v.wire, grid: v.ground(k)})
+	accent := c.Accent
+	if v.of != nil && v.of.Mark.A > 0 {
+		accent = v.of.Mark
+	}
+	v.paint.draw(enc, v.scene, v.cam, k, v.shows, look{ground: c.Panel, body: bodyColor, ink: ink(c), accent: accent, edges: v.edges, wire: v.wire, grid: v.ground(k)})
 	v.rests()
 	return nil
 }
@@ -703,6 +711,16 @@ func (v *view) click(button int) {
 		}
 		v.s.Redraw()
 	default:
+		if v.of != nil { // the marks are not the user's to choose
+			part, face := -1, -1
+			if h, ok := v.scene.surface(r, v.shows); ok {
+				part, face = int(h.part), int(h.face)
+			}
+			if v.of.OnPick != nil {
+				v.of.OnPick(part, face)
+			}
+			return
+		}
 		h, ok := v.scene.pick(r, near, v.shows)
 		if !ok {
 			if !v.add {
@@ -747,6 +765,16 @@ func (v *view) menu() {
 	items := []workbench.MenuItem{{Label: "Fit", Keys: "F", Run: v.fitAll}, {Label: "Edges", Keys: "E", Checked: v.edges, Run: v.toggleEdges},
 		{Label: "Triangles", Keys: "W", Checked: v.wire, Run: v.toggleWire}, {Label: "Grid", Keys: "G", Checked: v.s.Switch(gridSwitch, true), Run: v.toggleGrid}, {Label: "Measure", Keys: "M", Checked: v.measure, Run: v.toggleMeasure}, {}}
 	items = append(items, v.viewItems()...)
+	if v.of != nil {
+		items = slices.DeleteFunc(items, func(m workbench.MenuItem) bool { return m.Label == "Measure" })
+		if v.of.Menu != nil {
+			if own := v.of.Menu(); len(own) > 0 {
+				items = append(append(own, workbench.MenuItem{}), items...)
+			}
+		}
+		v.s.OpenMenu(v.x, v.y, items)
+		return
+	}
 	r, near := v.under()
 	if v.apart() {
 		if len(v.shows) > 1 {

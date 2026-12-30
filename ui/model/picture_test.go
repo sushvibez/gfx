@@ -1,0 +1,112 @@
+//go:build linux || windows
+
+package model
+
+import (
+	"testing"
+
+	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/gpu"
+	"github.com/sushvibez/gfx/ui"
+	"github.com/sushvibez/gfx/ui/workbench"
+)
+
+// pair is a pane with two pictures that are seen from the same place.
+type pair struct{ a, b *Picture }
+
+func (p *pair) ID() string      { return "pair" }
+func (p *pair) Title() string   { return "pair" }
+func (p *pair) SetFocused(bool) {}
+func (p *pair) View() ui.Element {
+	return ui.Div().Row().Grow().CrossFill().Children(p.a.View("before"), p.b.View("now"))
+}
+func (p *pair) Encode3D(enc *gpu.CommandEncoder) error {
+	if err := p.a.Encode3D(enc); err != nil {
+		return err
+	}
+	return p.b.Encode3D(enc)
+}
+func (p *pair) Frame(dt float32, mouse []app.MouseEvent) { p.a.Frame(dt, mouse); p.b.Frame(dt, mouse) }
+func (p *pair) HandleKey(e app.KeyEvent) bool            { return p.a.HandleKey(e) }
+func (p *pair) Close() error                             { p.a.Close(); p.b.Close(); return nil }
+
+// TestPicture: two pictures in a pane go together, tell what is clicked, and
+// have marks that a click leaves alone.
+func TestPicture(t *testing.T) {
+	var p *pair
+	s := workbench.New(workbench.Options{Name: "tests", Project: t.TempDir(), Theme: "dark", Sync: true, Tools: []workbench.Tool{{
+		ID: "pair", Title: "pair", Icon: "file", Scene3D: true, Open: true, New: func(c workbench.Context) (workbench.Pane, error) {
+			p = &pair{NewPicture(c), NewPicture(c)}
+			Together(p.a, p.b)
+			return p, nil
+		}}}})
+	c, err := workbench.NewCapture(s, 1200, 700, 1)
+	if err != nil {
+		t.Skip("no GPU to draw with: ", err)
+	}
+	defer func() {
+		if err := c.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	s.Open("pair")
+	send := func(mouse ...app.MouseEvent) {
+		t.Helper()
+		for range 3 {
+			if err := c.Send(mouse, nil); err != nil {
+				t.Fatal(err)
+			}
+			mouse = nil
+		}
+	}
+	send() // without a model
+	for _, x := range []*Picture{p.a, p.b} {
+		m, err := Prepare(sample())
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.Show(m)
+	}
+	send()
+	if !p.a.Shows() || p.a.Rect().W < 300 || p.b.Rect().X <= p.a.Rect().X {
+		t.Fatalf("%v, %v", p.a.Rect(), p.b.Rect())
+	}
+
+	part, face := -2, -2
+	p.a.OnPick = func(i, f int) { part, face = i, f }
+	p.a.Marks([]Marked{{0, 1}, {1, -1}, {9, 0}, {0, 99}})
+	if len(p.a.v.sel) != 2 {
+		t.Errorf("marks of what is not there: %v", p.a.v.sel)
+	}
+	click := func(q Point) {
+		x, y := p.a.v.cam.toScreen(q, p.a.v.w, p.a.v.h)
+		x, y = x+p.a.Rect().X, y+p.a.Rect().Y
+		send(app.MouseEvent{Kind: app.MouseMove, X: x, Y: y})
+		send(app.MouseEvent{Kind: app.MouseDown, Button: 1, X: x, Y: y})
+		send(app.MouseEvent{Kind: app.MouseUp, Button: 1, X: x, Y: y})
+	}
+	click(Point{20, 15, 20})
+	if part != 0 || face != 1 || len(p.a.v.sel) != 2 {
+		t.Errorf("clicked part %d, face %d, marks %v", part, face, p.a.v.sel)
+	}
+
+	lo, hi, ok := p.a.Box([]Marked{{1, -1}})
+	if !ok || hi.Z != 25 || lo.Z != 0 {
+		t.Fatalf("the rod's box: %v, %v, %v", lo, hi, ok)
+	}
+	if _, _, ok := p.a.Box([]Marked{{7, 0}}); ok {
+		t.Error("a box around nothing")
+	}
+	was := p.a.v.cam
+	p.a.LookAt(lo, hi, 0.6, true)
+	send()
+	if p.a.v.cam.scale <= was.scale || p.a.v.cam != p.b.v.cam {
+		t.Errorf("not enlarged, or not together: %v, %v", p.a.v.cam, p.b.v.cam)
+	}
+
+	p.a.Show(nil)
+	send()
+	if p.a.Shows() || !p.b.Shows() {
+		t.Error("one is empty now, the other not")
+	}
+}
