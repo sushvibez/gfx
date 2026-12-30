@@ -444,7 +444,7 @@ func (v *view) Selection() string {
 
 // ---- keys ------------------------------------------------------------------------
 
-// HandleKey: the arrows and pages, + and -, 0 and F to fit, and the usual
+// HandleKey: the arrows and pages, + and -, 0 and F to fit, C for the chapters, and the usual
 // ones for copying and finding.
 func (v *view) HandleKey(ev app.KeyEvent) bool {
 	if ev.Down && ev.Alt && !ev.Ctrl && !ev.Shift && ev.Key == app.KeyLeft && len(v.back) > 0 {
@@ -538,6 +538,11 @@ func (v *view) HandleKey(ev app.KeyEvent) bool {
 			v.zoomTo(1, float64(v.w)/2, 0)
 		case 'f', 'F':
 			v.setFit(fitPage)
+		case 'c', 'C':
+			if len(v.chapters) == 0 {
+				return false
+			}
+			v.openChapters()
 		case ' ':
 			if ev.Shift {
 				leaf = -leaf

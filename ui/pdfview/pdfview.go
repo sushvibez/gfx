@@ -55,9 +55,10 @@ func Viewer() workbench.Viewer {
 
 func init() {
 	for name, body := range map[string]string{
-		"pdf-width": `<path d="M3 4V16M17 4V16M5.500 10H14.500M8 7.500L5.500 10L8 12.500M12 7.500L14.500 10L12 12.500"/>`,
-		"pdf-page":  `<path d="M5 2.500H15V17.500H5ZM8 7.500L10 5.500L12 7.500M8 12.500L10 14.500L12 12.500M10 5.500V14.500"/>`,
-		"pdf-out":   `<path d="M8.500 4.500H4.500V15.500H15.500V11.500M11.500 3.500H16.500V8.500M16.500 3.500L9.500 10.500"/>`,
+		"pdf-width":    `<path d="M3 4V16M17 4V16M5.500 10H14.500M8 7.500L5.500 10L8 12.500M12 7.500L14.500 10L12 12.500"/>`,
+		"pdf-page":     `<path d="M5 2.500H15V17.500H5ZM8 7.500L10 5.500L12 7.500M8 12.500L10 14.500L12 12.500M10 5.500V14.500"/>`,
+		"pdf-chapters": `<path d="M3.500 5H12M6.500 8.500H16.500M6.500 12H14M3.500 15.500H11"/>`,
+		"pdf-out":      `<path d="M8.500 4.500H4.500V15.500H15.500V11.500M11.500 3.500H16.500V8.500M16.500 3.500L9.500 10.500"/>`,
 	} {
 		if err := workbench.RegisterIcon(name, body); err != nil {
 			panic(err)
@@ -141,6 +142,8 @@ type view struct {
 	book    *book
 	pages   []page
 
+	chapters []pdf.Chapter // that the file lists
+
 	job     job
 	busy    bool
 	stopJob context.CancelFunc
@@ -191,7 +194,9 @@ func (v *view) Update(data []byte) error {
 	v.s.Background(func() func() {
 		doc, err := pdf.Read(ctx, data)
 		var pages []page
+		var chapters []pdf.Chapter
 		if err == nil {
+			chapters, _ = doc.Outline(ctx) // the pages are there without them
 			pages = make([]page, doc.PageCount())
 			for i := range pages {
 				w, h := doc.Page(i).Size()
@@ -201,7 +206,7 @@ func (v *view) Update(data []byte) error {
 		return func() {
 			if v.turn == turn {
 				v.loading = false
-				v.show(doc, pages, err)
+				v.show(doc, pages, chapters, err)
 			}
 			stop()
 		}
@@ -231,7 +236,7 @@ func why(err error) string {
 	return "It is damaged: no pages can be found in it."
 }
 
-func (v *view) show(doc *pdf.Document, pages []page, err error) {
+func (v *view) show(doc *pdf.Document, pages []page, chapters []pdf.Chapter, err error) {
 	if err == nil && len(pages) == 0 {
 		err = pdf.ErrDamaged
 	}
@@ -247,7 +252,7 @@ func (v *view) show(doc *pdf.Document, pages []page, err error) {
 	}
 	v.endJob()
 	v.release()
-	v.book, v.pages, v.texts = &book{doc: doc}, pages, 0
+	v.book, v.pages, v.chapters, v.texts = &book{doc: doc}, pages, chapters, 0
 	v.picked, v.linking = picked{}, linking{}
 	v.laid, v.last = laid{}, 0
 	v.lay()
@@ -288,7 +293,7 @@ func (v *view) Close() error {
 	v.stop()
 	v.endJob()
 	v.release()
-	v.book, v.pages = nil, nil
+	v.book, v.pages, v.chapters = nil, nil, nil
 	return nil
 }
 
@@ -931,7 +936,7 @@ func (v *view) foot(c workbench.Colors, now int) ui.Element {
 		foot.Children(v.small(fmt.Sprintf("Copying, page %d...", v.copying.next+1), c.Muted), v.link("Cancel", func() { v.copying = nil; v.s.Redraw() }))
 	}
 	if n := len(v.back); n > 0 {
-		foot.Children(v.s.Tip(v.link(fmt.Sprintf("Back to page %d", v.back[n-1].page+1), v.goBack), "Where the link was", "Alt+Left"))
+		foot.Children(v.s.Tip(v.link(fmt.Sprintf("Back to page %d", v.back[n-1].page+1), v.goBack), "Where you were", "Alt+Left"))
 	}
 	if v.over != nil {
 		foot.Children(v.small(leads(v.over), c.Text).Truncate())
@@ -974,6 +979,9 @@ func (v *view) bar(c workbench.Colors) ui.Element {
 		ui.Input(v.num, 46).SizePx(13).Border(1, c.Outline).Bg(c.Panel).TextColor(c.Text).Center())
 	if wide {
 		row.Children(v.small(fmt.Sprintf("of %d", len(v.pages)), c.Muted), ui.Div().Size(8, 1))
+	}
+	if len(v.chapters) > 0 {
+		row.Children(v.button("pdf-chapters", "Chapters", "C", false, v.openChapters))
 	}
 	row.Children(v.button("hide", "Smaller", "-", false, func() { v.zoomBy(0.8) }))
 	if wide {

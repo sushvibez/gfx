@@ -21,10 +21,14 @@ type palette struct {
 	// opened to choose one of them.
 	items []paletteItem
 	hint  string
+	// show is the row to bring into view, once there is a height, plus one.
+	show int
 }
 
 type paletteItem struct {
 	title, detail, icon, keys string
+	level                     int
+	plain                     bool     // no icon, and no room for one
 	marks                     [][2]int // the letters of a file's name that were typed
 	run                       func()
 }
@@ -42,6 +46,29 @@ func (s *Workbench) pickOne(hint string, items []paletteItem) {
 	s.openPalette()
 	s.palette.hint, s.palette.items = hint, items
 	s.filterPalette()
+}
+
+// PickRow is a row of Pick.
+type PickRow struct {
+	Title  string
+	Detail string // at the end, dim
+	Icon   string // may be empty
+	Level  int    // how far it is moved in: below the row above it that has less
+	Run    func()
+}
+
+// Pick opens a list in the middle of the window, where the user takes a row by a
+// click or the keys, or types a part of its title. now is the row to begin at, and
+// hint says what the list is for. It can be long; Choose is for a few answers.
+func (s *Workbench) Pick(hint string, now int, rows []PickRow) {
+	items := make([]paletteItem, len(rows))
+	for i, r := range rows {
+		items[i] = paletteItem{title: r.Title, detail: r.Detail, icon: r.Icon, plain: r.Icon == "", level: r.Level, run: r.Run}
+	}
+	s.pickOne(hint, items)
+	if now > 0 && now < len(rows) {
+		s.palette.sel, s.palette.show = now, now+1
+	}
 }
 
 func (s *Workbench) closePalette() {
@@ -115,6 +142,7 @@ func (s *Workbench) paneItems() []paletteItem {
 
 func (s *Workbench) filterPalette() {
 	p := s.palette
+	p.show = 0
 	if p.files {
 		p.hits = s.fileHits(p.input.Text.Get())
 		p.sel = 0
@@ -224,6 +252,13 @@ func (s *Workbench) paletteView() ui.Element {
 	c, p := s.colors, s.palette
 	w := min(620, s.w-24)
 	h := min(float32(max(len(p.hits), 1))*paletteRow, 12*paletteRow, s.h-140)
+	if p.show > 0 {
+		if p.list.ViewH() > 0 { // it has been laid out
+			p.list.ScrollToRow(min(p.show+3, len(p.hits)) - 1) // with some of what follows
+			p.show = 0
+		}
+		s.Redraw()
+	}
 	hint := "Search commands, tabs and projects"
 	switch {
 	case p.files:
@@ -264,6 +299,13 @@ func (s *Workbench) paletteView() ui.Element {
 			tail := it.keys
 			if it.detail != "" {
 				tail = it.detail
+			}
+			if it.plain {
+				in := float32(0)
+				if p.input.Text.Get() == "" { // else they are no longer below each other
+					in = float32(min(it.level, 8)) * 16
+				}
+				return row.Children(ui.Div().Size(in, 1), s.text(s.elide(it.title, w-60-in-s.textWidth(tail)), c.Text), ui.Div().Grow(), s.text(tail, c.Faint))
 			}
 			return row.Children(Icon(it.icon, 16, c.Icon), s.text(s.elide(it.title, w-80-s.textWidth(tail)), c.Text), ui.Div().Grow(), s.text(tail, c.Faint))
 		}).W(w - 12).H(h).AutoHideBar()))

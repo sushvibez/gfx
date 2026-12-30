@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // Document is a parsed PDF file: its object index and page list.
@@ -903,10 +904,15 @@ func minf(a, b float32) float32 {
 	return b
 }
 
-// decodeTextString converts a PDF text string to Go text: UTF-16BE when it
-// carries the byte-order mark, PDFDocEncoding (close enough to Latin-1)
-// otherwise.
+// docEncoding is where PDFDocEncoding is not Latin-1, from 0x80 on.
+var docEncoding = []rune("•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž\uFFFD€")
+
+// decodeTextString converts a PDF text string to Go text: UTF-16BE or UTF-8 when
+// it carries the mark of that, PDFDocEncoding otherwise.
 func decodeTextString(s String) string {
+	if len(s) >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF {
+		return strings.ToValidUTF8(string(s[3:]), "\uFFFD")
+	}
 	if len(s) >= 2 && s[0] == 0xFE && s[1] == 0xFF {
 		var out []rune
 		for i := 2; i+1 < len(s); i += 2 {
@@ -922,7 +928,11 @@ func decodeTextString(s String) string {
 	}
 	out := make([]rune, 0, len(s))
 	for _, c := range s {
-		out = append(out, rune(c))
+		r := rune(c)
+		if i := int(c) - 0x80; i >= 0 && i < len(docEncoding) {
+			r = docEncoding[i]
+		}
+		out = append(out, r)
 	}
 	return string(out)
 }

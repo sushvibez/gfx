@@ -17,7 +17,7 @@ type linking struct {
 	down  *pdf.Link // that the button went down on
 	downX float32
 	downY float32
-	back  []spot // the places left by links
+	back  []spot // the places left by links and chapters
 }
 
 // Replaced in tests.
@@ -54,21 +54,7 @@ func leads(l *pdf.Link) string {
 func (v *view) follow(l *pdf.Link) {
 	v.over = nil
 	if l.URL == "" {
-		if l.Page < 0 || l.Page >= len(v.pages) {
-			return
-		}
-		here := v.spotAt(0, 0)
-		if v.back = append(v.back, here); len(v.back) > 100 {
-			v.back = v.back[1:]
-		}
-		if l.Y < 1 {
-			v.goTo(l.Page)
-			return
-		}
-		p := &v.pages[l.Page]
-		v.y = p.top + p.strip() + float64(l.Y)*v.last - gap/2
-		v.clamp()
-		v.s.Redraw()
+		v.leap(l.Page, l.Y)
 		return
 	}
 	u := workbench.WebAddress(l.URL)
@@ -83,7 +69,7 @@ func (v *view) follow(l *pdf.Link) {
 	})
 }
 
-// goBack returns to where the last link was followed.
+// goBack returns to where the last link was followed or chapter chosen.
 func (v *view) goBack() {
 	n := len(v.back) - 1
 	if n < 0 {
