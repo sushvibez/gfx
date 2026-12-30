@@ -12,6 +12,7 @@ import (
 // TestDroppedFiles sends a window that is never shown what Explorer sends
 // when files are let go over it, the older way.
 func TestDroppedFiles(t *testing.T) {
+	onThread(t)
 	w, err := NewWindow(Options{Width: 300, Height: 200, Hidden: true})
 	if err != nil {
 		t.Skip(err)
@@ -58,6 +59,7 @@ func TestCutFiles(t *testing.T) {
 // TestDraggedFiles calls the window's drop target as the system does, with
 // the Explorer's own data object of two files.
 func TestDraggedFiles(t *testing.T) {
+	onThread(t)
 	w, err := NewWindow(Options{Width: 300, Height: 200, Hidden: true})
 	if err != nil {
 		t.Skip(err)

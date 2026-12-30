@@ -7,30 +7,51 @@ import (
 	"unsafe"
 )
 
+// onThread keeps the test on the thread it is on until it ends: a window belongs
+// to the thread that made it, and a message sent from another one waits for ever.
+func onThread(t *testing.T) {
+	runtime.LockOSThread()
+	t.Cleanup(runtime.UnlockOSThread)
+}
+
 // elsewhere runs f on a desktop of its own, where windows can be shown and
 // maximised without anyone seeing them. Its thread ends with it.
+//
+// A thread that has had a window may not change its desktop. Such a one is held
+// until a fresh thread is found and then given back: ended, it would take with it
+// what the system still keeps on it.
 func elsewhere(t *testing.T, f func()) {
 	t.Helper()
 	user32 := syscall.NewLazyDLL("user32.dll")
 	name, _ := syscall.UTF16PtrFromString("gfx-app-test")
-	done := make(chan string)
-	go func() {
-		runtime.LockOSThread() // and never unlocked: the thread stays on that desktop
-		h, _, err := user32.NewProc("CreateDesktopW").Call(uintptr(unsafe.Pointer(name)), 0, 0, 0, 0x10000000 /*GENERIC_ALL*/, 0)
-		if h == 0 {
-			done <- "no second desktop: " + err.Error()
-			return
-		}
-		if ok, _, err := user32.NewProc("SetThreadDesktop").Call(h); ok == 0 {
-			done <- "no second desktop: " + err.Error()
-			return
-		}
-		defer func() { done <- "" }()
-		f()
-	}()
-	if why := <-done; why != "" {
-		t.Skip(why)
+	h, _, err := user32.NewProc("CreateDesktopW").Call(uintptr(unsafe.Pointer(name)), 0, 0, 0, 0x10000000 /*GENERIC_ALL*/, 0)
+	if h == 0 {
+		t.Skip("no second desktop: " + err.Error())
 	}
+	found := make(chan string)
+	done := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	why := ""
+	for range 20 {
+		go func() {
+			runtime.LockOSThread()
+			if ok, _, err := user32.NewProc("SetThreadDesktop").Call(h); ok == 0 {
+				found <- "no second desktop: " + err.Error()
+				<-release
+				runtime.UnlockOSThread()
+				return
+			}
+			defer close(done) // and never unlocked: the thread stays on that desktop
+			found <- ""
+			f()
+		}()
+		if why = <-found; why == "" {
+			<-done
+			return
+		}
+	}
+	t.Skip(why)
 }
 
 // TestMaximizeLeavesTheTaskbar: a window without a frame fills the work area
