@@ -5,36 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sushvibez/gfx/core/dates"
 	"github.com/sushvibez/gfx/ui/table"
 )
 
-func TestReadDate(t *testing.T) {
-	for s, want := range map[string]string{
-		"2027-04-03": "3 Apr 2027", "2027/4/3": "3 Apr 2027", "2027.04.03": "3 Apr 2027", "2027-04-03T10:30:00Z": "3 Apr 2027", "2027-04-03 10:30": "3 Apr 2027",
-		"3.4.2027": "3 Apr 2027", "03.04.27": "3 Apr 2027", "3 Apr 2027": "3 Apr 2027", "3-Apr-27": "3 Apr 2027", "April 3, 2027": "3 Apr 2027", "Sat, 3 April 2027": "3 Apr 2027",
-		"3 Sept 2027": "3 Sep 2027", "03/04/2027": "3 Apr 2027 or 4 Mar 2027", "3-4-2027": "3 Apr 2027 or 4 Mar 2027", "25/3/27": "25 Mar 2027", "3/25/2027 8:00 AM": "25 Mar 2027",
-		"4/4/2027": "4 Apr 2027", "29 Feb 2028": "29 Feb 2028",
-		"": "", "soon": "", "3 Apr": "", "26-Oct": "", "2027": "", "2027-13-03": "", "29 Feb 2027": "", "2027-04-03 to 2027-04-05": "", "27-04-03": "", "3/4": "", "32.1.2027": "", "3 Apr 9999": "", "1.2.3": "",
-	} {
-		r, ok := readDate(s)
-		got := ""
-		switch {
-		case !ok:
-		case r.both():
-			got = fmt.Sprintf("%v or %v", r.dayFirst, r.monthFirst)
-		case r.okDay:
-			got = r.dayFirst.String()
-		default:
-			got = r.monthFirst.String()
-		}
-		if got != want {
-			t.Errorf("%q: %q, want %q", s, got, want)
-		}
-	}
-}
-
 func TestReadSpan(t *testing.T) {
-	from, _ := civil(2027, 1, 31)
+	from, _ := dates.Civil(2027, 1, 31)
 	for s, want := range map[string]string{"1": "31 Jan 2027", "5 days": "4 Feb 2027", "2 w": "13 Feb 2027", "1.5 weeks": "10 Feb 2027", "1 month": "2 Mar 2027", "0.5": "31 Jan 2027",
 		"": "", "5 h": "", "1.5 months": "", "-2": "", "long": "", "5m": ""} {
 		got := ""

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sushvibez/gfx/core/dates"
 	"github.com/sushvibez/gfx/ui/table"
 )
 
@@ -268,9 +269,9 @@ func (p *plan) dates(d *table.Data, c columns, cell func(r, c int) string, said 
 		if t, ok := d.Date(r, col); ok {
 			x := dayOf(t)
 			ok = x >= firstDay && x <= lastDay
-			return reading{x, x, ok, ok}
+			return reading{DayFirst: x, MonthFirst: x, OkDay: ok, OkMonth: ok}
 		}
-		x, _ := readDate(cell(r, col))
+		x, _ := dates.Read(cell(r, col))
 		return x
 	}
 	all := make([]pair, len(p.tasks))
@@ -278,8 +279,8 @@ func (p *plan) dates(d *table.Data, c columns, cell func(r, c int) string, said 
 	for i, t := range p.tasks {
 		all[i] = pair{read(t.row, c.start), read(t.row, c.end)}
 		for k, x := range []reading{all[i].start, all[i].end} {
-			days, months = days || x.okDay && !x.okMonth, months || x.okMonth && !x.okDay
-			if x.both() && two == "" {
+			days, months = days || x.OkDay && !x.OkMonth, months || x.OkMonth && !x.OkDay
+			if x.Both() && two == "" {
 				two = cell(t.row, []int{c.start, c.end}[k])
 			}
 		}
@@ -298,15 +299,15 @@ func (p *plan) dates(d *table.Data, c columns, cell func(r, c int) string, said 
 	}
 	pick := func(x reading) (day, bool) {
 		switch {
-		case !x.both() && said == unsaid:
-			if x.okDay {
-				return x.dayFirst, true
+		case !x.Both() && said == unsaid:
+			if x.OkDay {
+				return x.DayFirst, true
 			}
-			return x.monthFirst, x.okMonth
+			return x.MonthFirst, x.OkMonth
 		case said == monthFirst:
-			return x.monthFirst, x.okMonth
+			return x.MonthFirst, x.OkMonth
 		case said == dayFirst:
-			return x.dayFirst, x.okDay
+			return x.DayFirst, x.OkDay
 		}
 		return 0, false
 	}
@@ -318,7 +319,7 @@ func (p *plan) dates(d *table.Data, c columns, cell func(r, c int) string, said 
 		for _, x := range []struct {
 			what, text string
 			ok, both   bool
-		}{{"start", from, hasStart, all[i].start.both()}, {"end", to, hasEnd, all[i].end.both()}} {
+		}{{"start", from, hasStart, all[i].start.Both()}, {"end", to, hasEnd, all[i].end.Both()}} {
 			switch {
 			case x.text == "" || x.ok:
 			case x.both:

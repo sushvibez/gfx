@@ -354,11 +354,11 @@ func (g *chart) calendar(r *render.Renderer2D, f *render.Font, c workbench.Color
 	r.FillRect(x0, y0, w, headH, c.Back)
 	first, last := day(math.Floor(g.dayAt(x0))), day(math.Ceil(g.dayAt(x0+w)))
 	date := func(y int, m time.Month, d int) day { return dayOf(time.Date(y, m, d, 0, 0, 0, 0, time.UTC)) }
-	at := first.time()
+	at := first.Time()
 
 	if g.px >= 5.5 {
 		for d := first; d <= last; d++ {
-			if wd := d.time().Weekday(); wd == time.Saturday || wd == time.Sunday {
+			if wd := d.Time().Weekday(); wd == time.Saturday || wd == time.Sunday {
 				r.FillRect(g.xAt(d), y0+headH, float32(g.px), g.h(), theme.Mix(c.Panel, c.Text, 0.03))
 			}
 		}
@@ -378,7 +378,7 @@ func (g *chart) calendar(r *render.Renderer2D, f *render.Font, c workbench.Color
 	}
 	months := func(top float32, full, line bool) {
 		for m := date(at.Year(), at.Month(), 1); m <= last; {
-			t := m.time()
+			t := m.Time()
 			next := date(t.Year(), t.Month()+1, 1)
 			name := t.Format("Jan")
 			if full {
@@ -401,7 +401,7 @@ func (g *chart) calendar(r *render.Renderer2D, f *render.Font, c workbench.Color
 		for d := first; d <= last; d++ {
 			x := g.xAt(d)
 			r.FillRect(x, y0+headH, 1, g.h(), c.Line)
-			s := fmt.Sprint(d.time().Day())
+			s := fmt.Sprint(d.Time().Day())
 			w, h := r.MeasureTextSize(f, s, smallPx)
 			ink := c.Muted
 			if d == today() {
@@ -412,13 +412,13 @@ func (g *chart) calendar(r *render.Renderer2D, f *render.Font, c workbench.Color
 	case g.px >= 5.5:
 		months(0, true, false)
 		d := first
-		for d.time().Weekday() != time.Monday {
+		for d.Time().Weekday() != time.Monday {
 			d--
 		}
 		for ; d <= last; d += 7 {
-			name := d.time().Format("2 Jan")
+			name := d.Time().Format("2 Jan")
 			if g.px < 8 {
-				name = d.time().Format("2")
+				name = d.Time().Format("2")
 			}
 			stretch(d, d+7, name, 20, true)
 		}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/core/dates"
 	"github.com/sushvibez/gfx/ui"
 	"github.com/sushvibez/gfx/ui/table"
 	"github.com/sushvibez/gfx/ui/workbench"
@@ -327,13 +328,13 @@ func (g *chart) Body() ui.Element {
 	case p == nil:
 		return g.s.Empty("Reading the plan...", "", "", nil)
 	case p.ask != "":
-		r, _ := readDate(p.ask)
+		r, _ := dates.Read(p.ask)
 		return ui.Div().Col().Grow().CrossFill().ItemsCenter().JustifyCenter().Gap(10).Children(
 			ui.Text("Which day is "+p.ask+"?", c.Text).SizePx(14),
 			g.small("Nothing in the file says whether its dates begin with the day or the month.", c.Muted),
 			ui.Div().Row().Gap(8).Children(
-				g.button("The day first: "+r.dayFirst.String(), "", false, false, func() { g.read(dayFirst) }),
-				g.button("The month first: "+r.monthFirst.String(), "", false, false, func() { g.read(monthFirst) })))
+				g.button("The day first: "+r.DayFirst.String(), "", false, false, func() { g.read(dayFirst) }),
+				g.button("The month first: "+r.MonthFirst.String(), "", false, false, func() { g.read(monthFirst) })))
 	case len(p.tasks) == 0:
 		return g.s.Empty("There are no tasks in it.", "", "", nil)
 	}
