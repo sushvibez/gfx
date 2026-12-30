@@ -329,6 +329,7 @@ const (
 	viewHover
 	viewHoverEdges
 	viewPale
+	viewBare
 	numViews
 )
 
@@ -623,6 +624,7 @@ func (r *painter) release() {
 // look is how a scene is drawn.
 type look struct {
 	ground, body, ink, accent ui.RGBA
+	bare                      ui.RGBA // of lines without a surface
 	edges, wire               bool
 	grid                      *render.Grid3D // nil for none
 }
@@ -670,6 +672,7 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 	off := max(min(pixel, 2.5e-5), 3*step)
 	set(viewBody, l.ink, none, 0, wire, 0, 0)
 	set(viewEdges, l.ink, none, off, 0, 0.55, c.scale)
+	set(viewBare, l.bare, none, off, 0, 0.7, c.scale)
 	set(viewSel, l.ink, mark(0.62), step, wire, 0, 0)
 	set(viewSelEdges, mark(1), none, off, 0, 1.6, 0)
 	set(viewHover, l.ink, mark(0.28), 2*step, wire, 0, 0)
@@ -755,7 +758,6 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 	}
 	pass.SetPipeline(r.line)
 	if l.edges {
-		pass.SetBindGroup(0, r.binds[viewEdges])
 		at = -1
 		some := func(from, n int) {
 			for n > 0 {
@@ -769,17 +771,25 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 				from, n = from+k, n-k
 			}
 		}
-		from, n = 0, 0
-		for i := range s.parts {
-			if p := &s.parts[i]; shows[i] && p.lines > 0 {
-				if p.line != from+n {
-					some(from, n)
-					from, n = p.line, 0
-				}
-				n += p.lines
+		// Lines without a surface behind them are seen on the ground.
+		for _, bare := range []bool{false, true} {
+			view := viewEdges
+			if bare {
+				view = viewBare
 			}
+			pass.SetBindGroup(0, r.binds[view])
+			from, n = 0, 0
+			for i := range s.parts {
+				if p := &s.parts[i]; shows[i] && p.lines > 0 && bare == (len(s.m.Parts[i].Triangles) == 0) {
+					if p.line != from+n {
+						some(from, n)
+						from, n = p.line, 0
+					}
+					n += p.lines
+				}
+			}
+			some(from, n)
 		}
-		some(from, n)
 	}
 	for i, m := range []*marks{&r.sel, &r.hover} {
 		if m.nLines > 0 {

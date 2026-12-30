@@ -489,7 +489,7 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 	if v.of != nil && v.of.Mark.A > 0 {
 		accent = v.of.Mark
 	}
-	v.paint.draw(enc, v.scene, v.cam, k, v.shows, v.pale, look{ground: c.Panel, body: bodyColor, ink: ink(c), accent: accent, edges: v.edges, wire: v.wire, grid: v.ground(k)})
+	v.paint.draw(enc, v.scene, v.cam, k, v.shows, v.pale, look{ground: c.Panel, body: bodyColor, ink: ink(c), bare: c.Muted, accent: accent, edges: v.edges, wire: v.wire, grid: v.ground(k)})
 	v.rests()
 	return nil
 }
