@@ -267,6 +267,29 @@ func TestChooseAndCopy(t *testing.T) {
 	w.is("rows with it", w.column(1), "100nF")
 }
 
+// TestSum: the line below says what the chosen numbers come to.
+func TestSum(t *testing.T) {
+	w := open(t, "dark", "parts.csv", parts, true)
+	choose := func(r0, c0, r1, c1 int) string {
+		x0, y0 := w.at(r0, c0)
+		x1, y1 := w.at(r1, c1)
+		w.drag(x0, y0, x1, y1, 1)
+		return w.v.sum()
+	}
+	w.is("a column", choose(0, 3, 4, 3), "5 numbers, sum 19")
+	w.shows("5 numbers, sum 19")
+	w.save("table-sum")
+	w.is("with parts of one, and an empty cell", choose(0, 4, 4, 4), "4 numbers, sum 2.58")
+	w.is("with words", choose(0, 2, 1, 3), "2 numbers, sum 5. Not counted: 2 cells with something else")
+	w.is("words only", choose(0, 0, 3, 1), "")
+	w.is("one cell", choose(2, 3, 2, 3), "")
+	w.is("a row", choose(0, 0, 0, 4), "")
+	choose(0, 3, 4, 3)
+	w.v.sortBy(3, true)
+	w.draw()
+	w.is("in another order", choose(0, 3, 1, 3), "2 numbers, sum 15")
+}
+
 func TestWidthsAndScrolling(t *testing.T) {
 	var b strings.Builder
 	for c := range 40 {

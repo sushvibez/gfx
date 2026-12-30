@@ -167,10 +167,11 @@ func (v *view) Frame(dt float32, mouse []app.MouseEvent) {
 			}
 		case app.MouseUp:
 			if m.Button == v.held {
+				v.released(m)
 				v.drag, v.held = noDrag, 0
 			}
 		case app.MouseCancel:
-			v.drag, v.held = noDrag, 0
+			v.drag, v.held, v.down = noDrag, 0, nil
 		}
 	}
 	if v.pulls() != 0 { // selecting beyond the edge scrolls
@@ -221,9 +222,10 @@ func (v *view) pressed(m app.MouseEvent) {
 		}
 		v.moved(0, 0)
 	default:
-		v.drag = dragText
+		v.drag, v.down = dragText, nil
 		if v.to = v.placeAt(m.X, m.Y); !m.Shift {
 			v.from = v.to
+			v.down, v.downX, v.downY = v.linkAt(m.X, m.Y), m.X, m.Y
 		}
 		v.s.Redraw()
 	}
@@ -238,8 +240,9 @@ func (v *view) moved(dx, dy float32) {
 			_, at, far, _ := v.near(v.mx, v.my)
 			on = at >= 0 && far == 0
 		}
-		if on != v.onText {
-			v.onText = on
+		over := v.linkAt(v.mx, v.my)
+		if on != v.onText || over != v.over {
+			v.onText, v.over = on, over
 			v.s.Redraw()
 		}
 	case dragText:
@@ -444,6 +447,10 @@ func (v *view) Selection() string {
 // HandleKey: the arrows and pages, + and -, 0 and F to fit, and the usual
 // ones for copying and finding.
 func (v *view) HandleKey(ev app.KeyEvent) bool {
+	if ev.Down && ev.Alt && !ev.Ctrl && !ev.Shift && ev.Key == app.KeyLeft && len(v.back) > 0 {
+		v.goBack()
+		return true
+	}
 	if !ev.Down || ev.Alt || v.book == nil {
 		return false
 	}

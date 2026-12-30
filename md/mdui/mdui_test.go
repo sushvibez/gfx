@@ -5,6 +5,8 @@ package mdui
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"golang.org/x/image/font/gofont/goregular"
@@ -95,6 +97,30 @@ func TestMarkdownElement(t *testing.T) {
 	l := p.Links[0]
 	if dest, ok := el.Click(el.rect.X+l.X+1, el.rect.Y+l.Y+1); !ok || dest != "https://example.com" || clicked != dest {
 		t.Errorf("click on the link: %q %v, OnLink got %q", dest, ok, clicked)
+	}
+
+	// Views that are gone leave no pages behind, and other large texts only
+	// the last one.
+	kept := len(cache.pages)
+	for i := range 6 {
+		src := strings.Repeat("some words and more of them\n\n", 4000) + strconv.Itoa(i)
+		for _, w := range []float32{300, 310} {
+			v := NewView(src, Dark(15))
+			v.Element(w)
+			layout := Markdown(src, w, Dark(15)).make(r, font, w)
+			if layout.H < 1000 {
+				t.Fatal("no page")
+			}
+			u := ui.New(r, font, func() ui.Element { return v.Element(w) })
+			r.Begin(W, H)
+			u.Frame(W, H)
+			if v.Page() == nil {
+				t.Fatal("the view has no page")
+			}
+		}
+	}
+	if len(cache.pages) != kept || len(cache.docs) > 3 {
+		t.Errorf("kept: %d pages, not %d, and %d documents", len(cache.pages), kept, len(cache.docs))
 	}
 }
 

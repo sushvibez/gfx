@@ -30,6 +30,9 @@ type View struct {
 	of   pageKey // what page was laid out from
 	rect ui.Rect
 
+	other   *mdrender.Page // the one before
+	otherOf pageKey
+
 	// The selection: anchor where the press was, caret where the pointer
 	// is; dragging is the press under way.
 	anchor, caret mdrender.Pos
@@ -63,11 +66,15 @@ var selColor = render.RGBA{R: 0.35, G: 0.55, B: 0.95, A: 0.35}
 // Element is the page for this frame's tree, w wide.
 func (v *View) Element(w float32) ui.Element {
 	el := Markdown(v.src, w, v.opts)
-	// The view keeps its page itself: more of them can be on a screen than the
-	// shared cache holds.
+	// The view keeps its page itself, and it goes with the view: more of them
+	// can be on a screen than the shared cache holds.
 	layout := func(r *render.Renderer2D, f *render.Font, w float32) *mdrender.Page {
 		if key := el.key(w); v.page == nil || v.of != key {
-			v.page, v.of = el.layout(r, f, w), key
+			// It may be measured at one width and drawn at another.
+			v.page, v.of, v.other, v.otherOf = v.other, v.otherOf, v.page, v.of
+			if v.page == nil || v.of != key {
+				v.page, v.of = el.make(r, f, w), key
+			}
 		}
 		return v.page
 	}

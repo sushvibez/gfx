@@ -4,7 +4,8 @@
 //
 // Pages stand below each other. They are drawn in the background, when they
 // come into view, and what could not be shown as it should be is said at the
-// page. Nothing in a file is run or followed.
+// page. Nothing in a file is run, and only links that the user clicks are
+// followed.
 package pdfview
 
 import (
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/render/pdf"
 	"github.com/sushvibez/gfx/ui"
@@ -100,7 +102,8 @@ type page struct {
 
 	has   bool // chars is there
 	chars []pdf.Char
-	hits  [][2]int // of the query in chars
+	links []pdf.Link // they come and go with chars
+	hits  [][2]int   // of the query in chars
 	hitOf string
 	at    int // the frame that last asked for the characters
 }
@@ -158,6 +161,7 @@ type view struct {
 	texts  int // bytes of folded text
 
 	pointer
+	linking
 	picked
 	finding
 	num *ui.InputState // the page's number
@@ -244,7 +248,7 @@ func (v *view) show(doc *pdf.Document, pages []page, err error) {
 	v.endJob()
 	v.release()
 	v.book, v.pages, v.texts = &book{doc: doc}, pages, 0
-	v.picked = picked{}
+	v.picked, v.linking = picked{}, linking{}
 	v.laid, v.last = laid{}, 0
 	v.lay()
 	if v.last > 0 { // the same page, as far as there is one
@@ -569,9 +573,12 @@ func (v *view) work() {
 		var img *image.RGBA
 		var lacks []pdf.Lack
 		var chars []pdf.Char
+		var links []pdf.Link
 		var err error
 		if j.text {
-			chars, err = b.painter().Text(ctx, j.page)
+			if chars, err = b.painter().Text(ctx, j.page); err == nil {
+				links, _ = b.doc.Links(ctx, j.page) // without them the page is what it is on paper
+			}
 		} else {
 			img, lacks, err = b.painter().Paint(ctx, j.page, j.scale, j.part)
 		}
@@ -586,6 +593,7 @@ func (v *view) work() {
 			case gone && err != nil:
 			case j.text:
 				v.gotText(j.page, chars, err)
+				v.pages[j.page].links = links
 			case err != nil:
 				v.pages[j.page].fail = "This page can't be shown."
 				if errors.Is(err, pdf.ErrLarge) {
@@ -695,7 +703,7 @@ func (v *view) gotText(i int, chars []pdf.Char, err error) {
 		for _, n := range all[:len(all)-keepRead] {
 			if n != i && (n < from || n >= to) {
 				o := &v.pages[n]
-				o.has, o.chars, o.hits, o.hitOf = false, nil, nil, ""
+				o.has, o.chars, o.links, o.hits, o.hitOf = false, nil, nil, nil, ""
 			}
 		}
 	}
@@ -897,7 +905,9 @@ func (v *view) View() ui.Element {
 	}
 	box := ui.Div().Col().Grow().CrossFill().Shrink().Clip().Access(ui.Access{Role: ui.RoleImage, Name: name, Checked: -1, Expanded: -1}).
 		OnDoubleClick(v.pickWord).Children(ui.NewCanvasFont(0, 0, v.draw).Grow().CrossFill())
-	if v.onText {
+	if v.over != nil {
+		box.Cursor(app.CursorPointer)
+	} else if v.onText {
 		box.Cursor(textCursor)
 	}
 	col := ui.Div().Col().Grow().CrossFill().Shrink().Children(v.bar(c))
@@ -920,6 +930,12 @@ func (v *view) foot(c workbench.Colors, now int) ui.Element {
 	case v.copying != nil:
 		foot.Children(v.small(fmt.Sprintf("Copying, page %d...", v.copying.next+1), c.Muted), v.link("Cancel", func() { v.copying = nil; v.s.Redraw() }))
 	}
+	if n := len(v.back); n > 0 {
+		foot.Children(v.s.Tip(v.link(fmt.Sprintf("Back to page %d", v.back[n-1].page+1), v.goBack), "Where the link was", "Alt+Left"))
+	}
+	if v.over != nil {
+		foot.Children(v.small(leads(v.over), c.Text).Truncate())
+	}
 	foot.Children(ui.Div().Grow())
 	if len(p.notes) > 0 {
 		foot.Children(workbench.Icon("warning", 14, c.Yellow), v.small("See the notes above this page", c.Text).Truncate())
@@ -927,7 +943,7 @@ func (v *view) foot(c workbench.Colors, now int) ui.Element {
 	return foot
 }
 
-func (v *view) link(label string, run func()) ui.Element {
+func (v *view) link(label string, run func()) *ui.DivEl {
 	c := v.s.Colors()
 	return ui.Div().Row().H(20).PadXY(8, 0).Rounded(5).ItemsCenter().Border(1, c.Outline).HoverBg(c.Hover).PressBg(c.Press).
 		OnClick(run).Role(ui.RoleButton, label).Children(v.small(label, c.Text))

@@ -3,11 +3,11 @@ package table
 import (
 	"fmt"
 	"math"
-	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/sushvibez/gfx/core/xlsx"
+	"github.com/sushvibez/gfx/ui/workbench"
 )
 
 // sheet is what a sheet of a workbook has besides its texts.
@@ -250,39 +250,11 @@ func (d *Data) Link(r, c int) (l xlsx.Link, ok bool) {
 		}
 	}
 	s := strings.TrimSpace(d.raw(r, c))
-	if len(s) > maxAddress || len(s) < 10 || !strings.EqualFold(s[:4], "http") {
+	if len(s) > workbench.MaxAddress || len(s) < 10 || !strings.EqualFold(s[:4], "http") {
 		return l, false
 	}
-	if s = strings.TrimSpace(unquote(s, d.quote)); address(s) == "" {
+	if s = strings.TrimSpace(unquote(s, d.quote)); workbench.WebAddress(s) == "" {
 		return l, false
 	}
 	return xlsx.Link{URL: s}, true
-}
-
-const maxAddress = 2000
-
-// address is what may be given to the browser of a link in a file, "" for
-// anything but a page or a mail address.
-func address(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" || len(s) > maxAddress || strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r == 0x7f || strings.ContainsRune("\"<>`", r) }) {
-		return ""
-	}
-	u, err := url.Parse(s)
-	if err != nil {
-		return ""
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "http", "https":
-		if u.Host == "" || u.User != nil {
-			return ""
-		}
-	case "mailto":
-		if u.Opaque == "" {
-			return ""
-		}
-	default:
-		return ""
-	}
-	return u.String()
 }

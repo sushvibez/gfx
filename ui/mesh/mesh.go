@@ -62,7 +62,7 @@ func readGLTF(ctx context.Context, path string, data []byte) (*model.Model, erro
 	case errors.Is(err, gltf.ErrLarge):
 		return nil, model.ErrMany
 	case errors.Is(err, gltf.ErrCompressed):
-		return nil, sentence("Its meshes are compressed (Draco or meshopt), which can't be read yet.")
+		return nil, sentence("Its meshes are compressed (Draco or meshopt), which can't be read yet. Export it again without compression.")
 	case err != nil:
 		return nil, sentence("This is no glTF file, or it is damaged: " + plain(strings.TrimPrefix(err.Error(), "gltf: "), 200) + ".")
 	}

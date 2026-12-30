@@ -209,7 +209,7 @@ func TestAddress(t *testing.T) {
 		"https://example.org/\"x":      "",
 		"https://example.org/" + strings.Repeat("x", 3000): "",
 	} {
-		if got := address(s); got != want {
+		if got := workbench.WebAddress(s); got != want {
 			t.Errorf("%.60q: %q", s, got)
 		}
 	}

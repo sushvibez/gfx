@@ -92,15 +92,11 @@ func (e *Element) layout(r *render.Renderer2D, uiFont *render.Font, w float32) *
 	p := cache.pages[key]
 	cache.Unlock()
 	if p == nil {
-		fs := fontsFor(r, uiFont, e.opts.Style.Size)
-		var imgs mdrender.ImageSource
-		if e.opts.Images != nil {
-			imgs = e.opts.Images
-		}
-		p = mdrender.LayoutImages(parsed(e.src), w, e.opts.Style, fs.Metrics(), imgs)
+		p = e.make(r, uiFont, w)
 		cache.Lock()
-		if len(cache.pages) > 64 {
+		if cache.pageBytes += len(e.src); len(cache.pages) > 64 || cache.pageBytes > maxKept {
 			clear(cache.pages)
+			cache.pageBytes = len(e.src)
 		}
 		cache.pages[key] = p
 		cache.Unlock()
@@ -108,6 +104,20 @@ func (e *Element) layout(r *render.Renderer2D, uiFont *render.Font, w float32) *
 	e.page = p
 	return p
 }
+
+// make lays the page out, and keeps nothing of it but the parsed document.
+func (e *Element) make(r *render.Renderer2D, uiFont *render.Font, w float32) *mdrender.Page {
+	fs := fontsFor(r, uiFont, e.opts.Style.Size)
+	var imgs mdrender.ImageSource
+	if e.opts.Images != nil {
+		imgs = e.opts.Images
+	}
+	return mdrender.LayoutImages(parsed(e.src), w, e.opts.Style, fs.Metrics(), imgs)
+}
+
+// maxKept is for how much source text pages and documents are kept, besides
+// the last one of any size: a page takes many times its text.
+const maxKept = 256 << 10
 
 type pageKey struct {
 	src  string
@@ -127,6 +137,8 @@ var cache = struct {
 	docs  map[string]*md.Node
 	fonts map[fontKey]*mdrender.Fonts
 	pages map[pageKey]*mdrender.Page
+
+	docBytes, pageBytes int // of the texts that they are of
 }{docs: map[string]*md.Node{}, fonts: map[fontKey]*mdrender.Fonts{}, pages: map[pageKey]*mdrender.Page{}}
 
 func parsed(src string) *md.Node {
@@ -135,8 +147,9 @@ func parsed(src string) *md.Node {
 	if d := cache.docs[src]; d != nil {
 		return d
 	}
-	if len(cache.docs) > 64 {
+	if cache.docBytes += len(src); len(cache.docs) > 64 || cache.docBytes > maxKept {
 		clear(cache.docs)
+		cache.docBytes = len(src)
 	}
 	d := md.Parse(src)
 	cache.docs[src] = d

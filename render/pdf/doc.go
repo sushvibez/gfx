@@ -21,6 +21,7 @@ type Document struct {
 	cache   map[int]Object     // resolved objects, so a shared font is read once
 	trailer Dict
 	pages   []*Page
+	numbers map[int]int      // the pages by their object numbers, once a link asks
 	strms   map[int][]Object // decoded object streams, by stream object number
 
 	// See limits.go.
@@ -45,6 +46,7 @@ type compressed struct {
 type Page struct {
 	doc       *Document
 	dict      Dict
+	num       int     // of its object, 0 if it has none
 	Index     int     // 0-based page number
 	Width     float32 // /MediaBox size in points
 	Height    float32
@@ -712,7 +714,11 @@ func (d *Document) walkPages(node Dict, inherited Dict, depth int) {
 	}
 	for _, kid := range kids {
 		if kd, ok := d.Resolve(kid).(Dict); ok {
+			n := len(d.pages)
 			d.walkPages(kd, own, depth+1)
+			if r, ok := kid.(Ref); ok && len(d.pages) == n+1 && d.pages[n].num == 0 {
+				d.pages[n].num = r.Num
+			}
 		} else {
 			d.harm()
 		}
@@ -736,6 +742,9 @@ func (d *Document) collectLoosePages() {
 		if dict, ok := d.Resolve(Ref{Num: num}).(Dict); ok {
 			if n, _ := d.Resolve(dict["Type"]).(Name); n == "Page" {
 				d.addPage(dict, Dict{})
+				if len(d.pages) > 0 && !d.large {
+					d.pages[len(d.pages)-1].num = num
+				}
 			}
 		}
 	}

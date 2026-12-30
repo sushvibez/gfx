@@ -176,13 +176,13 @@ func (b *book) View() ui.Element {
 		case b.data != nil:
 			return b.s.Empty("The workbook does not show.", b.err, "Read it", func() { b.Update(b.data) })
 		}
-		return b.s.Empty("The workbook can't be shown.", b.err, "", nil)
+		return b.s.Empty("The workbook can't be shown.", b.err, "Open in another program", func() { b.s.OpenOutside(b.path) })
 	}
 	col := ui.Div().Col().Grow().CrossFill().Shrink()
 	if v := b.view(); v != nil {
 		col.Children(v.View())
 	} else {
-		col.Children(b.s.Empty("This sheet is a chart.", "Charts are not shown here.", "", nil))
+		col.Children(b.s.Empty("This sheet is a chart.", "Charts are not shown here.", "Open in another program", func() { b.s.OpenOutside(b.path) }))
 	}
 	return col.Children(b.tabs())
 }

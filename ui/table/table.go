@@ -89,6 +89,8 @@ type view struct {
 	said    int     // the line of the user's choice for them, -1 for none, 0 without one
 
 	order  []int32
+	orders int // counts them
+	added  summed
 	by     int // the column that it is sorted by, -1 for the file's order
 	down   bool
 	find   string
@@ -292,6 +294,7 @@ func (v *view) keep(order []int32) {
 		was = v.order[v.to.row]
 	}
 	v.order = order
+	v.orders++
 	if !v.on {
 		v.clamp()
 		return
@@ -313,7 +316,7 @@ func (v *view) Close() error {
 	v.end()
 	v.closeList()
 	v.kind, v.fits, v.filters, v.pick = nil, nil, nil, nil
-	v.data, v.order, v.done = nil, nil, asked{}
+	v.data, v.order, v.done, v.added = nil, nil, asked{}, summed{}
 	return nil
 }
 
@@ -734,7 +737,7 @@ func (v *view) View() ui.Element {
 	case v.data == nil && v.reload != nil:
 		return v.s.Empty("The sheet does not show.", v.err, "Read it", v.reload)
 	case v.data == nil:
-		return v.s.Empty("The table can't be shown.", v.err, "", nil)
+		return v.s.Empty("The table can't be shown.", v.err, "Open in another program", func() { v.s.OpenOutside(v.path) })
 	}
 	name := fmt.Sprintf("Table, %s, %s", count(v.data.Rows()-v.first(), "row"), count(v.data.Cols, "column"))
 	at, note := "", ""
@@ -742,6 +745,9 @@ func (v *view) View() ui.Element {
 		row := int(v.order[v.to.row])
 		at = fmt.Sprintf("%s, %s %d: %s", v.name(v.to.col), v.where(), v.data.Line(row), v.data.line(row, v.to.col))
 		note = v.note(row)
+	}
+	if s := v.sum(); s != "" && (note == "" || v.from.row != v.to.row) {
+		at, note = s, ""
 	}
 	box := ui.Div().Col().Grow().CrossFill().Shrink().Clip().
 		Access(ui.Access{Role: ui.RoleTable, Name: name, Description: at, Checked: -1, Expanded: -1}).
@@ -847,7 +853,7 @@ func (v *view) foot(c workbench.Colors, at, note string) ui.Element {
 	if note != "" { // it counts more than the cell, which can be seen above
 		return foot.Children(workbench.Icon("warning", 14, c.Yellow), v.small(note, c.Text).Truncate())
 	}
-	if v.on && at != "" {
+	if v.on && at != "" && v.added.says == "" {
 		if l, ok := v.data.Link(int(v.order[v.to.row]), v.to.col); ok { // where to, as the text may say something else
 			to := l.URL
 			if to == "" {
@@ -992,7 +998,7 @@ func (v *view) follow(l xlsx.Link) {
 		}
 		return
 	}
-	u := address(l.URL)
+	u := workbench.WebAddress(l.URL)
 	if u == "" {
 		v.s.Say("Only links to web pages and mail addresses open from here. This one is " + line(l.URL[:min(len(l.URL), 200)]))
 		return

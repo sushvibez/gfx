@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `md/mdui`: **fixed** up to 64 laid-out pages and their pictures stayed in memory after the views were gone, however large. A `View` keeps its own page, and what is shared is bounded by the length of the texts.
+- `ui/pdfview`: links work. A click goes to the place in the file, and "Back to page 3" or Alt+Left returns; an address is shown and asked about before the browser opens it. `render/pdf`: `Document.Links` reads the links of a page. `ui/workbench`: `WebAddress` says whether a link in a file may be given to the browser.
+- `ui/table`: with several cells chosen, the line below says how many numbers are among them and their sum. A table that can't be shown offers another program.
+- `ui/gantt`: days and weeks between two tasks, as in `3FS+2d` or `3FS-1w`, count when the dates are checked; a task that may begin early was marked before.
 - `app`: windows on X11 have a class (WM_CLASS), by which a dock puts them under the program's launcher. `Options.Class` names it, in `ui/shell` too; without it, it is the program's file name.
 - `ui/model`: a model that is seen whole stays whole when its picture gets another size; one that was moved is left where it is. `Picture.Whole` tells, `Picture.From` takes it over, and `Picture.LookAt` without `near` leaves a whole model alone unless the box would be tiny.
 - `ui/changes`: a list of what has changed between two states of something, with a sign and a colour for each kind, switches for the kinds, and what is of little weight in grey. `DrawSign` draws the signs for pictures beside it.

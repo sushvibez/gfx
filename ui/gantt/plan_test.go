@@ -98,6 +98,14 @@ func TestPlan(t *testing.T) {
 				"5 [] 1 Mar 2027 to 2 Mar 2027, 1%; It depends on 4, which stands more than once"},
 		"one date says how the others are meant": {"Task,Start,End\na,03/04/2027,05/04/2027\nb,06/04/2027,25/04/2027\n",
 			"“a” [] 3 Apr 2027 to 5 Apr 2027\n“b” [] 6 Apr 2027 to 25 Apr 2027"},
+		"with days between": {"ID,Task,Start,End,After\n1,a,2027-03-01,2027-03-10,\n2,b,2027-03-11,2027-03-12,1FS+2d\n3,c,2027-03-12,2027-03-12,1FS+2 days\n" +
+			"4,d,2027-03-08,2027-03-12,1FS-2d\n5,e,2027-03-01,2027-03-02,1FS - 1w\n6,f,2027-03-01,2027-03-02,1FS+50%\n",
+			"1 [] 1 Mar 2027 to 10 Mar 2027\n" +
+				"2 [] 11 Mar 2027 to 12 Mar 2027, FS 1; It starts on 11 Mar 2027, less than 2 days after “a” (1) ends on 10 Mar 2027\n" +
+				"3 [] 12 Mar 2027 to 12 Mar 2027, FS 1\n" +
+				"4 [] 8 Mar 2027 to 12 Mar 2027, FS 1\n" +
+				"5 [] 1 Mar 2027 to 2 Mar 2027, FS 1; It starts on 1 Mar 2027, more than 7 days before “a” (1) ends on 10 Mar 2027\n" +
+				"6 [] 1 Mar 2027 to 2 Mar 2027, FS 1"},
 		"other ends": {"ID,Task,Start,End,After\n1,a,2027-03-01,2027-03-10,\n2,b,2027-03-03,2027-03-04,1SS\n3,c,2027-03-03,2027-03-04,1FF-2d\n",
 			"1 [] 1 Mar 2027 to 10 Mar 2027\n2 [] 3 Mar 2027 to 4 Mar 2027, SS 1\n3 [] 3 Mar 2027 to 4 Mar 2027, FF 1"},
 	} {

@@ -133,6 +133,20 @@ var states = map[string]state{
 type link struct {
 	task int
 	ends string
+	lag  string // "+2d" as it is written, "" for none
+}
+
+// wait is how many days the lag is, less than none where it is a lead. ok is
+// false for one that can't be told, such as months or a share of the task.
+func (l link) wait() (days int, ok bool) {
+	if l.lag == "" {
+		return 0, true
+	}
+	x, ok := readSpan(l.lag[1:], span{days: 1})
+	if ok = ok && x.months == 0; l.lag[0] == '-' {
+		x.days = -x.days
+	}
+	return x.days, ok
 }
 
 type task struct {
@@ -457,14 +471,14 @@ func (p *plan) links(c columns, cell func(r, c int) string) {
 	find := func(s string) (l link, ok bool) {
 		s = strings.ToLower(strings.TrimSpace(s))
 		if i, ok := ids[s]; ok {
-			return link{i, "FS"}, true
+			return link{task: i, ends: "FS"}, true
 		}
 		if i, ok := names[s]; ok {
-			return link{i, "FS"}, true
+			return link{task: i, ends: "FS"}, true
 		}
 		if m := linked.FindStringSubmatch(s); m != nil {
 			if i, ok := ids[strings.TrimSpace(m[1])]; ok {
-				return link{i, strings.ToUpper(m[2])}, true
+				return link{i, strings.ToUpper(m[2]), strings.TrimSpace(m[3])}, true
 			}
 		}
 		return l, false
@@ -511,7 +525,16 @@ func (p *plan) links(c columns, cell func(r, c int) string) {
 		t := &p.tasks[i]
 		for _, l := range t.after {
 			b := &p.tasks[l.task]
-			if l.ends == "FS" && t.dated && b.dated && !b.backwards && !round[[2]int{i, l.task}] && t.start < b.end {
+			wait, ok := l.wait()
+			if l.ends != "FS" || !ok || !t.dated || !b.dated || b.backwards || round[[2]int{i, l.task}] || t.start >= b.end+day(wait) {
+				continue
+			}
+			switch {
+			case wait > 0:
+				t.note("It starts on %v, less than %s after %s ends on %v", t.start, count(wait, "day"), b.full(), b.end)
+			case wait < 0:
+				t.note("It starts on %v, more than %s before %s ends on %v", t.start, count(-wait, "day"), b.full(), b.end)
+			default:
 				t.note("It starts on %v, before %s ends on %v", t.start, b.full(), b.end)
 			}
 		}
