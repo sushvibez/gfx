@@ -360,6 +360,31 @@ func TestOpenFileFromTheMenu(t *testing.T) {
 	}
 }
 
+// A tool asks for a file, and gets its path; no tab opens.
+func TestChooseFile(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"a.txt": "a"})
+	was := pickFile
+	t.Cleanup(func() { pickFile = was })
+	w := open(t, Options{Project: dir})
+	w.register(FileTool())
+	var got []string
+	ask := func(path string, ok bool, err error) {
+		pickFile = func(*app.Window, app.FileDialogOptions) (string, bool, error) { return path, ok, err }
+		w.s.ChooseFile(app.FileDialogOptions{Title: "Choose a drawing"}, func(p string) { got = append(got, p) })
+		w.frame()
+	}
+	a := filepath.Join(dir, "a.txt")
+	ask(a, true, nil)
+	ask("", false, nil) // the user changed their mind
+	ask("", false, app.ErrNoFileDialog)
+	w.typed("a.txt")
+	w.key(0, app.KeyEnter, "")
+	if len(got) != 2 || !SamePath(got[0], a) || !SamePath(got[1], a) || len(w.tabs()) != 0 {
+		t.Errorf("chosen %q, tabs %q", got, w.tabs())
+	}
+}
+
 // The system's dialog can take long to come, and as long as the user likes to
 // be answered: the window goes on meanwhile, and asks for no second one.
 func TestFileDialogBesideTheWindow(t *testing.T) {

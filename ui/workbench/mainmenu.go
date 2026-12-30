@@ -368,6 +368,43 @@ func (s *Workbench) chooseFile() {
 	})
 }
 
+// ChooseFile asks for a file for a tool, which gets its path: nothing opens. Where the
+// system has no chooser, its path is typed. If the user chooses none, chosen is not called.
+func (s *Workbench) ChooseFile(o app.FileDialogOptions, chosen func(path string)) {
+	var win *app.Window
+	if s.app != nil {
+		win = s.app.Win
+	}
+	if s.choosing {
+		return // the dialog is on its way
+	}
+	s.choosing = true
+	if o.Dir == "" {
+		o.Dir = s.newIn()
+	}
+	s.background(func() func() {
+		path, ok, err := pickFile(win, o)
+		return func() {
+			s.choosing = false
+			if err == nil {
+				if ok {
+					chosen(path)
+				}
+				return
+			}
+			s.Prompt(o.Title, "The whole path of the file, or its path in the project.", "", "Choose", func(p string) {
+				if p == "" {
+					return
+				}
+				if !filepath.IsAbs(p) {
+					p = filepath.Join(s.project, p)
+				}
+				chosen(p)
+			})
+		}
+	})
+}
+
 func (s *Workbench) choseFile(path string, ok bool, err error) {
 	switch {
 	case err != nil:
