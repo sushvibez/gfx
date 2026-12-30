@@ -27,6 +27,7 @@ type Side struct {
 
 // Sides are the states that a difference compares. Nothing is checked out.
 func (r Repo) Sides(s Spec) (old, new Side, err error) {
+	r = r.in(s)
 	b, err := r.Run("", "rev-parse", "--show-toplevel", "--show-prefix")
 	if err != nil {
 		return old, new, err

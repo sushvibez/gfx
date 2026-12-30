@@ -414,10 +414,23 @@ type Spec struct {
 	From     string // the former name, of one renamed
 	Whole    bool   // all lines, not only those around the changes
 	NoSpaces bool   // changes of white space do not count
+
+	// Dir is the folder of the repository that it is of, "" for that of the
+	// Repo which is asked.
+	Dir string
+}
+
+// in is the repository that a difference is of.
+func (r Repo) in(s Spec) Repo {
+	if s.Dir != "" {
+		r.Dir = s.Dir
+	}
+	return r
 }
 
 // Diff reads a difference as text, in git's unified form.
 func (r Repo) Diff(s Spec) (string, error) {
+	r = r.in(s)
 	opt := []string{"-p", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "--src-prefix=a/", "--dst-prefix=b/", "-U3"}
 	if s.Whole {
 		opt[len(opt)-1] = "-U100000000"

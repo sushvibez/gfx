@@ -54,6 +54,7 @@ func TestSides(t *testing.T) {
 		{r, Spec{Which: Since, Hash: "HEAD"}, "a.txt", "two\nfour\n"},
 		{r, Spec{Which: Since, Hash: first}, "a.txt", "one\nfour\n"},
 		{r, Spec{Which: Staged}, "a.txt", "two\nthree\n"},
+		{Repo{t.TempDir()}, Spec{Which: Staged, Dir: r.Dir}, "a.txt", "two\nthree\n"},
 		{r, Spec{Which: Changed}, "a.txt", "three\nfour\n"},
 		{r, Spec{Hash: second}, "a.txt", "one\ntwo\n"},
 		{r, Spec{Hash: first}, "a.txt", "-\none\n"},
