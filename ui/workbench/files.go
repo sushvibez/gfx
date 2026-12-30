@@ -292,7 +292,7 @@ func (f *files) list() []Row {
 				}
 				items = append(items, MenuItem{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }})
 				if m, _ := f.Shell.markOf(n.path, false); (m == markChanged || m == markConflict) && f.Shell.tools[DiffID] != nil {
-					if _, ok := f.Shell.repoPath(n.path); ok {
+					if _, _, ok := f.Shell.repoPlace(n.path); ok {
 						items = append(items, MenuItem{Label: "Compare with the last commit", Icon: "diff", Run: func() { f.Shell.CompareLast(n.path) }})
 					}
 				}
@@ -429,6 +429,7 @@ func (f *files) Actions() []Action {
 		if f.Shell.git.read {
 			f.Shell.refreshGit()
 			f.Shell.innerAll()
+			f.Shell.findRepos()
 		}
 	}}}...)
 }

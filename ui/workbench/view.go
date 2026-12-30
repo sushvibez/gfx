@@ -210,8 +210,9 @@ func (s *Workbench) titleBar() ui.Element {
 		var branch ui.Element
 		wide := float32(0)
 		if s.w >= branchWide {
-			if branch = s.branchPill(pill); branch != nil {
-				wide = pillAround + min(s.textWidth(s.branchName()), 200)
+			var text float32
+			if branch, text = s.branchPill(pill); branch != nil {
+				wide = pillAround + text
 			}
 		}
 		left.Children(s.projectTabs(s.projectsRoom(wide)))
@@ -623,8 +624,10 @@ func (s *Workbench) statusBar() ui.Element {
 	}
 	if s.gitJob != nil {
 		item("git", s.elide(s.gitJob.doing, 300)+"...", c.Blue, s.askGitJob)
-	} else if s.git.branch != "" && s.w >= 560 {
-		item("git", s.elide(s.branchName(), 180), c.Muted, func() { s.Open(GitID) })
+	} else if s.w >= 560 {
+		if label, _ := s.branchText(); label != "" {
+			item("git", s.elide(label, 240), c.Muted, func() { s.Open(GitID) })
+		}
 	}
 	return bar
 }

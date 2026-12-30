@@ -28,12 +28,15 @@ type gitCompare struct {
 
 // read compares anew. What shows stays until then.
 func (x *gitCompare) read(p *gitPane) {
+	if p.repo.Dir == "" {
+		return // none of several is chosen
+	}
 	if x.reading {
 		x.again = true
 		return
 	}
 	x.reading = true
-	repo, with, at := p.repo, x.with, x.at
+	repo, with, at, turn := p.repo, x.with, x.at, p.turn
 	p.Shell.background(func() func() {
 		refs, err := repo.Refs()
 		name, hash, why := "", "", ""
@@ -48,6 +51,9 @@ func (x *gitCompare) read(p *gitPane) {
 			why = gitTrouble(err)
 		}
 		return func() {
+			if p.turn != turn {
+				return
+			}
 			x.reading = false
 			if x.again {
 				x.again = false

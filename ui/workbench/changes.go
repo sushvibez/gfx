@@ -69,10 +69,10 @@ func (s *Workbench) baseOf(file string) (b marksBase, m mark, ok bool) {
 	var files []gitFile
 	prefix := ""
 	if x, rel := s.innerOf(file); x != nil && rel != "" {
-		if x.marks == nil {
+		if x.git.marks == nil {
 			return b, m, false
 		}
-		b.dir, b.head, files = x.root, x.head, x.files
+		b.dir, b.head, files = x.root, x.git.head, x.git.files
 	} else {
 		if !s.git.read || s.git.marks == nil {
 			return b, m, false

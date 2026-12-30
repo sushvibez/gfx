@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -35,7 +36,7 @@ func (s *Workbench) ShowDiff(spec git.Spec) {
 func (s *Workbench) ShowTextDiff(spec git.Spec) { s.showDiff(DiffID, spec) }
 
 func (s *Workbench) showDiff(tool string, spec git.Spec) {
-	id := diffID(tool, spec)
+	id := s.diffID(tool, spec)
 	if !s.known(id) {
 		s.Say("Nothing here shows changes")
 		return
@@ -50,8 +51,13 @@ func (s *Workbench) showDiff(tool string, spec git.Spec) {
 	}
 }
 
-func diffID(tool string, x git.Spec) string {
+func (s *Workbench) diffID(tool string, x git.Spec) string {
 	v := url.Values{"p": {x.Path}}
+	if x.Dir != "" { // of a repository inside the project
+		if rel, err := filepath.Rel(s.project, x.Dir); err == nil && rel != "." {
+			v.Set("r", filepath.ToSlash(rel))
+		}
+	}
 	switch x.Which {
 	case git.Staged:
 		v.Set("w", "staged")
@@ -111,10 +117,14 @@ func (d *diffPane) Selection() (where, text string) {
 func (d *diffPane) Title() string { return DiffTitle(d.spec) }
 
 func (d *diffPane) Status() string {
-	if d.text == nil {
-		return d.spec.Path
+	file := d.spec.Path
+	if d.spec.Dir != "" {
+		file = d.s.repoName(d.spec.Dir) + ": " + file
 	}
-	return fmt.Sprintf("%s   %d added, %d removed", d.spec.Path, d.text.Added, d.text.Removed)
+	if d.text == nil {
+		return file
+	}
+	return fmt.Sprintf("%s   %d added, %d removed", file, d.text.Added, d.text.Removed)
 }
 
 func (d *diffPane) load() {
@@ -248,7 +258,7 @@ func (d *diffPane) View() ui.Element {
 }
 
 func (d *diffPane) open() {
-	repo, name := git.Repo{Dir: d.c.Project}, filepath.FromSlash(d.spec.Path)
+	repo, name := git.Repo{Dir: cmp.Or(d.spec.Dir, d.c.Project)}, filepath.FromSlash(d.spec.Path)
 	d.s.background(func() func() {
 		top, err := repo.Top()
 		return func() {

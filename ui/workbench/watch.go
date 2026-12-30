@@ -126,6 +126,7 @@ func (s *Workbench) unwatch() {
 		go x.w.Close() // it may wait for a drive that does not answer
 	}
 	x.git.stop()
+	s.inner.stopFinding()
 	for _, r := range s.inner.list {
 		r.pace.stop()
 	}
@@ -141,8 +142,13 @@ func (s *Workbench) watchFiles() {
 		s.unwatch()
 		return
 	}
-	if !web && !s.git.read && !s.git.reading && s.wantsMarks() && !cloudSynced(s.project, cloudRoots()) {
-		s.refreshGit()
+	if !web && s.wantsMarks() && !cloudSynced(s.project, cloudRoots()) {
+		if !s.git.read && !s.git.reading {
+			s.refreshGit()
+		}
+		if !s.inner.looked {
+			s.findRepos()
+		}
 	}
 	if x.none || s.opts.Sync && !watchSync {
 		return
@@ -347,7 +353,9 @@ func (x *fileWatch) sort(c watch.Change) news {
 		if i := strings.LastIndex(p, dotGit); !own && i >= 0 { // of a repository inside, or a new one
 			rest := p[i+len(dotGit):]
 			own = rest == "" || os.IsPathSeparator(rest[0])
-			if rest == "" {
+			known := slices.ContainsFunc(inner, func(d innerDir) bool { return d.key == pathKey(p[:i]) })
+			// Its HEAD is written a moment after the folder is made.
+			if rest == "" || !known && rest[1:] == "HEAD" {
 				n.begun, n.at = true, append(n.at, p[:i])
 			}
 		}
@@ -387,6 +395,7 @@ func (s *Workbench) noticed(n news) {
 			s.refreshDocuments()
 			s.gitSoon(n, true)
 			s.innerSoon(n)
+			s.reposSoon(n)
 		}
 		return
 	}
@@ -418,7 +427,7 @@ func (s *Workbench) noticed(n news) {
 	if synced {
 		return
 	}
-	if n.repo {
+	if n.repo || len(n.inner) > 0 {
 		s.diffsChanged()
 	}
 	for _, id := range s.shownNow() {
@@ -432,7 +441,7 @@ func (s *Workbench) noticed(n news) {
 				s.soon(&f.pace, f.load)
 			}
 		case *diffPane:
-			if f.spec.Which != git.OfCommit && f.text != nil && (n.repo || n.ends(f.spec.Path)) {
+			if f.spec.Which != git.OfCommit && f.text != nil && (n.repo || len(n.inner) > 0 || n.ends(f.spec.Path)) {
 				s.soon(&f.pace, f.load)
 			}
 		}
@@ -441,6 +450,7 @@ func (s *Workbench) noticed(n news) {
 		s.gitSoon(n, n.repo || n.begun)
 	}
 	s.innerSoon(n)
+	s.reposSoon(n)
 }
 
 // touches reports whether a path, or a folder it is in, is among those that
@@ -491,7 +501,7 @@ func (s *Workbench) innerSoon(n news) {
 	}
 	in := map[*innerRepo]map[string]bool{}
 	for p := range n.paths {
-		if x, rel := s.innerOf(p); x != nil && x.marks.under(rel) != markIgnored {
+		if x, rel := s.innerOf(p); x != nil && x.git.marks.under(rel) != markIgnored {
 			if in[x] == nil {
 				in[x] = map[string]bool{}
 			}
@@ -499,8 +509,9 @@ func (s *Workbench) innerSoon(n news) {
 		}
 	}
 	for k, x := range s.inner.list {
-		if own := n.All || n.inner[k]; own || in[x] != nil {
+		if own := n.All || n.inner[k]; s.follows(x) && (own || in[x] != nil) {
 			x.pace.hear(in[x], own)
+			x.full = x.full || own
 			s.soon(&x.pace.pace, func() {
 				x.want = true
 				s.readInner()

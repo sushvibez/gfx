@@ -62,7 +62,7 @@ func (s *Workbench) gitCommands() []Command {
 	}
 	branch := func(more func(g *gitState) string) func() string {
 		return changes(func() string {
-			g := &s.git
+			_, g := s.gitHere()
 			switch {
 			case !g.read: // the command itself will find out
 				return ""
@@ -83,6 +83,19 @@ func (s *Workbench) gitCommands() []Command {
 		}
 		return ""
 	}
+	ofFile := func() string {
+		dir := s.project
+		switch p := file(); {
+		case p != "":
+			dir = s.repoDir(p)
+		case !s.ownRepo() && len(s.inner.list) > 0:
+			return inCommit() // which says so
+		}
+		if why := s.noGitIn(dir); why != "" {
+			return why
+		}
+		return inCommit()
+	}
 	show := func(tab gitTab, part string) func() {
 		return func() {
 			if p := s.openGit(); p != nil {
@@ -99,14 +112,15 @@ func (s *Workbench) gitCommands() []Command {
 	}
 	add("changes", "Changes", "diff", "", reads(nil), show(tabChanges, ""))
 	add("log", "Log", "git", "", reads(nil), show(tabLog, logList))
-	add("history", "History of this file", "", "", reads(inCommit), func() { s.ShowHistory(file()) })
-	add("last", "Compare this file with the last commit", "", "", reads(inCommit), func() { s.CompareLast(file()) })
+	// Those for a file go by its own repository, not by the one chosen.
+	add("history", "History of this file", "", "", ofFile, func() { s.ShowHistory(file()) })
+	add("last", "Compare this file with the last commit", "", "", ofFile, func() { s.CompareLast(file()) })
 	add("compare", "Compare with another branch", "", "", reads(nil), show(tabCompare, ""))
 	add("branches", "All branches", "", "", reads(nil), show(tabLog, branches))
 	add("worktrees", "Worktrees", "", "", reads(nil), show(tabWorktrees, ""))
 	add("fetch", "Look for new commits", "refresh", "", changes(nil), s.gitFetch)
 	add("commit", "Commit...", "check", "Ctrl+K", changes(func() string {
-		if s.git.read && len(s.git.files) == 0 {
+		if _, g := s.gitHere(); g.read && len(g.files) == 0 {
 			return "There are no changes"
 		}
 		return ""
@@ -126,34 +140,58 @@ func (s *Workbench) gitCommands() []Command {
 		}
 		return ""
 	}), s.gitPull)
-	add("newBranch", "New branch...", "plus", "", changes(nil), func() { s.gitNewBranch("", "") })
+	here := func() string { dir, _ := s.gitHere(); return dir }
+	add("newBranch", "New branch...", "plus", "", changes(nil), func() { s.gitNewBranch(here(), "", "") })
 	add("switch", "Switch branch...", "", "", changes(nil), func() {
-		s.pickBranch("Switch to a branch", func(r git.Ref, all git.Refs) bool {
+		s.pickBranch("Switch to a branch"+s.inRepoName(here()), func(r git.Ref, all git.Refs) bool {
 			// A remote's whose own one here is in the list is left out.
 			return r.Kind == git.Local || !slices.ContainsFunc(all.List, func(x git.Ref) bool { return x.Kind == git.Local && x.Upstream == r.Name })
 		}, s.gitSwitch)
 	})
 	add("merge", "Merge a branch into this one...", "", "", branch(func(*gitState) string { return "" }), func() {
-		s.pickBranch("Merge a branch into "+s.git.branch, func(git.Ref, git.Refs) bool { return true }, s.gitMerge)
+		dir, g := s.gitHere()
+		s.pickBranch("Merge a branch into "+g.branch+s.inRepoName(dir), func(git.Ref, git.Refs) bool { return true }, s.gitMerge)
 	})
 	add("delete", "Delete a branch...", "", "", changes(nil), func() {
-		s.pickBranch("Delete a branch", func(r git.Ref, _ git.Refs) bool { return r.Kind == git.Local }, s.gitDelete)
+		s.pickBranch("Delete a branch"+s.inRepoName(here()), func(r git.Ref, _ git.Refs) bool { return r.Kind == git.Local }, s.gitDelete)
 	})
-	add("undo", "Undo the changes in this file...", "", "", changes(func() string {
-		if why := inCommit(); why != "" {
+	add("undo", "Undo the changes in this file...", "", "", func() string {
+		if why := ofFile(); why != "" {
 			return why
 		}
-		if m, _ := s.markOf(file(), false); s.git.marks != nil && m == markNone {
+		if s.gitJob != nil {
+			return "Git is at work"
+		}
+		g := s.stateOf(s.repoDir(file()))
+		if m, _ := s.markOf(file(), false); g != nil && g.marks != nil && m == markNone {
 			return "It has no changes"
 		}
 		return ""
-	}), func() { s.gitUndo(file()) })
-	add("branch", "Branch menu", "git", "Ctrl+Alt+B", reads(nil), s.branchMenuKeys)
+	}, func() { s.gitUndo(file()) })
+	add("branch", "Branch menu", "git", "Ctrl+Alt+B", func() string {
+		if s.manyRepos() {
+			return ""
+		}
+		return s.noGit()
+	}, s.branchMenuKeys)
+	add("repository", "Choose a repository...", "projects", "", func() string {
+		if !s.manyRepos() {
+			return "There are not several in this folder"
+		}
+		return ""
+	}, s.pickRepo)
 	return out
 }
 
 func (s *Workbench) gitMenu() []MenuItem {
 	var out []MenuItem
+	if s.manyRepos() {
+		it := MenuItem{Label: "Repository", Icon: "projects", Detail: "none chosen", Items: s.repoItems()[1:]}
+		if dir, _ := s.gitHere(); dir != "" {
+			it.Detail = s.repoName(dir)
+		}
+		out = append(out, it, MenuItem{})
+	}
 	for _, id := range []string{"changes", "log", "history", "last", "compare", "branches", "worktrees", "", "pull", "commit", "push", "fetch", "",
 		"newBranch", "switch", "merge", "delete", "", "undo"} {
 		if id == "" {
@@ -168,12 +206,20 @@ func (s *Workbench) gitMenu() []MenuItem {
 // noGit says why there is nothing to be had from Git here, "" if there is or
 // nobody has looked yet.
 func (s *Workbench) noGit() string {
-	switch g := &s.git; {
+	dir, _ := s.gitHere()
+	if dir == "" && s.project != "" {
+		return "Choose a repository first"
+	}
+	return s.noGitIn(dir)
+}
+
+func (s *Workbench) noGitIn(dir string) string {
+	switch g := s.stateOf(dir); {
 	case web || s.tools[GitID] == nil:
 		return "Needs the desktop program"
 	case s.project == "":
 		return "Open a folder first"
-	case g.none:
+	case g == nil, g.none:
 		return "Not in a Git repository"
 	case g.programs != nil:
 		return "Git is not used here"
@@ -191,39 +237,34 @@ func (s *Workbench) gitFile() (file, why string) {
 	if file == "" {
 		return "", "No file is open or chosen"
 	}
-	if _, ok := s.repoPath(file); !ok {
-		return "", "It is not in this repository"
+	if _, _, ok := s.repoPlace(file); !ok {
+		return "", "It is in no repository of this folder"
 	}
 	return file, ""
-}
-
-// repoPath is a file's path from the root of the project's repository.
-func (s *Workbench) repoPath(file string) (string, bool) {
-	if x, rel := s.innerOf(file); x != nil && rel != "" {
-		return "", false // it is another repository's
-	}
-	rel, err := filepath.Rel(s.project, file)
-	if err != nil || !filepath.IsLocal(rel) || rel == "." {
-		return "", false
-	}
-	if rel = filepath.ToSlash(rel); s.git.prefix != "" {
-		rel = s.git.prefix + "/" + rel
-	}
-	return rel, true
 }
 
 // CompareLast shows what is in a file and not in the last commit.
 func (s *Workbench) CompareLast(file string) { s.CompareWith(file, "HEAD") }
 
 // CompareWith shows what has changed in a file since a commit, which may be
-// named as Git's commands take it. It reports false for a file that is not in
-// the project's own repository.
+// named as Git's commands take it. It reports false for a file that is in no
+// repository of the project.
 func (s *Workbench) CompareWith(file, commit string) bool {
-	rel, ok := s.repoPath(file)
-	if ok {
-		s.ShowDiff(git.Spec{Which: git.Since, Hash: commit, Path: rel})
+	dir, rel, ok := s.repoPlace(file)
+	if !ok || rel == "" {
+		return false
 	}
-	return ok
+	s.ShowDiff(s.specIn(dir, git.Spec{Which: git.Since, Hash: commit, Path: rel}))
+	return true
+}
+
+// specIn is a difference of the repository in dir. That of the project's own
+// doesn't name it.
+func (s *Workbench) specIn(dir string, spec git.Spec) git.Spec {
+	if !SamePath(dir, s.project) {
+		spec.Dir = dir
+	}
+	return spec
 }
 
 // openGit shows the Git window.
@@ -233,6 +274,9 @@ func (s *Workbench) openGit() *gitPane {
 	}
 	s.Open(GitID)
 	p, _ := s.pane(GitID).pane.(*gitPane)
+	if p != nil {
+		p.follow()
+	}
 	s.Redraw()
 	return p
 }
@@ -281,6 +325,7 @@ func (s *Workbench) askGitJob() {
 // gitWork is something for Git to do beside the window. then, if there is one,
 // goes on in the window.
 type gitWork struct {
+	dir          string // the repository; "" for the one that Git works with now
 	title, doing string // doing is shown meanwhile
 	stops        bool   // the user may end it
 	changes      bool   // it changes the repository
@@ -292,10 +337,15 @@ type gitWork struct {
 // gitRun does it. A repository that would start programs of its own is asked
 // about first, and it is begun again after a yes.
 func (s *Workbench) gitRun(w gitWork) {
-	dir := s.project
+	if w.dir == "" {
+		w.dir, _ = s.gitHere()
+	}
+	dir, project := w.dir, s.project
 	if s.gitJob != nil || dir == "" {
 		return
 	}
+	s.usedRepo(dir)
+	inside := !SamePath(dir, project)
 	ctx, stop := context.Background(), context.CancelFunc(func() {})
 	job := &gitJob{doing: w.doing}
 	if w.stops {
@@ -305,17 +355,24 @@ func (s *Workbench) gitRun(w gitWork) {
 	s.gitJob = job
 	s.background(func() func() {
 		s.allowGit(dir)
-		then, err := w.do(ctx, git.Repo{Dir: dir})
+		var then func()
+		var err error
+		if inside {
+			err = errGone(dir)
+		}
+		if err == nil {
+			then, err = w.do(ctx, git.Repo{Dir: dir})
+		}
 		return func() {
 			stop()
 			if s.gitJob == job {
 				s.gitJob = nil
 			}
-			if s.project != dir {
+			if s.project != project {
 				return
 			}
-			if w.changes || !s.git.read {
-				s.refreshGit()
+			if g := s.stateOf(dir); g != nil && (w.changes || !g.read) {
+				s.refreshRepo(dir)
 			}
 			own := new(git.ProgramsError)
 			switch {
@@ -324,7 +381,7 @@ func (s *Workbench) gitRun(w gitWork) {
 			case err != nil && (s.hidden || s.popup()): // the user does something else now
 				s.Say(w.title + ": " + oneLine(gitTrouble(err), 200))
 			case errors.As(err, &own):
-				s.askChange(own.Programs, func() { s.gitRun(w) })
+				s.askChange(dir, own.Programs, func() { s.gitRun(w) })
 			case err != nil && w.failed != nil:
 				w.failed(gitTrouble(err))
 			case err != nil:
@@ -370,9 +427,9 @@ func gitTrouble(err error) string {
 
 // askChange asks whether the programs may start that the repository names
 // itself. The answer yes is kept for these programs in this folder.
-func (s *Workbench) askChange(programs []git.Program, again func()) {
-	dir := s.project
-	s.AskCareful("May Git start programs of this folder?", "For this, Git starts programs that are set up in this folder itself:\n"+programList(programs)+
+func (s *Workbench) askChange(dir string, programs []git.Program, again func()) {
+	folder := s.thisFolder(dir)
+	s.AskCareful("May Git start programs of "+folder+"?", "For this, Git starts programs that are set up in "+folder+" itself:\n"+programList(programs)+
 		"Many projects have such hooks, to check a commit for example. If the folder was copied or downloaded and you don't know them, don't let them run. "+
 		"Without them this is not done.", "Let them run", func() {
 		if err := s.cfg.keepGitAnswer(gitAnswer{dir, programs, true}); err != nil {
@@ -471,7 +528,9 @@ func changesWord(n int) string {
 // ---- other computers ----------------------------------------------------------------
 
 func (s *Workbench) gitFetch() {
-	s.gitRun(gitWork{title: "Look for new commits", doing: "Asking for new commits", stops: true, changes: true, do: func(ctx context.Context, repo git.Repo) (func(), error) {
+	dir, _ := s.gitHere()
+	in := s.inRepoName(dir)
+	s.gitRun(gitWork{dir: dir, title: "Look for new commits" + in, doing: "Asking for new commits" + in, stops: true, changes: true, do: func(ctx context.Context, repo git.Repo) (func(), error) {
 		list, err := repo.Remotes()
 		if err != nil {
 			return nil, err
@@ -500,6 +559,9 @@ func (s *Workbench) gitFetch() {
 		}
 		return func() {
 			where := strings.Join(list, ", ")
+			if in != "" {
+				where += " for " + s.repoName(dir)
+			}
 			switch n {
 			case 0:
 				s.Say("Nothing new at " + where + ".")
@@ -513,14 +575,16 @@ func (s *Workbench) gitFetch() {
 }
 
 func (s *Workbench) gitPush() {
-	s.gitRun(gitWork{title: "Push", doing: "Looking what there is to push", do: func(_ context.Context, repo git.Repo) (func(), error) {
+	dir, _ := s.gitHere()
+	s.gitRun(gitWork{dir: dir, title: "Push" + s.inRepoName(dir), doing: "Looking what there is to push", do: func(_ context.Context, repo git.Repo) (func(), error) {
 		p, err := repo.PlanPush()
-		return func() { s.askPush(p) }, err
+		return func() { s.askPush(dir, p) }, err
 	}})
 }
 
-func (s *Workbench) askPush(p git.Push) {
-	title := "Push " + p.Branch
+func (s *Workbench) askPush(dir string, p git.Push) {
+	in := s.inRepoName(dir)
+	title := "Push " + p.Branch + in
 	there := p.Remote + "/" + p.To
 	switch {
 	case p.Behind > 0:
@@ -549,15 +613,17 @@ func (s *Workbench) askPush(p git.Push) {
 	}
 	text += "Nothing is written over there. What is in no commit stays here."
 	s.Ask(title, text, "Push", func() {
-		s.gitRun(gitWork{title: title, doing: "Sending " + p.Branch + " to " + p.Remote, stops: true, changes: true, do: func(ctx context.Context, repo git.Repo) (func(), error) {
-			return func() { s.Say(p.Branch + " is sent to " + there + ".") }, repo.Push(ctx, p)
+		s.gitRun(gitWork{dir: dir, title: title, doing: "Sending " + p.Branch + in + " to " + p.Remote, stops: true, changes: true, do: func(ctx context.Context, repo git.Repo) (func(), error) {
+			return func() { s.Say(p.Branch + in + " is sent to " + there + ".") }, repo.Push(ctx, p)
 		}})
 	})
 }
 
 // gitPull asks the remote first, and then says what would come in.
 func (s *Workbench) gitPull() {
-	s.gitRun(gitWork{title: "Update", doing: "Asking for new commits", stops: true, do: func(ctx context.Context, repo git.Repo) (func(), error) {
+	dir, _ := s.gitHere()
+	in := s.inRepoName(dir)
+	s.gitRun(gitWork{dir: dir, title: "Update" + in, doing: "Asking for new commits" + in, stops: true, do: func(ctx context.Context, repo git.Repo) (func(), error) {
 		find := func(is func(git.Ref) bool) (git.Ref, error) {
 			refs, err := repo.Refs()
 			if i := slices.IndexFunc(refs.List, is); err == nil && i >= 0 {
@@ -594,20 +660,21 @@ func (s *Workbench) gitPull() {
 			return nil, errors.New(at.Upstream + " is not there any more")
 		}
 		m, err := repo.PlanMerge(from)
-		return func() { s.askMerge("Update from "+from.Name, "Take them", m) }, err
+		return func() { s.askMerge(dir, "Update from "+from.Name+in, "Take them", m) }, err
 	}})
 }
 
 // ---- branches --------------------------------------------------------------------------
 
-func (s *Workbench) gitMerge(ref git.Ref) {
-	s.gitRun(gitWork{title: "Merge", doing: "Looking at the merge", do: func(_ context.Context, repo git.Repo) (func(), error) {
+func (s *Workbench) gitMerge(dir string, ref git.Ref) {
+	in := s.inRepoName(dir)
+	s.gitRun(gitWork{dir: dir, title: "Merge" + in, doing: "Looking at the merge", do: func(_ context.Context, repo git.Repo) (func(), error) {
 		m, err := repo.PlanMerge(ref)
-		return func() { s.askMerge("Merge "+ref.Name, "Merge", m) }, err
+		return func() { s.askMerge(dir, "Merge "+ref.Name+in, "Merge", m) }, err
 	}})
 }
 
-func (s *Workbench) askMerge(title, yes string, m git.Merge) {
+func (s *Workbench) askMerge(dir, title, yes string, m git.Merge) {
 	to := here(m.At)
 	why := whyNotNow(m.At)
 	switch {
@@ -625,7 +692,7 @@ func (s *Workbench) askMerge(title, yes string, m git.Merge) {
 		s.tell(title, why)
 		return
 	}
-	text := to + " gets " + count(m.N, "commit") + ", and " + count(len(m.Files), "file") + " in this folder " + changesWord(len(m.Files)) + ":\n" +
+	text := to + " gets " + count(m.N, "commit") + ", and " + count(len(m.Files), "file") + " in " + s.thisFolder(dir) + " " + changesWord(len(m.Files)) + ":\n" +
 		someCommits(m.Commits, m.N) + "\n\n"
 	if m.Forward {
 		text += to + " has nothing of its own beside them, so it only moves forward."
@@ -634,26 +701,27 @@ func (s *Workbench) askMerge(title, yes string, m git.Merge) {
 	}
 	text += " Other changes in the folder stay as they are, and nothing is sent anywhere." + s.inUse()
 	s.Ask(title, text, yes, func() {
-		s.gitRun(gitWork{title: title, doing: "Merging " + m.From, changes: true, do: func(_ context.Context, repo git.Repo) (func(), error) {
-			return func() { s.Say(to + " has " + m.From + " now: " + count(m.N, "commit") + ".") }, repo.Merge(m)
+		s.gitRun(gitWork{dir: dir, title: title, doing: "Merging " + m.From, changes: true, do: func(_ context.Context, repo git.Repo) (func(), error) {
+			return func() { s.Say(to + s.inRepoName(dir) + " has " + m.From + " now: " + count(m.N, "commit") + ".") }, repo.Merge(m)
 		}})
 	})
 }
 
-func (s *Workbench) gitSwitch(ref git.Ref) {
+func (s *Workbench) gitSwitch(dir string, ref git.Ref) {
 	if ref.Worktree != "" && ref.Kind == git.Local {
-		dir := filepath.FromSlash(ref.Worktree)
-		s.Ask("Switch to "+ref.Name, ref.Name+" is checked out in another folder, and Git has a branch in one folder only:\n"+dir, "Open that folder", func() { s.OpenProject(dir) })
+		tree := filepath.FromSlash(ref.Worktree)
+		s.Ask("Switch to "+ref.Name+s.inRepoName(dir), ref.Name+" is checked out in another folder, and Git has a branch in one folder only:\n"+tree, "Open that folder", func() { s.OpenProject(tree) })
 		return
 	}
-	s.gitRun(gitWork{title: "Switch branch", doing: "Looking at " + ref.Name, do: func(_ context.Context, repo git.Repo) (func(), error) {
+	s.gitRun(gitWork{dir: dir, title: "Switch branch" + s.inRepoName(dir), doing: "Looking at " + ref.Name, do: func(_ context.Context, repo git.Repo) (func(), error) {
 		p, err := repo.PlanSwitch(ref)
-		return func() { s.askSwitch(p) }, err
+		return func() { s.askSwitch(dir, p) }, err
 	}})
 }
 
-func (s *Workbench) askSwitch(p git.Switch) {
-	title := "Switch to " + p.To
+func (s *Workbench) askSwitch(dir string, p git.Switch) {
+	title := "Switch to " + p.To + s.inRepoName(dir)
+	folder := capital(s.thisFolder(dir))
 	why := whyNotNow(p.At)
 	switch {
 	case why != "":
@@ -666,7 +734,7 @@ func (s *Workbench) askSwitch(p git.Switch) {
 		s.tell(title, why)
 		return
 	}
-	text := "This folder goes from " + here(p.At) + " to " + p.To + ". "
+	text := folder + " goes from " + here(p.At) + " to " + p.To + ". "
 	if n := len(p.Files); n == 0 {
 		text += "No file changes."
 	} else {
@@ -679,16 +747,16 @@ func (s *Workbench) askSwitch(p git.Switch) {
 		text += "\nChanges that are in no commit come along, in " + count(n, "file") + ":" + someFiles(p.Mine)
 	}
 	s.Ask(title, text+s.inUse(), "Switch", func() {
-		s.gitRun(gitWork{title: title, doing: "Switching to " + p.To, changes: true, do: func(_ context.Context, repo git.Repo) (func(), error) {
-			return func() { s.Say("This folder is on " + p.To + " now.") }, repo.Switch(p)
+		s.gitRun(gitWork{dir: dir, title: title, doing: "Switching to " + p.To, changes: true, do: func(_ context.Context, repo git.Repo) (func(), error) {
+			return func() { s.Say(folder + " is on " + p.To + " now.") }, repo.Switch(p)
 		}})
 	})
 }
 
 // gitNewBranch asks for the name of a new branch: at a commit, which about
 // names, or where the folder stands, which then goes over to it.
-func (s *Workbench) gitNewBranch(hash, about string) {
-	s.gitRun(gitWork{title: "New branch", doing: "Looking at the repository", do: func(_ context.Context, repo git.Repo) (func(), error) {
+func (s *Workbench) gitNewBranch(dir, hash, about string) {
+	s.gitRun(gitWork{dir: dir, title: "New branch" + s.inRepoName(dir), doing: "Looking at the repository", do: func(_ context.Context, repo git.Repo) (func(), error) {
 		if err := repo.MayChange(); err != nil {
 			return nil, err
 		}
@@ -698,7 +766,8 @@ func (s *Workbench) gitNewBranch(hash, about string) {
 }
 
 func (s *Workbench) askNewBranch(repo git.Repo, at git.At, hash, about string) {
-	const title = "New branch"
+	dir := repo.Dir
+	title, folder := "New branch"+s.inRepoName(dir), s.thisFolder(dir)
 	if at.Hash == "" {
 		s.tell(title, "There is no commit yet that a branch could begin at.")
 		return
@@ -707,39 +776,40 @@ func (s *Workbench) askNewBranch(repo git.Repo, at git.At, hash, about string) {
 		s.tell(title, why)
 		return
 	}
-	text := "It begins where " + here(at) + " is now, and this folder goes over to it. No file changes, and what is in no commit stays as it is." + s.inUse()
+	text := "It begins where " + here(at) + " is now, and " + folder + " goes over to it. No file changes, and what is in no commit stays as it is." + s.inUse()
 	if hash != "" {
-		text = "It begins at " + about + ". This folder stays on " + here(at) + "."
+		text = "It begins at " + about + ". " + capital(folder) + " stays on " + here(at) + "."
 	}
 	s.PromptValid(title, text, "", "Make it", repo.BadName, func(name string) {
-		s.gitRun(gitWork{title: title, doing: "Making " + name, changes: true, do: func(_ context.Context, repo git.Repo) (func(), error) {
+		s.gitRun(gitWork{dir: dir, title: title, doing: "Making " + name, changes: true, do: func(_ context.Context, repo git.Repo) (func(), error) {
 			return func() {
 				if hash == "" {
-					s.Say("This folder is on " + name + " now.")
+					s.Say(capital(folder) + " is on " + name + " now.")
 				} else {
-					s.Say(name + " is made.")
+					s.Say(name + " is made" + s.inRepoName(dir) + ".")
 				}
 			}, repo.NewBranch(name, hash)
 		}})
 	})
 }
 
-func (s *Workbench) gitDelete(ref git.Ref) {
+func (s *Workbench) gitDelete(dir string, ref git.Ref) {
 	if ref.Worktree != "" {
 		s.tell("Delete "+ref.Name, "It is checked out in a folder, and stays as long as that is so:\n"+filepath.FromSlash(ref.Worktree))
 		return
 	}
-	s.gitRun(gitWork{title: "Delete a branch", doing: "Looking at " + ref.Name, do: func(_ context.Context, repo git.Repo) (func(), error) {
+	s.gitRun(gitWork{dir: dir, title: "Delete a branch" + s.inRepoName(dir), doing: "Looking at " + ref.Name, do: func(_ context.Context, repo git.Repo) (func(), error) {
 		d, err := repo.PlanDelete(ref)
-		return func() { s.askDeleteBranch(ref, d) }, err
+		return func() { s.askDeleteBranch(dir, ref, d) }, err
 	}})
 }
 
-func (s *Workbench) askDeleteBranch(ref git.Ref, d git.Removal) {
-	title := "Delete the branch " + d.Branch + "?"
+func (s *Workbench) askDeleteBranch(dir string, ref git.Ref, d git.Removal) {
+	in := s.inRepoName(dir)
+	title := "Delete the branch " + d.Branch + in + "?"
 	if d.NAlone > 0 {
 		s.AskCareful(title, d.Branch+" has "+count(d.NAlone, "commit")+" that no other branch or tag has:"+someCommits(d.Alone, d.NAlone)+
-			"\n\nTo keep what is in it, merge the branch first. To delete that too, go on: you are asked once more.", "Go on...", func() { s.askLose(d) })
+			"\n\nTo keep what is in it, merge the branch first. To delete that too, go on: you are asked once more.", "Go on...", func() { s.askLose(dir, d) })
 		return
 	}
 	text := d.Base + " has all its commits, so none is lost."
@@ -751,23 +821,24 @@ func (s *Workbench) askDeleteBranch(ref git.Ref, d git.Removal) {
 		text += ", and " + ref.Upstream + " stays"
 	}
 	s.AskCareful(title, text+".", "Delete", func() {
-		s.gitRun(gitWork{title: "Delete " + d.Branch, doing: "Deleting " + d.Branch, changes: true, do: func(_ context.Context, repo git.Repo) (func(), error) {
-			return func() { s.Say("The branch " + d.Branch + " is deleted.") }, repo.Delete(d, false)
+		s.gitRun(gitWork{dir: dir, title: "Delete " + d.Branch + in, doing: "Deleting " + d.Branch, changes: true, do: func(_ context.Context, repo git.Repo) (func(), error) {
+			return func() { s.Say("The branch " + d.Branch + in + " is deleted.") }, repo.Delete(d, false)
 		}})
 	})
 }
 
 // askLose is the second question about a branch whose commits are nowhere
 // else.
-func (s *Workbench) askLose(d git.Removal) {
+func (s *Workbench) askLose(dir string, d git.Removal) {
+	in := s.inRepoName(dir)
 	them, are := count(d.NAlone, "commit"), "are"
 	if d.NAlone == 1 {
 		are = "is"
 	}
-	s.AskCareful("Delete "+d.Branch+" and "+them+"?", them+" of "+d.Branch+" "+are+" nowhere else in this repository, and will be gone, the newest first:"+
+	s.AskCareful("Delete "+d.Branch+" and "+them+in+"?", them+" of "+d.Branch+" "+are+" nowhere else in this repository, and will be gone, the newest first:"+
 		someCommits(d.Alone, d.NAlone)+"\n\nUntil Git clears such commits away there is a way back, which you are told next.", "Delete "+them, func() {
 		back := "git branch " + d.Branch + " " + d.Hash
-		s.gitRun(gitWork{title: "Delete " + d.Branch, doing: "Deleting " + d.Branch, changes: true, do: func(_ context.Context, repo git.Repo) (func(), error) {
+		s.gitRun(gitWork{dir: dir, title: "Delete " + d.Branch + in, doing: "Deleting " + d.Branch, changes: true, do: func(_ context.Context, repo git.Repo) (func(), error) {
 			where := ""
 			if s.opts.Log != nil {
 				if err := s.opts.Log("deleting the branch " + d.Branch + " with " + them + " in " + repo.Dir + "; to have it back: " + back); err != nil {
@@ -777,10 +848,10 @@ func (s *Workbench) askLose(d git.Removal) {
 			}
 			return func() {
 				if s.hidden || s.popup() { // the user does something else now
-					s.Say("The branch " + d.Branch + " is deleted. This brings it back: " + back)
+					s.Say("The branch " + d.Branch + in + " is deleted. This brings it back: " + back)
 					return
 				}
-				s.Choose("The branch "+d.Branch+" is deleted", "Its last commit was\n"+listed+d.Hash+"\nUntil Git clears that away, this brings the branch back:\n"+listed+back+where,
+				s.Choose("The branch "+d.Branch+in+" is deleted", "Its last commit was\n"+listed+d.Hash+"\nUntil Git clears that away, this brings the branch back:\n"+listed+back+where,
 					Choice{Label: "Close", Run: func() {}}, Choice{Label: "Copy the command", Run: func() { copyText(back) }})
 				s.dialog.single = true
 			}, repo.Delete(d, true)
@@ -792,8 +863,9 @@ func (s *Workbench) askLose(d git.Removal) {
 var copyText = app.SetClipboardText
 
 // pickBranch lets the user choose a branch that is not checked out here.
-func (s *Workbench) pickBranch(hint string, fits func(git.Ref, git.Refs) bool, run func(git.Ref)) {
-	s.gitRun(gitWork{title: hint, doing: "Reading the branches", do: func(_ context.Context, repo git.Repo) (func(), error) {
+func (s *Workbench) pickBranch(hint string, fits func(git.Ref, git.Refs) bool, run func(string, git.Ref)) {
+	dir, _ := s.gitHere()
+	s.gitRun(gitWork{dir: dir, title: hint, doing: "Reading the branches", do: func(_ context.Context, repo git.Repo) (func(), error) {
 		refs, err := repo.Refs()
 		return func() {
 			var items []paletteItem
@@ -801,7 +873,7 @@ func (s *Workbench) pickBranch(hint string, fits func(git.Ref, git.Refs) bool, r
 				if r.Kind == git.Tag || r.Head || !fits(r, refs) {
 					continue
 				}
-				it := paletteItem{title: r.Name, icon: "git", run: func() { run(r) }}
+				it := paletteItem{title: r.Name, icon: "git", run: func() { run(dir, r) }}
 				switch {
 				case r.Worktree != "":
 					it.detail = "in " + filepath.Base(filepath.FromSlash(r.Worktree))
@@ -825,15 +897,15 @@ func (s *Workbench) pickBranch(hint string, fits func(git.Ref, git.Refs) bool, r
 // is written: the user saves it, or takes it back with Undo.
 func (s *Workbench) gitUndo(file string) {
 	title := "Undo the changes in " + filepath.Base(file)
-	rel, ok := s.repoPath(file)
-	if !ok {
+	dir, rel, ok := s.repoPlace(file)
+	if !ok || rel == "" {
 		return
 	}
 	if s.textless(file) || s.openers[strings.ToLower(filepath.Ext(file))] != nil || s.tools[FileID] == nil || !hasText(file) {
 		s.tell(title, "This is only for text, which can be put into the editor.")
 		return
 	}
-	s.gitRun(gitWork{title: title, doing: "Reading the last commit", do: func(_ context.Context, repo git.Repo) (func(), error) {
+	s.gitRun(gitWork{dir: dir, title: title, doing: "Reading the last commit", do: func(_ context.Context, repo git.Repo) (func(), error) {
 		b, err := repo.Committed(rel)
 		text, _ := textbuf.Decode(b)
 		return func() {

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ui/workbench`: a project can hold several repositories, and its folder need not be in one: the branch in the title bar, the Git menu and the Git window work with that of the file in front, of the choice in the tree or of the last use, name it, and let the user choose another. **Changed** `CompareWith` takes files of all of them.
+- `ui/workbench`: **fixed** a crash when a file changed in a repository inside the project whose own programs were not allowed.
+- `ui/git`: `Spec.Dir` names the repository that a difference is of; `Diff` and `Sides` go by it. `core/folder`: `Repos` finds the repositories below a folder, within limits.
 - `md/mdui`: **fixed** up to 64 laid-out pages and their pictures stayed in memory after the views were gone, however large. A `View` keeps its own page, and what is shared is bounded by the length of the texts.
 - `ui/pdfview`: links work. A click goes to the place in the file, and "Back to page 3" or Alt+Left returns; an address is shown and asked about before the browser opens it. `render/pdf`: `Document.Links` reads the links of a page. `ui/workbench`: `WebAddress` says whether a link in a file may be given to the browser.
 - `ui/table`: with several cells chosen, the line below says how many numbers are among them and their sum. A table that can't be shown offers another program.

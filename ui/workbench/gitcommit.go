@@ -13,6 +13,7 @@ import (
 
 // commitForm is the content of the question for a commit.
 type commitForm struct {
+	dir     string // the repository
 	work    git.Work
 	message *ui.InputState
 	staged  bool // it is of what is staged, not of the ticked files
@@ -21,23 +22,26 @@ type commitForm struct {
 }
 
 // gitCommit reads what there is to commit, and asks for the message.
-func (s *Workbench) gitCommit() { s.commitAgain(nil, "") }
+func (s *Workbench) gitCommit() {
+	dir, _ := s.gitHere()
+	s.commitAgain(dir, nil, "")
+}
 
 // commitAgain is gitCommit with the choices of before, after a commit that
 // failed for the reason why.
-func (s *Workbench) commitAgain(was *commitForm, why string) {
-	s.gitRun(gitWork{title: "Commit", doing: "Looking at the changes", do: func(_ context.Context, repo git.Repo) (func(), error) {
+func (s *Workbench) commitAgain(dir string, was *commitForm, why string) {
+	s.gitRun(gitWork{dir: dir, title: "Commit" + s.inRepoName(dir), doing: "Looking at the changes", do: func(_ context.Context, repo git.Repo) (func(), error) {
 		// Whether its hooks may run is asked before the user writes a message.
 		if err := repo.MayChange(); err != nil {
 			return nil, err
 		}
 		w, err := repo.Work()
-		return func() { s.askCommit(w, was, why) }, err
+		return func() { s.askCommit(dir, w, was, why) }, err
 	}})
 }
 
-func (s *Workbench) askCommit(w git.Work, was *commitForm, wrong string) {
-	const title = "Commit"
+func (s *Workbench) askCommit(dir string, w git.Work, was *commitForm, wrong string) {
+	title := "Commit" + s.inRepoName(dir)
 	why := whyNotNow(w.At)
 	switch {
 	case len(w.Conflicts) > 0:
@@ -52,10 +56,15 @@ func (s *Workbench) askCommit(w git.Work, was *commitForm, wrong string) {
 		s.tell(title, why)
 		return
 	}
-	if s.commitText == nil {
-		s.commitText = ui.NewInput("").Multiline()
+	key := pathKey(dir)
+	if s.commitTexts[key] == nil {
+		if s.commitTexts == nil {
+			s.commitTexts = map[string]*ui.InputState{}
+		}
+		s.commitTexts[key] = ui.NewInput("").Multiline()
 	}
-	f := &commitForm{work: w, message: s.commitText, staged: len(w.Staged) > 0, ticked: map[string]bool{}}
+	s.commitText = s.commitTexts[key]
+	f := &commitForm{dir: dir, work: w, message: s.commitText, staged: len(w.Staged) > 0, ticked: map[string]bool{}}
 	for _, x := range w.Files {
 		f.ticked[x.Path] = x.Status != '?' // a new file may be there by mistake
 		if was != nil {
@@ -65,7 +74,7 @@ func (s *Workbench) askCommit(w git.Work, was *commitForm, wrong string) {
 	if was != nil {
 		f.staged = f.staged && was.staged
 	}
-	s.Ask("Commit to "+w.Branch, "", "Commit", nil)
+	s.Ask("Commit to "+w.Branch+s.inRepoName(dir), "", "Commit", nil)
 	d := s.dialog
 	d.both, d.typing, d.wrong = true, true, wrong
 	d.view = func(width float32) ui.Element { return s.commitView(f, width) }
@@ -99,14 +108,15 @@ func (s *Workbench) commit(f *commitForm) {
 		files = nil
 	}
 	subject, _, _ := strings.Cut(message, "\n")
-	s.gitRun(gitWork{title: "Commit", doing: "Committing to " + f.work.Branch, changes: true,
-		failed: func(why string) { s.commitAgain(f, why) },
+	in := s.inRepoName(f.dir)
+	s.gitRun(gitWork{dir: f.dir, title: "Commit" + in, doing: "Committing to " + f.work.Branch + in, changes: true,
+		failed: func(why string) { s.commitAgain(f.dir, f, why) },
 		do: func(_ context.Context, repo git.Repo) (func(), error) {
 			return func() {
 				if strings.TrimSpace(f.message.Text.Get()) == message {
 					f.message.SetText("")
 				}
-				s.Say("Committed to " + f.work.Branch + ": " + oneLine(subject, 90))
+				s.Say("Committed to " + f.work.Branch + in + ": " + oneLine(subject, 90))
 			}, repo.Commit(f.work, message, files)
 		}})
 }

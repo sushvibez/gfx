@@ -89,7 +89,7 @@ func MoveProject(configDir, from, to string) error {
 	if (news || ok && current != open.Current) && readable[1] {
 		errs = append(errs, c.write(openFile, openState{Projects: l, Current: current, Used: used}))
 	}
-	return errors.Join(append(errs, c.moveGitAnswers(from, to), c.moveRunNotes(from, to))...)
+	return errors.Join(append(errs, c.moveGitAnswers(from, to), c.moveRunNotes(from, to), c.moveGitPlaces(from, to))...)
 }
 
 // moveLayout keeps a project's layout under its new path. Tabs of files

@@ -75,11 +75,12 @@ func lookAt(project, path string) (d doomed) {
 
 // gitSays is what would be lost of a path that Git does not have.
 func gitSays(project, path string, dir bool) string {
-	rel, err := filepath.Rel(project, path)
+	in := repoAbove(project, path)
+	rel, err := filepath.Rel(in, path)
 	if err != nil {
 		return ""
 	}
-	out, err := git.Repo{Dir: project}.Run("", "--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=dirty", "--", filepath.ToSlash(rel))
+	out, err := git.Repo{Dir: in}.Run("", "--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=dirty", "--", filepath.ToSlash(rel))
 	if x := new(git.ProgramsError); errors.As(err, &x) {
 		return "Git was not asked about it: Git is not used in this folder."
 	}
@@ -108,6 +109,17 @@ func gitSays(project, path string, dir bool) string {
 		lines = append(lines, count(unknown, "file")+" in it "+isAre(unknown)+" not in Git.")
 	}
 	return strings.Join(lines, "\n")
+}
+
+// repoAbove is the folder of the repository that a file or folder lies in,
+// if that is one inside the project, else the project.
+func repoAbove(project, path string) string {
+	for up := filepath.Dir(path); within(project, up) && !SamePath(project, up); up = filepath.Dir(up) {
+		if repoAt(up) {
+			return up
+		}
+	}
+	return project
 }
 
 func hasHave(n int) string {
@@ -211,8 +223,10 @@ func (f *files) askDelete(n *fileNode) {
 		return
 	}
 	f.asking = true
+	project := s.project
 	s.background(func() func() {
-		d := lookAt(s.project, n.path)
+		s.allowGit(repoAbove(project, n.path))
+		d := lookAt(project, n.path)
 		return func() {
 			f.asking = false
 			switch {

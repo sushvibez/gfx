@@ -18,7 +18,8 @@ import (
 // The file tree and the tabs say what Git says of a file. One look at a
 // repository (git.go) gives the marks of all its files; no file is asked for
 // by itself. Repositories inside the project, submodules among them, have a
-// look of their own as soon as the tree shows their folder.
+// look of their own as soon as the tree shows their folder, or the Git menu
+// works with them (gitrepo.go).
 
 // mark is what Git says of a file or folder; the greater counts for a folder
 // with several in it.
@@ -120,7 +121,7 @@ func (m *marks) of(p string) (own, in mark) {
 
 // under is the mark of the nearest folder above that Git takes as a whole.
 func (m *marks) under(p string) mark {
-	for len(m.whole) > 0 && p != "" {
+	for m != nil && len(m.whole) > 0 && p != "" {
 		if p = path.Dir(p); p == "." {
 			p = ""
 		}
@@ -182,21 +183,32 @@ const (
 type innerRepo struct {
 	root  string
 	dirs  []string // where Git keeps its files
-	marks *marks
-	head  string // as in gitState, and so are files
-	files []gitFile
+	git   gitState
+	shown bool // the tree has listed its folder
 	want  bool // it is to be looked at
+	full  bool // and its branches, if the Git window is about it
+	asked bool // by the user, who may have files fetched for it
 	pace  gitPace
 }
 
-// innerRepos are those that the tree has come by, by pathKey.
+// innerRepos are those that the tree or the search has come by, by pathKey.
 type innerRepos struct {
 	list map[string]*innerRepo
 	busy bool // one is being looked at: never two at a time
+
+	// The search for them.
+	looked bool   // it was begun once
+	stop   func() // ends the one that is going on
+	refind bool   // asked for meanwhile
+	pace   pace
+	came   map[string]bool // paths that have come or gone, still to be looked at
+	nearby bool            // some are being looked at
+	near   pace
 }
 
 // dropInner forgets them, for another project. unwatch has stopped them.
 func (s *Workbench) dropInner() {
+	s.inner.stopFinding()
 	s.inner = innerRepos{}
 	s.marksNew++
 	s.watch.mu.Lock()
@@ -204,29 +216,68 @@ func (s *Workbench) dropInner() {
 	s.watch.mu.Unlock()
 }
 
-// foundRepos says which folders in dir are repositories.
+// foundRepos says which folders in dir, which the tree has listed, are
+// repositories.
 func (s *Workbench) foundRepos(dir string, found map[string][]string) {
-	r, news := &s.inner, false
-	for k, x := range r.list {
+	var gone []string
+	for _, x := range s.inner.list {
 		if _, ok := found[x.root]; !ok && pathKey(filepath.Dir(x.root)) == pathKey(dir) {
-			x.pace.stop()
-			delete(r.list, k)
-			s.marksNew++
-			news = true
+			gone = append(gone, x.root)
 		}
 	}
+	s.addRepos(found, gone, true)
+}
+
+// addRepos adds some and takes others away. Those that the tree shows are
+// looked at.
+func (s *Workbench) addRepos(found map[string][]string, gone []string, shown bool) {
+	r, news := &s.inner, false
+	drop := func(k string) {
+		r.list[k].pace.stop()
+		delete(r.list, k)
+		s.marksNew++
+		news = true
+	}
+	for _, root := range gone {
+		if k := pathKey(root); r.list[k] != nil {
+			drop(k)
+		}
+	}
+	look := false
 	for _, root := range slices.Sorted(maps.Keys(found)) {
-		if k := pathKey(root); r.list[k] == nil && len(r.list) < maxInner {
+		k := pathKey(root)
+		x := r.list[k]
+		if x == nil {
+			if len(r.list) >= maxInner && shown { // the tree goes before the search
+				for o, y := range r.list {
+					if !y.shown && y.root != s.here.dir {
+						drop(o)
+						break
+					}
+				}
+			}
+			if len(r.list) >= maxInner {
+				continue
+			}
 			if r.list == nil {
 				r.list = map[string]*innerRepo{}
 			}
-			r.list[k] = &innerRepo{root: root, dirs: found[root], want: true}
+			x = &innerRepo{root: root, dirs: found[root]}
+			r.list[k] = x
 			news = true
 		}
+		if shown && !x.shown {
+			x.shown, x.want, look = true, true, true
+		}
+	}
+	if look && !news {
+		s.readInner()
 	}
 	if !news {
 		return
 	}
+	s.here.again = true
+	s.Redraw()
 	var dirs []innerDir
 	for k, x := range r.list {
 		for _, d := range x.dirs {
@@ -242,23 +293,44 @@ func (s *Workbench) foundRepos(dir string, found map[string][]string) {
 	s.readInner()
 }
 
-// innerAll has all of them looked at.
+// follows reports whether the state of one of them is kept up to date.
+func (s *Workbench) follows(x *innerRepo) bool { return x.shown || x.root == s.here.dir }
+
+// innerAll has all of them looked at that something shows.
 func (s *Workbench) innerAll() {
 	for _, x := range s.inner.list {
-		x.want = true
+		if s.follows(x) {
+			x.want, x.full = true, true
+		}
 	}
 	s.readInner()
+}
+
+// refreshRepo looks at a repository again, and at its branches.
+func (s *Workbench) refreshRepo(dir string) {
+	if x := s.inner.list[pathKey(dir)]; x != nil {
+		x.want, x.full, x.asked = true, true, true
+		s.readInner()
+		return
+	}
+	s.refreshGit()
+}
+
+// refreshHere does so with the one that Git works with now.
+func (s *Workbench) refreshHere() {
+	dir, _ := s.gitHere()
+	s.refreshRepo(dir)
 }
 
 // readInner looks at the next repository that wants it.
 func (s *Workbench) readInner() {
 	r := &s.inner
-	if r.busy || s.hidden || web || cloudSynced(s.project, cloudRoots()) {
+	if r.busy || s.hidden || web {
 		return
 	}
 	next := ""
 	for k, x := range r.list {
-		if x.want && (next == "" || k < next) {
+		if x.want && (next == "" || k < next) && (x.asked || !synced(x.root)) {
 			next = k
 		}
 	}
@@ -266,35 +338,60 @@ func (s *Workbench) readInner() {
 	if x == nil {
 		return
 	}
-	project := s.project
-	r.busy, x.want = true, false
+	project, full := s.project, x.full
+	r.busy, x.want, x.full, x.asked, x.git.reading = true, false, false, false, true
 	s.background(func() func() {
 		began := time.Now()
-		s.allowGit(x.root) // what was said when it was opened by itself
-		out, _, err := askStatus(x.root, true)
-		took := time.Since(began)
-		var m *marks
-		var g gitState
+		s.allowGit(x.root) // what was said about it, also when it was opened by itself
+		var out []byte
+		err := errGone(x.root)
 		if err == nil {
-			g = parseStatus(out)
-			m = newMarks(g.files, g.ignored)
+			out, _, err = askStatus(x.root, true)
 		}
+		took := time.Since(began)
+		var found gitState
+		if err == nil {
+			found = parseStatus(out)
+			found.marks = newMarks(found.files, found.ignored)
+		}
+		g := stateAfter(found, err)
 		return func() {
 			if s.project != project {
 				return
 			}
 			r.busy = false
-			news := !m.equal(x.marks)
-			if news || x.head != g.head {
-				s.Redraw()
-			}
-			if x.marks, x.head, x.files = m, g.head, g.files; news {
+			was := x.git
+			x.git = g
+			marked := !g.marks.equal(was.marks)
+			news := marked || !slices.Equal(was.files, g.files) || was.stands() != g.stands()
+			if marked {
 				s.marksNew++
 			}
+			if news || !was.read {
+				s.Redraw()
+			}
 			x.pace.looked(took, news)
+			if x.root == s.here.dir {
+				if g.programs != nil {
+					s.askGit(x.root, g.programs, false)
+				}
+				s.gitLooked(x.root, news, full, err == nil)
+			}
+			if news || !was.read {
+				s.branchMenuAgain()
+			}
 			s.readInner()
 		}
 	})
+}
+
+// errGone says so when a folder is no repository any more: Git would take the
+// one above it.
+func errGone(dir string) error {
+	if repoAt(dir) {
+		return nil
+	}
+	return errors.New("there is no repository in " + filepath.Base(dir) + " any more")
 }
 
 func (m *marks) equal(o *marks) bool {
@@ -342,26 +439,26 @@ func (s *Workbench) markOf(path string, dir bool) (m mark, in bool) {
 	var own, below mark
 	x, rel := s.innerOf(path)
 	if x != nil && rel != "" {
-		own, below = x.marks.of(rel)
+		own, below = x.git.marks.of(rel)
 	} else {
 		if at, ok := s.inRepo(path); ok {
 			own, below = s.git.marks.of(at)
 		}
 		if x != nil {
-			_, below = x.marks.of("")
+			_, below = x.git.marks.of("")
 		}
 	}
 	if !dir {
 		return own, false
 	}
 	for _, o := range s.inner.list { // Git does not speak of these with the rest
-		if o != x && within(path, o.root) && o.marks != nil {
+		if o != x && within(path, o.root) && o.git.marks != nil {
 			if at, ok := s.inRepo(o.root); ok {
 				if m, _ := s.git.marks.of(at); m == markIgnored {
 					continue
 				}
 			}
-			below = max(below, o.marks.in[""])
+			below = max(below, o.git.marks.in[""])
 		}
 	}
 	if below > own {

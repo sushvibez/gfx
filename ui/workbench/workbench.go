@@ -189,11 +189,14 @@ type Workbench struct {
 	problems Problems
 	git      gitState
 	branches gitBranches
-	gitAsk   []git.Program // of the project's Git settings: to be asked about
-	gitAsked []git.Program // were asked about since the project was opened
-	gitJob   *gitJob       // what Git is doing for the user, nil for nothing
-	// commitText is the message of a commit that was not made yet.
-	commitText *ui.InputState
+	here     gitChoice                // the repository that Git works with
+	gitAsk   *gitQuestion             // is to be asked, nil for nothing
+	gitAsked map[string][]git.Program // by pathKey: were asked about since the project was opened
+	gitJob   *gitJob                  // what Git is doing for the user, nil for nothing
+	// commitTexts are the messages of commits that were not made yet, by the
+	// pathKey of the repository, and commitText the one that was written last.
+	commitTexts map[string]*ui.InputState
+	commitText  *ui.InputState
 
 	inner    innerRepos
 	marksNew int               // counts the changes of git's and inner's marks
@@ -438,7 +441,11 @@ func (s *Workbench) openProject(path string) {
 	s.unwatch()
 	s.dropInner()
 	s.project, s.focus, s.git, s.names = path, "", gitState{}, fileNames{} // unwatch has ended the old list
-	s.gitAsk, s.gitAsked, s.lent, s.commitText, s.since = nil, nil, nil, nil, nil
+	s.gitAsk, s.gitAsked, s.lent, s.commitTexts, s.commitText, s.since = nil, nil, nil, nil, nil, nil
+	s.here = gitChoice{dir: path}
+	if path != "" {
+		s.here.last = s.cfg.gitPlace(path)
+	}
 	s.lastMove, s.cut, s.came = nil, nil, nil
 	s.firstLayout()
 	if s.cfg.dir != "" {
@@ -865,6 +872,9 @@ func (s *Workbench) Refresh() {
 	if s.git.read {
 		s.refreshGit()
 		s.innerAll()
+		if s.inner.stop == nil {
+			s.findRepos()
+		}
 	}
 }
 

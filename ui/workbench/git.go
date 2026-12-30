@@ -12,9 +12,10 @@ import (
 	"github.com/sushvibez/gfx/ui/git"
 )
 
-// gitState is what the workbench knows about the open folder's repository. It
-// is read when the file tree, a file or the Git window is first shown, when
-// the user asks, and from then on after notices (watch.go) and in Refresh.
+// gitState is what the workbench knows about a repository: the open folder's,
+// or one inside it (innerRepo). The first is read when the file tree, a file
+// or the Git window is first shown, when the user asks, and from then on after
+// notices (watch.go) and in Refresh.
 type gitState struct {
 	branch        string // "detached" for none
 	head          string // the hash of the commit that is checked out
@@ -35,6 +36,30 @@ type gitState struct {
 	slow    bool   // finding what is ignored takes long
 	prefix  string // the project's path in its repository
 	marks   *marks // nil when Git had no answer
+}
+
+// stands is where a repository stands, but for its files.
+func (g *gitState) stands() [6]string {
+	return [6]string{g.branch, g.head, g.upstream, strconv.Itoa(g.ahead), strconv.Itoa(g.behind), g.err}
+}
+
+// stateAfter is a look's result: what was found, or why nothing was.
+func stateAfter(found gitState, err error) (g gitState) {
+	own := new(git.ProgramsError)
+	switch {
+	case errors.As(err, &own):
+		g.programs, g.err = own.Programs, err.Error()
+	case errors.Is(err, exec.ErrNotFound):
+		g.err = "Git is not installed, or is not on the PATH."
+	case errors.Is(err, git.ErrNone):
+		g.none = true
+	case err != nil:
+		g.err = err.Error()
+	default:
+		g = found
+	}
+	g.read = true
+	return g
 }
 
 // gitFile is a changed file: its states in the index and in the folder, as
@@ -147,49 +172,49 @@ func (s *Workbench) readGit() {
 				return
 			}
 			again := s.git.again
-			g := gitState{}
-			own := new(git.ProgramsError)
-			switch {
-			case errors.As(err, &own):
-				g.programs, g.err = own.Programs, err.Error()
-				s.askGit(own.Programs, false)
-			case errors.Is(err, exec.ErrNotFound):
-				g.err = "Git is not installed, or is not on the PATH."
-			case errors.Is(err, git.ErrNone):
-				g.none = true
-			case err != nil:
-				g.err = err.Error()
-			default:
-				g = found
+			g := stateAfter(found, err)
+			if g.programs != nil {
+				s.askGit(dir, g.programs, false)
 			}
-			g.read = true
 			was := s.git
 			s.git = g
+			if was.none != g.none {
+				s.here.again = true
+			}
 			marked := was.prefix != g.prefix || (was.marks == nil) != (g.marks == nil) ||
 				!slices.Equal(was.files, g.files) || !slices.Equal(was.ignored, g.ignored)
 			if marked {
 				s.marksNew++
 			}
-			s.watch.git.looked(took, marked || was.branch != g.branch || was.head != g.head || was.upstream != g.upstream || was.ahead != g.ahead ||
-				was.behind != g.behind || was.err != g.err)
+			s.watch.git.looked(took, marked || was.stands() != g.stands())
 			if again {
 				s.watch.gitFull = s.watch.gitFull || full
 				s.readGit()
 				return
 			}
-			if h := s.panes[GitID]; h != nil && err == nil && full {
-				if p, ok := h.pane.(*gitPane); ok {
-					p.refresh()
-				}
-			}
-			if h := s.panes[GitID]; h != nil && (marked || full) {
-				if p, ok := h.pane.(*gitPane); ok && p.tab == tabCompare {
-					p.cmp.read(p)
-				}
-			}
+			s.gitLooked(dir, marked, full, err == nil)
 		}
 	})
 	s.Redraw()
+}
+
+// gitLooked has the Git window follow a look at the repository in dir, if it
+// is about that one.
+func (s *Workbench) gitLooked(dir string, news, full, ok bool) {
+	h := s.panes[GitID]
+	if h == nil {
+		return
+	}
+	p, is := h.pane.(*gitPane)
+	if !is || p.repo.Dir != dir {
+		return
+	}
+	if ok && full {
+		p.refresh()
+	}
+	if (news || full) && p.tab == tabCompare {
+		p.cmp.read(p)
+	}
 }
 
 // GitTool shows the log with its graph, the branches, commits and what they

@@ -79,18 +79,24 @@ func (s *Workbench) allowGit(dir string) {
 	}
 }
 
+// gitQuestion is one about the programs of the repository in a folder.
+type gitQuestion struct {
+	dir      string
+	programs []git.Program
+}
+
 // askGit has the user asked about the programs, when nothing else is being
 // asked. Without again it is asked once only.
-func (s *Workbench) askGit(programs []git.Program, again bool) {
+func (s *Workbench) askGit(dir string, programs []git.Program, again bool) {
 	if !again {
-		if slices.Equal(programs, s.gitAsked) {
+		if slices.Equal(programs, s.gitAsked[pathKey(dir)]) {
 			return
 		}
-		if a, ok := s.cfg.gitAnswer(s.project); ok && slices.Equal(a.Programs, programs) {
+		if a, ok := s.cfg.gitAnswer(dir); ok && slices.Equal(a.Programs, programs) {
 			return // "Don't use Git here"
 		}
 	}
-	s.gitAsk = programs
+	s.gitAsk = &gitQuestion{dir, programs}
 	s.Redraw()
 }
 
@@ -99,8 +105,12 @@ func (s *Workbench) askGitNow() {
 	if s.gitAsk == nil || s.popup() || s.hidden {
 		return
 	}
-	dir, programs := s.project, s.gitAsk
-	s.gitAsk, s.gitAsked = nil, programs
+	project, dir, programs := s.project, s.gitAsk.dir, s.gitAsk.programs
+	s.gitAsk = nil
+	if s.gitAsked == nil {
+		s.gitAsked = map[string][]git.Program{}
+	}
+	s.gitAsked[pathKey(dir)] = programs
 	answer := func(yes bool) func() {
 		return func() {
 			if err := s.cfg.keepGitAnswer(gitAnswer{dir, programs, yes}); err != nil {
@@ -111,15 +121,15 @@ func (s *Workbench) askGitNow() {
 			} else {
 				git.Allow(dir, nil)
 			}
-			if s.project == dir {
-				s.refreshGit()
+			if s.project == project {
+				s.refreshRepo(dir)
 			}
 		}
 	}
-	text := "The Git settings in this folder name programs of their own. Git would start them to see what has changed:\n" + programList(programs)
+	text := "The Git settings in " + s.thisFolder(dir) + " name programs of their own. Git would start them to see what has changed:\n" + programList(programs)
 	text += "Git LFS is set up like this in some folders. If the folder was copied or downloaded and you don't know these programs, don't let them run. " +
-		"Without them there are no Git marks and no Git window here."
-	s.Choose("May Git start programs of this folder?", text, Choice{Label: "Don't use Git here", Run: answer(false)}, Choice{Label: "Let them run", Run: answer(true)})
+		"Without them there are no Git marks and no Git window for it."
+	s.Choose("May Git start programs of "+s.thisFolder(dir)+"?", text, Choice{Label: "Don't use Git here", Run: answer(false)}, Choice{Label: "Let them run", Run: answer(true)})
 }
 
 // oneLine is a text of somebody else's as it can be shown in a line.

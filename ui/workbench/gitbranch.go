@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/sushvibez/gfx/ui"
@@ -17,7 +18,7 @@ const lastBranches = 5
 // gitBranches is what the menu shows of the branches. It is read while the
 // menu is open.
 type gitBranches struct {
-	project string
+	dir     string // of the repository
 	read    bool
 	reading bool
 	last    []git.Ref
@@ -27,30 +28,68 @@ type gitBranches struct {
 // branchName is what is checked out: a branch, or a commit by the start of its
 // hash; "" when that is not known.
 func (s *Workbench) branchName() string {
-	g := &s.git
-	if g.branch == "detached" && len(g.head) >= 7 {
-		return g.head[:7]
-	}
-	return g.branch
+	_, g := s.gitHere()
+	return shownBranch(g)
 }
 
-// branchPill is the button in the title bar, nil without a branch to show.
-func (s *Workbench) branchPill(pill func(tip string, open func(x, y float32), els ...ui.Element) *ui.DivEl) ui.Element {
-	name := s.branchName()
-	if name == "" || s.tools[GitID] == nil {
-		return nil
+// branchText is what the title bar says of the branch, with the repository's
+// name when there are several, and the same in words; "" without any.
+func (s *Workbench) branchText() (label, tip string) {
+	dir, g := s.gitHere()
+	name, many := shownBranch(g), s.manyRepos()
+	repo, of := "", ""
+	if dir != "" && s.namesRepo(dir) {
+		repo = s.repoName(dir)
+		of = " of " + repo
 	}
-	tip := "Branch " + name
-	if s.git.branch == "detached" {
-		tip = "Commit " + name + ", in no branch"
+	switch {
+	case dir == "":
+		return strconv.Itoa(len(s.repoDirs())) + " repositories", "Choose the repository to work with"
+	case name == "" && many: // it is being read, or is not to be
+		return repo, "Repository " + repo
+	case name == "":
+		return "", ""
+	case g.branch == "detached":
+		tip = "Commit " + name + of + ", in no branch"
+	default:
+		tip = "Branch " + name + of
 	}
-	s.gitPill = pill(tip, s.openBranchMenu, Icon("git", 16, s.colors.Muted), s.text(s.elide(name, 200), s.colors.Text), Icon("down", 16, s.colors.Muted))
-	return s.tip(s.gitPill, tip)
+	if many {
+		return s.elide(repo, 120) + ": " + name, tip
+	}
+	return name, tip
+}
+
+// pillText is the most room that the label takes.
+const pillText = 260
+
+// branchPill is the button in the title bar, nil without a branch to show,
+// and the width of its text.
+func (s *Workbench) branchPill(pill func(tip string, open func(x, y float32), els ...ui.Element) *ui.DivEl) (ui.Element, float32) {
+	if s.tools[GitID] == nil {
+		return nil, 0
+	}
+	label, tip := s.branchText()
+	if label == "" {
+		return nil, 0
+	}
+	most := float32(200)
+	if s.manyRepos() {
+		most = pillText
+	}
+	label = s.elide(label, most)
+	s.gitPill = pill(tip, s.openBranchMenu, Icon("git", 16, s.colors.Muted), s.text(label, s.colors.Text), Icon("down", 16, s.colors.Muted))
+	return s.tip(s.gitPill, tip), s.textWidth(label)
 }
 
 func (s *Workbench) openBranchMenu(x, y float32) {
-	if s.branches.project != s.project {
-		s.branches = gitBranches{project: s.project}
+	dir, _ := s.gitHere()
+	if s.branches.dir != dir {
+		s.branches = gitBranches{dir: dir}
+	}
+	s.usedRepo(dir)
+	if s.manyRepos() {
+		s.readBranchesOfAll()
 	}
 	s.OpenMenu(x, y, s.branchMenu())
 	s.menu.again = s.branchMenu
@@ -71,7 +110,15 @@ func (s *Workbench) branchMenuKeys() {
 const branchWide = 860
 
 func (s *Workbench) branchMenu() []MenuItem {
-	out := []MenuItem{s.gitItem("pull"), s.gitItem("commit"), s.gitItem("push"), {}, s.gitItem("newBranch"), s.gitItem("switch"), s.gitItem("fetch"), {}}
+	var out []MenuItem
+	if s.manyRepos() {
+		out = s.repoItems()
+		if dir, _ := s.gitHere(); dir == "" {
+			return out
+		}
+		out = append(out, MenuItem{})
+	}
+	out = append(out, s.gitItem("pull"), s.gitItem("commit"), s.gitItem("push"), MenuItem{}, s.gitItem("newBranch"), s.gitItem("switch"), s.gitItem("fetch"), MenuItem{})
 	b := &s.branches
 	switch {
 	case b.err != "":
@@ -81,9 +128,9 @@ func (s *Workbench) branchMenu() []MenuItem {
 	case len(b.last) > 0:
 		out = append(out, MenuItem{Label: "Used last"})
 	}
-	busy := s.gitJob != nil
+	busy, dir := s.gitJob != nil, b.dir
 	for _, r := range b.last {
-		it := MenuItem{Label: r.Name, Icon: "git", Disabled: busy, Run: func() { s.gitSwitch(r) }}
+		it := MenuItem{Label: r.Name, Icon: "git", Disabled: busy, Run: func() { s.gitSwitch(dir, r) }}
 		if busy {
 			it.Why = "Git is at work"
 		}
@@ -98,7 +145,10 @@ func (s *Workbench) branchMenu() []MenuItem {
 // gitItem is one of the Git commands as a line of a menu, with how much there
 // is to do where that is known without asking.
 func (s *Workbench) gitItem(id string) MenuItem {
-	it, g := s.commandItem("git."+id), &s.git
+	it := s.commandItem("git." + id)
+	_, g := s.gitHere()
+	run := it.Run
+	it.Run = func() { s.stayHere(); run() }
 	if it.Disabled || !g.read {
 		return it
 	}
@@ -120,26 +170,35 @@ func (s *Workbench) readBranches() {
 	if b.reading || s.noGit() != "" {
 		return
 	}
+	if g := s.stateOf(b.dir); synced(b.dir) && (g == nil || !g.read) {
+		b.read = true // the Git window asks first
+		return
+	}
 	b.reading = true
-	dir := s.project
+	dir := b.dir
 	s.background(func() func() {
+		s.allowGit(dir)
 		repo := git.Repo{Dir: dir}
 		last, err := repo.LastBranches(lastBranches)
 		return func() {
-			if s.branches.project != dir {
+			if s.branches.dir != dir {
 				return
 			}
-			s.branches = gitBranches{project: dir, read: true, last: last}
+			s.branches = gitBranches{dir: dir, read: true, last: last}
 			if err != nil {
 				s.branches.err, _, _ = strings.Cut(err.Error(), "\n")
 			}
-			// The lines above the branches stay as they are, so what the keys
-			// are on does, too.
-			if m := s.menu; m != nil && m.again != nil && s.bar == nil {
-				m.items = m.again()
-				m.hl = min(m.hl, len(m.items)-1)
-			}
+			s.branchMenuAgain()
 			s.Redraw()
 		}
 	})
+}
+
+// branchMenuAgain renews the menu when something was read for it. The lines
+// above the branches stay as they are, so what the keys are on does, too.
+func (s *Workbench) branchMenuAgain() {
+	if m := s.menu; m != nil && m.again != nil && s.bar == nil {
+		m.items = m.again()
+		m.hl = min(m.hl, len(m.items)-1)
+	}
 }

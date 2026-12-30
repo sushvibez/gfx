@@ -41,7 +41,8 @@ type gitPane struct {
 	tab      gitTab
 	part     string // which list of the log has the keys
 
-	repo git.Repo
+	repo git.Repo // the one that Git works with (gitrepo.go)
+	turn int      // counts them: what was asked of another one is dropped
 	top  string   // the repository's folder
 	read git.Refs // as git lists them
 	refs git.Refs
@@ -75,7 +76,8 @@ type gitPane struct {
 }
 
 func newGit(c Context) (Pane, error) {
-	p := &gitPane{ListPane: NewListPane(c, 24), repo: git.Repo{Dir: c.Project}, part: logList, leftW: 220, rightW: 340,
+	dir, _ := c.Shell.gitHere()
+	p := &gitPane{ListPane: NewListPane(c, 24), repo: git.Repo{Dir: dir}, part: logList, leftW: 220, rightW: 340,
 		text: ui.NewInput(""), names: ui.NewInput("")}
 	p.Rows.Build = p.changes
 	p.trees = RowList{Build: p.treeRows, s: c.Shell, pane: c.ID, h: 24}
@@ -86,20 +88,51 @@ func newGit(c Context) (Pane, error) {
 	p.names.OnEdit(func(string) { p.Shell.Redraw() })
 	if !cloudSynced(c.Project, cloudRoots()) { // git reads the files it compares
 		c.Shell.refreshGit()
+		c.Shell.innerAll()
+		if !c.Shell.inner.looked {
+			c.Shell.findRepos()
+		}
 	}
 	return p, nil
+}
+
+// follow turns to the repository that Git works with now. What is chosen here
+// is of the one before.
+func (p *gitPane) follow() {
+	dir, _ := p.Shell.gitHere()
+	if p.repo.Dir == dir {
+		return
+	}
+	p.repo, p.top = git.Repo{Dir: dir}, ""
+	p.turn++
+	p.load++
+	p.read, p.refs, p.have, p.work, p.labels = git.Refs{}, git.Refs{}, false, nil, nil
+	p.query, p.branch, p.commits, p.nodes, p.graph, p.more, p.err = git.Query{}, "", nil, nil, git.Graph{}, false, ""
+	p.reading, p.again, p.picked, p.picking, p.detail, p.detailErr = false, false, "", false, git.Detail{}, ""
+	p.list, p.message = ui.ListState{}, ui.ScrollState{}
+	p.text.SetText("")
+	p.names.SetText("")
+	p.Rows.Selected, p.side.Selected, p.files.Selected, p.trees.Selected = nil, nil, nil, nil
+	p.cmp = gitCompare{rows: p.cmp.rows}
+	p.cmp.rows.Selected = nil
+	if dir != "" && p.tab == tabCompare {
+		p.cmp.read(p)
+	}
 }
 
 // refresh looks whether branches have moved, and reads the log again if so.
 // It follows the status.
 func (p *gitPane) refresh() {
+	if p.repo.Dir == "" {
+		return // none of several is chosen
+	}
 	if p.reading {
 		p.again = true
 		return
 	}
 	failed := p.err != ""
 	p.reading, p.err = true, ""
-	repo := p.repo
+	repo, turn := p.repo, p.turn
 	p.Shell.background(func() func() {
 		refs, err := repo.Refs()
 		var work []git.Worktree
@@ -111,6 +144,9 @@ func (p *gitPane) refresh() {
 			top, _ = repo.Top()
 		}
 		return func() {
+			if p.turn != turn {
+				return
+			}
 			p.reading = false
 			if err != nil {
 				p.err = err.Error()
@@ -232,10 +268,13 @@ func (p *gitPane) pick(hash string) {
 		return
 	}
 	p.picking = true
-	repo := p.repo
+	repo, turn := p.repo, p.turn
 	p.Shell.background(func() func() {
 		d, err := repo.Detail(hash)
 		return func() {
+			if p.turn != turn {
+				return
+			}
 			p.picking = false
 			if p.picked != hash {
 				p.pick(p.picked)
@@ -254,19 +293,32 @@ func (s *Workbench) ShowHistory(file string) {
 	if s.tools[GitID] == nil {
 		return
 	}
-	s.Open(GitID)
-	p, ok := s.pane(GitID).pane.(*gitPane)
-	if !ok {
+	dir := s.repoDir(file)
+	if dir != "" {
+		s.useRepo(dir)
+	}
+	p := s.openGit()
+	if p == nil {
 		return
 	}
-	repo := p.repo
+	if dir == "" && (!s.ownRepo() || p.repo.Dir == "") {
+		s.Say(filepath.Base(file) + " is in no Git repository")
+		return
+	}
+	repo, turn := p.repo, p.turn
 	s.background(func() func() {
 		top, err := repo.Top()
 		return func() {
+			if p.turn != turn {
+				return
+			}
 			rel, err2 := filepath.Rel(resolved(top), resolved(file))
 			if err != nil || err2 != nil || !filepath.IsLocal(rel) {
 				s.Say(filepath.Base(file) + " is in no Git repository")
 				return
+			}
+			if rel == "." { // the whole repository
+				rel = ""
 			}
 			p.tab, p.part, p.query = tabLog, logList, git.Query{Path: filepath.ToSlash(rel)}
 			p.text.SetText("")
@@ -287,7 +339,7 @@ func (p *gitPane) Actions() []Action {
 	if p.Shell.project == "" {
 		return nil
 	}
-	return []Action{{"refresh", "Refresh", p.Shell.refreshGit}}
+	return []Action{{"refresh", "Refresh", func() { p.Shell.refreshHere(); p.Shell.findRepos() }}}
 }
 
 func (p *gitPane) HandleKey(ev app.KeyEvent) bool {
@@ -341,24 +393,63 @@ func (p *gitPane) show(t gitTab) {
 	p.Shell.Redraw()
 }
 
+// chooser opens the list of repositories, nil when there is only one.
+func (p *gitPane) chooser() ui.Element {
+	s := p.Shell
+	if !s.manyRepos() {
+		return nil
+	}
+	name := s.repoName(p.repo.Dir)
+	return p.dropDown(name, "Repository "+name, 160, s.colors.Text, func() []MenuItem {
+		s.readBranchesOfAll()
+		return s.repoItems()[1:]
+	})
+}
+
 func (p *gitPane) View() ui.Element {
-	s, g := p.Shell, p.Shell.git
+	p.follow()
+	s := p.Shell
+	dir, g := s.gitHere()
+	if dir == "" && s.project != "" {
+		return s.Empty("This folder has "+strconv.Itoa(len(s.repoDirs()))+" repositories.", "Choose the one to work with.", "Choose...", s.pickRepo)
+	}
+	if els := p.instead(dir, g); els != nil {
+		if c := p.chooser(); c != nil { // the others may well be read
+			return ui.Div().Col().Grow().CrossFill().Shrink().Children(ui.Div().Row().CrossFill().H(30).PadXY(8, 0).ItemsCenter().BorderBottom(1, s.colors.Line).Children(c), els)
+		}
+		return els
+	}
+	return p.main(g)
+}
+
+// instead is what shows while there is nothing of the repository to show, nil
+// when there is.
+func (p *gitPane) instead(dir string, g *gitState) ui.Element {
+	s := p.Shell
+	inside := !SamePath(dir, s.project)
 	switch {
 	case s.project == "":
 		return s.offerFolder("No folder is open.", "Open a folder to see its changes.")
-	case !g.read && g.reading:
+	case !g.read && (g.reading || inside && !synced(dir)):
 		return s.Empty("Reading the status...", "", "", nil)
 	case !g.read:
-		return s.Empty("This folder is synced to a cloud drive.", "Reading its status can download files.", "Read status", s.refreshGit)
+		return s.Empty("This folder is synced to a cloud drive.", "Reading its status can download files.", "Read status", s.refreshHere)
 	case g.none:
 		return s.Empty("This folder is not in a Git repository.", "", "", nil)
 	case g.programs != nil:
-		return s.Empty("Git is not used in this folder.", "Its own Git settings start programs, and that was not allowed.", "Show them...", func() { s.askGit(g.programs, true) })
+		return s.Empty("Git is not used in "+s.thisFolder(dir)+".", "Its own Git settings start programs, and that was not allowed.", "Show them...", func() { s.askGit(dir, g.programs, true) })
 	case g.err != "":
-		return s.Empty("Git could not read the status.", g.err, "Try again", s.refreshGit)
+		return s.Empty("Git could not read the status.", g.err, "Try again", s.refreshHere)
 	}
-	c := s.colors
+	return nil
+}
+
+func (p *gitPane) main(g *gitState) ui.Element {
+	s, c := p.Shell, p.Shell.colors
 	tabs := ui.Div().Row().CrossFill().H(30).PadXY(8, 0).Gap(2).ItemsCenter().BorderBottom(1, c.Line)
+	if x := p.chooser(); x != nil {
+		tabs.Children(x, ui.Div().Size(6, 1))
+	}
 	tab := func(t gitTab, label string) {
 		b := ui.Div().Row().H(24).PadXY(10, 0).Rounded(5).ItemsCenter().
 			Access(ui.Access{Role: ui.RoleTab, Name: label, Selected: p.tab == t, Checked: -1, Expanded: -1}).
@@ -414,7 +505,7 @@ func (p *gitPane) logView() ui.Element {
 			p.refresh() // the status was there before this window
 		}
 		if p.err != "" {
-			return s.Empty("Git could not read the log.", p.err, "Try again", s.refreshGit)
+			return s.Empty("Git could not read the log.", p.err, "Try again", s.refreshHere)
 		}
 		return s.Empty("Reading the log...", "", "", nil)
 	}
@@ -609,7 +700,7 @@ func (p *gitPane) commitMenu(k git.Commit) []MenuItem {
 	about := "the commit " + k.Hash[:min(8, len(k.Hash))] + ", \"" + oneLine(k.Subject, 80) + "\""
 	return []MenuItem{{Label: "Copy the hash", Run: func() { app.SetClipboardText(k.Hash) }},
 		{Label: "Copy the subject", Run: func() { app.SetClipboardText(k.Subject) }}, {},
-		p.Shell.gitLine("newBranch", "New branch here...", func() { p.Shell.gitNewBranch(k.Hash, about) })}
+		p.Shell.gitLine("newBranch", "New branch here...", func() { p.Shell.gitNewBranch(p.repo.Dir, k.Hash, about) })}
 }
 
 func dim(fg ui.RGBA, c Colors) ui.RGBA {
@@ -730,22 +821,23 @@ func (p *gitPane) branchRows() []Row {
 
 // refMenu is what can be done with a branch or a tag.
 func (p *gitPane) refMenu(r git.Ref) []MenuItem {
-	s := p.Shell
-	branch := s.gitLine("newBranch", "New branch here...", func() { s.gitNewBranch(r.Hash, r.Name) })
+	s, dir := p.Shell, p.repo.Dir
+	branch := s.gitLine("newBranch", "New branch here...", func() { s.gitNewBranch(dir, r.Hash, r.Name) })
 	switch {
 	case r.Kind == git.Tag:
 		return []MenuItem{{}, branch}
 	case r.Head:
-		return []MenuItem{{}, s.commandItem("git.push"), s.commandItem("git.pull"), branch}
+		return []MenuItem{{}, s.gitItem("push"), s.gitItem("pull"), branch}
 	}
+	_, g := s.gitHere()
 	out := []MenuItem{{Label: "Compare this folder with it", Run: func() {
 		p.cmp.with, p.cmp.at, p.cmp.have = r.Name, GitMoment{}, false
 		p.show(tabCompare)
 	}}, {},
-		s.gitLine("switch", "Switch to it...", func() { s.gitSwitch(r) }),
-		s.gitLine("merge", "Merge it into "+s.git.branch+"...", func() { s.gitMerge(r) }), branch}
+		s.gitLine("switch", "Switch to it...", func() { s.gitSwitch(dir, r) }),
+		s.gitLine("merge", "Merge it into "+g.branch+"...", func() { s.gitMerge(dir, r) }), branch}
 	if r.Kind == git.Local {
-		out = append(out, s.gitLine("delete", "Delete it...", func() { s.gitDelete(r) }))
+		out = append(out, s.gitLine("delete", "Delete it...", func() { s.gitDelete(dir, r) }))
 	}
 	return out
 }
@@ -807,6 +899,7 @@ func (p *gitPane) changedRow(key any, name, from string, b byte, spec git.Spec) 
 	}
 	r := Row{Key: key, Icon: "file", Label: path.Base(name), LabelColor: p.Shell.statusColor(b), Detail: strings.TrimSpace(detail)}
 	spec.Path, spec.From = name, from
+	spec = p.Shell.specIn(p.repo.Dir, spec)
 	r.Open = func() { p.Shell.ShowDiff(spec) }
 	r.Menu = func() []MenuItem {
 		at := filepath.Join(p.top, filepath.FromSlash(name))
@@ -876,10 +969,10 @@ func (p *gitPane) detailView(w float32) ui.Element {
 
 // changes are the changed files of the folder.
 func (p *gitPane) changes() []Row {
-	g := p.Shell.git
 	s := p.Shell
+	_, g := s.gitHere()
 	head := Row{Key: "branch", Icon: "git", Label: g.branch, Menu: func() []MenuItem {
-		return []MenuItem{s.commandItem("git.commit"), s.commandItem("git.push"), s.commandItem("git.pull"), {}, s.commandItem("git.switch"), s.commandItem("git.newBranch")}
+		return []MenuItem{s.gitItem("commit"), s.gitItem("push"), s.gitItem("pull"), {}, s.gitItem("switch"), s.gitItem("newBranch")}
 	}}
 	switch {
 	case g.upstream == "":

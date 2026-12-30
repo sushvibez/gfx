@@ -1,8 +1,10 @@
 package workbench
 
 import (
+	"errors"
 	"net/url"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/sushvibez/gfx/ui/git"
@@ -46,6 +48,13 @@ func (s *Workbench) OpenDiff(c Context) (spec git.Spec, ask bool, err error) {
 		return spec, false, err
 	}
 	spec = git.Spec{Hash: v.Get("h"), Path: v.Get("p"), From: v.Get("f")}
+	if rel := filepath.FromSlash(v.Get("r")); rel != "" {
+		if !filepath.IsLocal(rel) {
+			return spec, false, errors.New("the repository is not in this folder")
+		}
+		spec.Dir = filepath.Join(c.Project, rel)
+		s.allowGit(spec.Dir)
+	}
 	switch v.Get("w") {
 	case "staged":
 		spec.Which = git.Staged
@@ -54,7 +63,7 @@ func (s *Workbench) OpenDiff(c Context) (spec git.Spec, ask bool, err error) {
 	case "since":
 		spec.Which = git.Since
 	}
-	return spec, spec.Which != git.OfCommit && s.diffTab != c.ID && cloudSynced(c.Project, cloudRoots()), nil
+	return spec, spec.Which != git.OfCommit && s.diffTab != c.ID && (synced(c.Project) || synced(spec.Dir)), nil
 }
 
 // DiffTitle is a tab's title for a difference: "page.svg (since the last

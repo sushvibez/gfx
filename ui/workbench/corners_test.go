@@ -144,7 +144,7 @@ func TestCorners(t *testing.T) {
 			s.pane(code).pane.(*filePane).text.SelectAll()
 			s.AddToNotes("long.txt:1", strings.Repeat("a note\n", 100))
 			tree := s.pane(FilesID).pane.(*files)
-			diff := diffID(DiffID, git.Spec{Which: git.Changed, Path: "long.txt"})
+			diff := s.diffID(DiffID, git.Spec{Which: git.Changed, Path: "long.txt"})
 			ids := []string{code, s.fileID(filepath.Join(dir, "big.png")), s.fileID(filepath.Join(dir, "big.svg")), diff, GitID,
 				ToolNotes, FilesID, "fill", "image", "scroll"}
 			for _, id := range ids {
