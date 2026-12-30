@@ -43,6 +43,9 @@ type Options struct {
 	// EmbedsWindows lets child windows of other programs show; only the
 	// Win32 backend needs it (accepted here for API parity).
 	EmbedsWindows bool
+	// Class is the name by which an X11 desktop knows the program's windows
+	// (accepted here for API parity).
+	Class string
 }
 
 // Window is a canvas plus the requestAnimationFrame pump.

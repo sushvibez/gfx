@@ -98,6 +98,9 @@ type Options struct {
 	// EmbedsWindows lets windows of another program show inside this one,
 	// as children of App.Win.HWND() (Windows; see app.Options).
 	EmbedsWindows bool
+	// Class is the name by which an X11 desktop knows the program's windows,
+	// for its dock; empty is the program's file name (see app.Options).
+	Class string
 	// OneSample draws a 2D window (or one with Offscreen3D) without 4x
 	// multisampling: straight into the window, with paths that have soft
 	// edges of their own (render's SetSmoothPaths). The multisampled picture
@@ -1261,7 +1264,7 @@ func (o Options) window(hidden bool) app.Options {
 	return app.Options{Title: o.Title, Width: o.Width, Height: o.Height,
 		Undecorated: o.Undecorated, Transparent: o.Transparent, Hidden: hidden,
 		Unmovable: o.Unmovable, Unresizable: o.Unresizable, Unminimizable: o.Unminimizable,
-		X: o.X, Y: o.Y, Positioned: o.Positioned, Fullscreen: o.Fullscreen, EmbedsWindows: o.EmbedsWindows}
+		X: o.X, Y: o.Y, Positioned: o.Positioned, Fullscreen: o.Fullscreen, EmbedsWindows: o.EmbedsWindows, Class: o.Class}
 }
 
 // withDefaults fills the zero fields every runner defaults the same way.

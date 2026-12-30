@@ -268,7 +268,7 @@ func openSplashWindow(o Options, inst *gpu.Instance, device *gpu.Device, queue *
 	r *render.Renderer2D, format gpu.TextureFormat, msaa int) *splash {
 	sw, sh := o.SplashWindow[0], o.SplashWindow[1]
 	wo := app.Options{Title: o.Title, Width: sw, Height: sh, Undecorated: true, Hidden: true,
-		Unresizable: true, Unminimizable: true}
+		Unresizable: true, Unminimizable: true, Class: o.Class}
 	if mons, err := app.Monitors(); err == nil && len(mons) > 0 {
 		m := mons[0]
 		for _, c := range mons {

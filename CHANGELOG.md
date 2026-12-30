@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `app`: windows on X11 have a class (WM_CLASS), by which a dock puts them under the program's launcher. `Options.Class` names it, in `ui/shell` too; without it, it is the program's file name.
 - `ui/model`: a model that is seen whole stays whole when its picture gets another size; one that was moved is left where it is. `Picture.Whole` tells, `Picture.From` takes it over, and `Picture.LookAt` without `near` leaves a whole model alone unless the box would be tiny.
 - `ui/changes`: a list of what has changed between two states of something, with a sign and a colour for each kind, switches for the kinds, and what is of little weight in grey. `DrawSign` draws the signs for pictures beside it.
 - `ui/model`: `Picture` is a model in a pane that shows more than that: without buttons, with faces and parts marked in a colour, a call for a click on a face, `LookAt` for a box, `SeenFrom` for a side from which something is seen, and several that are seen from the same place (`Together`). `Prepare` makes a model ready beside the UI.

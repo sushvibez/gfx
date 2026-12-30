@@ -442,6 +442,9 @@ type Options struct {
 	// made without the surface they draw to. It costs a surface of the
 	// window's size in memory.
 	EmbedsWindows bool
+	// Class is the name by which an X11 desktop knows the program's windows
+	// (accepted here for API parity).
+	Class string
 }
 
 // Window is a native Win32 window plus its message pump.

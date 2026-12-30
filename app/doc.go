@@ -60,6 +60,7 @@
 //	Undecorated                       yes   yes    n/a    n/a
 //	Transparent (per-pixel alpha)     yes   no     no     no
 //	EmbedsWindows                     n/a   yes    n/a    n/a
+//	Class                             yes   n/a    n/a    n/a
 //	Unmovable/Unresizable/Unminim.    yes*  yes    n/a    n/a
 //	X, Y + Positioned, Fullscreen     yes*  yes    no     always
 //	SetBackground, RetainDisplay      yes   no     no     no

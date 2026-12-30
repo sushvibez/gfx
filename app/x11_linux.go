@@ -303,7 +303,14 @@ type Options struct {
 	// EmbedsWindows lets child windows of other programs show; only the
 	// Win32 backend needs it (accepted here for API parity).
 	EmbedsWindows bool
+	// Class is the name by which a desktop knows the program's windows: X11's
+	// WM_CLASS. A dock puts a window under the launcher whose .desktop file
+	// is called that or says StartupWMClass=that. In printable ASCII; empty is
+	// the program's file name, and for a child its parent's class.
+	Class string
 }
+
+const xaWMClass = 67 // the predefined atom WM_CLASS
 
 // xSizeHints mirrors Xlib's XSizeHints (LP64: long flags, then ints).
 type xSizeHints struct {
@@ -380,6 +387,7 @@ type Window struct {
 	minW, minH  int  // last PMinSize sent (SetMinSize)
 	wm          bool // a window manager runs (HasWM), once wmChecked
 	wmChecked   bool
+	class       string // Options.Class, or what it stands for
 }
 
 // NewWindow opens and maps a window. Phase-0 X11; the constructor is the
@@ -534,6 +542,11 @@ func createWindow(display uintptr, o Options) (*Window, error) {
 	if o.Title != "" {
 		setWindowTitle(display, win, o.Title)
 	}
+	// Before the window is mapped: that is when window managers read it.
+	class := windowClass(o.Class)
+	b := classProperty(class)
+	xChangeProperty(display, win, xaWMClass, xaString, 8, 0, /*PropModeReplace*/
+		uintptr(unsafe.Pointer(&b[0])), int32(len(b)))
 	wmDelete := xInternAtom(display, "WM_DELETE_WINDOW", 0)
 	xSetWMProtocols(display, win, &wmDelete, 1)
 	if o.Undecorated || o.Unmovable || o.Unresizable || o.Unminimizable {
@@ -629,6 +642,7 @@ func createWindow(display uintptr, o Options) (*Window, error) {
 		focused:          focusWin == win,
 		fullscreen:       o.Fullscreen,
 		unresizable:      o.Unresizable,
+		class:            class,
 	}
 	w.mapped = !o.Hidden
 	if o.Fullscreen && !o.Hidden {
@@ -650,6 +664,9 @@ func createWindow(display uintptr, o Options) (*Window, error) {
 func (w *Window) NewChild(o Options) (*Window, error) {
 	if !w.ownsDisp {
 		return nil, fmt.Errorf("app: NewChild must be called on the primary window")
+	}
+	if o.Class == "" {
+		o.Class = w.class
 	}
 	c, err := createWindow(w.display, o)
 	if err != nil {
