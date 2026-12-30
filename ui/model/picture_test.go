@@ -3,6 +3,7 @@
 package model
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sushvibez/gfx/app"
@@ -102,6 +103,39 @@ func TestPicture(t *testing.T) {
 	send()
 	if p.a.v.cam.scale <= was.scale || p.a.v.cam != p.b.v.cam {
 		t.Errorf("not enlarged, or not together: %v, %v", p.a.v.cam, p.b.v.cam)
+	}
+
+	// Each side of the block, seen from where it can be seen; one that is seen
+	// already needs no turn.
+	m, err := Prepare(sample())
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := p.a.Side()
+	if d := m.SeenFrom(nil, from); d != from {
+		t.Errorf("nothing to see turns it to %v", d)
+	}
+	turned := 0
+	for i := range m.s.m.Parts[0].Faces {
+		d := m.SeenFrom([]Marked{{0, i}}, from)
+		cam := camera{yaw: d.yaw, pitch: d.pitch}
+		_, _, back := cam.axes()
+		c := m.s.parts[0].chunks[slices.IndexFunc(m.s.parts[0].chunks, func(c chunk) bool { return int(c.face) == i })]
+		out := c.box.center().sub(m.s.parts[0].box.center())
+		if out.dot(back) <= 0 {
+			t.Errorf("face %d is not seen from %v", i, d)
+		}
+		if d != from {
+			turned++
+		}
+	}
+	if turned == 0 || turned > 5 {
+		t.Errorf("turned for %d of 6 faces", turned)
+	}
+	p.a.Turn(Side{1, 0.5})
+	send()
+	if p.b.Side() != (Side{1, 0.5}) {
+		t.Errorf("turned to %v", p.b.Side())
 	}
 
 	p.a.Show(nil)

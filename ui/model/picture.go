@@ -121,7 +121,7 @@ func (p *Picture) Box(l []Marked) (lo, hi Point, ok bool) {
 
 // LookAt brings a box to the middle, from the side that the viewer is on. With
 // near it fills the part of the picture that share says (0.5 is half of it);
-// else it only comes closer than it was if the box would be tiny.
+// else the zoom stays, unless the box would be tiny or not fit.
 func (p *Picture) LookAt(lo, hi Point, share float64, near bool) {
 	v := p.v
 	if v.scene == nil || v.w < 2 || v.h < 2 || v.home {
@@ -133,7 +133,7 @@ func (p *Picture) LookAt(lo, hi Point, share float64, near bool) {
 	c := v.cam
 	c.center = b.center()
 	k := share * float64(min(v.w, v.h)) / max(2*b.radius(), 1e-3*v.room().radius(), 1e-9)
-	if near || k > 6*c.scale || k < c.scale {
+	if near || k > 6*c.scale || k*0.9/share < c.scale {
 		c.scale = k
 	}
 	v.look(c)
