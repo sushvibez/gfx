@@ -58,6 +58,26 @@ func TestDiffer(t *testing.T) {
 		t.Errorf("it was told %d times", d.changed-n)
 	}
 
+	// The file tree offers it for a file that has changed.
+	has := map[string]bool{}
+	for _, r := range w.s.pane(FilesID).pane.(*files).list() {
+		if r.Menu == nil {
+			continue
+		}
+		for _, it := range r.Menu() {
+			if it.Label == "Compare with the last commit" {
+				has[r.Label] = true
+				w.s.ShowTextDiff(git.Spec{Which: git.Staged, Path: "x"})
+				it.Run()
+			}
+		}
+	}
+	w.frame()
+	if !has["go.mod"] || has["README.md"] || w.s.diffTab != own {
+		t.Errorf("the tree: %v, %s", has, w.s.diffTab)
+	}
+	d = w.s.panes[own].pane.(*ownDiff)
+
 	// The lines take over the tab, and the drawing takes it back.
 	w.s.ShowTextDiff(d.spec)
 	w.frame()

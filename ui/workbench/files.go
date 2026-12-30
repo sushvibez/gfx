@@ -290,7 +290,13 @@ func (f *files) list() []Row {
 				if f.Shell.tools[FileID] != nil && !f.Shell.textless(n.path) && hasText(n.path) {
 					items = append(items, MenuItem{Label: "Open as text", Icon: "code", Run: func() { f.Shell.OpenAsText(n.path) }})
 				}
-				items = append(items, MenuItem{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }}, MenuItem{})
+				items = append(items, MenuItem{Label: "Show its history", Icon: "git", Disabled: f.Shell.tools[GitID] == nil, Run: func() { f.Shell.ShowHistory(n.path) }})
+				if m, _ := f.Shell.markOf(n.path, false); (m == markChanged || m == markConflict) && f.Shell.tools[DiffID] != nil {
+					if _, ok := f.Shell.repoPath(n.path); ok {
+						items = append(items, MenuItem{Label: "Compare with the last commit", Icon: "diff", Run: func() { f.Shell.CompareLast(n.path) }})
+					}
+				}
+				items = append(items, MenuItem{})
 				return slices.Concat(items, f.Shell.outsideItems(n.path), []MenuItem{{}}, f.newItems(), []MenuItem{{}},
 					f.copyItems(n), []MenuItem{f.renameItem(n), f.deleteItem(n), {}, f.propertiesItem(n)})
 			}
