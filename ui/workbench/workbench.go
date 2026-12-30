@@ -211,6 +211,9 @@ type Workbench struct {
 	asked   map[string]bool // the documents the user has opened since the start
 	inFront bool            // the window has the keyboard
 	diffTab string          // the tab that the next difference takes over
+	// differs are the tools for differences by extension, see SetDiffer.
+	differs    map[string]string
+	differPace pace
 	// onProject are told of a change of project.
 	onProject []func(path string)
 	// framed are the panes that got the last frame's pointer input.

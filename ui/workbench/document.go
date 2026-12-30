@@ -766,6 +766,7 @@ func (f *filePane) View() ui.Element {
 
 // refreshDocuments reads the files that show again, if they have changed.
 func (s *Workbench) refreshDocuments() {
+	s.diffsChanged()
 	for _, id := range s.shownNow() {
 		if h := s.panes[id]; h != nil {
 			switch f := h.pane.(type) {

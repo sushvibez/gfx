@@ -49,11 +49,18 @@ func (r Repo) Old(commit, path string, limit int64) (o Old, err error) {
 	if o.Size, err = strconv.ParseInt(f[3], 10, 64); err != nil {
 		return o, err
 	}
+	return r.blob(o, path, f[2], limit)
+}
+
+// blob reads what is stored for a file, whose size is known. path is from the
+// folder Dir.
+func (r Repo) blob(o Old, path, hash string, limit int64) (Old, error) {
 	if o.Size > limit {
 		o.Large = true
 		return o, nil
 	}
-	if b, err = r.Run("", "check-attr", "-z", "filter", "--", path); err != nil {
+	b, err := r.Run("", "check-attr", "-z", "filter", "--", path)
+	if err != nil {
 		return o, err
 	}
 	if a := fields(b); len(a) == 3 && a[2] != "unspecified" && a[2] != "unset" && a[2] != "set" {
@@ -64,6 +71,6 @@ func (r Repo) Old(commit, path string, limit int64) (o Old, err error) {
 			}
 		}
 	}
-	o.Data, err = r.Run("", "cat-file", "blob", f[2])
+	o.Data, err = r.Run("", "cat-file", "blob", hash)
 	return o, err
 }

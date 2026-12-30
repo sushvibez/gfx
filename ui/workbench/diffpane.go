@@ -3,7 +3,6 @@ package workbench
 import (
 	"fmt"
 	"net/url"
-	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,9 +21,21 @@ func DiffTool() Tool {
 	return Tool{ID: DiffID, Title: "Changes", Icon: "diff", Hidden: true, New: newDiff}
 }
 
-// ShowDiff shows a difference in a tab, which the next one takes over.
+// ShowDiff shows a difference in a tab, which the next one takes over: in its
+// own way where SetDiffer names a tool for the file, else line by line.
 func (s *Workbench) ShowDiff(spec git.Spec) {
-	id := diffID(spec)
+	if t := s.differ(spec.Path); t != "" {
+		s.showDiff(t, spec)
+		return
+	}
+	s.ShowTextDiff(spec)
+}
+
+// ShowTextDiff shows the lines that differ, whatever the file is.
+func (s *Workbench) ShowTextDiff(spec git.Spec) { s.showDiff(DiffID, spec) }
+
+func (s *Workbench) showDiff(tool string, spec git.Spec) {
+	id := diffID(tool, spec)
 	if !s.known(id) {
 		s.Say("Nothing here shows changes")
 		return
@@ -39,7 +50,7 @@ func (s *Workbench) ShowDiff(spec git.Spec) {
 	}
 }
 
-func diffID(x git.Spec) string {
+func diffID(tool string, x git.Spec) string {
 	v := url.Values{"p": {x.Path}}
 	switch x.Which {
 	case git.Staged:
@@ -55,7 +66,7 @@ func diffID(x git.Spec) string {
 	if x.From != "" {
 		v.Set("f", x.From)
 	}
-	return DiffID + ":" + v.Encode()
+	return tool + ":" + v.Encode()
 }
 
 type diffPane struct {
@@ -73,20 +84,12 @@ type diffPane struct {
 }
 
 func newDiff(c Context) (Pane, error) {
-	v, err := url.ParseQuery(c.Arg)
+	spec, ask, err := c.Shell.OpenDiff(c)
 	if err != nil {
 		return nil, err
 	}
-	d := &diffPane{c: c, s: c.Shell, view: c.Shell.NewCodeView(), spec: git.Spec{Hash: v.Get("h"), Path: v.Get("p"), From: v.Get("f")}}
-	switch v.Get("w") {
-	case "staged":
-		d.spec.Which = git.Staged
-	case "changed":
-		d.spec.Which = git.Changed
-	case "since":
-		d.spec.Which = git.Since
-	}
-	if d.spec.Which == git.OfCommit || d.s.diffTab == c.ID || !cloudSynced(c.Project, cloudRoots()) {
+	d := &diffPane{c: c, s: c.Shell, view: c.Shell.NewCodeView(), spec: spec}
+	if !ask {
 		d.load()
 	}
 	return d, nil
@@ -105,20 +108,7 @@ func (d *diffPane) Selection() (where, text string) {
 	return d.spec.Path + linesOf(d.view) + " (" + what, d.view.Selected()
 }
 
-func (d *diffPane) Title() string {
-	what := d.spec.Hash[:min(8, len(d.spec.Hash))]
-	switch d.spec.Which {
-	case git.Staged:
-		what = "staged"
-	case git.Changed:
-		what = "changed"
-	case git.Since:
-		if what = "since " + what; d.spec.Hash == "HEAD" {
-			what = "since the last commit"
-		}
-	}
-	return path.Base(d.spec.Path) + " (" + what + ")"
-}
+func (d *diffPane) Title() string { return DiffTitle(d.spec) }
 
 func (d *diffPane) Status() string {
 	if d.text == nil {
@@ -241,6 +231,9 @@ func (d *diffPane) View() ui.Element {
 	}
 	toggle("Whole file", &d.spec.Whole)
 	toggle("Ignore white space", &d.spec.NoSpaces)
+	if t := s.differ(d.spec.Path); t != "" {
+		bar.Children(s.button(s.tools[t].Icon, "Show what changed without the lines", 24, c.Icon, func() { s.ShowDiff(d.spec) }))
+	}
 	bar.Children(s.button("file", "Open the file", 24, c.Icon, d.open))
 	col := ui.Div().Col().Grow().CrossFill().Shrink().Children(bar)
 	if d.text.Rows() == 0 {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `ui/workbench`: `SetDiffer` names a tool that shows what changed in a kind of file in its own way, wherever the lines would be compared for others; `ShowTextDiff` still shows the lines. `OpenDiff` and `DiffTitle` are for the panes of such a tool (`Differ`). `ui/git`: `Repo.Sides` gives the two states of a difference, from which whole files are read without checking anything out.
 - `ui/table`: a filter for each column. The sign in a title, or Alt+Down, opens the list of its values to tick, with how often each occurs, a search and, for numbers and dates, from and to. The filters work together, with the search over all columns, sorting and `Table.Filtered`; they follow their columns when the file changes. Rows that are copied while some are hidden are those that show, and it says so.
 - `core/dates`: reads the days that people write, moved here from `ui/gantt`.
 - `gpu`: a burst of uploads waits for the GPU only where more than 32 MB could be on their way otherwise, and `Queue.Room` says how much can be written without a wait. `render`: `UploadInParts` uploads a mesh in portions over several frames, `UploadRoom` is for how much.

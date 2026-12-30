@@ -418,6 +418,9 @@ func (s *Workbench) noticed(n news) {
 	if synced {
 		return
 	}
+	if n.repo {
+		s.diffsChanged()
+	}
 	for _, id := range s.shownNow() {
 		h := s.panes[id]
 		if h == nil {
