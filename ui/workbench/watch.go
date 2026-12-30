@@ -430,6 +430,7 @@ func (s *Workbench) noticed(n news) {
 	if n.repo || len(n.inner) > 0 {
 		s.diffsChanged()
 	}
+	s.tellFollowers(func(file string) bool { return n.touches(file) && !cloudSynced(file, cloudRoots()) })
 	for _, id := range s.shownNow() {
 		h := s.panes[id]
 		if h == nil {
@@ -451,6 +452,23 @@ func (s *Workbench) noticed(n news) {
 	}
 	s.innerSoon(n)
 	s.reposSoon(n)
+}
+
+// tellFollowers tells the FileFollowers whose file may have changed.
+func (s *Workbench) tellFollowers(changed func(file string) bool) {
+	for _, id := range slices.Sorted(maps.Keys(s.panes)) {
+		h := s.panes[id]
+		if h == nil {
+			continue
+		}
+		p, ok := h.pane.(FileFollower)
+		if !ok {
+			continue
+		}
+		if f, ok := h.pane.(Filer); ok && f.File() != "" && changed(f.File()) {
+			p.FileChanged()
+		}
+	}
 }
 
 // touches reports whether a path, or a folder it is in, is among those that

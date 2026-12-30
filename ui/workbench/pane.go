@@ -113,6 +113,13 @@ type (
 		// outlives it drops what came from the file.
 		FileGone()
 	}
+	// FileFollower is a Filer that wants to know when the file it shows may be
+	// another one on disk. FileChanged is called on the UI goroutine, also
+	// while the pane is behind another tab, after a notice about the file and
+	// each time the window looks again at what other programs did: often for
+	// nothing, and after the pane's own saving too. FileTool's panes have this
+	// already.
+	FileFollower interface{ FileChanged() }
 	// TabCloser has content that outlives the pane. It is told, after Close,
 	// that the user has closed the tab, so that nobody waits to see that
 	// content again; not when the project or the window closes.

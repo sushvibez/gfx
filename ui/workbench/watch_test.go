@@ -181,6 +181,47 @@ func TestWatchedFiles(t *testing.T) {
 	w.within(goneRest+soonIsh, "the end of the tabs", func() bool { return slices.Equal(w.s.TabIDs(), []string{"file:long.txt"}) })
 }
 
+type followsFile struct {
+	*showsFile
+	told int
+}
+
+func (p *followsFile) FileChanged() { p.told++ }
+
+// TestFileFollower: a pane of the program's own is told of its file, also
+// behind another tab, and not of other files; and when the window looks again.
+func TestFileFollower(t *testing.T) {
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	write(t, dir, map[string]string{"design": "x", "a.txt": "a"})
+	w := watching(t, Options{Project: dir})
+	p := &followsFile{showsFile: &showsFile{demoPane: &demoPane{id: canvasID, title: "Canvas", s: w.s}, file: at("design")}}
+	w.register(Tool{ID: canvasID, Title: "Canvas", New: func(Context) (Pane, error) { return p, nil }})
+	w.s.Open(canvasID)
+	w.frame()
+	w.s.OpenFile(at("a.txt"))
+	w.quiet(500 * time.Millisecond)
+
+	p.told = 0
+	other(t, "write", at("a.txt"), "b")
+	w.within(soonIsh, "the other file", func() bool { return w.document("file:a.txt").doc.String() == "b" })
+	if p.told != 0 {
+		t.Errorf("told %d times of another file", p.told)
+	}
+	other(t, "save", at("design"), "y")
+	w.within(soonIsh, "its file", func() bool { return p.told > 0 })
+	p.told = 0
+	w.s.Refresh()
+	if p.told != 1 {
+		t.Errorf("told %d times when the window looks again", p.told)
+	}
+	p.file = ""
+	w.s.Refresh()
+	if p.told != 1 {
+		t.Error("told without a file")
+	}
+}
+
 // TestWatchedPlace: a file that is written while it is looked at stays at its
 // place, with what is selected in it, as long as that is still the same.
 func TestWatchedPlace(t *testing.T) {
