@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ui/table`: a filter for each column. The sign in a title, or Alt+Down, opens the list of its values to tick, with how often each occurs, a search and, for numbers and dates, from and to. The filters work together, with the search over all columns, sorting and `Table.Filtered`; they follow their columns when the file changes. Rows that are copied while some are hidden are those that show, and it says so.
+- `core/dates`: reads the days that people write, moved here from `ui/gantt`.
 - `gpu`: a burst of uploads waits for the GPU only where more than 32 MB could be on their way otherwise, and `Queue.Room` says how much can be written without a wait. `render`: `UploadInParts` uploads a mesh in portions over several frames, `UploadRoom` is for how much.
 - `render`: `StrokePathAA` puts round joins only where a line has a corner: a curve of many points takes a seventh of the vertices, and its soft edge no longer gets darker where the points are close.
 - `app`: **fixed** on Windows: a click in the taskbar minimises a window without a system frame, too.

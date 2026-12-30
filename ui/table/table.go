@@ -110,8 +110,10 @@ type view struct {
 	lacks   string  // why it is not what it is said to be
 	list    List    // what kind makes of it
 	only    *only   // the rows that list wants to show, nil for all
-	want    int     // the row to choose, and one, once it is in order again
-	wantCol int     // its cell, -1 for all of it
+	filters *filters
+	pick    *pick // the open list of a column's values
+	want    int   // the row to choose, and one, once it is in order again
+	wantCol int   // its cell, -1 for all of it
 
 	x, y float64 // what is scrolled away
 	w, h float32 // the space for the cells
@@ -129,6 +131,8 @@ type asked struct {
 	down bool
 	find string
 	only *only
+
+	filters *filters
 }
 
 // FileMoved keeps what is seen: see workbench.FileMover.
@@ -248,25 +252,28 @@ func (v *view) sort() {
 	if v.data == nil || v.busy {
 		return
 	}
-	a := asked{v.data, v.first(), v.by, v.down, v.find, v.only}
+	a := asked{v.data, v.first(), v.by, v.down, v.find, v.only, v.filters}
 	if a == v.done {
 		return
 	}
 	v.busy = true
 	v.s.Background(func() func() {
-		order := a.data.Order(a.from, a.by, a.down, a.find)
-		if a.only != nil {
-			order = slices.DeleteFunc(order, func(r int32) bool { return !a.only.keep(int(r)) })
-		}
+		fs, ended := a.filters.on(a.data, a.from)
+		order := a.data.order(a.from, a.by, a.down, listed{a.data, a.from, a.find, a.only, fs}.keep(-1))
 		return func() {
 			v.busy = false
 			if v.data == nil { // closed
 				return
 			}
 			if a.data == v.data {
+				if v.filters == a.filters {
+					v.filters, a.filters = fs, fs
+					v.ended(ended)
+				}
 				v.keep(order)
 				v.done = a
-				if v.want > 0 && a.find == "" && a.only == nil {
+				v.listValues()
+				if v.want > 0 && a.find == "" && a.only == nil && a.filters == nil {
 					row := v.want - 1
 					v.want = 0
 					v.goTo(row, v.wantCol)
@@ -305,7 +312,7 @@ func (v *view) keep(order []int32) {
 func (v *view) Close() error {
 	v.end()
 	v.closeList()
-	v.kind, v.fits = nil, nil
+	v.kind, v.fits, v.filters, v.pick = nil, nil, nil, nil
 	v.data, v.order, v.done = nil, nil, asked{}
 	return nil
 }
@@ -325,18 +332,7 @@ func sepName(b byte) string {
 }
 
 // name is a column's title, or its letters where the file has none.
-func (v *view) name(c int) string {
-	if v.head >= 0 {
-		s := v.data.line(v.head, c)
-		if v.data.sheet != nil { // there the lines of a title only save width
-			s = strings.Join(strings.Fields(strings.ReplaceAll(s, "↵", " ")), " ")
-		}
-		if s = strings.TrimSpace(s); s != "" {
-			return s
-		}
-	}
-	return xlsx.Letters(c)
-}
+func (v *view) name(c int) string { return v.data.title(v.head, c) }
 
 // where is what the numbers at the left count.
 func (v *view) where() string {
@@ -375,7 +371,7 @@ func (v *view) measure(r *render.Renderer2D, f *render.Font) {
 			continue
 		}
 		w, _ := r.MeasureTextSize(f, line(v.name(c)), textPx)
-		w += 14 // for the arrow of the order
+		w += 14 + signW // for the arrow of the order and the sign of the filter
 		for i := v.first(); i < last && w < usualW; i++ {
 			if _, wide := v.data.span(i, c); wide || alone[place{int32(i), int32(c)}] {
 				continue
@@ -609,6 +605,10 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 			w := v.widths[col]
 			if x+w > p.x && x < p.x+p.w {
 				room := w - 2*cellPad
+				if v.signed(col) {
+					room -= signW - 4
+					v.drawSign(r, c, col, x+w, rect.Y+headH/2)
+				}
 				if col == v.by {
 					room -= 14
 				}
@@ -629,6 +629,11 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 	}
 	if n, w := v.holds(); n > 0 {
 		r.FillRect(rect.X+v.left+w-1, rect.Y, 1, headH+min(v.h, top(to)-rect.Y-headH), c.Outline)
+	}
+	if len(v.order) == 0 && v.data.Rows() > v.first() && !v.busy {
+		s := "No row fits the filter."
+		n, _ := r.MeasureTextSize(f, s, textPx)
+		r.DrawTextSize(f, rect.X+v.left+(v.w-n)/2, rect.Y+headH+min(v.h/3, 120), s, c.Muted, textPx)
 	}
 	r.FillRect(rect.X, rect.Y+headH-1, rect.W, 1, c.Outline)
 	r.FillRect(rect.X+v.left-1, rect.Y, 1, rect.H, c.Outline)
@@ -780,7 +785,11 @@ func (v *view) View() ui.Element {
 	if v.data.Rows() <= v.first() {
 		return col.Children(v.s.Empty("There are no rows in it.", "", "", nil))
 	}
-	return col.Children(box, v.foot(c, at, note))
+	col.Children(box, v.foot(c, at, note))
+	if list := v.panel(c); list != nil {
+		col.Children(list)
+	}
+	return col
 }
 
 func (v *view) notice(c workbench.Colors, s string) ui.Element {
@@ -865,6 +874,8 @@ func (v *view) button(label string, on bool, tip string, run func()) ui.Element 
 func (v *view) bar(c workbench.Colors) ui.Element {
 	field := float32(200)
 	kind, wide := v.kindButton()
+	chip, more := v.filterChip(c)
+	wide += more
 	if w := v.s.PaneWidth(); w > 0 {
 		field = max(min(field, w-340-wide), 80)
 	}
@@ -881,6 +892,9 @@ func (v *view) bar(c workbench.Colors) ui.Element {
 			OnClick(func() { v.only = nil; v.sort() }).Role(ui.RoleButton, "Show all rows").
 			Children(v.small(line(v.only.label), c.Text), workbench.Icon("close", 12, c.Icon))
 		row.Children(v.s.Tip(x, "Show all rows", ""))
+	}
+	if chip != nil {
+		row.Children(chip)
 	}
 	if v.body() != nil { // the rest is about cells
 		return row.Children(ui.Div().Grow(), kind)
@@ -936,6 +950,16 @@ func (v *view) setTitles(row int) {
 	v.said, v.head, v.widths = -1, row, nil
 	if row >= 0 && row < v.data.Rows() {
 		v.said = v.data.Line(row)
+	}
+	v.closePick()
+	if fs := v.filters; fs != nil { // they stay with their columns, which have other names now
+		n := &filters{data: v.data, cols: map[int]*filter{}}
+		for c, f := range fs.cols {
+			x := *f
+			x.name = v.name(c)
+			n.cols[c] = &x
+		}
+		v.filters = n
 	}
 	v.sort()
 	v.reread()

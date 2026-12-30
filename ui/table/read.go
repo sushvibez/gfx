@@ -380,10 +380,14 @@ func (d *Data) Numbers(from int) []bool {
 // Order are the rows from a row on that have a text in them, in the order of
 // a column, -1 for the file's own. Empty cells come last either way.
 func (d *Data) Order(from, by int, down bool, find string) []int32 {
-	find = strings.ToLower(strings.TrimSpace(find))
+	return d.order(from, by, down, listed{data: d, find: find}.keep(-1))
+}
+
+// order is Order for the rows that keep leaves.
+func (d *Data) order(from, by int, down bool, keep func(r int) bool) []int32 {
 	var out []int32
 	for r := from; r < d.Rows(); r++ {
-		if find == "" || d.has(r, find) {
+		if keep(r) {
 			out = append(out, int32(r))
 		}
 	}

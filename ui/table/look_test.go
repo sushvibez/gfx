@@ -143,6 +143,25 @@ func TestHold(t *testing.T) {
 			t.Errorf("%v wide, want %v", now, wide+40)
 		}
 
+		// The list of a column that stays, and of one that has scrolled.
+		by := v.by
+		v.scroll(300, 0)
+		w.draw()
+		w.openSign(1)
+		w.save("hold-filter-" + theme)
+		w.press("None")
+		w.press("Clear")
+		w.key(app.KeyEvent{Key: app.KeyEscape})
+		col := v.columnAt(v.colAt(1) + v.widths[1] + 150)
+		if col < 2 || v.x == 0 {
+			t.Fatalf("column %d, scrolled by %v", col, v.x)
+		}
+		w.openSign(col)
+		w.key(app.KeyEvent{Key: app.KeyEscape})
+		if v.by != by || v.filters != nil {
+			t.Errorf("sorted by %d, filters %v", v.by, v.filters)
+		}
+
 		// The user's word counts more than the file's.
 		menu := func(col int, label string) {
 			t.Helper()

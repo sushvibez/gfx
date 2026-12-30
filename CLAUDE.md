@@ -60,7 +60,7 @@ ecs ────┤
         gpu (WebGPU: wgpu-native via ffi natively, syscall/js on web; gpu/plat surfaces)      content (asset IDs, manifests, cooking, packages; content/stream)
 app (window, input, lifecycle, headless backend)      physics (p3, p2, nav)     audio
 ffi (purego / syscall / asm trampolines — the cgo replacement)
-core (math, Property/Signal, event loop, animation; core/settings: saved settings; core/textbuf: a text while it is edited; core/folder: a folder's files; core/search: find and replace in them)    mem (arenas, pools, handles — stub)
+core (math, Property/Signal, event loop, animation; core/settings: saved settings; core/textbuf: a text while it is edited; core/folder: a folder's files; core/search: find and replace in them; core/dates: days as people write them)    mem (arenas, pools, handles — stub)
 ```
 
 `content` has `gpu`'s rank in the test: it may import only the rows below that one (today it imports `core` alone), and `gpu` and `content` may not import each other.

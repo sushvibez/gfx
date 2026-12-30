@@ -75,6 +75,18 @@ func (v *view) Frame(dt float32, mouse []app.MouseEvent) {
 	if v.data == nil || v.widths == nil {
 		return
 	}
+	if v.pick != nil { // it lies over the cells and takes the pointer
+		v.drag, v.held, v.hit = noDrag, 0, -1
+		for _, m := range mouse {
+			switch m.Kind {
+			case app.MouseMove, app.MouseDown:
+				v.mx, v.my = m.X, m.Y
+			case app.MouseCancel:
+				v.closePick()
+			}
+		}
+		return
+	}
 	for _, m := range mouse {
 		switch m.Kind {
 		case app.MouseMove:
@@ -171,6 +183,11 @@ func (v *view) pressed(m app.MouseEvent) {
 			v.grab = float64(m.X) - float64(v.widths[c])
 			return
 		}
+		if c := v.signAt(m.X, m.Y); c >= 0 {
+			v.held = 0
+			v.openPick(c)
+			return
+		}
 		c := v.columnAt(m.X)
 		if m.X < r.X+v.left || m.X >= v.colAt(c)+v.widths[c] {
 			return
@@ -221,6 +238,9 @@ func (v *view) moved(dx, dy float32) {
 	down, across := v.bars()
 	switch v.drag {
 	case noDrag:
+		if v.signAt(v.mx, v.my) != v.signAt(v.mx-dx, v.my-dy) {
+			v.s.Redraw()
+		}
 		edge := -1
 		if v.has(v.mx, v.my) {
 			edge = v.edgeAt(v.mx, v.my)
@@ -288,7 +308,7 @@ func (v *view) menu() {
 		{Label: "Smallest first", Checked: v.by == c && !v.down, Run: func() { v.sortBy(c, false) }},
 		{Label: "Largest first", Checked: v.by == c && v.down, Run: func() { v.sortBy(c, true) }},
 		{Label: "The file's order", Checked: v.by < 0, Run: func() { v.sortBy(-1, false) }}}
-	items = append(items, v.holdMenu(c)...)
+	items = append(append(items, v.filterMenu(c, !title)...), v.holdMenu(c)...)
 	if s := strings.TrimSpace(v.current()); !title && s != "" && len(s) < 200 && !strings.ContainsAny(s, "\r\n") {
 		items = append(items, workbench.MenuItem{}, workbench.MenuItem{Label: "Only rows with this text", Run: func() {
 			v.q.SetText(s)
@@ -358,9 +378,12 @@ func (v *view) copy() {
 		return
 	}
 	ui.CopyText(text)
-	if all {
+	switch {
+	case all && rows > 1 && len(v.order) < v.data.Rows()-v.first():
+		v.s.Say(fmt.Sprintf("Copied %d rows: only those that show.", rows))
+	case all:
 		v.s.Say("Copied.")
-	} else {
+	default:
 		v.s.Say(fmt.Sprintf("Only the first %d rows are copied: more is too much for the clipboard.", rows))
 	}
 }
@@ -400,6 +423,22 @@ func (v *view) openFind() {
 // HandleKey: the arrows and pages move among the cells, with Shift they
 // choose more.
 func (v *view) HandleKey(ev app.KeyEvent) bool {
+	if ev.Down && v.pick != nil && v.data != nil {
+		if ev.Key == app.KeyEscape {
+			v.closePick()
+			return true
+		}
+		return false // it has the keyboard
+	}
+	if ev.Down && ev.Alt && !ev.Ctrl && ev.Key == app.KeyDown && v.data != nil && v.body() == nil && v.widths != nil {
+		col := 0
+		if v.on {
+			col = v.to.col
+			v.reveal()
+		}
+		v.openPick(col)
+		return true
+	}
 	if !ev.Down || ev.Alt || v.data == nil {
 		return false
 	}

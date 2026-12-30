@@ -9,13 +9,14 @@ import (
 	"testing"
 
 	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/core/dates"
 	"github.com/sushvibez/gfx/ui"
 	"github.com/sushvibez/gfx/ui/table"
 	"github.com/sushvibez/gfx/ui/workbench"
 )
 
 func TestMain(m *testing.M) {
-	x, _ := civil(2027, 4, 14)
+	x, _ := dates.Civil(2027, 4, 14)
 	today = func() day { return x }
 	release := workbench.ShareCaptures()
 	code := m.Run()
@@ -345,6 +346,41 @@ func TestChanges(t *testing.T) {
 	w.draw()
 	if w.chosen() != "6" || w.g.px != byWeek || len(w.g.p.tasks) != 13 {
 		t.Errorf("%q is chosen, %v pixels, %d tasks", w.chosen(), w.g.px, len(w.g.p.tasks))
+	}
+}
+
+// TestColumnFilter: what a column of the table is filtered by counts in the
+// chart too, together with its own filter.
+func TestColumnFilter(t *testing.T) {
+	w := open(t, "dark", "shed.csv", strings.Replace(shed, "Timber arrives,Sawmill,2027-03-25,2027-04-21", "Timber arrives,Sawmill,2027-03-25,2027-04-12", 1))
+	w.press("Gantt chart") // the table
+	w.key(app.KeyEvent{Key: app.KeyDown, Alt: true})
+	w.shows("Filter of ID")
+	w.send(nil, app.KeyEvent{Down: true, Rune: '7'})
+	w.draw()
+	w.press("Not these")
+	w.key(app.KeyEvent{Key: app.KeyEscape})
+	w.press("Gantt chart")
+	tasks := func() (n int) {
+		for _, at := range w.g.at {
+			if at >= 0 {
+				n++
+			}
+		}
+		return n
+	}
+	if n := tasks(); n != 11 || w.g.at[6] >= 0 {
+		t.Errorf("%d tasks show, want 11", n)
+	}
+	w.save("plan-filtered")
+	w.press("2 overdue")
+	if n := tasks(); n != 1 {
+		t.Errorf("%d overdue tasks of those show, want 1", n)
+	}
+	w.press("2 overdue")
+	w.press("Clear the filters of the columns")
+	if n := tasks(); n != 12 {
+		t.Errorf("%d tasks show, want all", n)
 	}
 }
 

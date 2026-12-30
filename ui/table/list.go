@@ -139,7 +139,7 @@ func (t *Table) Row() int {
 // is no filter. The slice is another one when they change.
 func (t *Table) Filtered() (rows []int32, on bool) {
 	v := t.v
-	if v.find == "" && v.only == nil || v.done.data != v.data {
+	if v.find == "" && v.only == nil && v.filters == nil || v.done.data != v.data {
 		return nil, false
 	}
 	return v.order, true
@@ -181,7 +181,7 @@ func (v *view) goTo(row, col int) {
 	if i < 0 {
 		v.want, v.wantCol = row+1, col
 		v.q.SetText("")
-		v.find, v.only = "", nil
+		v.find, v.only, v.filters = "", nil, nil
 		v.sort()
 		return
 	}
@@ -260,6 +260,11 @@ func (v *view) kindOf(titles []string) (kind *Kind, fits []*Kind, lacks string) 
 // reread has the lists look at the table after a change of it.
 func (v *view) reread() {
 	was := v.kind
+	defer func() {
+		if v.body() != nil {
+			v.closePick()
+		}
+	}()
 	v.kind, v.fits, v.lacks = v.kindOf(v.titles())
 	if v.other && v.choice == "" { // the file's name is about its first sheet
 		v.lacks = ""
