@@ -13,6 +13,7 @@ import (
 // Symbol addresses, resolved by bindGenerated.
 var (
 	addr_rawBufferMapAsync                     uintptr
+	addr_rawQueueOnSubmittedWorkDone           uintptr
 	addr_rawRequestAdapter                     uintptr
 	addr_rawRequestDevice                      uintptr
 	addr_wgpuAdapterGetInfo                    uintptr
@@ -59,6 +60,7 @@ var (
 	addr_wgpuQuerySetRelease                   uintptr
 	addr_wgpuQueueRelease                      uintptr
 	addr_wgpuQueueSubmit                       uintptr
+	addr_wgpuQueueSubmitForIndex               uintptr
 	addr_wgpuQueueWriteBuffer                  uintptr
 	addr_wgpuQueueWriteTexture                 uintptr
 	addr_wgpuRenderPassEncoderDraw             uintptr
@@ -90,6 +92,10 @@ func rawBufferMapAsync(buffer uintptr, mode uint64, offset uintptr, size uintptr
 	return uint64(ffi.Call(addr_rawBufferMapAsync, buffer, uintptr(mode), offset, size, cbPtr, 0))
 }
 
+func rawQueueOnSubmittedWorkDone(queue uintptr, cbPtr uintptr) uint64 {
+	return uint64(ffi.Call(addr_rawQueueOnSubmittedWorkDone, queue, cbPtr, 0, 0, 0, 0))
+}
+
 func rawRequestAdapter(instance uintptr, opts uintptr, cbPtr uintptr) uint64 {
 	return uint64(ffi.Call(addr_rawRequestAdapter, instance, opts, cbPtr, 0, 0, 0))
 }
@@ -106,8 +112,8 @@ func wgpuAdapterGetLimits(adapter uintptr, limits *wgpuLimits) uint32 {
 	return uint32(ffi.Call(addr_wgpuAdapterGetLimits, adapter, uintptr(unsafe.Pointer(limits)), 0, 0, 0, 0))
 }
 
-func wgpuAdapterHasFeature(adapter uintptr, feature uint32) uint32 {
-	return uint32(ffi.Call(addr_wgpuAdapterHasFeature, adapter, uintptr(feature), 0, 0, 0, 0))
+func wgpuAdapterHasFeature(adapter uintptr, feature uint32) bool {
+	return byte(ffi.Call(addr_wgpuAdapterHasFeature, adapter, uintptr(feature), 0, 0, 0, 0)) != 0
 }
 
 func wgpuAdapterRelease(a0 uintptr) {
@@ -239,8 +245,8 @@ func wgpuDeviceGetQueue(device uintptr) uintptr {
 	return ffi.Call(addr_wgpuDeviceGetQueue, device, 0, 0, 0, 0, 0)
 }
 
-func wgpuDevicePoll(device uintptr, wait uint32, submissionIndex unsafe.Pointer) uint32 {
-	return uint32(ffi.Call(addr_wgpuDevicePoll, device, uintptr(wait), uintptr(unsafe.Pointer(submissionIndex)), 0, 0, 0))
+func wgpuDevicePoll(device uintptr, wait uint32, submissionIndex unsafe.Pointer) bool {
+	return byte(ffi.Call(addr_wgpuDevicePoll, device, uintptr(wait), uintptr(unsafe.Pointer(submissionIndex)), 0, 0, 0)) != 0
 }
 
 func wgpuDeviceRelease(a0 uintptr) {
@@ -273,6 +279,10 @@ func wgpuQueueRelease(a0 uintptr) {
 
 func wgpuQueueSubmit(queue uintptr, count uintptr, bufs *uintptr) {
 	ffi.Call(addr_wgpuQueueSubmit, queue, count, uintptr(unsafe.Pointer(bufs)), 0, 0, 0)
+}
+
+func wgpuQueueSubmitForIndex(queue uintptr, count uintptr, bufs *uintptr) uint64 {
+	return uint64(ffi.Call(addr_wgpuQueueSubmitForIndex, queue, count, uintptr(unsafe.Pointer(bufs)), 0, 0, 0))
 }
 
 func wgpuQueueWriteBuffer(queue uintptr, buffer uintptr, offset uint64, data unsafe.Pointer, size uintptr) {
@@ -379,6 +389,7 @@ func wgpuTextureViewRelease(view uintptr) {
 // panic, like ffi.Bind: a binding error is a programming error.
 func bindGenerated(lib *ffi.Lib) {
 	addr_rawBufferMapAsync = lib.MustSym("wgpuBufferMapAsync")
+	addr_rawQueueOnSubmittedWorkDone = lib.MustSym("wgpuQueueOnSubmittedWorkDone")
 	addr_rawRequestAdapter = lib.MustSym("wgpuInstanceRequestAdapter")
 	addr_rawRequestDevice = lib.MustSym("wgpuAdapterRequestDevice")
 	addr_wgpuAdapterGetInfo = lib.MustSym("wgpuAdapterGetInfo")
@@ -425,6 +436,7 @@ func bindGenerated(lib *ffi.Lib) {
 	addr_wgpuQuerySetRelease = lib.MustSym("wgpuQuerySetRelease")
 	addr_wgpuQueueRelease = lib.MustSym("wgpuQueueRelease")
 	addr_wgpuQueueSubmit = lib.MustSym("wgpuQueueSubmit")
+	addr_wgpuQueueSubmitForIndex = lib.MustSym("wgpuQueueSubmitForIndex")
 	addr_wgpuQueueWriteBuffer = lib.MustSym("wgpuQueueWriteBuffer")
 	addr_wgpuQueueWriteTexture = lib.MustSym("wgpuQueueWriteTexture")
 	addr_wgpuRenderPassEncoderDraw = lib.MustSym("wgpuRenderPassEncoderDraw")

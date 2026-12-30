@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sushvibez/gfx/core"
+	"github.com/sushvibez/gfx/gpu"
 )
 
 // heavyPane has a content that outlives it, and things in graphics memory.
@@ -81,7 +82,38 @@ func TestWindowRepack(t *testing.T) {
 		return img.Pix
 	}
 	before := picture()
-	win.Repack()
+	d := s.Device()
+	const size = 32 << 20
+	a := d.CreateBuffer(gpu.BufferCopySrc|gpu.BufferCopyDst, size)
+	defer a.Release()
+	b := d.CreateBuffer(gpu.BufferCopySrc|gpu.BufferCopyDst, size)
+	defer b.Release()
+	q := d.Queue()
+	defer q.Release()
+	busy := func() bool {
+		enc := d.CreateCommandEncoder()
+		for range 64 {
+			enc.CopyBufferToBuffer(a, 0, b, 0, size)
+		}
+		q.Submit(enc.Finish())
+		return win.Repack()
+	}
+	for i := 1; i < repackPutOff; i++ {
+		if busy() || len(did) > 0 {
+			t.Fatalf("call %d didn't leave a busy graphics card alone: %q", i, did)
+		}
+	}
+	if !busy() || len(did) != 2 {
+		t.Fatalf("a card that is always busy puts it off for good: %q", did)
+	}
+	did = nil
+	if busy() || len(did) > 0 {
+		t.Errorf("after that it doesn't wait again: %q", did)
+	}
+	d.WaitIdle()
+	if !win.Repack() {
+		t.Error("it did nothing with an idle graphics card")
+	}
 	if !slices.Equal(did, []string{"let go", "again"}) {
 		t.Errorf("the pane: %q", did)
 	}
@@ -91,5 +123,14 @@ func TestWindowRepack(t *testing.T) {
 	s.message = ""
 	if !bytes.Equal(before, picture()) {
 		t.Error("the window looks different")
+	}
+	for range 3 * framesAhead {
+		core.BumpRevision()
+		if err := c.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if len(c.ahead) > framesAhead {
+			t.Fatalf("%d frames are ahead of the graphics card", len(c.ahead))
+		}
 	}
 }

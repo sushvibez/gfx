@@ -196,23 +196,7 @@ func main() {
 			args = append(args, "0")
 		}
 		call := fmt.Sprintf("ffi.Call(addr_%s, %s)", g.name, strings.Join(args, ", "))
-		fmt.Fprintf(&b, "func %s(%s)", g.name, strings.Join(ps, ", "))
-		switch g.ret {
-		case "":
-			fmt.Fprintf(&b, " {\n\t%s\n}\n\n", call)
-		case "uintptr":
-			fmt.Fprintf(&b, " uintptr {\n\treturn %s\n}\n\n", call)
-		case "bool":
-			fmt.Fprintf(&b, " bool {\n\treturn %s != 0\n}\n\n", call)
-		case "unsafe.Pointer":
-			fmt.Fprintf(&b, " unsafe.Pointer {\n\tr := %s\n\treturn *(*unsafe.Pointer)(unsafe.Pointer(&r))\n}\n\n", call)
-		default:
-			if strings.HasPrefix(g.ret, "*") {
-				fmt.Fprintf(&b, " %s {\n\tr := %s\n\treturn (%s)(*(*unsafe.Pointer)(unsafe.Pointer(&r)))\n}\n\n", g.ret, call, g.ret)
-			} else {
-				fmt.Fprintf(&b, " %s {\n\treturn %s(%s)\n}\n\n", g.ret, g.ret, call)
-			}
-		}
+		fmt.Fprintf(&b, "func %s(%s)%s\n\n", g.name, strings.Join(ps, ", "), body(g.ret, call))
 	}
 	b.WriteString("// bindGenerated resolves every generated stub's symbol. Missing symbols\n// panic, like ffi.Bind: a binding error is a programming error.\nfunc bindGenerated(lib *ffi.Lib) {\n")
 	for _, g := range gen {
@@ -271,6 +255,26 @@ func main() {
 			fatal(err)
 		}
 	}
+}
+
+// body is a stub's result type and body. A result narrower than a register
+// leaves anything in the rest of it, so only its own bits are looked at. Of a
+// bool that is one byte: a WGPUBool has 32 bits in the header, but the library
+// returns some of them as bytes. Declare those as bool, not as uint32.
+func body(ret, call string) string {
+	switch {
+	case ret == "":
+		return fmt.Sprintf(" {\n\t%s\n}", call)
+	case ret == "uintptr":
+		return fmt.Sprintf(" uintptr {\n\treturn %s\n}", call)
+	case ret == "bool":
+		return fmt.Sprintf(" bool {\n\treturn byte(%s) != 0\n}", call)
+	case ret == "unsafe.Pointer":
+		return fmt.Sprintf(" unsafe.Pointer {\n\tr := %s\n\treturn *(*unsafe.Pointer)(unsafe.Pointer(&r))\n}", call)
+	case strings.HasPrefix(ret, "*"):
+		return fmt.Sprintf(" %s {\n\tr := %s\n\treturn (%s)(*(*unsafe.Pointer)(unsafe.Pointer(&r)))\n}", ret, call, ret)
+	}
+	return fmt.Sprintf(" %s {\n\treturn %s(%s)\n}", ret, ret, call)
 }
 
 // classify fills params/ret, returning a reason when the signature cannot

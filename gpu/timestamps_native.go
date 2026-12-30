@@ -81,7 +81,7 @@ func bindTimestamps(lib *ffi.Lib) {
 // timestamp-query feature of an adapter that has it.
 func (a *Adapter) wantTimestamps() bool {
 	return timestampsAllowed() && timestampPeriodOK &&
-		wgpuAdapterHasFeature(a.h, featureTimestampQuery) != 0
+		wgpuAdapterHasFeature(a.h, featureTimestampQuery)
 }
 
 // timestampsAllowed is the switch that forces the feature off:
@@ -219,7 +219,7 @@ var bufferMapCallback = sync.OnceValue(func() uintptr {
 		if buf == nil {
 			return 0
 		}
-		if status == 1 { // WGPUMapAsyncStatus_Success
+		if uint32(status) == 1 { // WGPUMapAsyncStatus_Success
 			buf.amap.state.CompareAndSwap(uint32(MapPending), uint32(MapReady))
 		} else {
 			buf.amap.state.CompareAndSwap(uint32(MapPending), uint32(MapFailed))

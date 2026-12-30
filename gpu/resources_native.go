@@ -330,61 +330,118 @@ const stagingFlush = 16 << 20
 // block has gaps and other things in it, too, so with 48 MB it sometimes did.
 const stagingMost = 32 << 20
 
+// stagingSlack is what a frame may write besides that. More is a burst.
+const stagingSlack = 4 << 20
+
 // noteStaging accounts a staging write, flushes the queue when the pending
-// volume is large (load-time texture bursts), and waits for the GPU when it has
-// not copied what the bound allows. Who may not wait asks Room first.
+// volume is large (load-time texture bursts), and waits for the GPU when more
+// is alive than the bound allows. Who may not wait asks Room first, and never
+// does if it writes no more than that.
 func (q *Queue) noteStaging(n int) {
-	if q.pending == nil || q.pending.Add(int64(n)) < stagingFlush {
+	if q.pending == nil {
+		return
+	}
+	pending := q.pending.Add(int64(n))
+	if pending >= stagingFlush {
+		q.Flush()
+		pending = 0
+	}
+	// The little that a frame writes waits for nothing, however far behind the
+	// GPU is, and neither does a portion with the frame around it.
+	const most = stagingMost + stagingSlack
+	if pending <= stagingSlack || q.sent.total.Load()-q.sent.done.Load()+pending <= most || q.onTheWay()+pending <= most {
 		return
 	}
 	q.Flush()
-	had := q.sent.bytes.Load()
-	if had > stagingMost-stagingFlush && wgpuDevicePoll(q.dev, 1, nil) != 0 {
-		q.sent.bytes.Add(-had)
-	}
+	all := q.sent.total.Load()
+	wgpuDevicePoll(q.dev, 1, nil)
+	q.sent.copied(all)
 }
 
 // Room is how many bytes can be written now without a wait for the GPU: what is
 // staged lives until the GPU has copied it, and there is a bound for that. It
 // does not wait itself. 0 means: in a later frame.
 //
-// What is copied shows by the queue being empty. A GPU that is never done with
-// all frames would leave no room for good, so after a second without any there
-// is some again, and that write may wait.
+// What is copied shows by the queue being empty, or by a mark that the GPU has
+// passed: with a frame always on its way the queue is never empty. Should a GPU
+// pass none for ten seconds, there is some room again, and that write may wait.
 func (q *Queue) Room() int {
 	if q.pending == nil {
 		return stagingMost
 	}
-	if had := q.sent.bytes.Load(); had > 0 && wgpuDevicePoll(q.dev, 0, nil) != 0 {
-		// The queue is empty, but the memory is not always free yet: that it
-		// is after a poll that waits, for which nothing is left to wait for.
-		wgpuDevicePoll(q.dev, 1, nil)
-		q.sent.bytes.Add(-had)
-	}
-	room := max(0, stagingMost-q.sent.bytes.Load()-q.pending.Load())
+	room := max(0, stagingMost-q.onTheWay()-q.pending.Load())
 	if room > 0 {
 		q.sent.full.Store(0)
 		return int(room)
 	}
 	now := time.Now().UnixNano()
-	if q.sent.full.CompareAndSwap(0, now) || now-q.sent.full.Load() < int64(time.Second) {
+	if q.sent.full.CompareAndSwap(0, now) || now-q.sent.full.Load() < int64(10*time.Second) {
 		return 0
 	}
 	q.sent.full.Store(0)
 	return stagingFlush
 }
 
-// sentStaging is what has been submitted.
+// sentStaging counts the staging data that has been submitted.
 type sentStaging struct {
-	bytes atomic.Int64 // that perhaps are not copied yet
+	total atomic.Int64 // bytes submitted since the start
+	done  atomic.Int64 // of these, how many are surely copied
 	full  atomic.Int64 // since when there is no room, 0 while there is
+
+	mu   sync.Mutex // for the mark, one at a time
+	mark uintptr    // its number in asyncMaps, 0 without one
+	upTo int64      // total when it was set
 }
 
-// noteSubmitted counts what is staged as on its way.
-func (q *Queue) noteSubmitted() {
-	if q.pending != nil {
-		q.sent.bytes.Add(q.pending.Swap(0))
+// copied notes that the first n bytes are.
+func (s *sentStaging) copied(n int64) {
+	for {
+		had := s.done.Load()
+		if had >= n || s.done.CompareAndSwap(had, n) {
+			return
+		}
 	}
+}
+
+// onTheWay is how many submitted bytes are perhaps not copied yet. It asks the
+// GPU without a wait and sets a mark behind what is left.
+func (q *Queue) onTheWay() int64 {
+	s := q.sent
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all := s.total.Load()
+	if s.done.Load() >= all {
+		return 0
+	}
+	empty := wgpuDevicePoll(q.dev, 0, nil)
+	if s.mark != 0 {
+		if v, ok := asyncMaps.Load(s.mark); ok && v.(*atomic.Uint32).Load() != 0 {
+			asyncMaps.Delete(s.mark)
+			s.mark = 0
+			s.copied(s.upTo)
+		}
+	}
+	if empty {
+		s.copied(all)
+	} else if s.mark == 0 {
+		s.mark, s.upTo = asyncNext.Add(1), all
+		asyncMaps.Store(s.mark, new(atomic.Uint32))
+		issueQueueWorkDone(q.h, &bufferMapCallbackInfo{mode: callbackModeAllowSpontaneous, callback: asyncMapCB(), userdata1: s.mark})
+	}
+	return s.total.Load() - s.done.Load()
+}
+
+// noteSubmitted counts what is staged as on its way, just before it is. Frames
+// write a little each and never ask Room: every few MB it looks what is copied,
+// so that their sum doesn't pass for memory that is alive.
+func (q *Queue) noteSubmitted() {
+	if q.pending == nil {
+		return
+	}
+	if q.sent.total.Load()-q.sent.done.Load() > stagingSlack {
+		q.onTheWay()
+	}
+	q.sent.total.Add(q.pending.Swap(0))
 }
 
 // Flush submits an empty command buffer so pending writes are handed to the
@@ -393,6 +450,20 @@ func (q *Queue) Flush() {
 	q.noteSubmitted()
 	wgpuQueueSubmit(q.h, 0, nil)
 }
+
+// Mark is a place in what a queue was given: behind everything submitted by
+// then.
+type Mark struct{ index uint64 }
+
+// Mark flushes the queue and sets one, for Device.WaitFor.
+func (q *Queue) Mark() *Mark {
+	q.noteSubmitted()
+	return &Mark{wgpuQueueSubmitForIndex(q.h, 0, nil)}
+}
+
+// WaitFor blocks until the GPU has done everything before the mark, but not for
+// what came after it.
+func (d *Device) WaitFor(m *Mark) { wgpuDevicePoll(d.h, 1, unsafe.Pointer(&m.index)) }
 
 // traceUploads (GFX_UPLOAD_TRACE=1) logs individual slow buffer writes.
 var traceUploads = os.Getenv("GFX_UPLOAD_TRACE") != ""
@@ -538,6 +609,10 @@ func (d *Device) readTextureAt(q *Queue, t *Texture, mip, layer, width, height i
 // with dozens of large WriteBuffers keeps allocating fresh host-visible
 // memory.
 func (d *Device) Tick() { wgpuDevicePoll(d.h, 0, nil) }
+
+// Idle reports whether every submitted command buffer has finished. It doesn't
+// wait, and retires what has, as Tick does.
+func (d *Device) Idle() bool { return wgpuDevicePoll(d.h, 0, nil) }
 
 // WaitIdle blocks until every submitted command buffer has finished.
 func (d *Device) WaitIdle() { wgpuDevicePoll(d.h, 1, nil) }

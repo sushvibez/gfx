@@ -8,7 +8,7 @@ import (
 	"github.com/sushvibez/gfx/ffi"
 )
 
-// The three wgpu request functions take a 40-byte callback-info struct by
+// The wgpu functions that call back take a 40-byte callback-info struct by
 // value, and the two SysV architectures pass such a struct differently:
 // amd64 copies its five words onto the stack after the register
 // arguments (ffi.CallStack), arm64 passes a pointer to a copy in the next
@@ -21,12 +21,14 @@ var (
 	addrRequestAdapter uintptr
 	addrRequestDevice  uintptr
 	addrBufferMapAsync uintptr
+	addrQueueWorkDone  uintptr
 )
 
 func bindABI(lib *ffi.Lib) {
 	addrRequestAdapter = lib.MustSym("wgpuInstanceRequestAdapter")
 	addrRequestDevice = lib.MustSym("wgpuAdapterRequestDevice")
 	addrBufferMapAsync = lib.MustSym("wgpuBufferMapAsync")
+	addrQueueWorkDone = lib.MustSym("wgpuQueueOnSubmittedWorkDone")
 }
 
 // The callback-info block is the caller's, by pointer: amd64 copies its
@@ -44,4 +46,8 @@ func issueRequestDevice(adapter, desc uintptr, cb *reqCallbackInfo) uint64 {
 
 func issueBufferMapAsync(buffer uintptr, mode uint64, offset, size uintptr, cb *bufferMapCallbackInfo) uint64 {
 	return callWithStruct(addrBufferMapAsync, []uintptr{buffer, uintptr(mode), offset, size}, unsafe.Pointer(cb), unsafe.Sizeof(*cb))
+}
+
+func issueQueueWorkDone(queue uintptr, cb *bufferMapCallbackInfo) uint64 {
+	return callWithStruct(addrQueueWorkDone, []uintptr{queue}, unsafe.Pointer(cb), unsafe.Sizeof(*cb))
 }

@@ -127,7 +127,7 @@ func svMessage(a, b uintptr) string {
 // userdata2); the by-value StringView's ABI differs per OS (see svMessage).
 var requestCallback = sync.OnceValue(func() uintptr {
 	return ffi.Callback(func(status, handle, msgA, msgB, _, _ uintptr) uintptr {
-		request.status = status
+		request.status = uintptr(uint32(status))
 		request.handle = handle
 		request.message = svMessage(msgA, msgB)
 		return 0
@@ -162,7 +162,8 @@ var (
 // The typed stubs in zffi_gen.go are generated from the remaining
 // `lib.Bind(&x, "sym")` declarations: after adding a symbol, bind it the
 // usual way and run `go generate`; ffigen moves every integer-only
-// signature onto the reflection-free ffi.Call trampoline.
+// signature onto the reflection-free ffi.Call trampoline. A WGPUBool result is
+// declared as bool: some come back as one byte.
 //
 //go:generate go run ../ffi/cmd/ffigen -dir .
 
@@ -211,9 +212,9 @@ func initLogging(lib *ffi.Lib) {
 	var setLogLevel func(level uint32)
 	lib.Bind(&setLogCallback, "wgpuSetLogCallback")
 	lib.Bind(&setLogLevel, "wgpuSetLogLevel")
-	names := map[uintptr]string{1: "ERROR", 2: "WARN", 3: "INFO", 4: "DEBUG", 5: "TRACE"}
+	names := map[uint32]string{1: "ERROR", 2: "WARN", 3: "INFO", 4: "DEBUG", 5: "TRACE"}
 	cb := ffi.Callback(func(level, msgA, msgB, _ uintptr) uintptr {
-		fmt.Fprintf(os.Stderr, "wgpu[%s] %s\n", names[level], svMessage(msgA, msgB))
+		fmt.Fprintf(os.Stderr, "wgpu[%s] %s\n", names[uint32(level)], svMessage(msgA, msgB))
 		return 0
 	})
 	setLogCallback(cb, 0)

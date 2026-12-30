@@ -525,7 +525,7 @@ const featureDualSourceBlending = 0x11 // WGPUFeatureName_DualSourceBlending
 // callback info (the standalone setter was removed).
 func (a *Adapter) RequestDevice() (*Device, error) {
 	var feats []uint32
-	dual := wgpuAdapterHasFeature(a.h, featureDualSourceBlending) != 0
+	dual := wgpuAdapterHasFeature(a.h, featureDualSourceBlending)
 	if dual {
 		feats = append(feats, featureDualSourceBlending)
 	}
@@ -577,7 +577,8 @@ func (d *Device) Limits() Limits { return d.limits }
 // ud2); the by-value StringView's ABI differs per OS (see svMessage).
 var errorCallback = sync.OnceValue(func() uintptr {
 	return ffi.Callback(func(_, errType, msgA, msgB, _, _ uintptr) uintptr {
-		noteError(errType, svMessage(msgA, msgB)) // errors_native.go
+		// Of an enum's register only the lower half is the caller's to set.
+		noteError(uintptr(uint32(errType)), svMessage(msgA, msgB)) // errors_native.go
 		return 0
 	})
 })

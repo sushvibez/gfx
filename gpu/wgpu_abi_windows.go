@@ -37,3 +37,9 @@ func issueBufferMapAsync(buffer uintptr, mode uint64, offset, size uintptr, cb *
 	runtime.KeepAlive(cb)
 	return r
 }
+
+func issueQueueWorkDone(queue uintptr, cb *bufferMapCallbackInfo) uint64 {
+	r := rawQueueOnSubmittedWorkDone(queue, ffi.Ptr(unsafe.Pointer(cb)))
+	runtime.KeepAlive(cb)
+	return r
+}

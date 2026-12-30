@@ -105,6 +105,7 @@ type Window struct {
 	button  *TitleButton
 	used    time.Time // the last of the projects' times
 	saved   time.Time // when they were last written
+	putOff  int       // how often Repack has found the graphics card busy, in a row
 
 	jobMu sync.Mutex // guards what follows
 	jobs  []func()

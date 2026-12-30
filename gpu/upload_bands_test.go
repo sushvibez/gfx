@@ -227,7 +227,7 @@ func TestQueueRoom(t *testing.T) {
 	}
 	for range 12 {
 		queue.WriteBuffer(b, 0, data)
-		if had := queue.sent.bytes.Load() + queue.pending.Load(); had > stagingMost {
+		if had := queue.sent.total.Load() - queue.sent.done.Load() + queue.pending.Load(); had > stagingMost+stagingSlack {
 			t.Fatalf("%d MB are alive at once", had>>20)
 		}
 	}
@@ -238,11 +238,65 @@ func TestQueueRoom(t *testing.T) {
 	if queue.Room() != 0 || queue.Room() != 0 {
 		t.Error("there is room beyond the bound")
 	}
-	queue.sent.full.Store(time.Now().Add(-2 * time.Second).UnixNano())
+	queue.sent.full.Store(time.Now().Add(-11 * time.Second).UnixNano())
 	if got := queue.Room(); got != stagingFlush {
-		t.Errorf("room for %d bytes after two seconds without", got)
+		t.Errorf("room for %d bytes after eleven seconds without", got)
 	}
 	queue.pending.Store(0)
+}
+
+// TestQueueRoomNeverWaits: with work always on its way the queue is never
+// empty. Room says so at once, and there is room again when the GPU has passed
+// what was written.
+func TestQueueRoomNeverWaits(t *testing.T) {
+	device, queue := bandDevice(t)
+	defer device.Release()
+	const size = 32 << 20
+	a := device.CreateBuffer(BufferCopySrc|BufferCopyDst, size)
+	defer a.Release()
+	b := device.CreateBuffer(BufferCopySrc|BufferCopyDst, size)
+	defer b.Release()
+	busy := func() { // some milliseconds of copies
+		enc := device.CreateCommandEncoder()
+		for range 8 {
+			enc.CopyBufferToBuffer(a, 0, b, 0, size)
+		}
+		queue.Submit(enc.Finish())
+	}
+	data := make([]byte, 4<<20)
+	for range 6 {
+		busy()
+	}
+	queue.WriteBuffer(a, 0, data)
+	busy()
+	if got := queue.Room(); got != stagingMost-len(data) {
+		t.Errorf("room for %d bytes while the GPU is busy, want %d", got, stagingMost-len(data))
+	}
+	// All that there is room for, and a frame's own.
+	if n := queue.Room(); n > 0 {
+		for i := 0; i < n; i += len(data) {
+			queue.WriteBuffer(a, 0, data[:min(len(data), n-i)])
+		}
+	}
+	queue.WriteBuffer(a, 0, data[:1<<20])
+	if device.Idle() {
+		t.Skip("the GPU is too fast for this test")
+	}
+	queue.Flush()
+	marks := []*Mark{queue.Mark()}
+	for end := time.Now().Add(20 * time.Second); queue.Room() != stagingMost; {
+		if time.Now().After(end) {
+			t.Fatal("no room again in 20 s, with work always on its way")
+		}
+		busy()
+		busy()
+		marks = append(marks, queue.Mark())
+		device.WaitFor(marks[len(marks)-2]) // the last two are left
+	}
+	device.WaitIdle()
+	if !wgpuDevicePoll(device.h, 0, nil) {
+		t.Error("the queue is not empty after a wait")
+	}
 }
 
 func firstDiff(a, b []byte) int {

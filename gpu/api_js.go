@@ -183,6 +183,14 @@ func (d *Device) Queue() *Queue { return &Queue{d.v.Get("queue")} }
 // Flush is a no-op on web: the browser submits queued writes itself.
 func (q *Queue) Flush() {}
 
+// Mark is a place in what a queue was given; on web nothing can wait for it.
+type Mark struct{}
+
+func (q *Queue) Mark() *Mark { return &Mark{} }
+
+// WaitFor is a no-op on web, like WaitIdle.
+func (d *Device) WaitFor(m *Mark) {}
+
 // Room is how many bytes can be written now without a wait: here a write never
 // waits, and it is a fair portion for a frame.
 func (q *Queue) Room() int { return 32 << 20 }
@@ -1202,6 +1210,9 @@ func (d *Device) CreateBindGroup(layout *BindGroupLayout, entries ...BindGroupEn
 
 // Tick is a no-op on web: the browser retires GPU work between frames.
 func (d *Device) Tick() {}
+
+// Idle is always true on web, which doesn't say.
+func (d *Device) Idle() bool { return true }
 
 // WaitIdle is a no-op on web (no synchronous device wait exists).
 func (d *Device) WaitIdle() {}

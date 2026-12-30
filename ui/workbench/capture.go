@@ -38,6 +38,7 @@ type Capture struct {
 	view    *gpu.TextureView
 	app     *uishell.App
 	s       surface
+	ahead   []*gpu.Mark // behind the last frames
 }
 
 // CaptureRenderer is what a Capture draws with: a GPU device, a renderer
@@ -247,8 +248,19 @@ func (c *Capture) draw() error {
 	}
 	pass.End()
 	c.queue.Submit(enc.Finish())
+	// As in a window, whose surface has no picture free before that. Frames that
+	// pile up hold up whatever waits for the graphics card, and the driver keeps
+	// the memory that it took for them.
+	c.ahead = append(c.ahead, c.queue.Mark())
+	if len(c.ahead) > framesAhead {
+		c.device.WaitFor(c.ahead[0])
+		c.ahead = slices.Delete(c.ahead, 0, 1)
+	}
 	return nil
 }
+
+// framesAhead is how many frames may be on their way to the graphics card.
+const framesAhead = 2
 
 // Image reads the picture back.
 func (c *Capture) Image() (*image.RGBA, error) {
