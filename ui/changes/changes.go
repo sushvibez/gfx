@@ -7,6 +7,7 @@ package changes
 import (
 	"math"
 	"slices"
+	"strconv"
 
 	"github.com/sushvibez/gfx/render"
 	"github.com/sushvibez/gfx/ui"
@@ -80,6 +81,35 @@ func DrawSign(r *render.Renderer2D, c workbench.Colors, op Op, x, y, size float3
 	}
 }
 
+// NumberWidth is how wide a sign with a number is: as wide as high for one digit.
+func NumberWidth(r *render.Renderer2D, f *render.Font, n int, size float32) float32 {
+	w, _ := r.MeasureTextSize(f, strconv.Itoa(n), size*0.7)
+	return max(size, float32(math.Ceil(float64(w+size*0.45))))
+}
+
+// DrawNumber is DrawSign with a number in the sign instead of what it stands for:
+// filled and round for what was added, filled and square for what was changed,
+// and only a border for what was removed (square) and moved (round).
+func DrawNumber(r *render.Renderer2D, f *render.Font, c workbench.Colors, op Op, n int, x, y, size float32) {
+	col, w, h := op.Color(c.Dark), NumberWidth(r, f, n, size), size/2
+	ink := col
+	switch op {
+	case Removed:
+		r.Quad(x-w/2, y-h, w, size, c.Panel, 3, 1.6, col)
+	case Moved:
+		r.Quad(x-w/2, y-h, w, size, c.Panel, h, 1.6, col)
+	case Added:
+		r.FillRoundRect(x-w/2, y-h, w, size, h, col)
+		ink = c.Panel
+	default:
+		r.FillRoundRect(x-w/2, y-h, w, size, 3, col)
+		ink = c.Panel
+	}
+	s := strconv.Itoa(n)
+	tw, th := r.MeasureTextSize(f, s, size*0.7)
+	r.DrawTextSize(f, x-tw/2, y-th/2, s, ink, size*0.7)
+}
+
 // Row is a line of the list: a heading, a note or a change.
 type Row struct {
 	Head string // of the rows below it
@@ -87,7 +117,9 @@ type Row struct {
 
 	Op    Op
 	Lines []string
-	Quiet bool // of little weight: grey, and without a sign
+	More  []string // is only there while the change is chosen
+	N     int      // is in its sign, unless it is 0
+	Quiet bool     // of little weight: grey, and without a sign
 	// ID is the caller's name for a change, or for what a heading is about.
 	ID int
 }
@@ -205,6 +237,11 @@ func (l *List) row(c workbench.Colors, r *Row) ui.Element {
 		lines.Children(ui.Wrapped(s, col, Width-60).SizePx(13))
 	}
 	id := r.ID
+	if id == l.Chosen {
+		for _, s := range r.More {
+			lines.Children(ui.Wrapped(s, c.Muted, Width-60).SizePx(12))
+		}
+	}
 	row := ui.Div().Row().CrossFill().PadXY(10, 4).Gap(6).ItemsCenter().HoverBg(c.Hover).
 		OnClick(func() {
 			if l.Choose != nil {
@@ -217,6 +254,15 @@ func (l *List) row(c workbench.Colors, r *Row) ui.Element {
 	}
 	if r.Quiet {
 		return row.Children(ui.Div().W(20), lines)
+	}
+	if r.N > 0 {
+		wide := float32(24)
+		if r.N > 99 {
+			wide = 34
+		}
+		return row.Children(ui.NewCanvasFont(wide, 20, func(d *render.Renderer2D, f *render.Font, b ui.Rect) {
+			DrawNumber(d, f, c, r.Op, r.N, b.X+b.W/2, b.Y+b.H/2, SignSize+1)
+		}), lines)
 	}
 	return row.Children(signOf(c, r.Op), lines)
 }

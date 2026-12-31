@@ -91,7 +91,7 @@ struct Out {
   return o;
 }
 
-@fragment fn fs(o: Out) -> @location(0) vec4f {
+fn shade(o: Out) -> vec3f {
   let across = cross(dpdx(o.at), dpdy(o.at));
   let toward = normalize(vec3f(view.back.xyz)) * view.facing;
   var n = normalize(o.normal);
@@ -112,8 +112,13 @@ struct Out {
     let dense = clamp(1.4 - max(w.x, max(w.y, w.z)) * 2.0, 0.15, 1.0);
     c = mix(c, view.ink.rgb, line * dense * view.wire);
   }
-  return vec4f(c, 1.0);
+  return c;
 }
+
+@fragment fn fs(o: Out) -> @location(0) vec4f { return vec4f(shade(o), 1.0); }
+
+// Over all that is there: view.half says how much of it.
+@fragment fn fsFaint(o: Out) -> @location(0) vec4f { return vec4f(shade(o), 1.0) * view.half; }
 `
 
 const lineShader = `
@@ -294,7 +299,10 @@ type painter struct {
 	r2   *render.Renderer2D
 	tri  *gpu.RenderPipeline
 	line *gpu.RenderPipeline
+	thin *gpu.RenderPipeline // for what is seen through something, made when it is needed
 	grid groundPaint
+	// What the pane has painted.
+	coats []coat
 
 	batches []gpuBatch
 	lines   []*gpu.Buffer
@@ -402,6 +410,24 @@ func (r *painter) sample(n int) error {
 	return nil
 }
 
+// faint is the pipeline that draws over the finished picture, without depths.
+func (r *painter) faint() *gpu.RenderPipeline {
+	if r.thin != nil {
+		return r.thin
+	}
+	m, err := r.dev.CreateShaderModuleWGSL("model", viewShader+surfaceShader)
+	if err != nil {
+		return nil
+	}
+	defer m.Release()
+	one := gpu.BlendComponent{Op: gpu.BlendAdd, Src: gpu.BlendOne, Dst: gpu.BlendOneMinusSrcAlpha}
+	if r.thin, err = r.dev.CreateRenderPipeline(&gpu.RenderPipelineDesc{Shader: m, VertexEntry: "vs", FragmentEntry: "fsFaint", Format: texFormat,
+		Blend: &gpu.BlendDesc{Color: one, Alpha: one}}); err != nil {
+		r.thin = nil
+	}
+	return r.thin
+}
+
 // targets makes what a picture is drawn in, if it is not there.
 func (r *painter) targets() {
 	if r.depth != nil {
@@ -462,9 +488,13 @@ func (r *painter) batch(b batch, view int) (out gpuBatch, err error) {
 }
 
 func (r *painter) bindTo(b *gpuBatch, view int) *gpu.BindGroup {
-	l := r.tri.BindGroupLayout(0)
+	return r.bindFor(r.tri, b, r.views[view])
+}
+
+func (r *painter) bindFor(pl *gpu.RenderPipeline, b *gpuBatch, view *gpu.Buffer) *gpu.BindGroup {
+	l := pl.BindGroupLayout(0)
 	defer l.Release()
-	return r.dev.CreateBindGroup(l, gpu.BindGroupEntry{Binding: 0, Buffer: r.views[view]}, gpu.BindGroupEntry{Binding: 1, Buffer: b.verts}, gpu.BindGroupEntry{Binding: 2, Buffer: b.tris})
+	return r.dev.CreateBindGroup(l, gpu.BindGroupEntry{Binding: 0, Buffer: view}, gpu.BindGroupEntry{Binding: 1, Buffer: b.verts}, gpu.BindGroupEntry{Binding: 2, Buffer: b.tris})
 }
 
 // send uploads a portion of a scene's forms, for all of a large one would hold
@@ -522,6 +552,7 @@ func (r *painter) dropScene() {
 	r.batches, r.lines, r.sending = nil, nil, nil
 	r.sel.release()
 	r.hover.release()
+	r.dropCoats()
 }
 
 // mark sets what is drawn over the model.
@@ -617,6 +648,9 @@ func (r *painter) release() {
 	}
 	r.tri.Release()
 	r.line.Release()
+	if r.thin != nil {
+		r.thin.Release()
+	}
 	r.grid.release()
 	*r = painter{}
 }
@@ -653,9 +687,12 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 	head := append(append(row(right, x, -c.center.dot(right)*x), row(up, y, -c.center.dot(up)*y)...), row(back, -1/deep, 0.5+s.box.center().dot(back)/deep)...)
 	color := func(c ui.RGBA) []float32 { return []float32{c.R, c.G, c.B, c.A} }
 	pixel := 1 / (c.scale * k * deep) // in depth
-	set := func(view int, ink, mark ui.RGBA, nearer, wire, half, scale float64) {
+	setTo := func(b *gpu.Buffer, ink, mark ui.RGBA, nearer, wire, half, scale float64) {
 		v := append(append(append(append([]float32{}, head...), color(l.body)...), color(ink)...), color(mark)...)
-		r.put(r.views[view], append(v, float32(r.w), float32(r.h), float32(nearer), float32(wire), float32(half*k), -1, float32(pixel), float32(scale))...)
+		r.put(b, append(v, float32(r.w), float32(r.h), float32(nearer), float32(wire), float32(half*k), -1, float32(pixel), float32(scale))...)
+	}
+	set := func(view int, ink, mark ui.RGBA, nearer, wire, half, scale float64) {
+		setTo(r.views[view], ink, mark, nearer, wire, half, scale)
 	}
 	none := ui.RGBA{}
 	wire := 0.0
@@ -678,6 +715,18 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 	set(viewHover, l.ink, mark(0.28), 2*step, wire, 0, 0)
 	set(viewHoverEdges, mark(1), none, off, 0, 1.2, 0)
 	set(viewPale, l.ink, ui.RGBA{R: l.body.R, G: l.body.G, B: l.body.B, A: 0.72}, 0, wire, 0, 0)
+
+	rims, thin := false, false
+	for i := range r.coats {
+		c := &r.coats[i]
+		full, some := c.p.Color, c.p.Color
+		full.A, some.A = 1, throughRim
+		setTo(c.views[0], l.ink, full, step/2, wire, 0, 0)
+		setTo(c.views[1], full, none, off, 0, float64(c.p.Rim)/2, 0)
+		setTo(c.views[2], l.ink, full, 0, 0, throughFill/k, 0)
+		setTo(c.views[3], some, none, 2, 0, float64(c.p.Rim)/2, 0)
+		rims, thin = rims || c.nLines > 0, thin || c.p.Through && c.p.Fill
+	}
 
 	target := gpu.PassColor{View: r.texV, Clear: gpu.Color{R: float64(l.ground.R), G: float64(l.ground.G), B: float64(l.ground.B), A: 1}}
 	if r.samples > 1 {
@@ -728,6 +777,7 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 		n += count
 	}
 	flush()
+	defer r.drawFills(pass, s, shows, r.tri, 0, false)()
 	for i, m := range []*marks{&r.sel, &r.hover} {
 		for _, j := range m.parts {
 			p := &s.parts[j]
@@ -744,12 +794,17 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 		}
 	}
 	pass.End()
-	if !l.edges && l.grid == nil && r.sel.nLines+r.hover.nLines == 0 {
+	if !l.edges && l.grid == nil && r.sel.nLines+r.hover.nLines == 0 && !rims && !thin {
 		return
 	}
 	// The ground and the edges are smooth by themselves, and look at the depths.
 	pass = enc.BeginRenderPassLoad(r.texV)
 	defer pass.End()
+	if thin {
+		if pl := r.faint(); pl != nil {
+			defer r.drawFills(pass, s, shows, pl, 2, true)()
+		}
+	}
 	if l.grid != nil {
 		r.q.WriteBuffer(r.grid.buf, 0, l.grid.Bytes())
 		pass.SetPipeline(r.grid.pl)
@@ -790,6 +845,10 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 			}
 			some(from, n)
 		}
+	}
+	if rims {
+		defer r.drawRims(pass)()
+		pass.SetPipeline(r.line)
 	}
 	for i, m := range []*marks{&r.sel, &r.hover} {
 		if m.nLines > 0 {

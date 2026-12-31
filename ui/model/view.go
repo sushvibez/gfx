@@ -119,6 +119,16 @@ type view struct {
 	to      Point
 	what    string // that the pointer is on
 
+	// Of a Picture: the colours over the model, the signs beside it, and the
+	// view cube.
+	coats   []Paint
+	coated  bool // they are on the graphics card
+	pins    []pin
+	pinsFor camera // that they were looked up for
+	pinsIn  [2]float32
+	settled int // the pin to go on with
+	cube    cube
+
 	edges, wire bool
 	grid        bool // the picture has the ground
 	panel       bool
@@ -183,6 +193,7 @@ func (v *view) show(sc *scene, err error) {
 	}
 	v.scene, v.fresh = sc, true
 	v.sel, v.over, v.stage, v.one = nil, false, 0, 0
+	v.coats, v.coated, v.pins = nil, false, nil
 	v.shows, v.pale = make([]bool, len(sc.m.Parts)), nil
 	for i := range sc.m.Parts {
 		hidden, set := v.hidden[v.key(i)]
@@ -220,6 +231,7 @@ func (v *view) Close() error {
 	v.turn++
 	v.stop()
 	v.awake()
+	v.dropCube()
 	if v.paint != nil {
 		v.paint.release()
 		v.paint = nil
@@ -232,6 +244,7 @@ func (v *view) Close() error {
 // model makes it again, so a model out of sight holds nothing.
 func (v *view) LetGo() {
 	v.awake()
+	v.dropCube()
 	if v.paint != nil {
 		v.paint.release()
 		v.paint = nil
@@ -360,6 +373,7 @@ var sides = []struct {
 }{{"Corner", "0", 35, 28}, {"Front", "1", 0, 0}, {"Back", "2", 180, 0}, {"Right", "3", 90, 0}, {"Left", "4", -90, 0}, {"Top", "5", 0, 90}, {"Bottom", "6", 0, -90}}
 
 func (v *view) zoom(k float64, x, y float32) {
+	v.cube.turns = false
 	c := v.cam
 	lo, hi := v.limits()
 	r, u, _ := c.axes()
@@ -452,6 +466,7 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 	if v.fit {
 		v.fitAll()
 	}
+	v.ease()
 	k := float64(v.ctx.App.R2.Scale())
 	if fresh, err := v.paint.resize(int(math.Round(float64(rect.W)*k)), int(math.Round(float64(rect.H)*k))); err != nil {
 		return fail(err)
@@ -471,7 +486,7 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 			v.s.Redraw()
 			return nil
 		}
-		v.fresh, v.dirty, v.marked = false, true, false
+		v.fresh, v.dirty, v.marked, v.coated = false, true, false, false
 	}
 	if c != v.colors {
 		v.colors, v.dirty = c, true
@@ -483,6 +498,11 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 		return nil
 	}
 	v.dirty = false
+	v.drawCube(enc)
+	if !v.coated {
+		v.coated = true
+		v.paint.setCoats(v.scene, v.coats, v.shows)
+	}
 	if !v.marked {
 		v.marked = true
 		v.paint.mark(&v.paint.sel, v.scene, viewSel, v.sel)
@@ -526,6 +546,8 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 	defer r.PopClip()
 	v.drawAxes(r, f, rect)
 	v.drawGroundText(r, f, rect)
+	v.showCube(r)
+	v.drawPins(r, f, rect)
 	switch {
 	case v.stage > 0:
 		what := v.what
@@ -630,13 +652,18 @@ func (v *view) Frame(_ float32, mouse []app.MouseEvent) {
 			if v.has(m.X, m.Y) && v.press == 0 {
 				v.x, v.y = m.X, m.Y
 				v.press, v.px, v.py, v.moved, v.add, v.pan = m.Button, m.X, m.Y, false, m.Ctrl, m.Shift || m.Button == 2
+				v.cube.down = m.Button == 1 && v.onCube(m.X, m.Y)
 			}
 		case app.MouseUp:
 			if v.press == 0 || m.Button != v.press {
 				continue
 			}
 			v.x, v.y, v.press = m.X, m.Y, 0
-			if !v.moved {
+			switch {
+			case v.moved:
+			case v.cube.down:
+				v.tapCube(m.X, m.Y)
+			default:
 				v.click(m.Button)
 			}
 		case app.MouseCancel:
@@ -662,6 +689,12 @@ func (v *view) drag(dx, dy float32) {
 		dx, dy = v.x-v.px, v.y-v.py
 		// It turns about what was pressed on, or about its middle.
 		v.pivot = v.shownBox().center()
+		v.cube.turns = false
+		if v.cube.down { // the cube turns it where it is
+			v.pivot, v.pan = v.cam.center, false
+			v.turnBy(dx, dy)
+			return
+		}
 		r := v.cam.ray(v.px-v.rect.X, v.py-v.rect.Y, v.w, v.h, v.scene.box)
 		if h, ok := v.scene.surface(r, v.shows); ok {
 			v.pivot = h.at
@@ -676,7 +709,8 @@ func (v *view) drag(dx, dy float32) {
 
 func (v *view) move() {
 	was := v.inside
-	if v.inside = v.has(v.x, v.y); !v.inside {
+	v.hoverCube(v.x, v.y)
+	if v.inside = v.has(v.x, v.y) && !v.onCube(v.x, v.y) && v.pinAt(v.x, v.y) == nil; !v.inside {
 		if v.over || was {
 			v.over = false
 			if v.stage != 2 {
@@ -720,6 +754,12 @@ func (v *view) click(button int) {
 		v.s.Redraw()
 	default:
 		if v.of != nil { // the marks are not the user's to choose
+			if p := v.pinAt(v.x, v.y); p != nil {
+				if v.of.OnPin != nil {
+					v.of.OnPin(p.ID)
+				}
+				return
+			}
 			part, face := -1, -1
 			if h, ok := v.scene.surface(r, v.shows); ok {
 				part, face = int(h.part), int(h.face)

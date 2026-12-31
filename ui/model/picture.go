@@ -19,8 +19,12 @@ type Picture struct {
 	OnPick func(part, face int)
 	// Menu is what a right click adds above the ways to look at the model.
 	Menu func() []workbench.MenuItem
+	// OnPin is called for a click on one of the Pins.
+	OnPin func(id int)
 	// Mark is the colour of what Marks were given.
 	Mark ui.RGBA
+	// Cube shows the view cube, in a picture that has room for it.
+	Cube bool
 
 	with  []*Picture // that are seen from the same place
 	marks []Marked
@@ -111,7 +115,7 @@ func (p *Picture) Look(of func(part int) Look) {
 		l := of(i)
 		v.shows[i], v.pale[i] = l != Absent, l == Pale
 	}
-	v.over = false
+	v.over, v.coated = false, false
 	v.seen = v.shownBox()
 	v.touch()
 }
@@ -181,6 +185,9 @@ func (p *Picture) From(q *Picture) {
 	p.v.look(q.v.cam)
 	p.v.fit = q.v.whole()
 }
+
+// At is where a place of the model is in the picture now.
+func (p *Picture) At(q Point) (x, y float32) { return p.v.cam.toScreen(q, p.v.w, p.v.h) }
 
 // Side is where a model is seen from.
 type Side struct{ yaw, pitch float64 }
