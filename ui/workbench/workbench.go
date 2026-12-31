@@ -241,6 +241,7 @@ type Workbench struct {
 	pressedIn *ui.InputState // the text field that had the keyboard at the last press
 	palette   *palette
 	dialog    *dialog
+	callout   *Callout
 	copying   *copying // files into the project, from the paste to its report
 	writing   *copying // it, while there may be something half copied
 	pasted    *pasted
@@ -935,7 +936,7 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 		case app.MouseDown:
 			if !s.popup() {
 				s.pressedIn = s.typingIn(false)
-				if id := s.arr.At(m.X, m.Y); id != "" {
+				if id := s.arr.At(m.X, m.Y); id != "" && !s.overCallout(m.X, m.Y) {
 					s.setFocus(id)
 				}
 			}
@@ -953,6 +954,7 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 		}
 	}
 	s.framed = framed
+	mouse = s.calloutMouse(mouse)
 	for _, id := range framed {
 		s.framePane(id, dt, mouse)
 	}
@@ -1005,6 +1007,9 @@ func (s *Workbench) Key(ev app.KeyEvent) bool {
 		if ev.Down {
 			s.menuButton() // whatever has the keyboard
 		}
+		return true
+	}
+	if s.calloutKey(ev) {
 		return true
 	}
 	f := keys.Focus{Do: s.RunCommand}

@@ -173,6 +173,9 @@ func (s *Workbench) View() ui.Element {
 		root.Children(at(s.splitter(sp), sp.Rect.X, sp.Rect.Y))
 	}
 	root.Children(at(s.statusBar(), 0, s.h-statusH))
+	if c := s.callout; c != nil && s.Showing(c.Pane) {
+		root.Children(s.calloutView())
+	}
 	s.dragView(root)
 	s.carryView(root)
 	switch {
