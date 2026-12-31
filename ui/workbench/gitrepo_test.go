@@ -399,7 +399,51 @@ func TestRepoSynced(t *testing.T) {
 	w.works("read", "cloud/deep/motor", "motor: main")
 }
 
-// TestRepoLater: one that is made or cloned, moved in, and taken away.
+// TestBranchByItself: the branch shows while nothing with marks is open, after
+// a start, for a repository of the project and for one inside it, and is up to
+// date when the project comes back to the front.
+func TestBranchByItself(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dirs := folders(t, "alpha", "beta")
+	changedRepo(t, dirs[0])
+	changedRepo(t, filepath.Join(dirs[1], "deep", "motor"))
+	x := newSite(t, dirs[0])
+	for _, d := range dirs {
+		x.win.OpenProject(d)
+		x.frame()
+		x.s.hide(FilesID)
+		x.frame()
+	}
+	if err := x.win.Close(); err != nil {
+		t.Fatal(err)
+	}
+	x.start(t) // the layouts are kept, what was known of the repositories is not
+	for range 2 {
+		x.win.OpenProject(dirs[0])
+		x.frame()
+		x.works("its own", ".", "main")
+		x.win.OpenProject(dirs[1])
+		x.frame()
+		x.works("inside", "deep/motor", "main")
+		if x.s.wantsMarks() || x.s.panes[GitID] != nil {
+			t.Fatal("something with marks is open")
+		}
+	}
+	mustGit(t, dirs[0], "checkout", "-qb", "round")
+	mustGit(t, filepath.Join(dirs[1], "deep", "motor"), "checkout", "-qb", "square")
+	x.win.OpenProject(dirs[0])
+	x.frame()
+	x.works("its own, later", ".", "round")
+	x.win.OpenProject(dirs[1])
+	x.frame()
+	x.works("inside, later", "deep/motor", "square")
+}
+
+// TestRepoLater:one that is made or cloned, moved in, and taken away.
 func TestRepoLater(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git")

@@ -142,7 +142,8 @@ func (s *Workbench) watchFiles() {
 		s.unwatch()
 		return
 	}
-	if !web && s.wantsMarks() && !cloudSynced(s.project, cloudRoots()) {
+	// The branch shows above and below, whatever is open.
+	if !web && (s.tools[GitID] != nil || s.wantsMarks()) && !cloudSynced(s.project, cloudRoots()) {
 		if !s.git.read && !s.git.reading {
 			s.refreshGit()
 		}
