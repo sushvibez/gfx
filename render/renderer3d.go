@@ -137,6 +137,8 @@ type Renderer3D struct {
 	items   []drawItem
 	pickTag int // stamp applied to queued draws (SetPickTag); -1 = untagged
 
+	lineRoom bool // SetLineRoom
+
 	// Cached shared unit primitives (owned by the renderer).
 	unitCube     *Mesh
 	unitSphere   *Mesh
@@ -531,7 +533,7 @@ const shader3D = frameWGSL + wgsl.CloudShadow + `
 struct Draw {
     model : mat4x4f,
     color : vec4f,
-    params : vec4f, // metallic, roughness, shade mode (0 pbr, 1 unlit, 2 lambert, 3 lambert unshadowed), ambient
+    params : vec4f, // metallic, roughness (below 0: with room for lines), shade mode (0 pbr, 1 unlit, 2 lambert, 3 lambert unshadowed), ambient
 }
 @group(0) @binding(0) var<storage, read> frame : Frame;
 @group(0) @binding(1) var<storage, read> draws : array<Draw>;
@@ -554,6 +556,34 @@ fn world_pos(pos : vec3f, iid : u32) -> vec4f {
     return draws[iid].model * vec4f(pos, 1.0);
 }
 
+// line_room moves a mesh away from the eye by as much as lines on it need to
+// be drawn whole (SetLineRoom), and gives its new depth in the clip space of
+// clip, where it stays in its place. A line's pixel takes its depth from the
+// line, up to half a pixel beside the pixel's middle, where the face may be
+// nearer: by a pixel's width times the face's slope. So a face goes back by
+// that, and by half a pixel for places that are not quite on it. What lies a
+// pixel behind it or more stays hidden, however steep the face is.
+fn line_room(world : vec3f, normal : vec3f, clip : vec4f) -> f32 {
+    let vp = frame.view_proj;
+    let up = vec3f(vp[0].y, vp[1].y, vp[2].y);
+    var ahead = vec3f(vp[0].w, vp[1].w, vp[2].w);
+    var ray = vec3f(0.0); // to the point, as long as it goes ahead by 1
+    if (dot(ahead, ahead) > 1e-12) {
+        ahead = normalize(ahead);
+        let to = world - frame.cam_pos.xyz;
+        ray = to / max(dot(to, ahead), 1e-20);
+    } else { // no perspective
+        ahead = normalize(vec3f(vp[0].z, vp[1].z, vp[2].z));
+        ray = ahead;
+    }
+    let pixel = 2.0 * clip.w / (length(up) * select(frame.view.y, 1000.0, frame.view.y < 1.0));
+    // Seen from the edge a face is no wider than a few pixels: no more room.
+    let across = length(normal - ahead * dot(normal, ahead));
+    let slope = min(across / max(abs(dot(normal, ray)), 1e-6), 32.0);
+    let back = vp * vec4f(world + ray * (pixel * (slope + 0.5)), 1.0);
+    return min(back.z / back.w, 1.0) * clip.w;
+}
+
 @vertex
 fn vs(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : vec2f,
       @builtin(instance_index) iid : u32) -> VSOut {
@@ -563,6 +593,9 @@ fn vs(@location(0) pos : vec3f, @location(1) normal : vec3f, @location(2) uv : v
     out.world = world.xyz;
     // Uniform-scale assumption: rotate normals by the model matrix.
     out.normal = (draws[iid].model * vec4f(normal, 0.0)).xyz;
+    if (draws[iid].params.y < 0.0 && out.pos.w > 0.0) {
+        out.pos.z = line_room(world.xyz, normalize(out.normal), out.pos);
+    }
     out.uv = uv;
     out.draw_id = iid;
     return out;
@@ -600,7 +633,7 @@ fn fs(in : VSOut) -> @location(0) vec4f {
     // Base color textures are sRGB-encoded; shade in linear space.
     let albedo = d.color.rgb * pow(texel.rgb, vec3f(2.2));
     let metallic = d.params.x;
-    let roughness = max(d.params.y, 0.05);
+    let roughness = max(abs(d.params.y), 0.05);
 
     let n = normalize(in.normal);
     let v = normalize(frame.cam_pos.xyz - in.world);
@@ -1421,7 +1454,7 @@ func (r *Renderer3D) Begin(viewProj core.Mat4, lightDir, camPos core.Vec3) {
 	r.camPos = camPos
 	r.frustum, r.cullStats = frustumPlanes(viewProj), CullStats{}
 	r.lodStats = LODStats{}
-	r.pickTag = -1
+	r.pickTag, r.lineRoom = -1, false
 	r.movers.n = 0
 	r.beginPalettes()
 }
@@ -1698,6 +1731,9 @@ func (r *Renderer3D) pushSkin(mesh *Mesh, model core.Mat4, color RGBA, metallic,
 	}
 	if spal != nil {
 		r.pal.skinBase(len(r.items), spal)
+	}
+	if r.lineRoom {
+		roughness = -max(roughness, 0.05)
 	}
 	r.items = append(r.items, drawItem{mesh: mesh, img: img, model: model, tag: r.pickTag,
 		sattrs: sattrs, spal: spal, caster: r.caster, hidden: spal == nil && r.culled(mesh, []core.Mat4{model})})
@@ -2290,9 +2326,18 @@ func (r *Renderer3D) NewSegments(pts []core.Vec3) *Mesh {
 	return r.Upload(PrepareSegments(pts))
 }
 
+// SetLineRoom is for meshes with lines on them, such as a model and its
+// edges: those queued by Draw, DrawShaded and their like while it is on lie
+// about a pixel further back in depth, more where they are steep, so that
+// lines at their surface are drawn whole and not in dashes. They look the
+// same otherwise, and hide what is a pixel or more behind them. The normals
+// have to be those of the faces. A skinned mesh gets none. Begin turns it
+// off. The renderer has to know the picture's size (SetRenderSize).
+func (r *Renderer3D) SetLineRoom(on bool) { r.lineRoom = on }
+
 // DrawLines queues a line mesh (NewLines/NewSegments) unlit in the colour.
 // Width is one pixel; draw a segment twice with a small offset for a
-// heavier stroke.
+// heavier stroke. On a mesh it needs SetLineRoom.
 func (r *Renderer3D) DrawLines(mesh *Mesh, model core.Mat4, color RGBA) {
 	if mesh == nil || !mesh.lines {
 		return
