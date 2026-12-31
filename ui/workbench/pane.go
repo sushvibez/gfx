@@ -33,6 +33,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sushvibez/gfx/app"
 	"github.com/sushvibez/gfx/gpu"
@@ -147,6 +148,41 @@ type Keeper interface {
 // and has to be cheap. It may be behind for a moment; Unsaved still decides
 // what is asked before something closes.
 type Marker interface{ HasUnsaved() bool }
+
+// Drafter is a tool's Keeper (Tool.Keeper) whose unsaved work gets a copy in
+// Options.Drafts, as unsaved text does, and is offered again after a crash. It
+// calls DraftChanged after each change.
+type Drafter interface {
+	Keeper
+	Marker
+	// Draft is the work as it is now, on the UI goroutine. With ok false it
+	// can't be told at the moment: an older copy stays until DraftChanged is
+	// called again.
+	Draft() (d Draft, ok bool)
+	// Restore shows the work of a copy, not saved, and calls done once
+	// DraftChanged can have a new copy made of it, or with the reason why it
+	// can't be shown. Without a call the copy stays, and is offered again.
+	Restore(d Draft, done func(error))
+}
+
+// Draft is unsaved work in a form that a tool can go on with.
+type Draft struct {
+	// Path is the file that it belongs to, or that it would be saved as. Was
+	// says that there was one, with this size and time.
+	Path string
+	Was  bool
+	Size int64
+	Mod  time.Time
+
+	// Data is the work. Base, which may be nil, is what it goes with and does
+	// not change while the user works: it is written once. Sum names it
+	// (drafts.SumOf).
+	Data string
+	Base []byte
+	Sum  string
+	// Err says why there can be no copy.
+	Err error
+}
 
 // Action is a button with an icon.
 type Action struct {

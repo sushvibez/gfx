@@ -281,7 +281,7 @@ type filePane struct {
 	twice  bool   // see settling
 	after  func() // once the file is read, see whenRead
 
-	draft textDraft // the copy of what is not saved
+	draft workDraft // the copy of what is not saved
 
 	marks   lineMarks
 	toFirst bool // to go to the first change once they are known

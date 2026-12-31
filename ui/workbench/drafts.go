@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"time"
 
@@ -19,24 +18,17 @@ import (
 )
 
 // Text in FileTool's tabs that is not saved has a copy in Options.Drafts,
-// soon after the user stops typing. It goes when the text is saved or
-// discarded. Copies that are left over when a project opens are from a
-// program that crashed: DraftsID shows them, and only the user decides. The
-// files themselves are never written here.
+// soon after the user stops typing, and so has the work of a tool that is a
+// Drafter (drafts_keep.go). It goes when the work is saved or discarded.
+// Copies that are left over when a project opens are from a program that
+// crashed: DraftsID shows them, and only the user decides. The files
+// themselves are never written here.
 
-// DraftsID is the tab with the texts that were not saved when the program
+// DraftsID is the tab with the work that was not saved when the program
 // ended. The workbench has it by itself where Options.Drafts is set.
 const DraftsID = draftsKind + ":found"
 
 const draftsKind = "drafts" // its tool, which no menu has
-
-const draftLate = 5 * time.Second // typing has not stopped, but this is long enough
-
-// Tests change them.
-var (
-	draftRest  = time.Second // typing has stopped
-	draftLimit = 8 << 20     // how long a text may be to get a copy
-)
 
 // draftKeep is what a workbench knows of the copies.
 type draftKeep struct {
@@ -46,23 +38,13 @@ type draftKeep struct {
 	atWork sync.WaitGroup // copies being written
 	ending bool           // the panes close because the project does, not one by one
 	found  []*foundText
+	tools  map[string]*toolDraft // by tool
 }
 
 // foundText is a copy that was left over.
 type foundText struct {
 	*drafts.Found
 	disk string // how the file is now, "" for as it was
-}
-
-// textDraft is the copy of one pane's text.
-type textDraft struct {
-	key     string
-	since   time.Time // the first change that is not in it; zero for none
-	timer   *time.Timer
-	writing bool
-	again   bool
-	kept    bool   // there may be one on disk
-	none    string // why there is none, to be shown
 }
 
 func (s *Workbench) draftOwner() string { return pathKey(s.project) }
@@ -83,6 +65,10 @@ func (s *Workbench) closeDrafts() {
 		f.Release()
 	}
 	s.drafts.found = nil
+	for _, t := range s.drafts.tools {
+		t.end()
+	}
+	s.drafts.tools = nil
 	if s.drafts.own != nil {
 		s.drafts.atWork.Wait()
 		s.drafts.own.Close()
@@ -93,24 +79,7 @@ func (s *Workbench) closeDrafts() {
 // ---- writing ------------------------------------------------------------------
 
 // typed follows each change of the text.
-func (f *filePane) typed() {
-	if f.s.drafts.own == nil {
-		return
-	}
-	d := &f.draft
-	switch {
-	case d.since.IsZero():
-		d.since = time.Now()
-	case time.Since(d.since) > draftLate:
-		f.keepDraft()
-		return
-	}
-	if d.timer == nil {
-		d.timer = time.AfterFunc(draftRest, func() { f.s.Post(f.keepDraft) })
-	} else {
-		d.timer.Reset(draftRest)
-	}
-}
+func (f *filePane) typed() { f.copy().changed() }
 
 // keepDraft makes the copy what the text is now: another one, or none if
 // there is nothing unsaved.
@@ -118,92 +87,11 @@ func (f *filePane) keepDraft() { f.keepDraftThen(nil) }
 
 // keepDraftThen calls then once the text is in the copy.
 func (f *filePane) keepDraftThen(then func()) {
-	s, d := f.s, &f.draft
-	if s.drafts.own == nil {
-		return
-	}
-	if f.doc == nil || !f.doc.Dirty() {
-		f.dropDraft()
-		return
-	}
-	if d.writing && then == nil {
-		d.again = true
-		return
-	}
-	d.rest()
-	doc, own := f.doc, s.drafts.own
-	text, format := doc.Buffer().Text(), doc.Format()
-	if text.Len() > draftLimit {
-		f.dropDraft()
-		d.none = "This text is too large for a recovery copy (over " + sizeText(int64(draftLimit)) + "). If the program crashes, what is not saved is lost."
-		s.Redraw()
-		return
-	}
-	if d.key == "" {
-		s.drafts.keys++
-		d.key = strconv.Itoa(s.drafts.keys)
-	}
-	s.drafts.turn++
-	key, turn := d.key, s.drafts.turn
-	c := drafts.Copy{Path: f.path, Time: time.Now(), Encoding: uint8(format.Encoding), BOM: format.BOM}
-	if !doc.Changed() {
-		c.Size, c.Mod = f.info.size, f.info.mod
-	}
-	d.writing, d.kept = true, true
-	s.drafts.atWork.Add(1)
-	s.background(func() func() {
-		defer s.drafts.atWork.Done()
-		c.Sum, c.Was = doc.Base()
-		c.Text = text.String()
-		err := own.Put(key, turn, c)
-		return func() {
-			d.writing = false
-			if err != nil {
-				d.none = "There is no recovery copy of this text: " + reason(err)
-			} else {
-				d.none = ""
-				if then != nil {
-					then()
-				}
-			}
-			if d.again {
-				d.again = false
-				f.keepDraft()
-			}
-		}
-	})
+	f.copy().keep(then)
 }
 
-func (d *textDraft) rest() {
-	if d.timer != nil {
-		d.timer.Stop()
-	}
-	d.since = time.Time{}
-}
-
-// dropDraft deletes the copy, on another goroutine.
-func (f *filePane) dropDraft() {
-	s, d := f.s, &f.draft
-	d.rest()
-	d.again, d.none = false, ""
-	if s.drafts.own == nil || !d.kept {
-		return
-	}
-	d.kept = false
-	s.drafts.turn++
-	own, key, turn := s.drafts.own, d.key, s.drafts.turn
-	s.drafts.atWork.Add(1)
-	s.background(func() func() {
-		defer s.drafts.atWork.Done()
-		err := own.Drop(key, turn)
-		return func() {
-			if err != nil {
-				d.kept = true // tried again with the next change
-				s.Say("The recovery copy of " + f.Title() + " could not be deleted: " + reason(err))
-			}
-		}
-	})
-}
+// dropDraft deletes the copy.
+func (f *filePane) dropDraft() { f.copy().drop() }
 
 // endDraft is for when the pane closes. A tab's text was saved or given up by
 // then. With the project it may be that nobody was asked: the text stays.
@@ -212,11 +100,35 @@ func (f *filePane) endDraft() {
 		f.dropDraft()
 		return
 	}
-	if d := &f.draft; f.doc != nil && f.doc.Dirty() && !d.since.IsZero() {
-		d.writing = false // the turns keep them in order
-		f.keepDraft()
+	f.copy().end()
+}
+
+func (f *filePane) copy() *workDraft {
+	f.draft.s, f.draft.of = f.s, f
+	return &f.draft
+}
+
+func (f *filePane) draftNow() draftNow {
+	if f.doc == nil || !f.doc.Dirty() {
+		return draftNow{}
 	}
-	f.draft.rest()
+	doc := f.doc
+	text, format := doc.Buffer().Text(), doc.Format()
+	now := draftNow{unsaved: true, what: "text"}
+	if text.Len() > draftLimit {
+		now.none = tooLarge("This text", int64(draftLimit))
+		return now
+	}
+	c := drafts.Copy{Path: f.path, Time: time.Now(), Encoding: uint8(format.Encoding), BOM: format.BOM}
+	if !doc.Changed() {
+		c.Size, c.Mod = f.info.size, f.info.mod
+	}
+	now.put = func(own *drafts.Session, key string, turn uint64) error {
+		c.Sum, c.Was = doc.Base()
+		c.Text = text.String()
+		return own.Put(key, turn, c)
+	}
+	return now
 }
 
 // ---- after a crash ------------------------------------------------------------
@@ -270,6 +182,8 @@ func (s *Workbench) closeFound() {
 func onDiskNow(c drafts.Copy) (how string, same bool) {
 	st, err := os.Stat(c.Path)
 	switch {
+	case c.Tool != "" && !c.Was:
+		return "It was never saved.", false
 	case errors.Is(err, fs.ErrNotExist):
 		return "The file is not there any more.", false
 	case err != nil:
@@ -277,6 +191,12 @@ func onDiskNow(c drafts.Copy) (how string, same bool) {
 	}
 	const changed = "The file has changed since."
 	touched := !c.Was || st.Size() != c.Size || !st.ModTime().Equal(c.Mod)
+	if c.Tool != "" { // whose files only it can read
+		if touched {
+			return changed, false
+		}
+		return "", false
+	}
 	if cloudSynced(c.Path, cloudRoots()) {
 		if touched {
 			return changed, false
@@ -301,6 +221,10 @@ func onDiskNow(c drafts.Copy) (how string, same bool) {
 
 // restoreDraft opens the file with the copy's text in it, not saved.
 func (s *Workbench) restoreDraft(x *foundText) {
+	if x.Tool != "" {
+		s.restoreWork(x)
+		return
+	}
 	name := filepath.Base(x.Path)
 	f := s.openDocument(x.Path)
 	if f == nil {
@@ -368,10 +292,10 @@ func (s *Workbench) forget(x *foundText) {
 // ---- the tab ------------------------------------------------------------------
 
 func draftsTool() Tool {
-	return Tool{ID: draftsKind, Title: "Unsaved text", Icon: "restore", Hidden: true,
+	return Tool{ID: draftsKind, Title: "Unsaved work", Icon: "restore", Hidden: true,
 		New: func(c Context) (Pane, error) { return &draftsPane{s: c.Shell}, nil },
 		commands: func(s *Workbench) []Command {
-			return []Command{{ID: "drafts.show", Title: "Show text that was not saved before a crash", Icon: "restore",
+			return []Command{{ID: "drafts.show", Title: "Show work that was not saved before a crash", Icon: "restore",
 				Enabled: func() bool { return len(s.drafts.found) > 0 }, Why: func() string { return "There is none" },
 				Run: func() { s.Open(DraftsID) }}}
 		}}
@@ -388,7 +312,7 @@ type draftsPane struct {
 }
 
 func (p *draftsPane) ID() string      { return DraftsID }
-func (p *draftsPane) Title() string   { return "Unsaved text" }
+func (p *draftsPane) Title() string   { return "Unsaved work" }
 func (p *draftsPane) SetFocused(bool) {}
 func (p *draftsPane) Close() error    { return nil }
 
@@ -438,11 +362,11 @@ func (p *draftsPane) View() ui.Element {
 	s, c := p.s, p.s.colors
 	list := s.drafts.found
 	if len(list) == 0 {
-		return s.Empty("There is no unsaved text from before.", "", "", nil)
+		return s.Empty("There is no unsaved work from before.", "", "", nil)
 	}
 	w := s.PaneWidth()
 	head := ui.Div().Col().Gap(4).PadXY(14, 12).BorderBottom(1, c.Line).Children(
-		s.text("The program ended before this text was saved.", c.Text),
+		s.text("The program ended before this was saved.", c.Text),
 		ui.Wrapped("Your files are as they were. The copies are kept until you restore or discard them.", c.Muted, w-28).SizePx(fontPx))
 	rows, still := ui.Div().Col(), false
 	for _, x := range list {
@@ -479,7 +403,7 @@ const draftRow = 52
 
 func (p *draftsPane) row(x *foundText) ui.Element {
 	s, c := p.s, p.s.colors
-	name, where := "A text", ""
+	name, where := "A copy", ""
 	if x.Path != "" {
 		name, where = filepath.Base(x.Path), s.relative(filepath.Dir(x.Path))
 		if where == "" && s.relative(x.Path) == "" {
@@ -496,7 +420,7 @@ func (p *draftsPane) row(x *foundText) ui.Element {
 			about = s.text("The copy can't be read. "+reason(x.Err), c.Red)
 		}
 	default:
-		about = s.text("Written "+ago(x.Time, time.Now())+", "+sizeText(int64(len(x.Text))), c.Muted)
+		about = s.text("Written "+ago(x.Time, time.Now())+", "+sizeText(int64(len(x.Text))+x.BaseSize), c.Muted)
 	}
 	first := ui.Div().Row().Gap(8).ItemsCenter().Children(s.text(name, c.Text), s.text(where, c.Faint).Grow().Truncate())
 	second := ui.Div().Row().Gap(8).ItemsCenter().Children(about)
@@ -509,9 +433,16 @@ func (p *draftsPane) row(x *foundText) ui.Element {
 		row.Bg(c.Row)
 	}
 	if x.Err == nil {
-		row.Children(s.outlineButton("", "Restore", func() { s.restoreDraft(x) }), s.outlineButton("", "Compare", func() { p.compare(x) }))
+		row.Children(s.outlineButton("", "Restore", func() { s.restoreDraft(x) }))
+		if x.Tool == "" {
+			row.Children(s.outlineButton("", "Compare", func() { p.compare(x) }))
+		}
 	}
 	return row.Children(s.outlineButton("", "Discard", func() {
-		s.AskCareful("Discard "+name+"?", "The unsaved text is deleted. The file stays as it is.", "Discard", func() { s.forget(x) })
+		what := "What was not saved is deleted."
+		if x.Tool == "" || x.Was {
+			what += " The file stays as it is."
+		}
+		s.AskCareful("Discard "+name+"?", what, "Discard", func() { s.forget(x) })
 	}))
 }

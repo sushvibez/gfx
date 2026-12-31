@@ -41,14 +41,19 @@ type Copy struct {
 	// Encoding and BOM are how the text is to be written.
 	Encoding uint8 `json:"encoding"`
 	BOM      bool  `json:"bom"`
+	// Tool says whose work it is when it is not the text of a file, and Base
+	// names what it goes with: see PutOn.
+	Tool string `json:"tool,omitempty"`
+	Base string `json:"base,omitempty"`
 
 	Text string `json:"-"`
 }
 
 const (
-	lockName = "lock"
-	ending   = ".draft"
-	half     = ".half" // being written
+	lockName   = "lock"
+	ending     = ".draft"
+	baseEnding = ".base"
+	half       = ".half" // being written
 )
 
 // A copy is a line with the checksum of all that follows, a line of JSON and
@@ -95,19 +100,26 @@ type Session struct {
 	dir    string
 	lock   *os.File
 	turn   map[string]uint64 // by key: the latest that was done
-	held   map[string]bool   // the keys with a copy
+	held   map[string]string // the base of each key with a copy, "" for none
+	bases  map[string]bool   // those that are written
 	closed bool
 }
 
 // Open makes a session. Copies go below dir, which only this package uses.
 func Open(dir, owner string) *Session {
-	return &Session{root: folderOf(dir, owner), turn: map[string]uint64{}, held: map[string]bool{}}
+	return &Session{root: folderOf(dir, owner), turn: map[string]uint64{}, held: map[string]string{}, bases: map[string]bool{}}
 }
 
 // Put writes a copy in place of the one with the same key, a plain word. A
 // crash in between leaves that. turn rises with each Put and Drop of a key:
 // what comes too late does nothing.
 func (s *Session) Put(key string, turn uint64, c Copy) error {
+	c.Base = ""
+	return s.put(key, turn, c, nil)
+}
+
+// put writes a copy after what before writes.
+func (s *Session) put(key string, turn uint64, c Copy, before func() error) error {
 	data, err := c.encode()
 	if err != nil {
 		return err
@@ -120,17 +132,31 @@ func (s *Session) Put(key string, turn uint64, c Copy) error {
 	if err := s.start(); err != nil {
 		return err
 	}
-	to := filepath.Join(s.dir, key)
-	if err := write(to+half, data); err != nil {
-		os.Remove(to + half)
+	if before != nil {
+		if err := before(); err != nil {
+			return err
+		}
+	}
+	if err := s.replace(key, ending, data); err != nil {
+		s.tidyBases()
 		return err
 	}
-	if err := files.Replace(to+half, to+ending); err != nil {
-		os.Remove(to + half)
-		return err
-	}
-	s.turn[key], s.held[key] = turn, true
+	s.turn[key], s.held[key] = turn, c.Base
+	s.tidyBases()
 	return nil
+}
+
+// replace writes a file of the session in place of the one that is there.
+func (s *Session) replace(name, ending string, data []byte) error {
+	to := filepath.Join(s.dir, name)
+	err := write(to+half, data)
+	if err == nil {
+		err = files.Replace(to+half, to+ending)
+	}
+	if err != nil {
+		os.Remove(to + half)
+	}
+	return err
 }
 
 func write(path string, data []byte) error {
@@ -176,12 +202,13 @@ func (s *Session) Drop(key string, turn uint64) error {
 		return nil
 	}
 	s.turn[key] = turn
-	if !s.held[key] {
+	if _, ok := s.held[key]; !ok {
 		return nil
 	}
 	err := remove(filepath.Join(s.dir, key+ending))
 	if err == nil {
 		delete(s.held, key)
+		s.tidyBases()
 	}
 	return err
 }
@@ -208,7 +235,7 @@ func leave(dir string, lock **os.File) error {
 		}
 	}
 	for _, e := range list {
-		if n := e.Name(); n == lockName || strings.HasSuffix(n, half) {
+		if n := e.Name(); n == lockName || strings.HasSuffix(n, half) || strings.HasSuffix(n, baseEnding) {
 			os.Remove(filepath.Join(dir, n))
 		}
 	}
@@ -230,6 +257,8 @@ func remove(path string) error {
 type Found struct {
 	Copy
 	Err error // ErrDamaged, or why it can't be read; Copy may have a path even so
+	// BaseSize is how long the base is.
+	BaseSize int64
 
 	path string
 	from *left
@@ -278,6 +307,9 @@ func Left(dir, owner string) ([]*Found, error) {
 			var b []byte
 			if b, f.Err = os.ReadFile(f.path); f.Err == nil {
 				f.Copy, f.Err = decode(b)
+			}
+			if f.Err == nil {
+				f.Err = f.checkBase()
 			}
 			out = append(out, f)
 			l.n++
