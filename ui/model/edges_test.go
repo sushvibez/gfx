@@ -201,6 +201,61 @@ func TestWholeEdges(t *testing.T) {
 	})
 }
 
+// TestSmoothEdges: edges where one face runs smoothly into the next, such as
+// those along a rounding, have no gaps either, from near and from far.
+func TestSmoothEdges(t *testing.T) {
+	ways(t, func(t *testing.T) {
+		r := rod("rod", Point{1000, 500, 0}, 300, 900)
+		r.Edges = nil
+		for i := 0; i < 48; i += 6 {
+			r.Edges = append(r.Edges, Edge{Points: [][3]float32{r.Points[2*i], r.Points[2*i+1]}, Form: Form{Kind: Straight, At: wide(r.Points[2*i]), Dir: Point{0, 0, 1}}})
+		}
+		w := open(t, "light", give(&Model{Unit: "mm", Parts: []Part{r}}))
+		w.v.fit, w.v.home = false, false
+		for _, zoom := range []float64{0.2, 1, 6} {
+			for _, pitch := range []float64{60, 30, 4} {
+				for yaw := -90.0; yaw < 0; yaw += 17 {
+					w.look(Point{1000, 500, 450}, yaw, pitch, zoom)
+					_, _, back := w.v.cam.axes()
+					w.v.edges = false
+					w.again()
+					bare := w.image()
+					w.v.edges = true
+					w.again()
+					with := w.image()
+					gaps, all := 0, 0
+					for _, e := range r.Edges {
+						a, b := wide(e.Points[0]), wide(e.Points[1])
+						least := 0.1
+						if zoom < 1 {
+							least = 0.6 // within 3 pixels of the rim an edge may fade
+						}
+						if n := (Point{a.X - 1000, a.Y - 500, 0}).unit(); n.dot(Point{back.X, back.Y, 0}.unit()) < least {
+							continue
+						}
+						for i := 5; i < 695; i++ {
+							x, y := w.at(a.add(b.sub(a).mul(float64(i) / 700)))
+							if r := w.v.rect; x < r.X+60 || y < r.Y+60 || x > r.X+r.W-60 || y > r.Y+r.H-60 {
+								continue
+							}
+							all++
+							p, q := with.RGBAAt(int(x), int(y)), bare.RGBAAt(int(x), int(y))
+							if math.Abs(float64(p.R)-float64(q.R))+math.Abs(float64(p.G)-float64(q.G))+math.Abs(float64(p.B)-float64(q.B)) < 30 {
+								gaps++
+							}
+						}
+					}
+					if gaps > 0 || zoom <= 1 && all < 700 {
+						t.Errorf("pitch %g, yaw %g, zoom %g: gaps at %d of %d places", pitch, yaw, zoom, gaps, all)
+					}
+				}
+			}
+		}
+		w.look(Point{1000, 500, 450}, -63, 30, 1)
+		w.save("smooth-" + w.way())
+	})
+}
+
 // stack is a small part of many thin discs.
 func stack(c Point) Part {
 	out := Part{Name: "stack", Color: ui.RGB(0xd98a3b)}
