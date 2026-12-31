@@ -257,8 +257,8 @@ func (l *List) row(c workbench.Colors, r *Row) ui.Element {
 	}
 	if r.N > 0 {
 		wide := float32(24)
-		if r.N > 99 {
-			wide = 34
+		for n := r.N; n > 99; n /= 10 {
+			wide += 9
 		}
 		return row.Children(ui.NewCanvasFont(wide, 20, func(d *render.Renderer2D, f *render.Font, b ui.Rect) {
 			DrawNumber(d, f, c, r.Op, r.N, b.X+b.W/2, b.Y+b.H/2, SignSize+1)
