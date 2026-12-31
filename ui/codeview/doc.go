@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sushvibez/gfx/core/files"
 	"github.com/sushvibez/gfx/core/textbuf"
 	"github.com/sushvibez/gfx/ui/syntax"
 )
@@ -261,6 +262,33 @@ func (d *Doc) Keep() {
 		d.buf.SetSaved(textbuf.Of(t.text))
 		d.saved, d.theirs = t.file.Format, nil
 	}
+}
+
+// Base is the checksum of the file that the text began with, or that it was
+// last saved to; ok is false if there was none. It waits for the disk: for any
+// goroutine but the UI's.
+func (d *Doc) Base() (sum files.Sum, ok bool) {
+	d.disk.Lock()
+	defer d.disk.Unlock()
+	if d.file == nil {
+		return sum, false
+	}
+	return d.file.Seen()
+}
+
+// Recover puts a text in place of the one that was just read, as unsaved
+// work; Undo goes back. sum and ok are what Base said of that text. If the
+// file is another one by now, Changed asks what to do, as when it changes
+// under the user's hands.
+func (d *Doc) Recover(text string, sum files.Sum, ok bool) {
+	if f := d.file; f != nil {
+		if now, is := f.Seen(); is && (!ok || now != sum) {
+			d.theirs = &theirs{f, d.buf.Text().String()}
+			d.setFile(f.SeenAs(sum, ok))
+		}
+	}
+	d.buf.Seal()
+	d.buf.Replace(text, nil)
 }
 
 func (d *Doc) setFile(f *textbuf.File) {

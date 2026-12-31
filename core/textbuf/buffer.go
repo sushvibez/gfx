@@ -307,10 +307,16 @@ func (b *Buffer) Dirty() bool {
 	return true
 }
 
-// Reset takes the text over from disk, as saved, as a step that can be taken
-// back. Only what is between the first and the last difference changes, so
-// that places outside it stay where they are.
+// Reset takes the text over from disk, as saved: Replace and SetSaved.
 func (b *Buffer) Reset(s string, at []Range) {
+	b.Replace(s, at)
+	b.SetSaved(b.text)
+}
+
+// Replace makes it another text, as a step that can be taken back. Only what
+// is between the first and the last difference changes, so that places
+// outside it stay where they are.
+func (b *Buffer) Replace(s string, at []Range) {
 	old, n := b.text, 0
 	// The part that is the same at the start, then at the end.
 	for c := range old.Chunks(0, old.Len()) {
@@ -348,7 +354,6 @@ func (b *Buffer) Reset(s string, at []Range) {
 		after[i] = Range{Map(r.Anchor, []Edit{e}, false), Map(r.Caret, []Edit{e}, false)}
 	}
 	b.Edit(Other, at, after, e)
-	b.SetSaved(b.text)
 }
 
 func samePrefix(a, b string) int {

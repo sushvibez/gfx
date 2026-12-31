@@ -48,6 +48,17 @@ func Read(path string, limit int64) (*File, string, error) {
 	return f, s, nil
 }
 
+// Seen is the checksum of what was in the file when it was last seen; ok is
+// false if there was none.
+func (f *File) Seen() (sum files.Sum, ok bool) { return f.hash, f.exists }
+
+// SeenAs is the same file as if that had been in it when it was last seen, or
+// as if there had been none. If it has something else now, Write refuses and
+// Again gives it.
+func (f *File) SeenAs(sum files.Sum, ok bool) *File {
+	return &File{Path: f.Path, Format: f.Format, exists: ok, hash: sum}
+}
+
 // look reads the file and notes how it is.
 func (f *File) look(limit int64) ([]byte, error) {
 	h, err := files.Open(f.Path)

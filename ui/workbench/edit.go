@@ -62,6 +62,11 @@ func (f *filePane) use(l loaded) {
 		f.text = f.s.NewCodeView()
 	}
 	f.text.SetSource(l.doc)
+	l.doc.Buffer().Watch(func([]textbuf.Edit) {
+		if f.doc == l.doc {
+			f.typed()
+		}
+	})
 }
 
 // check looks at a file whose document is open.
@@ -223,6 +228,8 @@ func (f *filePane) save() {
 func (f *filePane) wrote(err error) {
 	if err == nil {
 		f.gone, f.trouble, f.ends = false, "", endsOf(f.doc)
+		f.keepDraft() // it goes, or what was typed meanwhile is in it
+
 		if f.s.watch.w == nil && !f.s.hidden { // no notice will come
 			n := news{paths: map[string]bool{pathKey(f.path): true}}
 			f.s.gitSoon(n, false)
@@ -269,6 +276,7 @@ func (f *filePane) Save() error {
 }
 
 func (f *filePane) Discard() {
+	f.dropDraft()
 	f.drop()
 	f.load()
 }
@@ -320,7 +328,7 @@ func (f *filePane) notes(col *ui.DivEl) {
 	}
 	if f.doc != nil && f.doc.Changed() {
 		decide := func(run func()) func() {
-			return func() { run(); f.ends = endsOf(f.doc); s.Redraw() }
+			return func() { run(); f.ends = endsOf(f.doc); f.keepDraft(); s.Redraw() }
 		}
 		line("warning", c.Yellow, "Another program has changed this file, and so have you.").H(40).Gap(8).Children(
 			s.outlineButton("", "Take theirs", decide(f.doc.Reload)), s.outlineButton("", "Keep mine", decide(f.doc.Keep)))
@@ -335,6 +343,9 @@ func (f *filePane) notes(col *ui.DivEl) {
 	}
 	if f.locked != "" && f.mode == asText {
 		line("info", c.Muted, f.locked)
+	}
+	if f.draft.none != "" {
+		line("warning", c.Yellow, f.draft.none)
 	}
 	if x := f.cut(); x != "" && f.mode == asPage {
 		line("warning", c.Yellow, x)

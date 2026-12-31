@@ -953,6 +953,9 @@ func (f *filePane) follow(id, path string) {
 	f.c.ID = id
 	_, f.c.Arg = kindOf(id)
 	f.path = path
+	if f.draft.kept || !f.draft.since.IsZero() {
+		f.keepDraft() // under its new name
+	}
 	f.gone, f.trouble = false, ""
 	viewer, sealed := viewerOf(f.viewers, path), f.s.sealed(path)
 	if viewer == f.viewer && sealed == f.sealed {

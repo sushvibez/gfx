@@ -93,6 +93,10 @@ type Options struct {
 	// ConfigDir keeps settings, recent projects, the user's shortcuts and
 	// layouts. "" keeps nothing (see ConfigDir).
 	ConfigDir string
+	// Drafts is a folder only for copies of text that is not saved, so that
+	// it can be restored after a crash (see DraftsID). It is to be the same
+	// for all windows, and nobody else's. "" keeps none.
+	Drafts string
 	// LayoutRevision counts the changes of where Tools first are. A layout
 	// that was saved under a lower one is given to UpgradeLayout, once.
 	LayoutRevision int
@@ -259,6 +263,7 @@ type Workbench struct {
 	partH    float32 // the height of the pane's content
 	notes    *pad    // nil until they are asked for
 	naming   *nameEdit
+	drafts   draftKeep
 
 	choosing  bool   // the system's file dialog is open, or on its way
 	message   string // the status bar's transient text
@@ -302,6 +307,11 @@ func New(o Options) *Workbench {
 	s.addBuiltinCommands()
 	for _, t := range o.Tools {
 		if err := s.Register(t); err != nil {
+			panic(err)
+		}
+	}
+	if o.Drafts != "" && !web {
+		if err := s.Register(draftsTool()); err != nil {
 			panic(err)
 		}
 	}
@@ -434,9 +444,12 @@ func (s *Workbench) openProject(path string) {
 			}
 		}
 	}
+	s.drafts.ending = true
 	if err := s.closePanesOf(""); err != nil {
 		s.Say(err.Error())
 	}
+	s.drafts.ending = false
+	s.closeDrafts()
 	s.gone.stop()
 	s.unwatch()
 	s.dropInner()
@@ -481,6 +494,7 @@ func (s *Workbench) openProject(path string) {
 	s.focusShown()
 	s.Redraw()
 	s.watchFiles()
+	s.openDrafts()
 }
 
 // OnProject calls f after the project has changed, before its panes are

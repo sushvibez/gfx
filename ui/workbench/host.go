@@ -240,7 +240,9 @@ func (s *Workbench) Close() error {
 	s.gone.stop()
 	s.watch.none = true // from here on
 	s.unwatch()
+	s.drafts.ending = true
 	err := s.closePanesOf("")
+	s.closeDrafts()
 	s.saveTyped()
 	list := s.onClose
 	s.onClose = nil
