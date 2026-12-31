@@ -370,7 +370,7 @@ func (s *Workbench) fileIcon(file string) string {
 		return "code"
 	case ".md", ".txt", ".mod", ".sum":
 		return "text"
-	case ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp":
+	case ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".tif", ".tiff":
 		return "image"
 	}
 	return "file"

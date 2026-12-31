@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -14,6 +15,7 @@ import (
 
 	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
+	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 
 	"github.com/sushvibez/gfx/app"
@@ -28,7 +30,7 @@ const (
 )
 
 func imageViewer() Viewer {
-	return Viewer{Name: "picture", Exts: []string{".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg"},
+	return Viewer{Name: "picture", Exts: []string{".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".tif", ".tiff", ".svg"},
 		New: func(d Document) (DocumentView, error) {
 			p := &picture{d: d, s: d.Shell}
 			return p, p.Update(d.Data)
@@ -80,17 +82,16 @@ func (p *picture) Update(data []byte) error {
 	if c.Width <= 0 || c.Height <= 0 || c.Width*c.Height > maxPixels {
 		return fmt.Errorf("It is too large: %d x %d.", c.Width, c.Height)
 	}
+	if n := tiffPages(data); format == "tiff" && n > 1 {
+		p.format = fmt.Sprintf("TIFF, the first of %d pages", n)
+	}
 	if format == "gif" && len(data) < maxMoving && c.Width*c.Height < 4_000_000 && bytes.Count(data, []byte{0x21, 0xf9, 0x04}) > 1 {
 		p.cell = &ui.ImageCell{Data: data}
 		return nil
 	}
 	id := p.load
 	p.s.background(func() func() {
-		src, _, err := image.Decode(bytes.NewReader(data))
-		var out *image.NRGBA
-		if err == nil {
-			out = shrunk(src)
-		}
+		out, err := decodePicture(data)
 		return func() {
 			if p.load != id {
 				return
@@ -101,6 +102,42 @@ func (p *picture) Update(data []byte) error {
 		}
 	})
 	return nil
+}
+
+// decodePicture also ends well where a decoder gives up over a damaged file.
+func decodePicture(data []byte) (out *image.NRGBA, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			out, err = nil, fmt.Errorf("%v", r)
+		}
+	}()
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	return shrunk(src), nil
+}
+
+// tiffPages is how many pictures a TIFF file has: each names the place of the
+// next. The decoder reads the first.
+func tiffPages(data []byte) int {
+	if len(data) < 8 {
+		return 0
+	}
+	var o binary.ByteOrder = binary.LittleEndian
+	if data[0] == 'M' {
+		o = binary.BigEndian
+	}
+	const most = 1000 // also ends a circle
+	n := 0
+	for at := int64(o.Uint32(data[4:])); at > 0 && at+2 <= int64(len(data)) && n < most; n++ {
+		next := at + 2 + 12*int64(o.Uint16(data[at:]))
+		if next+4 > int64(len(data)) {
+			return n + 1
+		}
+		at = int64(o.Uint32(data[next:]))
+	}
+	return n
 }
 
 // shrunk is a picture as straight alpha, no larger than a texture may be.
