@@ -560,9 +560,8 @@ fn world_pos(pos : vec3f, iid : u32) -> vec4f {
 // be drawn whole (SetLineRoom), and gives its new depth in the clip space of
 // clip, where it stays in its place. A line's pixel takes its depth from the
 // line, up to half a pixel beside the pixel's middle, where the face may be
-// nearer: by a pixel's width times the face's slope. So a face goes back by
-// that, and by half a pixel for places that are not quite on it. What lies a
-// pixel behind it or more stays hidden, however steep the face is.
+// nearer: by half a pixel's width times the face's slope. So a face goes back
+// by that and a little more, for rounding.
 fn line_room(world : vec3f, normal : vec3f, clip : vec4f) -> f32 {
     let vp = frame.view_proj;
     let up = vec3f(vp[0].y, vp[1].y, vp[2].y);
@@ -579,8 +578,8 @@ fn line_room(world : vec3f, normal : vec3f, clip : vec4f) -> f32 {
     let pixel = 2.0 * clip.w / (length(up) * select(frame.view.y, 1000.0, frame.view.y < 1.0));
     // Seen from the edge a face is no wider than a few pixels: no more room.
     let across = length(normal - ahead * dot(normal, ahead));
-    let slope = min(across / max(abs(dot(normal, ray)), 1e-6), 32.0);
-    let back = vp * vec4f(world + ray * (pixel * (slope + 0.5)), 1.0);
+    let slope = min(across / max(abs(dot(normal, ray)), 1e-6), 64.0);
+    let back = vp * vec4f(world + ray * (pixel * (0.55 * slope + 0.1)), 1.0);
     return min(back.z / back.w, 1.0) * clip.w;
 }
 
@@ -2328,9 +2327,10 @@ func (r *Renderer3D) NewSegments(pts []core.Vec3) *Mesh {
 
 // SetLineRoom is for meshes with lines on them, such as a model and its
 // edges: those queued by Draw, DrawShaded and their like while it is on lie
-// about a pixel further back in depth, more where they are steep, so that
-// lines at their surface are drawn whole and not in dashes. They look the
-// same otherwise, and hide what is a pixel or more behind them. The normals
+// a fraction of a pixel further back in depth, more where they are steep, so
+// that lines at their surface are drawn whole and not in dashes. They look
+// the same otherwise, and hide the lines behind them unless they are thinner
+// than about a pixel. The normals
 // have to be those of the faces. A skinned mesh gets none. Begin turns it
 // off. The renderer has to know the picture's size (SetRenderSize).
 func (r *Renderer3D) SetLineRoom(on bool) { r.lineRoom = on }
