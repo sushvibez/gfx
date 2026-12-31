@@ -177,13 +177,51 @@ func TestToolDraftRestore(t *testing.T) {
 	}
 	wantCopies(t, kept, "after restoring", "a hole") // its own again
 	onDisk(t, m.path, "theirs")
+	m.change("a hole and a slot")
+	w.crash()
+
+	// Saved before it has a copy of its own.
+	w, m = making(t, dir, kept)
+	m.busy = true
+	w.press("Restore")
+	w.offers("part.bin: ")
+	m.busy = false
 	m.Save()
+	w.offers()
+	wantCopies(t, kept, "after saving")
 	w.s.Close()
 	w, _ = making(t, dir, kept)
 	w.offers()
 }
 
-// TestToolDraftNeverSaved: work without a file yet; and the project closes
+// TestToolDraftSaving: the program ends around the writing of the file.
+func TestToolDraftSaving(t *testing.T) {
+	for _, c := range []struct{ name, onDisk, offers string }{
+		{"before", "the part's file", "part.bin: "},
+		{"after", "with a hole", ""},
+		{"and another program wrote", "theirs", "part.bin: The file has changed since."},
+	} {
+		dir, kept := t.TempDir(), t.TempDir()
+		write(t, dir, map[string]string{"part.bin": "the part's file"})
+		w, m := making(t, dir, kept)
+		w.s.DraftSaving(makerID)("") // there is no copy
+		m.change("a hole")
+		w.s.DraftSaving(makerID)(drafts.SumOf([]byte("with a hole")))
+		if c.onDisk != "the part's file" {
+			later(t, m.path, c.onDisk)
+		}
+		w.crash()
+		w, _ = making(t, dir, kept)
+		if c.offers == "" {
+			w.offers()
+			wantCopies(t, kept, c.name)
+		} else {
+			w.offers(c.offers)
+		}
+	}
+}
+
+// TestToolDraftNeverSaved:work without a file yet; and the project closes
 // without anybody having been asked.
 func TestToolDraftNeverSaved(t *testing.T) {
 	dir, kept := t.TempDir(), t.TempDir()

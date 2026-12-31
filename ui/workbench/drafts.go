@@ -143,7 +143,10 @@ func (s *Workbench) findDrafts() {
 			f := &foundText{Found: x}
 			if x.Err == nil {
 				var same bool
-				if f.disk, same = onDiskNow(x.Copy); same && x.Drop() == nil {
+				if f.disk, same = onDiskNow(x.Copy); !same {
+					same = savedAs(x)
+				}
+				if same && x.Drop() == nil {
 					continue // it was saved just before the end
 				}
 			}

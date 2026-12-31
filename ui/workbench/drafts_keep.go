@@ -228,10 +228,37 @@ func (s *Workbench) DraftChanged(tool string) {
 		return
 	}
 	if !t.k.HasUnsaved() {
-		t.drop()
+		t.keep(nil) // which deletes it, and the one that the work came from
 		return
 	}
 	t.changed()
+}
+
+// DraftSaving is for a tool that is about to save: it calls what this returns, on any
+// goroutine, with the drafts.SumOf the bytes that it will write, before it writes them.
+// If the program ends then before it has called DraftChanged, and the file has those
+// bytes, the work is not offered again.
+func (s *Workbench) DraftSaving(tool string) func(sum string) {
+	t, own := s.drafts.tools[tool], s.drafts.own
+	if t == nil || own == nil || !t.kept {
+		return func(string) {}
+	}
+	key := t.key
+	return func(sum string) { _ = own.Saving(key, sum) } // without it the work is offered
+}
+
+// savedAs reports whether a tool's work got into its file just before the program
+// ended. As onDiskNow it doesn't read what is synced to a cloud drive.
+func savedAs(x *drafts.Found) bool {
+	if x.Tool == "" || x.Saving == "" || cloudSynced(x.Path, cloudRoots()) {
+		return false
+	}
+	st, err := os.Stat(x.Path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 4*draftBase {
+		return false
+	}
+	b, err := os.ReadFile(x.Path)
+	return err == nil && drafts.SumOf(b) == x.Saving
 }
 
 // toolDraft is nil for a tool that can't have one.

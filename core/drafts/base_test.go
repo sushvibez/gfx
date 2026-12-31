@@ -136,7 +136,36 @@ func TestBaseDamaged(t *testing.T) {
 	}
 }
 
-// TestRoom: what crashes have left behind counts, of every owner.
+// TestSaving: the note is found with its copy, and a later copy is without it.
+func TestSaving(t *testing.T) {
+	dir := t.TempDir()
+	s := Open(dir, "p")
+	sum := SumOf([]byte("the file"))
+	if err := s.Saving("1", sum); err != nil || len(all(t, dir)) != 0 {
+		t.Errorf("a note without a copy: %v", err)
+	}
+	put(t, s, "1", 1, "one")
+	put(t, s, "2", 1, "two")
+	for _, key := range []string{"1", "2"} {
+		if err := s.Saving(key, sum); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(t, s, "2", 2, "two, and more")
+	s.Close()
+	l := find(t, dir, "p", "one", "two, and more")
+	if l[0].Saving != sum || l[1].Saving != "" {
+		t.Errorf("found %q and %q", l[0].Saving, l[1].Saving)
+	}
+	for _, f := range l {
+		f.Drop()
+	}
+	if left := all(t, dir); len(left) != 0 {
+		t.Errorf("there is still %q", left)
+	}
+}
+
+// TestRoom:what crashes have left behind counts, of every owner.
 func TestRoom(t *testing.T) {
 	dir := t.TempDir()
 	old := Open(dir, "other")

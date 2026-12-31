@@ -53,6 +53,7 @@ const (
 	lockName   = "lock"
 	ending     = ".draft"
 	baseEnding = ".base"
+	saveEnding = ".saving"
 	half       = ".half" // being written
 )
 
@@ -137,7 +138,12 @@ func (s *Session) put(key string, turn uint64, c Copy, before func() error) erro
 			return err
 		}
 	}
-	if err := s.replace(key, ending, data); err != nil {
+	// Before the copy: this one may have more in it than what is being saved.
+	err = remove(filepath.Join(s.dir, key+saveEnding))
+	if err == nil {
+		err = s.replace(key, ending, data)
+	}
+	if err != nil {
 		s.tidyBases()
 		return err
 	}
@@ -209,8 +215,21 @@ func (s *Session) Drop(key string, turn uint64) error {
 	if err == nil {
 		delete(s.held, key)
 		s.tidyBases()
+		remove(filepath.Join(s.dir, key+saveEnding))
 	}
 	return err
+}
+
+// Saving notes that what is in a copy, and maybe more, is about to be written to
+// its file, whose bytes then have this SumOf. If the program ends before Drop, that
+// tells whether it got there: Found.Saving. The next Put takes the note back.
+func (s *Session) Saving(key, sum string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.held[key]; !ok || s.closed {
+		return nil
+	}
+	return s.replace(key, saveEnding, []byte(sum))
 }
 
 // Close ends the session. Copies that are still there stay, for Left.
@@ -235,7 +254,7 @@ func leave(dir string, lock **os.File) error {
 		}
 	}
 	for _, e := range list {
-		if n := e.Name(); n == lockName || strings.HasSuffix(n, half) || strings.HasSuffix(n, baseEnding) {
+		if n := e.Name(); n == lockName || strings.HasSuffix(n, half) || strings.HasSuffix(n, baseEnding) || strings.HasSuffix(n, saveEnding) {
 			os.Remove(filepath.Join(dir, n))
 		}
 	}
@@ -259,6 +278,8 @@ type Found struct {
 	Err error // ErrDamaged, or why it can't be read; Copy may have a path even so
 	// BaseSize is how long the base is.
 	BaseSize int64
+	// Saving is what Session.Saving noted, "" for nothing.
+	Saving string
 
 	path string
 	from *left
@@ -310,6 +331,9 @@ func Left(dir, owner string) ([]*Found, error) {
 			}
 			if f.Err == nil {
 				f.Err = f.checkBase()
+			}
+			if b, err := os.ReadFile(strings.TrimSuffix(f.path, ending) + saveEnding); err == nil && aSum(string(b)) {
+				f.Saving = string(b)
 			}
 			out = append(out, f)
 			l.n++
