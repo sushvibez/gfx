@@ -21,6 +21,9 @@ type Picture struct {
 	Menu func() []workbench.MenuItem
 	// OnPin is called for a click on one of the Pins.
 	OnPin func(id int)
+	// Take is asked first about a click that is on no pin, at a place in the
+	// window (see Under). If it takes the click OnPick is not called.
+	Take func(x, y float32) bool
 	// Mark is the colour of what Marks were given.
 	Mark ui.RGBA
 	// Cube shows the view cube, in a picture that has room for it.
@@ -33,6 +36,20 @@ type Picture struct {
 
 // Marked is a face of a part, or all of it with Face -1.
 type Marked struct{ Part, Face int }
+
+// Under is what is at a place in the window: an edge that is near, else a
+// face. At is the place on it.
+func (p *Picture) Under(x, y float32) (Pick, bool) {
+	v := p.v
+	if v.scene == nil || v.w < 2 || !v.has(x, y) {
+		return Pick{}, false
+	}
+	h, ok := v.scene.pick(v.cam.ray(x-v.rect.X, y-v.rect.Y, v.w, v.h, v.scene.box), reach/v.cam.scale, v.shows)
+	if !ok {
+		return Pick{}, false
+	}
+	return Pick{Part: int(h.part), Face: int(h.face), Edge: int(h.edge), Step: -1, At: h.at, Placed: true}, true
+}
 
 // Ready is a model made ready to be shown.
 type Ready struct{ s *scene }

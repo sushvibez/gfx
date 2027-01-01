@@ -137,6 +137,7 @@ type List struct {
 	Choose  func(id int)
 	Head    func(id int) // a heading was clicked
 	Toggle  func(Op)
+	Below   func() ui.Element // stands between the list and the switches; nil and a nil element are nothing
 
 	rows   []Row
 	list   ui.ListState
@@ -191,6 +192,11 @@ func (l *List) View(s *workbench.Workbench) ui.Element {
 		}
 	}
 	box.Children(ui.List(&l.list, 28, len(l.rows), func(i int) ui.Element { return l.row(c, &l.rows[i]) }).Measured().Grow().AutoHideBar())
+	if l.Below != nil {
+		if e := l.Below(); e != nil {
+			box.Children(e)
+		}
+	}
 	legend := ui.Div().Row().CrossFill().H(34).PadXY(6, 0).Gap(2).ItemsCenter().BorderTop(1, c.Line)
 	for op := Added; op < Ops; op++ {
 		fg, on, tip := c.Text, int8(1), "Hide what was "+op.String()

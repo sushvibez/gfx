@@ -179,7 +179,42 @@ func TestPaint(t *testing.T) {
 	if q := v.pins[0]; q.ID != 7 || q.rect.W == 0 || q.rect.X < 0 || q.rect.Y < 0 || q.rect.X+q.rect.W > v.w || q.rect.Y+q.rect.H > v.h {
 		t.Errorf("the chosen one is not at the edge: %+v", q.rect)
 	}
+	p.Turn(Side{1, 0.5})
+	p.Fit()
+	send()
+
+	// A sign at a place: where a click was. Take has the click first, but not one on a sign.
+	px, py := v.cam.toScreen(Point{20, 0, 20}, v.w, v.h)
+	px, py = px+v.rect.X, py+v.rect.Y
 	p.Pins(nil)
+	u, ok := p.Under(px, py)
+	if !ok || u.Part != 0 || !u.Placed {
+		t.Fatalf("under the click: %+v, %v", u, ok)
+	}
+	if _, ok := p.Under(v.rect.X-5, py); ok {
+		t.Error("something beside the picture")
+	}
+	took := 0
+	p.Take = func(x, y float32) bool { took++; return true }
+	picked, hit = 0, 99
+	tap(px, py)
+	if took != 1 || picked != 0 {
+		t.Errorf("taken %d times, picked %d", took, picked)
+	}
+	p.Pins([]Pin{{ID: -1, At: &u.At, W: 18, H: 18, Color: green, Draw: sign(-1)}})
+	send()
+	send()
+	q1, ok := p.PinAt(-1)
+	if !ok {
+		t.Fatal("no sign at the place")
+	}
+	tap(q1.X+q1.W/2, q1.Y+q1.H/2)
+	if took != 1 || hit != -1 {
+		t.Errorf("a click on the sign: taken %d times, %d", took, hit)
+	}
+	p.Take = nil
+	p.Pins(nil)
+	picked = 0
 	p.Turn(Side{1, 0.5})
 	p.Fit()
 	send()

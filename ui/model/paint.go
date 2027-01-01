@@ -271,6 +271,7 @@ func (r *painter) drawRims(pass *gpu.RenderPass) (done func()) {
 type Pin struct {
 	ID     int
 	On     []Marked // it stands at one of these that is seen
+	At     *Point   // or at this place
 	W, H   float32
 	Chosen bool // above the others, and at the edge of the picture if its place is outside
 	Color  ui.RGBA
@@ -300,7 +301,9 @@ func (p *Picture) Pins(l []Pin) {
 	}
 	for _, x := range l {
 		q := pin{Pin: x, stale: true}
-		if q.spots = v.scene.spots(x.On, v.shows); len(q.spots) == 0 {
+		if x.At != nil {
+			q.spots = []Point{*x.At}
+		} else if q.spots = v.scene.spots(x.On, v.shows); len(q.spots) == 0 {
 			continue
 		}
 		if i := slices.IndexFunc(old, func(o pin) bool { return o.ID == x.ID }); i >= 0 {

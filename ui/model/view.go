@@ -787,6 +787,9 @@ func (v *view) click(button int) {
 				}
 				return
 			}
+			if v.of.Take != nil && v.of.Take(v.x, v.y) {
+				return
+			}
 			part, face := -1, -1
 			if h, ok := v.scene.surface(r, v.shows); ok {
 				part, face = int(h.part), int(h.face)
