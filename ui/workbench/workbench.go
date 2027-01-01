@@ -134,6 +134,8 @@ type Command struct {
 	// all the same. Nil says nothing.
 	Why func() string
 	Run func()
+	// Items are a menu that it opens in the main menu, in place of Run. Nil: none.
+	Items func() []MenuItem
 	// Runner offers it in the title bar's run list.
 	Runner bool
 
@@ -242,7 +244,7 @@ type Workbench struct {
 	palette   *palette
 	dialog    *dialog
 	callout   *Callout
-	spots     map[string]*ui.DivEl                // what Place finds by name, as drawn last
+	spots     map[string][]*ui.DivEl              // what Place finds by name, as drawn last
 	spotsWere map[string]dock.Rect                // where these were before
 	places    map[string]func() (dock.Rect, bool) // the program's own
 	copying   *copying                            // files into the project, from the paste to its report

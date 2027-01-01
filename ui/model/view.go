@@ -1271,7 +1271,7 @@ func (v *view) View() ui.Element {
 	return col.Children(body, foot)
 }
 
-func (v *view) button(icon, name, more string, on bool, run func()) ui.Element {
+func (v *view) button(icon, name, more string, on bool, run func()) *ui.DivEl {
 	c := v.s.Colors()
 	color := c.Icon
 	b := ui.Div().Size(26, 26).Rounded(5).JustifyCenter().ItemsCenter().HoverBg(c.Hover).PressBg(c.Press).OnClick(run).Role(ui.RoleButton, name)
@@ -1282,16 +1282,20 @@ func (v *view) button(icon, name, more string, on bool, run func()) ui.Element {
 	return v.s.Tip(b.Children(workbench.Icon(icon, 18, color)), name, more)
 }
 
+// bar has the buttons above the picture. They are places of the window by the tab's ID
+// (see workbench.Workbench.Place): model.look.ID, those for how it looks, model.check.ID,
+// those to examine it, model.own.ID, the program's, and model.panel.ID.
 func (v *view) bar(c workbench.Colors) ui.Element {
+	spot := func(name string, b *ui.DivEl) ui.Element { return v.s.Spot("model."+name+"."+v.ctx.ID, b) }
 	bar := ui.Div().Row().CrossFill().H(36).PadXY(6, 0).Gap(3).ItemsCenter().BorderBottom(1, c.Line).Children(
-		v.button("model-fit", "Fit", "F", false, v.fitAll),
-		v.button("model-views", "Look from", "0 to 6\nDrag to turn the model, with Shift or the middle button to move it", false, func() { v.s.OpenMenu(v.rect.X+30, v.rect.Y, v.viewItems()) }),
-		v.button("model-edges", "Edges", "E", v.edges, v.toggleEdges),
-		v.button("model-wire", "Triangles", "W: what the picture is made of", v.wire, v.toggleWire),
-		v.button("model-grid", "Grid", "G: on the ground, under the lowest point of the model", v.s.Switch(gridSwitch, true), v.toggleGrid),
-		v.button("model-measure", "Measure", "M: from place to place\nWithout it: click a face or edge for its size, and a second one with Ctrl for the distance or angle", v.measure, v.toggleMeasure),
-		v.button("model-section", "Section", "S: cut the model open", v.sect.on, v.toggleSection),
-		v.button("model-xray", "X-ray", "X: see through the surfaces", v.xray, v.toggleXray),
+		spot("look", v.button("model-fit", "Fit", "F", false, v.fitAll)),
+		spot("look", v.button("model-views", "Look from", "0 to 6\nDrag to turn the model, with Shift or the middle button to move it", false, func() { v.s.OpenMenu(v.rect.X+30, v.rect.Y, v.viewItems()) })),
+		spot("look", v.button("model-edges", "Edges", "E", v.edges, v.toggleEdges)),
+		spot("look", v.button("model-wire", "Triangles", "W: what the picture is made of", v.wire, v.toggleWire)),
+		spot("look", v.button("model-grid", "Grid", "G: on the ground, under the lowest point of the model", v.s.Switch(gridSwitch, true), v.toggleGrid)),
+		spot("check", v.button("model-measure", "Measure", "M: from place to place\nWithout it: click a face or edge for its size, and a second one with Ctrl for the distance or angle", v.measure, v.toggleMeasure)),
+		spot("check", v.button("model-section", "Section", "S: cut the model open", v.sect.on, v.toggleSection)),
+		spot("check", v.button("model-xray", "X-ray", "X: see through the surfaces", v.xray, v.toggleXray)),
 		ui.Div().Grow())
 	if v.tab.Buttons != nil {
 		for _, b := range v.tab.Buttons() {
@@ -1302,12 +1306,12 @@ func (v *view) bar(c workbench.Colors) ui.Element {
 			} else {
 				e.HoverBg(c.Hover).PressBg(c.Press).OnClick(b.Run).Role(ui.RoleButton, b.Label)
 			}
-			bar.Children(v.s.Tip(e.Children(v.small(b.Label, color)), b.Label, b.Tip))
+			bar.Children(spot("own", v.s.Tip(e.Children(v.small(b.Label, color)), b.Label, b.Tip)))
 		}
 		bar.Children(ui.Div().W(4))
 	}
 	return bar.Children(
-		v.button("model-panel", "Side panel", "", v.panel, func() { v.panel = !v.panel; v.s.Redraw() }))
+		spot("panel", v.button("model-panel", "Side panel", "", v.panel, func() { v.panel = !v.panel; v.s.Redraw() })))
 }
 
 // side is the panel with what is selected, the model's size and its parts.

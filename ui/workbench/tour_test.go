@@ -226,6 +226,146 @@ func TestTourShows(t *testing.T) {
 	w.place(FilesID, dock.Left)
 }
 
+// TestTourChapters: a card says its chapter and how far one is in that, and the rest of
+// a chapter can be skipped. What makes no sense now does not count.
+func TestTourChapters(t *testing.T) {
+	w := open(t, Options{})
+	in := func(chapter, title string) TourStep {
+		x := step(title, "menu")
+		x.Chapter = chapter
+		return x
+	}
+	never := in("None of it", "never")
+	never.Ready = func(*Workbench) bool { return false }
+	ends := []bool{}
+	all := []TourStep{in("The window", "a"), in("The window", "b"), in("The window", "c"), never, in("Files", "d"), in("Files", "e")}
+	w.s.StartTour(Tour{Name: "Tour", Steps: all, Ended: func(whole bool) { ends = append(ends, whole) }})
+	at := func(name string) {
+		t.Helper()
+		w.settle()
+		sits(t, w.s, name)
+		if !named(w.u, name) {
+			title, _ := w.s.Touring()
+			t.Fatalf("there is no card %q, but %q", name, title)
+		}
+	}
+	at("Tour, The window, chapter 1 of 2, 1 of 3: a")
+	w.key(0, app.KeyRight, "")
+	at("Tour, The window, chapter 1 of 2, 2 of 3: b")
+	w.press("Skip chapter")
+	at("Tour, Files, chapter 2 of 2, 1 of 2: d")
+	if named(w.u, "Skip chapter") || named(w.u, "Leave") || !named(w.u, "Skip") {
+		t.Error("the last chapter has the wrong buttons")
+	}
+	w.key(0, app.KeyLeft, "")
+	at("Tour, The window, chapter 1 of 2, 3 of 3: c")
+	w.press("Leave")
+	w.s.StartTour(Tour{Name: "Tour", Steps: all[4:], Ended: func(whole bool) { ends = append(ends, whole) }})
+	at("Tour, Files, 1 of 2: d") // one by itself
+	w.key(0, app.KeyEnter, "")
+	w.key(0, app.KeyEnter, "")
+	if w.s.tour != nil || len(ends) != 2 || ends[0] || !ends[1] {
+		t.Errorf("it ended with %v", ends)
+	}
+}
+
+// TestTourTab: a step brings a tab to the front, and the one before comes back, unless
+// the user has begun to use it.
+func TestTourTab(t *testing.T) {
+	w := open(t, Options{})
+	addDemo(t, w.s, Tool{ID: "page", Title: "Page"})
+	addDemo(t, w.s, Tool{ID: canvasID, Title: "Canvas"})
+	w.s.Open("page")
+	w.s.Open(canvasID)
+	w.frame()
+	front := func(when, want string) {
+		t.Helper()
+		w.settle()
+		if got := w.s.layout.Current().Active; got != want || w.s.Focused() != want {
+			t.Errorf("%s: %q is in front and %q has the keyboard", when, got, w.s.Focused())
+		}
+	}
+	show := func(title string) TourStep {
+		x := step(title, "foot.page", "tab.page")
+		x.Show = "page"
+		return x
+	}
+	w.s.StartTour(Tour{Name: "Tour", Steps: []TourStep{step("one", "menu"), show("two"), show("three"), step("four", "menu")}})
+	front("before", canvasID)
+	w.key(0, app.KeyRight, "")
+	front("shown", "page")
+	w.key(0, app.KeyRight, "")
+	front("shown again", "page")
+	w.key(0, app.KeyRight, "")
+	front("after", canvasID)
+	w.key(0, app.KeyLeft, "")
+	front("back", "page")
+	g := w.s.arr.Groups[0].Rect
+	w.click(g.X+20, g.Y+headerH+20)
+	w.press("Next")
+	front("used", "page")
+}
+
+// TestCommandItems: a command can open a menu of its own in the main menu.
+func TestCommandItems(t *testing.T) {
+	w := open(t, Options{Menu: []string{"test.more"}})
+	ran := ""
+	if err := w.s.AddCommand(Command{ID: "test.more", Title: "More", Run: func() { ran = "all" }, Items: func() []MenuItem {
+		return []MenuItem{{Label: "One of them", Run: func() { ran = "one" }}}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	it := w.s.commandItem("test.more")
+	if len(it.Items) != 1 {
+		t.Fatalf("it has %d entries", len(it.Items))
+	}
+	it.Items[0].Run()
+	if ran != "one" {
+		t.Errorf("it ran %q", ran)
+	}
+	if w.s.RunCommand("test.more"); ran != "all" {
+		t.Errorf("the command itself ran %q", ran)
+	}
+}
+
+// TestSpot: what a pane draws is a place while it is drawn, several of one name
+// together, and what the program works out is for the time without them.
+func TestSpot(t *testing.T) {
+	w := open(t, Options{})
+	a, b := ui.Div().Size(30, 10), ui.Div().Size(20, 10)
+	shown := true
+	w.register(Tool{ID: deskID, Title: "Desk", Open: true, New: func(c Context) (Pane, error) {
+		return &spotted{demoPane{id: c.ID, title: "Desk", s: c.Shell}, func() ui.Element {
+			if !shown {
+				return ui.Div()
+			}
+			return ui.Div().Row().Gap(5).Children(c.Shell.Spot("keys", a), c.Shell.Spot("keys", b))
+		}}, nil
+	}})
+	w.s.Open(deskID)
+	w.settle()
+	if r, ok := w.s.Place("keys"); !ok || r.W != 55 || r.H != 10 || !w.s.HasPlace("keys") {
+		t.Errorf("both are at %v, %v", r, ok)
+	}
+	w.s.SetPlace("keys", func() (dock.Rect, bool) { return dock.Rect{W: 1, H: 1}, true })
+	if r, _ := w.s.Place("keys"); r.W != 55 {
+		t.Errorf("drawn they are at %v", r)
+	}
+	shown = false
+	w.s.Redraw()
+	w.settle()
+	if r, _ := w.s.Place("keys"); r.W != 1 {
+		t.Errorf("not drawn they are at %v", r)
+	}
+}
+
+type spotted struct {
+	demoPane
+	view func() ui.Element
+}
+
+func (p *spotted) View() ui.Element { return p.view() }
+
 // TestTourFollows: the card goes along with what it points at, and to another project.
 func TestTourFollows(t *testing.T) {
 	dirs := folders(t, "alpha", "beta")
@@ -267,7 +407,8 @@ func TestTourPlaces(t *testing.T) {
 		w.s.w, w.s.h = size[0], size[1]
 		w.frame()
 		for _, name := range []string{"menu", "projects", "search", "settings", "tools", "tool." + FilesID, "tool." + ProblemsID, "tool." + chatID, "tab." + canvasID,
-			"pane." + FilesID, "pane." + canvasID, "pane." + chatID} {
+			"pane." + FilesID, "pane." + canvasID, "pane." + chatID,
+			"rail.left", "rail.right", "status", "buttons." + canvasID, "head." + canvasID, "foot." + canvasID} {
 			if !w.s.HasPlace(name) {
 				t.Errorf("there is no place %q", name)
 			}

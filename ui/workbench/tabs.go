@@ -186,19 +186,19 @@ func (s *Workbench) group(g dock.GroupBox) ui.Element {
 			r := b.Rect()
 			s.tabsMenu(g.Node.ID, r.X+r.W, r.Y+r.H+4)
 		})
-		row.Children(view, ui.Div().Grow(), b)
+		row.Children(view, ui.Div().Grow(), s.spot("buttons."+g.Active, b))
 	} else {
 		row.Children(tabs, ui.Div().Grow())
 	}
 	for _, a := range s.actions(g.Active) {
-		row.Children(s.button(a.Icon, a.Tip, 26, c.Icon, a.Run))
+		row.Children(s.spot("buttons."+g.Active, s.button(a.Icon, a.Tip, 26, c.Icon, a.Run)))
 	}
 	var more *ui.DivEl
 	more = s.button("more", "Options", 26, c.Icon, func() {
 		r := more.Rect()
 		s.OpenMenuRight(r.X+r.W, r.Y+r.H+4, s.paneMenu(g.Active))
 	})
-	row.Children(more)
+	row.Children(s.spot("buttons."+g.Active, more))
 	head := ui.Div().AnchorMode().Size(g.Rect.W, headerH-1).Children(at(row, 0, 0))
 	if f.over {
 		head.OnWheel(func(dx, dy float32) bool {
