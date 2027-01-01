@@ -61,6 +61,24 @@ func (s *Workbench) OpenMenuRight(x, y float32, items []MenuItem) {
 	s.menu.right = true
 }
 
+// OpenMenuLive is OpenMenuRight for what is still being read. items are the
+// menu's, as far as they are known. The function that it returns, for the UI
+// goroutine, asks for them again, and reports false if the menu is closed by
+// then.
+func (s *Workbench) OpenMenuLive(x, y float32, items func() []MenuItem) (again func() bool) {
+	s.OpenMenuRight(x, y, items())
+	m := s.menu
+	m.again = items
+	return func() bool {
+		if s.menu != m {
+			return false
+		}
+		m.items, m.sub, m.hl = items(), nil, -1
+		s.Redraw()
+		return true
+	}
+}
+
 func (s *Workbench) closeMenu() { s.menu, s.bar = nil, nil; s.Redraw() }
 
 func (it MenuItem) can() bool { return (it.Run != nil || len(it.Items) > 0) && !it.Disabled }

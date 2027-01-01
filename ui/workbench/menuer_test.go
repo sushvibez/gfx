@@ -34,6 +34,35 @@ func (p *sheet) Commands() []MenuItem {
 	return []MenuItem{{Label: "Count the shapes", Detail: "Shapes", Run: func() { p.ran = "count" }}, {Label: "Not now", Disabled: true, Run: func() {}}}
 }
 
+// TestMenuLive: a menu shows what has been read since it opened, unless it is
+// closed or another one is open by then.
+func TestMenuLive(t *testing.T) {
+	w := open(t, Options{Project: t.TempDir()})
+	line := "Reading…"
+	items := func() []MenuItem { return []MenuItem{{Label: line, Run: func() {}}} }
+	again := w.s.OpenMenuLive(600, 300, items)
+	w.frame()
+	if !w.node("Reading…") {
+		t.Fatal("it is not open")
+	}
+	line = "One"
+	if !again() {
+		t.Error("it is open, and says that it is not")
+	}
+	w.frame()
+	if !w.node("One") || w.node("Reading…") {
+		t.Error("it does not show what was read")
+	}
+	w.press("One")
+	if again() {
+		t.Error("it is closed, and says that it is open")
+	}
+	w.s.OpenMenu(600, 300, []MenuItem{{Label: "Another", Run: func() {}}})
+	if again(); w.s.menu.items[0].Label != "Another" {
+		t.Error("it takes another menu's place")
+	}
+}
+
 // TestPaneCommands: the command search has what is in the menus of the tab in front, and
 // its other commands.
 func TestPaneCommands(t *testing.T) {
