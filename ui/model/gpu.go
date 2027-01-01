@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"unsafe"
 
 	"github.com/sushvibez/gfx/gpu"
@@ -53,6 +54,7 @@ struct View {
   body: vec4f, ink: vec4f, mark: vec4f,
   size: vec2f, nearer: f32, wire: f32,
   half: f32, facing: f32, pixel: f32, scale: f32,
+  cut: vec4f, // what is above this plane is not drawn
 }
 @group(0) @binding(0) var<uniform> view: View;
 
@@ -112,13 +114,29 @@ fn shade(o: Out) -> vec3f {
     let dense = clamp(1.4 - max(w.x, max(w.y, w.z)) * 2.0, 0.15, 1.0);
     c = mix(c, view.ink.rgb, line * dense * view.wire);
   }
+  if (view.wire < 0.0) { // a cut: hatched, 8 pixels apart; the normal is across the lines
+    let s = dot(o.at, normalize(o.normal)) * view.scale / 8.0;
+    let w = max(fwidth(s), 1e-6);
+    let line = clamp(1.0 - (0.5 - abs(fract(s) - 0.5)) / w, 0.0, 1.0) * clamp(2.0 - 3.0 * w, 0.0, 1.0);
+    c = mix(c, view.ink.rgb, line * -view.wire);
+  }
   return c;
 }
 
-@fragment fn fs(o: Out) -> @location(0) vec4f { return vec4f(shade(o), 1.0); }
+fn gone(o: Out) -> bool { return dot(view.cut.xyz, o.at) + view.cut.w > 0.0; }
+
+@fragment fn fs(o: Out) -> @location(0) vec4f {
+  let c = shade(o);
+  if (gone(o)) { discard; }
+  return vec4f(c, 1.0);
+}
 
 // Over all that is there: view.half says how much of it.
-@fragment fn fsFaint(o: Out) -> @location(0) vec4f { return vec4f(shade(o), 1.0) * view.half; }
+@fragment fn fsFaint(o: Out) -> @location(0) vec4f {
+  let c = shade(o);
+  if (gone(o)) { discard; }
+  return vec4f(c, 1.0) * view.half;
+}
 `
 
 const lineShader = `
@@ -129,6 +147,7 @@ struct LineOut {
   @location(2) @interpolate(flat) ink: f32,
   @location(3) @interpolate(flat) a: vec3f, // the ends: pixels, and the depth
   @location(4) @interpolate(flat) b: vec3f,
+  @location(5) @interpolate(flat) over: vec2f, // how far the ends are above the cut
 }
 
 @vertex fn lineVs(@builtin(vertex_index) i: u32, @location(0) a: vec3f, @location(1) bRoom: vec4f) -> LineOut {
@@ -151,7 +170,8 @@ struct LineOut {
   o.ink = view.ink.a;
   if (view.scale > 0.0) { o.ink *= smoothstep(4.0, 16.0, bRoom.w * view.scale); }
   o.pos = vec4f(at / (view.size * 0.5), 0.5, 1.0);
-  if (o.ink < 0.01) { o.pos = vec4f(2.0, 2.0, 0.5, 1.0); }
+  o.over = vec2f(dot(view.cut.xyz, a), dot(view.cut.xyz, bRoom.xyz)) + view.cut.w;
+  if (o.ink < 0.01 || min(o.over.x, o.over.y) > 0.0) { o.pos = vec4f(2.0, 2.0, 0.5, 1.0); }
   return o;
 }
 
@@ -222,8 +242,9 @@ fn shows(at: vec2f, z: f32) -> f32 {
 @fragment fn lineFs(o: LineOut) -> @location(0) vec4f {
   let x = clamp(o.q.x, 0.0, o.n);
   var cover = clamp(0.5 + view.half - length(o.q - vec2f(x, 0.0)), 0.0, 1.0) * o.ink;
-  if (cover <= 0.0) { discard; }
-  let at = mix(o.a, o.b, x / max(o.n, 1e-6));
+  let t = x / max(o.n, 1e-6);
+  if (cover <= 0.0 || mix(o.over.x, o.over.y, t) > 0.0) { discard; }
+  let at = mix(o.a, o.b, t);
   cover *= shows(at.xy, at.z);
   if (cover <= 0.0) { discard; }
   return vec4f(view.ink.rgb * cover, cover);
@@ -259,7 +280,7 @@ fn tap(cell: vec2i, i: i32) -> f32 { return textureLoad(depths, cell + vec2i(i &
 
 const (
 	texFormat = gpu.FormatRGBA8Unorm
-	viewSize  = 128
+	viewSize  = 144
 	bufLines  = 1 << 20 // of one buffer
 )
 
@@ -309,6 +330,8 @@ type painter struct {
 	sending *scene // of which they are a part so far
 	sel     marks
 	hover   marks
+	caps    marks // what closes the parts at a cut
+	capRuns []capRun
 
 	// The view for the model, its edges, and what is selected and hovered:
 	// faces and edges.
@@ -338,6 +361,10 @@ const (
 	viewHoverEdges
 	viewPale
 	viewBare
+	viewXray
+	viewCap
+	viewCapEdges
+	viewCapSel
 	numViews
 )
 
@@ -407,6 +434,7 @@ func (r *painter) sample(n int) error {
 	}
 	again(&r.sel.mesh, viewSel)
 	again(&r.hover.mesh, viewHover)
+	again(&r.caps.mesh, viewCap)
 	return nil
 }
 
@@ -552,6 +580,8 @@ func (r *painter) dropScene() {
 	r.batches, r.lines, r.sending = nil, nil, nil
 	r.sel.release()
 	r.hover.release()
+	r.caps.release()
+	r.capRuns = nil
 	r.dropCoats()
 }
 
@@ -655,11 +685,52 @@ func (r *painter) release() {
 	*r = painter{}
 }
 
+// drawXray draws the surfaces faintly, each over the other.
+func (r *painter) drawXray(pass *gpu.RenderPass, s *scene, shows []bool) (done func()) {
+	pl := r.faint()
+	if pl == nil {
+		return func() {}
+	}
+	var binds []*gpu.BindGroup
+	pass.SetPipeline(pl)
+	at, from, n := -1, 0, 0
+	flush := func() {
+		if n > 0 {
+			pass.Draw(3*n, 1, 3*from, 0)
+		}
+		n = 0
+	}
+	for i := range s.parts {
+		count, p := len(s.m.Parts[i].Triangles), &s.parts[i]
+		if !shows[i] || count == 0 {
+			continue
+		}
+		if p.batch != at || p.first != from+n {
+			flush()
+			from = p.first
+		}
+		if p.batch != at {
+			at = p.batch
+			g := r.bindFor(pl, &r.batches[at], r.views[viewXray])
+			binds = append(binds, g)
+			pass.SetBindGroup(0, g)
+		}
+		n += count
+	}
+	flush()
+	return func() {
+		for _, g := range binds {
+			g.Release()
+		}
+	}
+}
+
 // look is how a scene is drawn.
 type look struct {
 	ground, body, ink, accent ui.RGBA
 	bare                      ui.RGBA // of lines without a surface
-	edges, wire               bool
+	edges, wire, xray         bool
+	cut                       [4]float32     // see cut.plane
 	grid                      *render.Grid3D // nil for none
 }
 
@@ -689,7 +760,8 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 	pixel := 1 / (c.scale * k * deep) // in depth
 	setTo := func(b *gpu.Buffer, ink, mark ui.RGBA, nearer, wire, half, scale float64) {
 		v := append(append(append(append([]float32{}, head...), color(l.body)...), color(ink)...), color(mark)...)
-		r.put(b, append(v, float32(r.w), float32(r.h), float32(nearer), float32(wire), float32(half*k), -1, float32(pixel), float32(scale))...)
+		v = append(v, float32(r.w), float32(r.h), float32(nearer), float32(wire), float32(half*k), -1, float32(pixel), float32(scale))
+		r.put(b, append(v, l.cut[:]...)...)
 	}
 	set := func(view int, ink, mark ui.RGBA, nearer, wire, half, scale float64) {
 		setTo(r.views[view], ink, mark, nearer, wire, half, scale)
@@ -715,6 +787,15 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 	set(viewHover, l.ink, mark(0.28), 2*step, wire, 0, 0)
 	set(viewHoverEdges, mark(1), none, off, 0, 1.2, 0)
 	set(viewPale, l.ink, ui.RGBA{R: l.body.R, G: l.body.G, B: l.body.B, A: 0.72}, 0, wire, 0, 0)
+	set(viewXray, l.ink, none, 0, wire, 0.11/k, 0)
+	if r.caps.n > 0 { // they lie in the plane itself
+		plane := l.cut
+		l.cut = [4]float32{}
+		set(viewCap, l.ink, none, 0, -0.55, 0, c.scale)
+		set(viewCapSel, l.ink, mark(0.62), step, -0.55, 0, c.scale)
+		set(viewCapEdges, l.ink, none, off, 0, 0.7, 0)
+		l.cut = plane
+	}
 
 	rims, thin := false, false
 	for i := range r.coats {
@@ -752,7 +833,7 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 	for i := range s.parts {
 		p := &s.parts[i]
 		count := len(s.m.Parts[i].Triangles)
-		if !shows[i] || count == 0 {
+		if !shows[i] || count == 0 || l.xray {
 			continue
 		}
 		dim := pale != nil && pale[i]
@@ -777,6 +858,21 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 		n += count
 	}
 	flush()
+	if r.caps.n > 0 {
+		pass.SetBindGroup(0, r.caps.mesh.bind)
+		pass.Draw(r.caps.n, 1, 0, 0)
+		var g *gpu.BindGroup
+		for _, x := range r.capRuns {
+			if x.n > 0 && slices.Contains(r.sel.parts, x.part) {
+				if g == nil {
+					g = r.bindTo(&r.caps.mesh, viewCapSel)
+					defer g.Release()
+				}
+				pass.SetBindGroup(0, g)
+				pass.Draw(x.n, 1, x.from, 0)
+			}
+		}
+	}
 	defer r.drawFills(pass, s, shows, r.tri, 0, false)()
 	for i, m := range []*marks{&r.sel, &r.hover} {
 		for _, j := range m.parts {
@@ -794,12 +890,15 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 		}
 	}
 	pass.End()
-	if !l.edges && l.grid == nil && r.sel.nLines+r.hover.nLines == 0 && !rims && !thin {
+	if !l.edges && l.grid == nil && r.sel.nLines+r.hover.nLines+r.caps.nLines == 0 && !rims && !thin && !l.xray {
 		return
 	}
 	// The ground and the edges are smooth by themselves, and look at the depths.
 	pass = enc.BeginRenderPassLoad(r.texV)
 	defer pass.End()
+	if l.xray {
+		defer r.drawXray(pass, s, shows)()
+	}
 	if thin {
 		if pl := r.faint(); pl != nil {
 			defer r.drawFills(pass, s, shows, pl, 2, true)()
@@ -845,6 +944,11 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 			}
 			some(from, n)
 		}
+	}
+	if r.caps.nLines > 0 {
+		pass.SetBindGroup(0, r.binds[viewCapEdges])
+		pass.SetVertexBuffer(0, r.caps.lines)
+		pass.Draw(6, r.caps.nLines, 0, 0)
 	}
 	if rims {
 		defer r.drawRims(pass)()

@@ -119,11 +119,17 @@ func open(t *testing.T, theme string, read func(context.Context, string, []byte,
 // openWith reads the file in the background unless sync is set.
 func openWith(t *testing.T, theme string, sync bool, read func(context.Context, string, []byte, func(string)) (*Model, error)) *window {
 	t.Helper()
+	return openOptions(t, theme, sync, Options{Read: read})
+}
+
+func openOptions(t *testing.T, theme string, sync bool, o Options) *window {
+	t.Helper()
 	w := &window{t: t, d: t.TempDir()}
 	if err := os.WriteFile(filepath.Join(w.d, "part.body"), []byte("1"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	viewer := Viewer(Options{Name: "model", Exts: []string{".body"}, Read: read})
+	o.Name, o.Exts = "model", []string{".body"}
+	viewer := Viewer(o)
 	make := viewer.New
 	viewer.New = func(d workbench.Document) (workbench.DocumentView, error) {
 		x, err := make(d)

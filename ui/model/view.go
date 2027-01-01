@@ -27,13 +27,18 @@ type Options struct {
 	// and is to give up when ctx ends. say tells the user how far it is. An
 	// error is shown as it is, so it is to be a sentence.
 	Read func(ctx context.Context, path string, data []byte, say func(string)) (*Model, error)
+	// Opened gets each tab as it opens, before its file was read. May be nil.
+	Opened func(*Tab)
 }
 
 // Viewer shows such files in the tabs of workbench.FileTool.
 func Viewer(o Options) workbench.Viewer {
 	return workbench.Viewer{Name: o.Name, Exts: o.Exts, Own: true, Limit: o.Limit, Scene3D: true,
 		New: func(d workbench.Document) (workbench.DocumentView, error) {
-			v := &view{o: o, ctx: d.Context, s: d.Shell, path: d.Path, panel: true, edges: true, hidden: map[string]bool{}, home: true}
+			v := &view{o: o, ctx: d.Context, s: d.Shell, path: d.Path, panel: true, edges: true, hidden: map[string]bool{}, closed: map[string]bool{}, step: -1, home: true}
+			if v.tab = (&Tab{v: v}); o.Opened != nil {
+				o.Opened(v.tab)
+			}
 			return v, v.Update(d.Data)
 		}}
 }
@@ -45,6 +50,8 @@ func init() {
 		"model-edges":   `<path d="M10 3L16.500 6.500V13.500L10 17L3.500 13.500V6.500Z"/>`,
 		"model-grid":    `<path d="M6 5H14L17.500 15.500H2.500ZM8.700 5L7.500 15.500M11.300 5L12.500 15.500M5 8H15M3.900 11.500H16.100"/>`,
 		"model-wire":    `<path d="M3 4L17 4L10 16ZM6.500 10L13.500 10L10 4Z"/>`,
+		"model-section": `<path d="M3.500 6.500L8 4V13.500L3.500 16ZM8 4H12.500L16.500 6.500V13L12 16H3.500M8 13.500H16M3.500 9.500L8 7M3.500 13L8 10.500"/>`,
+		"model-xray":    `<path d="M10 3L16.500 6.500V13.500L10 17L3.500 13.500V6.500ZM3.500 6.500L10 10L16.500 6.500M10 10V17M3.500 13.500L10 10.500L16.500 13.500"/>`,
 		"model-measure": `<path d="M2.500 7H17.500V13H2.500ZM5.500 7V9.500M8.500 7V10.500M11.500 7V9.500M14.500 7V10.500"/>`,
 		"model-panel":   `<path d="M3 4H17V16H3ZM12 4V16"/>`,
 		"model-eye":     `<path d="M2.500 10C5 5.800 15 5.800 17.500 10C15 14.200 5 14.200 2.500 10Z"/><circle cx="10" cy="10" r="2"/>`,
@@ -70,6 +77,7 @@ type view struct {
 	s    *workbench.Workbench
 	path string
 	of   *Picture // nil in a tab of its own
+	tab  *Tab     // nil in a Picture
 
 	stop    context.CancelFunc
 	turn    int // of reading
@@ -83,6 +91,8 @@ type view struct {
 	unit    string          // that the user has chosen
 	one     int             // the part that shows of a model whose parts are apart
 	seen    box             // of the parts that show
+	tree    []node
+	closed  map[string]bool // groups that the user has opened or closed
 
 	paint   *painter
 	rest    *time.Timer // gives back what only drawing needs
@@ -112,7 +122,12 @@ type view struct {
 
 	hover   ref
 	over    bool
-	sel     []ref // at most two
+	sel     []ref         // at most two, or the parts of a group
+	places  map[ref]Point // where they were clicked
+	step    int           // that is selected, -1 for none
+	sect    sectioner
+	capped  bool // the painter has what closes the cut
+	xray    bool
 	measure bool
 	stage   int // 1: from is set; 2: to is, too
 	from    Point
@@ -164,6 +179,9 @@ func (v *view) Update(data []byte) error {
 			if v.turn == turn {
 				v.loading = false
 				v.show(sc, err)
+				if v.tab != nil && v.tab.OnRead != nil {
+					v.tab.OnRead()
+				}
 			}
 			stop()
 		}
@@ -192,7 +210,8 @@ func (v *view) show(sc *scene, err error) {
 		was = v.key(v.one)
 	}
 	v.scene, v.fresh = sc, true
-	v.sel, v.over, v.stage, v.one = nil, false, 0, 0
+	v.sel, v.places, v.step, v.over, v.stage, v.one = nil, nil, -1, false, 0, 0
+	v.tree, sc.clear = sc.m.tree(), v.xray
 	v.coats, v.coated, v.pins = nil, false, nil
 	v.shows, v.pale = make([]bool, len(sc.m.Parts)), nil
 	for i := range sc.m.Parts {
@@ -209,7 +228,7 @@ func (v *view) show(sc *scene, err error) {
 	}
 	v.cam.yUp = sc.m.YUp
 	v.seen = v.shownBox()
-	v.touch()
+	v.section()
 }
 
 // apart reports whether the parts show one at a time.
@@ -221,10 +240,11 @@ func (v *view) turnPage(i int) {
 		return
 	}
 	v.shows[v.one], v.shows[i], v.one = false, true, i
-	v.sel, v.over, v.stage, v.what = nil, false, 0, ""
+	v.sel, v.places, v.over, v.stage, v.what = nil, nil, false, 0, ""
 	v.seen = v.shownBox()
 	v.fitAll()
-	v.touch()
+	v.section()
+	v.picked()
 }
 
 func (v *view) Close() error {
@@ -237,6 +257,9 @@ func (v *view) Close() error {
 		v.paint = nil
 	}
 	v.scene = nil
+	if v.tab != nil && v.tab.OnClose != nil {
+		v.tab.OnClose()
+	}
 	return nil
 }
 
@@ -486,7 +509,7 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 			v.s.Redraw()
 			return nil
 		}
-		v.fresh, v.dirty, v.marked, v.coated = false, true, false, false
+		v.fresh, v.dirty, v.marked, v.coated, v.capped = false, true, false, false, false
 	}
 	if c != v.colors {
 		v.colors, v.dirty = c, true
@@ -512,11 +535,15 @@ func (v *view) Encode3D(enc *gpu.CommandEncoder) error {
 		}
 		v.paint.mark(&v.paint.hover, v.scene, viewHover, over)
 	}
+	if !v.capped {
+		v.capped = true
+		v.paint.setCaps(v.scene)
+	}
 	accent := c.Accent
 	if v.of != nil && v.of.Mark.A > 0 {
 		accent = v.of.Mark
 	}
-	v.paint.draw(enc, v.scene, v.cam, k, v.shows, v.pale, look{ground: c.Panel, body: bodyColor, ink: ink(c), bare: c.Muted, accent: accent, edges: v.edges, wire: v.wire, grid: v.ground(k)})
+	v.paint.draw(enc, v.scene, v.cam, k, v.shows, v.pale, look{ground: c.Panel, body: bodyColor, ink: ink(c), bare: c.Muted, accent: accent, edges: v.edges, wire: v.wire, xray: v.xray, cut: v.scene.cut.plane(), grid: v.ground(k)})
 	v.rests()
 	return nil
 }
@@ -772,16 +799,29 @@ func (v *view) click(button int) {
 		h, ok := v.scene.pick(r, near, v.shows)
 		if !ok {
 			if !v.add {
-				v.sel = nil
-				v.touch()
+				v.unselect()
 			}
 			return
 		}
+		if v.places == nil {
+			v.places = map[ref]Point{}
+		}
+		v.places[h.ref] = h.at
 		v.choose(h.ref, v.add)
 	}
 }
 
+func (v *view) unselect() {
+	if len(v.sel) > 0 || v.step >= 0 {
+		v.sel, v.places, v.step = nil, nil, -1
+		v.picked()
+		v.touch()
+	}
+}
+
 func (v *view) choose(r ref, add bool) {
+	defer v.picked()
+	v.step = -1
 	i := slices.Index(v.sel, r)
 	switch {
 	case add && i >= 0:
@@ -795,7 +835,8 @@ func (v *view) choose(r ref, add bool) {
 }
 
 func (v *view) toggleMeasure() {
-	v.measure, v.stage, v.over, v.sel, v.what = !v.measure, 0, false, nil, ""
+	v.unselect()
+	v.measure, v.stage, v.over, v.what = !v.measure, 0, false, ""
 	v.touch()
 }
 
@@ -811,10 +852,13 @@ func (v *view) viewItems() (out []workbench.MenuItem) {
 
 func (v *view) menu() {
 	items := []workbench.MenuItem{{Label: "Fit", Keys: "F", Run: v.fitAll}, {Label: "Edges", Keys: "E", Checked: v.edges, Run: v.toggleEdges},
-		{Label: "Triangles", Keys: "W", Checked: v.wire, Run: v.toggleWire}, {Label: "Grid", Keys: "G", Checked: v.s.Switch(gridSwitch, true), Run: v.toggleGrid}, {Label: "Measure", Keys: "M", Checked: v.measure, Run: v.toggleMeasure}, {}}
+		{Label: "Triangles", Keys: "W", Checked: v.wire, Run: v.toggleWire}, {Label: "Grid", Keys: "G", Checked: v.s.Switch(gridSwitch, true), Run: v.toggleGrid}, {Label: "Measure", Keys: "M", Checked: v.measure, Run: v.toggleMeasure},
+		{Label: "Section", Keys: "S", Checked: v.sect.on, Run: v.toggleSection}, {Label: "X-ray", Keys: "X", Checked: v.xray, Run: v.toggleXray}, {}}
 	items = append(items, v.viewItems()...)
 	if v.of != nil {
-		items = slices.DeleteFunc(items, func(m workbench.MenuItem) bool { return m.Label == "Measure" })
+		items = slices.DeleteFunc(items, func(m workbench.MenuItem) bool {
+			return m.Label == "Measure" || m.Label == "Section" || m.Label == "X-ray"
+		})
 		if v.of.Menu != nil {
 			if own := v.of.Menu(); len(own) > 0 {
 				items = append(append(own, workbench.MenuItem{}), items...)
@@ -824,6 +868,11 @@ func (v *view) menu() {
 		return
 	}
 	r, near := v.under()
+	if v.tab.Menu != nil {
+		if own := v.tab.Menu(); len(own) > 0 {
+			items = append(append(own, workbench.MenuItem{}), items...)
+		}
+	}
 	if v.apart() {
 		if len(v.shows) > 1 {
 			items = append(items, workbench.MenuItem{}, workbench.MenuItem{Label: "Next part", Keys: "PgDown", Disabled: v.one+1 >= len(v.shows), Run: func() { v.turnPage(v.one + 1) }},
@@ -843,8 +892,9 @@ func (v *view) menu() {
 	v.s.OpenMenu(v.x, v.y, items)
 }
 
-// HandleKey: F to fit, the digits to look from a side, M to measure, E, W and G
-// for edges, triangles and the grid, + and -, the arrows to turn, Escape.
+// HandleKey: F to fit, the digits to look from a side, M to measure, S to cut, E,
+// W, G and X for edges, triangles, the grid and X-ray, + and -, the arrows to
+// turn, Escape.
 func (v *view) HandleKey(ev app.KeyEvent) bool {
 	if !ev.Down || ev.Ctrl || ev.Alt || v.scene == nil {
 		return false
@@ -878,9 +928,8 @@ func (v *view) HandleKey(ev app.KeyEvent) bool {
 			v.touch()
 		case v.measure:
 			v.toggleMeasure()
-		case len(v.sel) > 0:
-			v.sel = nil
-			v.touch()
+		case len(v.sel) > 0 || v.step >= 0:
+			v.unselect()
 		default:
 			return false
 		}
@@ -902,6 +951,16 @@ func (v *view) HandleKey(ev app.KeyEvent) bool {
 			v.toggleWire()
 		case 'g', 'G':
 			v.toggleGrid()
+		case 's', 'S':
+			if v.of != nil {
+				return false
+			}
+			v.toggleSection()
+		case 'x', 'X':
+			if v.of != nil {
+				return false
+			}
+			v.toggleXray()
 		case '+', '=':
 			v.zoom(1.4, v.w/2, v.h/2)
 		case '-', '_':
@@ -930,10 +989,13 @@ func (v *view) set(i int, on bool) {
 }
 
 func (v *view) changed() {
-	v.over = false
+	n := len(v.sel)
 	v.sel = slices.DeleteFunc(slices.Clone(v.sel), func(r ref) bool { return !v.shows[r.part] })
 	v.seen = v.shownBox()
-	v.touch()
+	v.section()
+	if len(v.sel) != n {
+		v.picked()
+	}
 }
 
 func (v *view) switchPart(i int) { v.set(i, !v.shows[i]); v.changed() }
@@ -1122,6 +1184,19 @@ func (v *view) Selection() string {
 		return ""
 	}
 	var out []string
+	if v.step >= 0 {
+		s := v.scene.m.Steps[v.step]
+		return strings.TrimSpace("Step " + strconv.Itoa(v.step+1) + ", " + s.Name + " " + s.What)
+	}
+	if n := len(v.sel); n > 2 {
+		for _, r := range v.sel[:min(n, 20)] {
+			out = append(out, "Part "+v.name(int(r.part)))
+		}
+		if n > 20 {
+			out = append(out, thousands(n-20)+" more parts")
+		}
+		return strings.Join(out, "\n")
+	}
 	for _, r := range v.sel {
 		title, l := v.facts(r)
 		for _, f := range l {
@@ -1174,6 +1249,14 @@ func (v *view) View() ui.Element {
 		foot.Children(v.small("Not read again: "+v.err, c.Red).Truncate())
 	}
 	col := ui.Div().Col().Grow().CrossFill().Shrink().Children(v.bar(c))
+	if v.tab != nil && v.tab.Above != nil {
+		if e := v.tab.Above(); e != nil {
+			col.Children(e)
+		}
+	}
+	if v.sect.on {
+		col.Children(v.strip(c))
+	}
 	for _, n := range []string{v.scene.m.Apart, v.scene.m.Note} {
 		if n == "" {
 			continue
@@ -1200,14 +1283,24 @@ func (v *view) button(icon, name, more string, on bool, run func()) ui.Element {
 }
 
 func (v *view) bar(c workbench.Colors) ui.Element {
-	return ui.Div().Row().CrossFill().H(36).PadXY(6, 0).Gap(3).ItemsCenter().BorderBottom(1, c.Line).Children(
+	bar := ui.Div().Row().CrossFill().H(36).PadXY(6, 0).Gap(3).ItemsCenter().BorderBottom(1, c.Line).Children(
 		v.button("model-fit", "Fit", "F", false, v.fitAll),
 		v.button("model-views", "Look from", "0 to 6\nDrag to turn the model, with Shift or the middle button to move it", false, func() { v.s.OpenMenu(v.rect.X+30, v.rect.Y, v.viewItems()) }),
 		v.button("model-edges", "Edges", "E", v.edges, v.toggleEdges),
 		v.button("model-wire", "Triangles", "W: what the picture is made of", v.wire, v.toggleWire),
 		v.button("model-grid", "Grid", "G: on the ground, under the lowest point of the model", v.s.Switch(gridSwitch, true), v.toggleGrid),
 		v.button("model-measure", "Measure", "M: from place to place\nWithout it: click a face or edge for its size, and a second one with Ctrl for the distance or angle", v.measure, v.toggleMeasure),
-		ui.Div().Grow(),
+		v.button("model-section", "Section", "S: cut the model open", v.sect.on, v.toggleSection),
+		v.button("model-xray", "X-ray", "X: see through the surfaces", v.xray, v.toggleXray),
+		ui.Div().Grow())
+	if v.tab.Buttons != nil {
+		for _, b := range v.tab.Buttons() {
+			bar.Children(v.s.Tip(ui.Div().Row().H(24).PadXY(9, 0).Rounded(5).ItemsCenter().Border(1, c.Outline).HoverBg(c.Hover).PressBg(c.Press).
+				OnClick(b.Run).Role(ui.RoleButton, b.Label).Children(v.small(b.Label, c.Text)), b.Label, b.Tip))
+		}
+		bar.Children(ui.Div().W(4))
+	}
+	return bar.Children(
 		v.button("model-panel", "Side panel", "", v.panel, func() { v.panel = !v.panel; v.s.Redraw() }))
 }
 
@@ -1223,15 +1316,21 @@ func (v *view) side(c workbench.Colors) ui.Element {
 			Access(ui.Access{Role: ui.RoleStaticText, Name: f.Name + " " + f.Value, Checked: -1, Expanded: -1}).
 			Children(ui.Div().W(74).Children(ui.Wrapped(f.Name, c.Muted, 74).SizePx(12)), ui.Wrapped(f.Value, c.Text, panelW-108).SizePx(12)))
 	}
-	chip := func(label, tip string, run func()) ui.Element {
-		return ui.Div().Row().H(22).PadXY(8, 0).Rounded(5).ItemsCenter().Border(1, c.Outline).HoverBg(c.Hover).PressBg(c.Press).
-			OnClick(run).Role(ui.RoleButton, tip).Children(v.small(label, c.Text))
-	}
-	for _, r := range v.sel {
-		title, l := v.facts(r)
-		head(title)
-		for _, f := range l {
-			fact(f)
+	chip := func(label, tip string, run func()) ui.Element { return v.chip(c, label, tip, run) }
+	if n := len(v.sel); n > 2 {
+		head(thousands(n) + " parts")
+		b := noBox
+		for _, r := range v.sel {
+			b = b.union(v.scene.parts[r.part].box)
+		}
+		fact(Fact{"Size", v.sizeOf(b)})
+	} else {
+		for _, r := range v.sel {
+			title, l := v.facts(r)
+			head(title)
+			for _, f := range l {
+				fact(f)
+			}
 		}
 	}
 	if len(v.sel) == 2 {
@@ -1291,8 +1390,12 @@ func (v *view) side(c workbench.Colors) ui.Element {
 	}
 	head("Parts")
 	// Of very many some are listed, those around the one that shows.
-	from := max(min(v.one-maxRows/2, len(m.Parts)-maxRows), 0)
-	to := min(from+maxRows, len(m.Parts))
+	rows := v.openRows()
+	if v.apart() {
+		rows = make([]int, len(m.Parts))
+	}
+	from := max(min(v.one-maxRows/2, len(rows)-maxRows), 0)
+	to := min(from+maxRows, len(rows))
 	more := func(n int, where string) {
 		if n > 0 {
 			list.Children(ui.Div().Row().H(rowH).PadXY(12, 0).ItemsCenter().Children(v.small(thousands(n)+" more "+where, c.Muted)))
@@ -1300,16 +1403,29 @@ func (v *view) side(c workbench.Colors) ui.Element {
 	}
 	more(from, "before")
 	for i := from; i < to; i++ {
-		list.Children(v.partRow(c, i))
+		if v.apart() {
+			list.Children(v.partRow(c, i, 0))
+		} else if n := v.tree[rows[i]]; n.group {
+			list.Children(v.groupRow(c, rows[i]))
+		} else {
+			list.Children(v.partRow(c, n.i, n.depth))
+		}
 	}
-	more(len(m.Parts)-to, "after")
+	more(len(rows)-to, "after")
 	if hides {
 		list.Children(ui.Div().Row().Padding(6, 12, 8, 12).Children(chip("Show all", "Show all parts", v.all)))
+	}
+	if n := len(m.Steps); n > 0 {
+		head("Steps")
+		for i := range min(n, maxRows) {
+			list.Children(v.stepRow(c, i))
+		}
+		more(n-maxRows, "after")
 	}
 	return ui.Div().Col().W(panelW).CrossFill().BorderLeft(1, c.Line).Children(list)
 }
 
-func (v *view) partRow(c workbench.Colors, i int) ui.Element {
+func (v *view) partRow(c workbench.Colors, i, depth int) ui.Element {
 	icon, color, eye, verb := "model-eye", c.Text, c.Icon, "Hide "
 	if !v.shows[i] {
 		icon, color, eye, verb = "model-hidden", c.Faint, c.Faint, "Show "
@@ -1327,7 +1443,11 @@ func (v *view) partRow(c workbench.Colors, i int) ui.Element {
 		return row.Children(ui.Div().Size(10, 10).Rounded(3).Bg(swatch), v.text(v.name(i), c.Text).Grow().Truncate())
 	}
 	whole := ref{int32(i), -1, -1}
-	row := ui.Div().Row().H(rowH).PadXY(8, 0).Gap(6).Rounded(5).ItemsCenter().Clip().HoverBg(c.Hover).
+	left := 8 + indent*float32(min(depth, 8))
+	if len(v.scene.m.Groups) > 0 {
+		left += 20 // below the groups' names
+	}
+	row := ui.Div().Row().H(rowH).Padding(0, 8, 0, left).Gap(6).Rounded(5).ItemsCenter().Clip().HoverBg(c.Hover).
 		OnClick(func() {
 			if v.shows[i] {
 				v.choose(whole, false)

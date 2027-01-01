@@ -102,7 +102,10 @@ func (s *Workbench) textless(path string) bool {
 
 // fileID is the id of the pane for a file: by its place in the project, so
 // that it is found again when the project was moved.
-func (s *Workbench) fileID(path string) string {
+func (s *Workbench) fileID(path string) string { return s.FileTab(path) }
+
+// FileTab is the ID of the tab that shows a file, whether it is open or not.
+func (s *Workbench) FileTab(path string) string {
 	if s.project != "" {
 		if rel, err := filepath.Rel(s.project, path); err == nil && filepath.IsLocal(rel) {
 			return FileID + ":" + filepath.ToSlash(rel)

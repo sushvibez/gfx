@@ -93,6 +93,20 @@ type Part struct {
 	// Model.Origin, where the mesh only comes close to it: the part's size.
 	// Without them (both are the same) the mesh says it.
 	Ends [2]Point
+	// Within is the group that it is in, counted from 1, or 0.
+	Within int
+}
+
+// Group is what some parts and other groups are listed under.
+type Group struct {
+	Name   string
+	Within int // another one that comes before it, counted from 1, or 0
+}
+
+// Step is one of those that the model was made in.
+type Step struct {
+	Name, What string
+	Off        bool // it is not done
 }
 
 // Fact is a line of text about the model.
@@ -102,6 +116,8 @@ type Fact struct{ Name, Value string }
 type Model struct {
 	Origin Point // of all points of its parts
 	Parts  []Part
+	Groups []Group
+	Steps  []Step
 	// YUp is for a file whose Y points up; else it is Z.
 	YUp bool
 	// Unit follows the lengths: "mm". "" if it is not known; the user can
@@ -200,6 +216,8 @@ type scene struct {
 	batches   []batch   // until they are on the graphics card
 	lines     []float32 // likewise: lineWords for each
 	sent      bool      // they were, and have to be built again for another time
+	cut       *cut      // nil for none
+	clear     bool      // what lies behind a face is seen through it
 }
 
 func finite(p [3]float32) bool {
@@ -217,9 +235,17 @@ func newScene(m *Model) (*scene, error) {
 	if len(m.Parts) > maxParts {
 		return nil, errors.New("It has more than 100,000 parts, which is too much to be shown.")
 	}
+	for i, g := range m.Groups {
+		if g.Within < 0 || g.Within > i {
+			return nil, errors.New("Its groups are damaged.")
+		}
+	}
 	lines := 0
 	for i := range m.Parts {
 		p := &m.Parts[i]
+		if p.Within < 0 || p.Within > len(m.Groups) {
+			return nil, errors.New("Its groups are damaged.")
+		}
 		s.triangles += len(p.Triangles)
 		for j := range p.Edges {
 			lines += len(p.Edges[j].Points)
@@ -467,11 +493,15 @@ func (s *scene) surface(r ray, shows []bool) (hit, bool) {
 			}
 			for k := c.from; k < c.to; k++ {
 				t := p.Triangles[k]
-				if d, ok := r.hits(wide(p.Points[t[0]]), wide(p.Points[t[1]]), wide(p.Points[t[2]])); ok && d < best.along {
+				if d, ok := r.hits(wide(p.Points[t[0]]), wide(p.Points[t[1]]), wide(p.Points[t[2]])); ok && d < best.along && !s.cut.gone(r.at.add(r.dir.mul(d))) {
 					best = hit{ref: ref{int32(i), c.face, -1}, along: d, tri: k}
 				}
 			}
 		}
+	}
+	// What closes the cut is the part's, and none of its faces.
+	if part, d, ok := s.cut.capAt(r); ok && d < best.along {
+		best = hit{ref: ref{int32(part), -1, -1}, along: d, tri: -1}
 	}
 	best.at = r.at.add(r.dir.mul(best.along))
 	return best, !math.IsInf(best.along, 1)
@@ -512,7 +542,7 @@ func (s *scene) pick(r ray, near float64, shows []bool) (hit, bool) {
 			pts := s.m.Parts[i].Edges[j].Points
 			for k := 1; k < len(pts); k++ {
 				at, d, along := r.nearSegment(wide(pts[k-1]), wide(pts[k]))
-				if d < best.away && (!ok || along < face.along+2*near) {
+				if d < best.away && (!ok || s.clear || along < face.along+2*near) && !s.cut.gone(at) {
 					best = close{hit{ref: ref{int32(i), -1, int32(j)}, at: at, along: along}, d}
 				}
 			}
@@ -524,7 +554,7 @@ func (s *scene) pick(r ray, near float64, shows []bool) (hit, bool) {
 	slices.SortStableFunc(edges, func(a, b close) int { return cmp.Compare(a.away, b.away) })
 	// Where a model is far away very many may be near, each hidden by another.
 	for _, e := range edges[:min(len(edges), 32)] {
-		if s.open(e.at, e.along, r.dir, shows) {
+		if s.clear || s.open(e.at, e.along, r.dir, shows) {
 			return e.hit, true
 		}
 	}
@@ -556,7 +586,7 @@ func (s *scene) snap(r ray, near float64, shows []bool) (at Point, what string, 
 				}
 				for _, t := range p.Triangles[c.from:c.to] {
 					for _, k := range t {
-						if q := wide(p.Points[k]); across(q) < best {
+						if q := wide(p.Points[k]); across(q) < best && !s.cut.gone(q) {
 							best, at, what = across(q), q, "corner"
 						}
 					}
@@ -570,19 +600,20 @@ func (s *scene) snap(r ray, near float64, shows []bool) (at Point, what string, 
 		e := &p.Edges[h.edge]
 		a, b := wide(e.Points[0]), wide(e.Points[len(e.Points)-1])
 		closed := a.dist(b) < 1e-9*(1+s.box.radius())
+		close := func(q Point) bool { return across(q) < near*1.5 && !s.cut.gone(q) }
 		switch {
-		case !closed && across(a) < near*1.5 && across(a) <= across(b):
+		case !closed && close(a) && (across(a) <= across(b) || !close(b)):
 			return a, "end", true
-		case !closed && across(b) < near*1.5:
+		case !closed && close(b):
 			return b, "end", true
 		case e.Form.Kind == Round:
 			return e.Form.At.sub(s.m.Origin), "centre", true
-		case e.Form.Kind == Straight && across(a.mid(b)) < near*1.5:
+		case e.Form.Kind == Straight && close(a.mid(b)):
 			return a.mid(b), "middle", true
 		}
 		return h.at, "on the edge", true
 	}
-	if len(p.Faces) == 0 {
+	if len(p.Faces) == 0 && h.tri >= 0 {
 		best := near * 1.5
 		for _, k := range p.Triangles[h.tri] {
 			if q := wide(p.Points[k]); across(q) < best {
