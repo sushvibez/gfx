@@ -52,6 +52,9 @@ func (p *Part) Only(faces []int) Part {
 					if p.Colors != nil {
 						out.Colors = append(out.Colors, p.Colors[k])
 					}
+					if p.Alpha != nil {
+						out.Alpha = append(out.Alpha, p.Alpha[k])
+					}
 				}
 				t[i] = n
 			}

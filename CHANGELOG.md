@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `ui/model`: parts and single faces can be seen through: `Part.Color` with an A below 1, or `Part.Alpha` for each point. Also in a section, by X-ray and in a `Picture`.
 - `ui/model`: a section across x, y or z (S) closes and hatches the parts where it cuts them, and says which are no closed bodies; X-ray (X) shows through the surfaces. Parts can be listed under groups (`Model.Groups`), and the steps that a model was made in below them (`Model.Steps`). `Options.Opened` gives a program each tab as a `Tab`, to learn what is selected and where it is in the window, and to add buttons and a strip of its own. `ui/workbench`: `FileTab` is the ID of a file's tab.
 - `ui/workbench`: a project can hold several repositories, and its folder need not be in one: the branch in the title bar, the Git menu and the Git window work with that of the file in front, of the choice in the tree or of the last use, name it, and let the user choose another. **Changed** `CompareWith` takes files of all of them.
 - `ui/workbench`: **fixed** a crash when a file changed in a repository inside the project whose own programs were not allowed.

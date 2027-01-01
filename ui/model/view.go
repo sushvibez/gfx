@@ -1439,6 +1439,7 @@ func (v *view) partRow(c workbench.Colors, i, depth int) ui.Element {
 	swatch := bodyColor
 	if p := v.scene.m.Parts[i].Color; p.A > 0 {
 		swatch = p
+		swatch.A = 1
 	}
 	if v.apart() {
 		row := ui.Div().Row().H(rowH).PadXY(8, 0).Gap(6).Rounded(5).ItemsCenter().Clip().HoverBg(c.Hover).

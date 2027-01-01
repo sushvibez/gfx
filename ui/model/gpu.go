@@ -1,10 +1,12 @@
 package model
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"unsafe"
 
 	"github.com/sushvibez/gfx/gpu"
@@ -125,9 +127,13 @@ fn shade(o: Out) -> vec3f {
 
 fn gone(o: Out) -> bool { return dot(view.cut.xyz, o.at) + view.cut.w > 0.0; }
 
+// Something is seen behind it.
+fn glassy(o: Out) -> bool { return o.color.a > 0.0 && o.color.a < 0.998; }
+
+// With a view.half what is seen through is left to fsGlass.
 @fragment fn fs(o: Out) -> @location(0) vec4f {
   let c = shade(o);
-  if (gone(o)) { discard; }
+  if (gone(o) || (view.half > 0.0 && glassy(o))) { discard; }
   return vec4f(c, 1.0);
 }
 
@@ -135,7 +141,24 @@ fn gone(o: Out) -> bool { return dot(view.cut.xyz, o.at) + view.cut.w > 0.0; }
 @fragment fn fsFaint(o: Out) -> @location(0) vec4f {
   let c = shade(o);
   if (gone(o)) { discard; }
-  return vec4f(c, 1.0) * view.half;
+  var much = view.half;
+  if (glassy(o) && view.mark.a == 0.0) { much *= o.color.a; }
+  return vec4f(c, 1.0) * much;
+}
+`
+
+// What is seen through goes over the finished picture, where nothing stands in
+// front of it: with a view.half below 0 the sides that face away, else the others.
+const glassShader = `
+@fragment fn fsGlass(o: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let c = shade(o);
+  let cell = vec2i(o.pos.xy);
+  var seen = 0.0;
+  for (var i = 0; i < own; i++) {
+    if (o.pos.z - 1e-6 <= tap(cell, i)) { seen += 1.0 / f32(own); }
+  }
+  if (gone(o) || !glassy(o) || front == (view.half < 0.0) || seen == 0.0) { discard; }
+  return vec4f(c, 1.0) * max(o.color.a, 0.7 * view.mark.a) * seen;
 }
 `
 
@@ -321,6 +344,7 @@ type painter struct {
 	tri  *gpu.RenderPipeline
 	line *gpu.RenderPipeline
 	thin *gpu.RenderPipeline // for what is seen through something, made when it is needed
+	pane *gpu.RenderPipeline // for what something is seen through, likewise and for so many samples
 	grid groundPaint
 	// What the pane has painted.
 	coats []coat
@@ -362,6 +386,7 @@ const (
 	viewPale
 	viewBare
 	viewXray
+	viewBehind // the far sides of what is seen through
 	viewCap
 	viewCapEdges
 	viewCapSel
@@ -422,6 +447,10 @@ func (r *painter) sample(n int) error {
 		r.line.Release()
 	}
 	r.tri, r.line, r.samples = tri, line, n
+	if r.pane != nil {
+		r.pane.Release()
+		r.pane = nil
+	}
 	// Each pipeline wants bind groups of its own.
 	again := func(b *gpuBatch, view int) {
 		if b.bind != nil {
@@ -454,6 +483,28 @@ func (r *painter) faint() *gpu.RenderPipeline {
 		r.thin = nil
 	}
 	return r.thin
+}
+
+// glass is the pipeline for what is seen through. It reads the depths.
+func (r *painter) glass() *gpu.RenderPipeline {
+	if r.pane != nil {
+		return r.pane
+	}
+	depths := oneSample
+	if r.samples > 1 {
+		depths = fourSamples
+	}
+	m, err := r.dev.CreateShaderModuleWGSL("model glass", viewShader+surfaceShader+strings.Replace(depths, "@binding(1)", "@binding(3)", 1)+glassShader)
+	if err != nil {
+		return nil
+	}
+	defer m.Release()
+	one := gpu.BlendComponent{Op: gpu.BlendAdd, Src: gpu.BlendOne, Dst: gpu.BlendOneMinusSrcAlpha}
+	if r.pane, err = r.dev.CreateRenderPipeline(&gpu.RenderPipelineDesc{Shader: m, VertexEntry: "vs", FragmentEntry: "fsGlass", Format: texFormat,
+		Blend: &gpu.BlendDesc{Color: one, Alpha: one}}); err != nil {
+		r.pane = nil
+	}
+	return r.pane
 }
 
 // targets makes what a picture is drawn in, if it is not there.
@@ -607,6 +658,9 @@ func (r *painter) mark(m *marks, s *scene, view int, refs []ref) {
 		// A face takes its own points only, however large the part is.
 		own := map[uint32]uint32{}
 		q := Part{Color: p.Color}
+		if q.Color.A > 0 { // what is marked is not seen through
+			q.Color.A = 1
+		}
 		for _, t := range l {
 			for _, k := range t {
 				i, ok := own[k]
@@ -681,6 +735,9 @@ func (r *painter) release() {
 	if r.thin != nil {
 		r.thin.Release()
 	}
+	if r.pane != nil {
+		r.pane.Release()
+	}
 	r.grid.release()
 	*r = painter{}
 }
@@ -718,6 +775,58 @@ func (r *painter) drawXray(pass *gpu.RenderPass, s *scene, shows []bool) (done f
 		n += count
 	}
 	flush()
+	return func() {
+		for _, g := range binds {
+			g.Release()
+		}
+	}
+}
+
+// drawGlass draws what is seen through, the farthest part first, and of each the
+// far sides before the near ones.
+func (r *painter) drawGlass(pass *gpu.RenderPass, s *scene, c camera, shows, pale []bool) (done func()) {
+	pl := r.glass()
+	if pl == nil {
+		return func() {}
+	}
+	type key struct{ batch, view int }
+	binds := map[key]*gpu.BindGroup{}
+	pass.SetPipeline(pl)
+	l := pl.BindGroupLayout(0)
+	defer l.Release()
+	draw := func(part, view int) {
+		p := &s.parts[part]
+		k := key{p.batch, view}
+		if binds[k] == nil {
+			b := &r.batches[p.batch]
+			binds[k] = r.dev.CreateBindGroup(l, gpu.BindGroupEntry{Binding: 0, Buffer: r.views[view]}, gpu.BindGroupEntry{Binding: 1, Buffer: b.verts},
+				gpu.BindGroupEntry{Binding: 2, Buffer: b.tris}, gpu.BindGroupEntry{Binding: 3, TextureView: r.depV})
+		}
+		pass.SetBindGroup(0, binds[k])
+		pass.Draw(3*len(s.m.Parts[part].Triangles), 1, 3*p.first, 0)
+	}
+	_, _, back := c.axes()
+	order := slices.Clone(s.glass)
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Compare(s.parts[a].box.center().dot(back), s.parts[b].box.center().dot(back))
+	})
+	for _, i := range order {
+		if !shows[i] || len(s.m.Parts[i].Triangles) == 0 {
+			continue
+		}
+		if pale != nil && pale[i] {
+			draw(i, viewPale)
+			continue
+		}
+		draw(i, viewBehind)
+		draw(i, viewBody)
+		if slices.Contains(r.sel.parts, i) {
+			draw(i, viewSel)
+		}
+		if slices.Contains(r.hover.parts, i) {
+			draw(i, viewHover)
+		}
+	}
 	return func() {
 		for _, g := range binds {
 			g.Release()
@@ -779,14 +888,19 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 	// and a file's edges are not quite on its faces: a pixel, or 0.05 mm in a
 	// metre, for behind a plate it has to be hidden however far away that is.
 	off := max(min(pixel, 2.5e-5), 3*step)
-	set(viewBody, l.ink, none, 0, wire, 0, 0)
-	set(viewEdges, l.ink, none, off, 0, 0.55, c.scale)
+	set(viewBody, l.ink, none, 0, wire, 1, 0)
+	set(viewBehind, l.ink, none, 0, wire, -1, 0)
+	line := l.ink
+	if l.xray { // little is left of the surfaces: it has to be seen on the ground
+		line = l.bare
+	}
+	set(viewEdges, line, none, off, 0, 0.55, c.scale)
 	set(viewBare, l.bare, none, off, 0, 0.7, c.scale)
-	set(viewSel, l.ink, mark(0.62), step, wire, 0, 0)
+	set(viewSel, l.ink, mark(0.62), step, wire, 1, 0)
 	set(viewSelEdges, mark(1), none, off, 0, 1.6, 0)
-	set(viewHover, l.ink, mark(0.28), 2*step, wire, 0, 0)
+	set(viewHover, l.ink, mark(0.28), 2*step, wire, 1, 0)
 	set(viewHoverEdges, mark(1), none, off, 0, 1.2, 0)
-	set(viewPale, l.ink, ui.RGBA{R: l.body.R, G: l.body.G, B: l.body.B, A: 0.72}, 0, wire, 0, 0)
+	set(viewPale, l.ink, ui.RGBA{R: l.body.R, G: l.body.G, B: l.body.B, A: 0.72}, 0, wire, 1, 0)
 	set(viewXray, l.ink, none, 0, wire, 0.11/k, 0)
 	if r.caps.n > 0 { // they lie in the plane itself
 		plane := l.cut
@@ -890,7 +1004,8 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 		}
 	}
 	pass.End()
-	if !l.edges && l.grid == nil && r.sel.nLines+r.hover.nLines+r.caps.nLines == 0 && !rims && !thin && !l.xray {
+	glass := len(s.glass) > 0 && !l.xray
+	if !l.edges && l.grid == nil && r.sel.nLines+r.hover.nLines+r.caps.nLines == 0 && !rims && !thin && !glass && !l.xray {
 		return
 	}
 	// The ground and the edges are smooth by themselves, and look at the depths.
@@ -909,6 +1024,9 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 		pass.SetPipeline(r.grid.pl)
 		pass.SetBindGroup(0, r.grid.bind)
 		pass.Draw(6, 1, 0, 0)
+	}
+	if glass {
+		defer r.drawGlass(pass, s, c, shows, pale)()
 	}
 	pass.SetPipeline(r.line)
 	if l.edges {

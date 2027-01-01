@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"math"
 	"slices"
 	"unsafe"
@@ -21,8 +22,8 @@ type cut struct {
 	axis int     // that it lies across: 0 to 2
 	side float64 // 1: what lies further along the axis is gone; -1: what lies before
 	at   float64 // from the model's origin
-	caps []cap2D
-	open []int // the parts that can't be closed
+	caps []cap2D // the largest first
+	open []int   // the parts that can't be closed
 }
 
 // cap2D closes a part. Its places are in the plane, along the two axes that
@@ -123,6 +124,10 @@ func (s *scene) section(axis int, side, at float64, shows []bool) *cut {
 		}
 		c.caps = append(c.caps, x)
 	}
+	// Bodies may lie in each other, as a screw does in its thread: the smaller
+	// one is seen.
+	size2 := func(x cap2D) float64 { return (x.hi[0] - x.lo[0]) * (x.hi[1] - x.lo[1]) }
+	slices.SortStableFunc(c.caps, func(a, b cap2D) int { return cmp.Compare(size2(b), size2(a)) })
 	return c
 }
 
@@ -201,7 +206,7 @@ func (c *cut) capAt(r ray) (part int, along float64, ok bool) {
 	}
 	along = (c.at - r.at.along(c.axis)) / d
 	p := c.flat(r.at.add(r.dir.mul(along)))
-	for i := range c.caps {
+	for i := range slices.Backward(c.caps) {
 		if c.caps[i].has(p) {
 			return c.caps[i].part, along, true
 		}
@@ -314,6 +319,8 @@ func (r *painter) setCaps(s *scene) {
 	}
 	var b batch
 	var lines []float32
+	// Each lies a hair over the one before.
+	hair := c.side * s.box.radius() * min(2e-5, 2e-3/float64(max(len(c.caps), 1)))
 	for i := range c.caps {
 		x := &c.caps[i]
 		color := uint32(0)
@@ -322,12 +329,12 @@ func (r *painter) setCaps(s *scene) {
 		}
 		// Across its hatching. Neighbours have it the other way.
 		h := axisPoint(c.axis, 0, math.Sqrt2/2, math.Sqrt2/2)
-		if i%2 == 1 {
+		if x.part%2 == 1 {
 			h = axisPoint(c.axis, 0, math.Sqrt2/2, -math.Sqrt2/2)
 		}
 		hatch := packNormal([3]float32{float32(h.X), float32(h.Y), float32(h.Z)}) | noNormal
 		at := func(u, v float64) [3]float32 {
-			p := axisPoint(c.axis, c.at, u, v)
+			p := axisPoint(c.axis, c.at+float64(i)*hair, u, v)
 			return [3]float32{float32(p.X), float32(p.Y), float32(p.Z)}
 		}
 		from := len(b.tris)

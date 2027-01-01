@@ -75,7 +75,7 @@ type Edge struct {
 type Part struct {
 	Name string
 	// Color is what it is drawn in; without one (A is 0) it is a colour of
-	// the window.
+	// the window. With an A below 1 it is seen through.
 	Color ui.RGBA
 	// Hidden is how it begins.
 	Hidden bool
@@ -83,6 +83,7 @@ type Part struct {
 	Points    [][3]float32 // from Model.Origin
 	Normals   [][3]float32 // one to each point, or none: it is then drawn in facets
 	Colors    [][3]uint8   // one to each point, or none
+	Alpha     []uint8      // likewise, in place of Color.A: below 255 it is seen through
 	Triangles [][3]uint32
 	// Faces hold all triangles in their order; without any the part is a
 	// bare mesh, whose corners are what can be measured.
@@ -216,6 +217,7 @@ type scene struct {
 	batches   []batch   // until they are on the graphics card
 	lines     []float32 // likewise: lineWords for each
 	sent      bool      // they were, and have to be built again for another time
+	glass     []int     // the parts of which something is seen through
 	cut       *cut      // nil for none
 	clear     bool      // what lies behind a face is seen through it
 }
@@ -258,6 +260,9 @@ func newScene(m *Model) (*scene, error) {
 		if err := s.part(i); err != nil {
 			return nil, err
 		}
+		if m.Parts[i].glassy() {
+			s.glass = append(s.glass, i)
+		}
 	}
 	s.build()
 	return s, nil
@@ -298,7 +303,7 @@ func (s *scene) part(i int) error {
 		}
 	}
 	n := uint32(len(p.Points))
-	if p.Normals != nil && len(p.Normals) != len(p.Points) || p.Colors != nil && len(p.Colors) != len(p.Points) {
+	if p.Normals != nil && len(p.Normals) != len(p.Points) || p.Colors != nil && len(p.Colors) != len(p.Points) || p.Alpha != nil && len(p.Alpha) != len(p.Points) {
 		return bad
 	}
 	for _, t := range p.Triangles {
@@ -395,10 +400,33 @@ func (s *scene) pack(p *Part, out *partScene) {
 	}
 }
 
+// glassy reports whether something of a part is seen through.
+func (p *Part) glassy() bool {
+	if p.Alpha != nil {
+		return slices.ContainsFunc(p.Alpha, func(a uint8) bool { return a < 255 })
+	}
+	return p.Color.A > 0 && p.Color.A < 254.5/255
+}
+
+// seenThrough sets how much there is of a colour. Nothing would be the window's.
+func seenThrough(color uint32, a uint8) uint32 {
+	if color == 0 && a < 255 {
+		color = packColor(uint8(bodyColor.R*255+0.5), uint8(bodyColor.G*255+0.5), uint8(bodyColor.B*255+0.5))
+	}
+	if color == 0 {
+		return 0
+	}
+	return color&0xffffff | uint32(max(a, 4))<<24
+}
+
 func appendVerts(v []uint32, p *Part) []uint32 {
 	color := uint32(0) // the window's
 	if p.Color.A > 0 {
 		color = packColor(uint8(p.Color.R*255+0.5), uint8(p.Color.G*255+0.5), uint8(p.Color.B*255+0.5))
+	}
+	whole := uint8(255)
+	if p.Color.A > 0 && p.Color.A < 1 {
+		whole = uint8(p.Color.A*255 + 0.5)
 	}
 	for i, q := range p.Points {
 		n, c := uint32(noNormal), color
@@ -408,6 +436,11 @@ func appendVerts(v []uint32, p *Part) []uint32 {
 		if p.Colors != nil {
 			c = packColor(p.Colors[i][0], p.Colors[i][1], p.Colors[i][2])
 		}
+		a := whole
+		if p.Alpha != nil {
+			a = p.Alpha[i]
+		}
+		c = seenThrough(c, a)
 		v = append(v, math.Float32bits(q[0]), math.Float32bits(q[1]), math.Float32bits(q[2]), n, c)
 	}
 	return v
