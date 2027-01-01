@@ -1295,8 +1295,14 @@ func (v *view) bar(c workbench.Colors) ui.Element {
 		ui.Div().Grow())
 	if v.tab.Buttons != nil {
 		for _, b := range v.tab.Buttons() {
-			bar.Children(v.s.Tip(ui.Div().Row().H(24).PadXY(9, 0).Rounded(5).ItemsCenter().Border(1, c.Outline).HoverBg(c.Hover).PressBg(c.Press).
-				OnClick(b.Run).Role(ui.RoleButton, b.Label).Children(v.small(b.Label, c.Text)), b.Label, b.Tip))
+			e, color := ui.Div().Row().H(24).PadXY(9, 0).Rounded(5).ItemsCenter().Border(1, c.Outline), c.Text
+			if b.Off {
+				color = c.Faint
+				e.Access(ui.Access{Role: ui.RoleButton, Name: b.Label, Description: b.Tip, Disabled: true, Checked: -1, Expanded: -1})
+			} else {
+				e.HoverBg(c.Hover).PressBg(c.Press).OnClick(b.Run).Role(ui.RoleButton, b.Label)
+			}
+			bar.Children(v.s.Tip(e.Children(v.small(b.Label, color)), b.Label, b.Tip))
 		}
 		bar.Children(ui.Div().W(4))
 	}

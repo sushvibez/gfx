@@ -213,7 +213,7 @@ func (s *Workbench) dialogView() ui.Element {
 		box.Children(d.more(w - 36))
 	}
 	if d.wrong != "" {
-		box.Children(ui.Wrapped(d.wrong, c.Red, w-36).SizePx(fontPx))
+		box.Children(ui.Div().Role(ui.RoleStaticText, d.wrong).Children(ui.Wrapped(d.wrong, c.Red, w-36).SizePx(fontPx)))
 	}
 	filled := func(label string, run func()) *ui.DivEl {
 		return ui.Div().Row().H(28).PadXY(14, 0).Rounded(5).ItemsCenter().Bg(c.Accent).OnClick(run).

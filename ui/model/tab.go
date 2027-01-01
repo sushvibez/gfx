@@ -28,10 +28,11 @@ type Tab struct {
 	OnClose func()
 }
 
-// Button is one with words in it.
+// Button is one with words in it. One that is Off is grey; its Tip may say why.
 type Button struct {
 	Label, Tip string
 	Run        func()
+	Off        bool
 }
 
 // Pick is a thing that is selected: a part, one of its faces or edges, or a
