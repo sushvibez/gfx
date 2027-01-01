@@ -43,6 +43,8 @@ func (s *Workbench) branchText() (label, tip string) {
 		of = " of " + repo
 	}
 	switch {
+	case s.project == "":
+		return "", ""
 	case dir == "":
 		return strconv.Itoa(len(s.repoDirs())) + " repositories", "Choose the repository to work with"
 	case name == "" && many: // it is being read, or is not to be

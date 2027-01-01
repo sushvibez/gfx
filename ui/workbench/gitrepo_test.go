@@ -443,6 +443,16 @@ func TestBranchByItself(t *testing.T) {
 	x.works("inside, later", "deep/motor", "square")
 }
 
+// TestNoRepoWithoutProject: a window without a project names no repository.
+func TestNoRepoWithoutProject(t *testing.T) {
+	w := watching(t, Options{})
+	w.register(GitTool())
+	w.ready()
+	if label, _ := w.s.branchText(); label != "" {
+		t.Errorf("without a project it says %q", label)
+	}
+}
+
 // TestRepoLater:one that is made or cloned, moved in, and taken away.
 func TestRepoLater(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {

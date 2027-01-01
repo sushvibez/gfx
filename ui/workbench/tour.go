@@ -75,7 +75,7 @@ const (
 func (s *Workbench) StartTour(t Tour) bool {
 	s.leaveStep()
 	s.tour = nil
-	x := &touring{Tour: t, at: -1, wb: s, keys: true}
+	x := &touring{Tour: t, at: -1, wb: s, keys: true, button: -1}
 	first := x.next(s, -1, 1)
 	if first < 0 {
 		return false
