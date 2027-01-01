@@ -53,6 +53,12 @@ func frame(uri, more string) string {
 	"buffers":[{"byteLength":132,"uri":"` + uri + `"}]}`
 }
 
+// glass is the frame with a block that is seen through.
+func glass(uri string, alpha float64) string {
+	return strings.Replace(frame(uri, ""), `{"pbrMetallicRoughness":{"baseColorFactor":[0.8,0.25,0.03,1]}}`,
+		fmt.Sprintf(`{"alphaMode":"BLEND","pbrMetallicRoughness":{"baseColorFactor":[0.8,0.25,0.03,%g]}}`, alpha), 1)
+}
+
 // ball is a PLY file: a bumpy ball in colours, of 40 x 40 x 40 or a bit more.
 func ball() string {
 	const n, k = 48, 96
@@ -90,6 +96,12 @@ func TestModels(t *testing.T) {
 	}
 	if !slices.Equal(m.Missing, []string{"Movements: the model shows at rest", "What the extension XX_odd adds"}) {
 		t.Errorf("%q", m.Missing)
+	}
+	if m, err = parse(t, "glass.gltf", glass(embedded(), 0)); err != nil {
+		t.Fatal(err)
+	}
+	if a := m.Parts[1].Alpha; m.Parts[0].Alpha != nil || len(a) == 0 || a[0] != faint || len(m.Missing) != 0 {
+		t.Errorf("what is seen through: %v, %v, missing %q", m.Parts[0].Alpha, a, m.Missing)
 	}
 	if m, err = parse(t, "Scan.PLY", ball()); err != nil {
 		t.Fatal(err)
@@ -214,7 +226,7 @@ func TestViewer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string]string{"frame.gltf": frame("frame.bin", ""), "frame.bin": string(box()), "scan.ply": scan, "far.gltf": frame("../frame.bin", ""), "biped.glb": string(biped)} {
+	for name, data := range map[string]string{"frame.gltf": frame("frame.bin", ""), "frame.bin": string(box()), "glass.gltf": glass("frame.bin", 0.35), "scan.ply": scan, "far.gltf": frame("../frame.bin", ""), "biped.glb": string(biped)} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -255,6 +267,8 @@ func TestViewer(t *testing.T) {
 	}
 	show("frame.gltf", "mesh-gltf-dark", "dark", "Size 120 x 40 x 80 mm", "Triangles 24", "Hide Plate", "Hide Block", "Unit Metres in the file")
 	show("frame.gltf", "mesh-gltf-light", "light")
+	show("glass.gltf", "mesh-glass-dark", "dark", "Hide Block")
+	show("glass.gltf", "mesh-glass-light", "light")
 	show("scan.ply", "mesh-ply-dark", "dark", "Triangles 9,216", "Hide scan", "Unit The file names no unit")
 	draw(app.KeyEvent{Down: true, Rune: 'w'})
 	show("scan.ply", "mesh-ply-wire-light", "light")

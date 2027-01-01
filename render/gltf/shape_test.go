@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -109,7 +110,7 @@ func TestShapeColours(t *testing.T) {
 		{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":3},"indices":1}]},
 		{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":1}]}],
 		"materials":[{"alphaMode":"BLEND","pbrMetallicRoughness":{"baseColorFactor":[1,0.5,0,0.5]}},{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}]`)
-	if len(s.Bodies) != 4 || !s.Textures || !s.Transparent {
+	if len(s.Bodies) != 4 || !s.Textures {
 		t.Fatalf("%+v", s)
 	}
 	orange := [3]uint8{255, 188, 0} // 0.5 in linear light
@@ -124,6 +125,22 @@ func TestShapeColours(t *testing.T) {
 	}
 	if b := s.Bodies[3]; b.Color != nil || b.Colors != nil {
 		t.Errorf("a picture's colour: %+v", b)
+	}
+	half, all := []uint8{128, 128, 128, 128}, []uint8{255, 255, 255, 255}
+	for i, want := range [][]uint8{half, slices.Concat(half, all), nil, nil} {
+		if got := s.Bodies[i].Alpha; !slices.Equal(got, want) {
+			t.Errorf("body %d: there is %v of it, want %v", i, got, want)
+		}
+	}
+	// Only a material that blends is seen through, and points without an alpha are not.
+	s = shapeOf(t, `"nodes":[{"mesh":0},{"mesh":1}],"meshes":[
+		{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":3},"indices":1,"material":0}]},
+		{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":3},"indices":1,"material":1}]}],
+		"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,1,1,0.5]}},{"alphaMode":"BLEND"}]`)
+	for i, b := range s.Bodies {
+		if b.Alpha != nil {
+			t.Errorf("body %d is seen through: %v", i, b.Alpha)
+		}
 	}
 }
 

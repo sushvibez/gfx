@@ -19,12 +19,11 @@ type Shape struct {
 	Bodies []Body
 
 	// What the file has and the bodies do not.
-	Textures    bool // of the base colour; other maps are not told
-	Transparent bool
-	Moves       bool // animations or morph targets
-	Lines       int  // primitives of lines or points
-	Instances   int  // nodes that EXT_mesh_gpu_instancing repeats, shown once
-	Unknown     []string
+	Textures  bool // of the base colour; other maps are not told
+	Moves     bool // animations or morph targets
+	Lines     int  // primitives of lines or points
+	Instances int  // nodes that EXT_mesh_gpu_instancing repeats, shown once
+	Unknown   []string
 	// Broken says which meshes were left out, and why: the first few.
 	Broken []string
 	// Left is how many were.
@@ -38,6 +37,7 @@ type Body struct {
 	Normals   [][3]float32 // nil for none; one that is zero is not known
 	Color     *[3]uint8    // sRGB, nil for none
 	Colors    [][3]uint8   // one to each point where they differ, else nil
+	Alpha     []uint8      // one to each point if something is seen through, else nil
 	Triangles [][3]uint32
 }
 
@@ -445,6 +445,7 @@ func (r *shaper) prim(mesh, k int) (out rawPrim, err error) {
 		}
 		out.colors = make([][4]float32, len(from))
 		for i, v := range from {
+			out.colors[i][3] = 1
 			copy(out.colors[i][:w], f[w*int(v):])
 		}
 	}
@@ -478,6 +479,9 @@ func (r *shaper) prim(mesh, k int) (out rawPrim, err error) {
 	return out, nil
 }
 
+// opaque stands for the alpha of a material that has none, whatever its points say.
+const opaque = 2
+
 // material is the colour of one, nil for none of its own.
 func (r *shaper) material(i *int) *[4]float32 {
 	if i == nil || *i < 0 || *i >= len(r.p.j.Materials) {
@@ -497,12 +501,12 @@ func (r *shaper) material(i *int) *[4]float32 {
 		}
 		picture = m.Extensions.SpecGloss.DiffuseTexture != nil
 	}
-	if m.AlphaMode == "BLEND" && c[3] < 1 {
-		r.out.Transparent = true
+	if m.AlphaMode != "BLEND" {
+		c[3] = opaque
 	}
 	if picture {
 		r.out.Textures = true
-		if c[0] == 1 && c[1] == 1 && c[2] == 1 {
+		if c[0] == 1 && c[1] == 1 && c[2] == 1 && c[3] >= 1 {
 			return nil // the picture is all there is to say about it
 		}
 	}
@@ -543,12 +547,18 @@ func (r *shaper) place(s shownNode) error {
 	if err != nil {
 		return err
 	}
-	points, tris, normals, mixed := 0, 0, false, false
+	points, tris, normals, mixed, clear := 0, 0, false, false, false
 	for i := range m.prims {
 		q := &m.prims[i]
 		points, tris = points+len(q.points), tris+len(q.tris)
 		normals = normals || q.normals != nil
 		mixed = mixed || q.colors != nil || !same(q.color, m.prims[0].color)
+		for k := 0; k < len(q.points) && !clear; k++ {
+			clear = q.alphaOf(k) < 255
+			if q.colors == nil {
+				break // all are as the first
+			}
+		}
 	}
 	if tris == 0 {
 		return nil
@@ -610,6 +620,9 @@ func (r *shaper) place(s shownNode) error {
 			if mixed {
 				b.Colors = append(b.Colors, q.colorOf(k))
 			}
+			if clear {
+				b.Alpha = append(b.Alpha, q.alphaOf(k))
+			}
 		}
 		for _, t := range q.tris {
 			if mirrors {
@@ -641,6 +654,24 @@ func (q *rawPrim) colorOf(i int) [3]uint8 {
 		}
 	}
 	return [3]uint8{srgb(c[0]), srgb(c[1]), srgb(c[2])}
+}
+
+// alphaOf is how much of a point's colour there is: 255 unless its material blends.
+func (q *rawPrim) alphaOf(i int) uint8 {
+	if q.color == nil || q.color[3] == opaque {
+		return 255
+	}
+	a := q.color[3]
+	if q.colors != nil {
+		a *= q.colors[i][3]
+	}
+	switch {
+	case !(a > 0):
+		return 0
+	case a >= 1:
+		return 255
+	}
+	return uint8(a*255 + 0.5)
 }
 
 // srgb is a linear value as a screen has it.

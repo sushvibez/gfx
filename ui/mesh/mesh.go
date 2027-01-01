@@ -49,6 +49,10 @@ func read(ctx context.Context, path string, data []byte, _ func(string)) (*model
 
 // ---- glTF -------------------------------------------------------------------
 
+// faint is the least that is left of what is seen through: nobody could click what can't
+// be seen.
+const faint = 13
+
 func readGLTF(ctx context.Context, path string, data []byte) (*model.Model, error) {
 	f := &folder{dir: filepath.Dir(path), left: maxFile, had: map[string][]byte{}}
 	defer f.close()
@@ -77,7 +81,10 @@ func readGLTF(ctx context.Context, path string, data []byte) (*model.Model, erro
 				b.Points[j][c] *= mm
 			}
 		}
-		p := model.Part{Name: plain(b.Name, 80), Points: b.Points, Normals: b.Normals, Colors: b.Colors, Triangles: b.Triangles}
+		for j := range b.Alpha {
+			b.Alpha[j] = max(b.Alpha[j], faint)
+		}
+		p := model.Part{Name: plain(b.Name, 80), Points: b.Points, Normals: b.Normals, Colors: b.Colors, Alpha: b.Alpha, Triangles: b.Triangles}
 		if c := b.Color; c != nil {
 			p.Color = ui.RGB(uint32(c[0])<<16 | uint32(c[1])<<8 | uint32(c[2]))
 		}
@@ -100,9 +107,6 @@ func readGLTF(ctx context.Context, path string, data []byte) (*model.Model, erro
 	}
 	if s.Textures {
 		m.Missing = append(m.Missing, "Pictures on the surfaces (textures)")
-	}
-	if s.Transparent {
-		m.Missing = append(m.Missing, "Transparency: such parts show as solid")
 	}
 	if s.Moves {
 		m.Missing = append(m.Missing, "Movements: the model shows at rest")
