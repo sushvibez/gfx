@@ -51,6 +51,9 @@ func (p *Picture) Under(x, y float32) (Pick, bool) {
 	return Pick{Part: int(h.part), Face: int(h.face), Edge: int(h.edge), Step: -1, At: h.at, Placed: true}, true
 }
 
+// Pointer is where the pointer is in the window, for what Menu offers there.
+func (p *Picture) Pointer() (x, y float32) { return p.v.x, p.v.y }
+
 // Ready is a model made ready to be shown.
 type Ready struct{ s *scene }
 

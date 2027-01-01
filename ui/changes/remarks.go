@@ -68,9 +68,18 @@ type Remark struct {
 	Name  string // Letters
 	Title string // the place
 	Text  string
+	More  []Said // what was said about it since
 	State string
 	Quiet bool // it is over
 	Waits bool // for the user
+}
+
+// Said is something that somebody has said about a remark.
+type Said struct{ Who, Text string }
+
+func (r Remark) same(o Remark) bool {
+	return r.ID == o.ID && r.Name == o.Name && r.Title == o.Title && r.Text == o.Text && r.State == o.State && r.Quiet == o.Quiet && r.Waits == o.Waits &&
+		slices.Equal(r.More, o.More)
 }
 
 // Remarks is the part of the panel below the changes.
@@ -93,7 +102,7 @@ type Remarks struct {
 
 // SetRows sets what is listed.
 func (l *Remarks) SetRows(rows []Remark) {
-	if !slices.Equal(rows, l.rows) {
+	if !slices.EqualFunc(rows, l.rows, Remark.same) {
 		l.rows = rows
 		l.list.ResetRows()
 	}
@@ -151,11 +160,19 @@ func (l *Remarks) View(s *workbench.Workbench, room float32) ui.Element {
 
 // high is about how high a row is; the list measures it.
 func (r *Remark) high() float32 {
-	lines := min((len([]rune(r.Text))+39)/40, maxLines)
-	return 8 + 18 + float32(lines)*18 + 17
+	lines := func(s string, most int) float32 { return float32(min((len([]rune(s))+39)/40, most)) * 18 }
+	h := 8 + 18 + lines(r.Text, maxLines) + 17
+	for _, m := range r.last() {
+		h += 18 + lines(m.Text, maxMore)
+	}
+	return h
 }
 
-const maxLines = 4
+// last is what the list shows of More; the rest is behind a click.
+func (r *Remark) last() []Said { return r.More[max(0, len(r.More)-3):] }
+
+// maxLines is how much of a remark the list shows, maxMore of what was said since.
+const maxLines, maxMore = 4, 3
 
 func (l *Remarks) row(c workbench.Colors, r *Remark) ui.Element {
 	id := r.ID
@@ -170,6 +187,11 @@ func (l *Remarks) row(c workbench.Colors, r *Remark) ui.Element {
 	if r.Text != "" {
 		lines.Children(ui.Wrapped(r.Text, text, Width-64).SizePx(13).Lines(maxLines))
 	}
+	said := r.Text
+	for _, m := range r.last() {
+		lines.Children(ui.Text(m.Who, c.Faint).SizePx(12).Truncate(), ui.Wrapped(m.Text, text, Width-64).SizePx(13).Lines(maxMore))
+		said += "\n" + m.Who + ": " + m.Text
+	}
 	lines.Children(ui.Text(r.State, state).SizePx(12).Truncate())
 	row := ui.Div().Row().CrossFill().PadXY(10, 4).Gap(10).HoverBg(c.Hover).
 		OnClick(func() {
@@ -177,7 +199,7 @@ func (l *Remarks) row(c workbench.Colors, r *Remark) ui.Element {
 				l.Choose(id)
 			}
 		}).
-		Access(ui.Access{Role: ui.RoleListItem, Name: r.Name + ": " + r.Title, Description: r.Text, Value: r.State, Selected: id == l.Chosen, Checked: -1, Expanded: -1})
+		Access(ui.Access{Role: ui.RoleListItem, Name: r.Name + ": " + r.Title, Description: said, Value: r.State, Selected: id == l.Chosen, Checked: -1, Expanded: -1})
 	if id == l.Chosen {
 		row.Bg(c.RowFocus)
 	}

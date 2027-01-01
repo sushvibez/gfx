@@ -24,6 +24,17 @@ func TestRemarkRows(t *testing.T) {
 	if &l.rows[0] != was {
 		t.Error("they were set again")
 	}
+	more := rows[0]
+	for _, s := range []string{"one", "two", "three", "four"} {
+		more.More = append(more.More, Said{"Somebody", s})
+	}
+	l.SetRows([]Remark{more})
+	if len(l.rows[0].More) != 4 || l.rows[0].high() <= rows[0].high() {
+		t.Error("what was said since is not in the row")
+	}
+	if last := more.last(); len(last) != 3 || last[2].Text != "four" {
+		t.Errorf("the list shows %v", last)
+	}
 	if l.Button() != (ui.Rect{}) {
 		t.Error("a button that was never drawn has a place")
 	}
