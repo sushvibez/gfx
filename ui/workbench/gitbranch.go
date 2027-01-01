@@ -80,7 +80,7 @@ func (s *Workbench) branchPill(pill func(tip string, open func(x, y float32), el
 		most = pillText
 	}
 	label = s.elide(label, most)
-	s.gitPill = pill(tip, s.openBranchMenu, Icon("git", 16, s.colors.Muted), s.text(label, s.colors.Text), Icon("down", 16, s.colors.Muted))
+	s.gitPill = pill(tip, s.openBranchMenu, s.branchParts(label)...)
 	return s.tip(s.gitPill, tip), s.textWidth(label)
 }
 

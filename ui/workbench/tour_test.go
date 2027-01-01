@@ -330,6 +330,46 @@ func TestCommandItems(t *testing.T) {
 
 // TestSpot: what a pane draws is a place while it is drawn, several of one name
 // together, and what the program works out is for the time without them.
+// TestTourButtons: a card's picture of buttons is no more than that: a click on it does
+// nothing, and a screen reader has one name for it. It has room in the smallest window.
+func TestTourButtons(t *testing.T) {
+	w := open(t, Options{})
+	pale := func(l []Look) []Look { l[0].Pale = true; return l }
+	x := step("The list", "menu")
+	x.Picture = func(s *Workbench) *ui.DivEl {
+		return s.ButtonPicture("The buttons above it", append(pale(s.Faces(FilesButtons...)), Look{El: s.BranchLook("dimmer")})...)
+	}
+	none := step("Nothing to show", "menu")
+	none.Picture = func(*Workbench) *ui.DivEl { return nil }
+	w.s.StartTour(Tour{Name: "Tour", Steps: []TourStep{x, none}})
+	w.settle()
+	sits(t, w.s, "with a picture")
+	var n *ui.AccessNode
+	var find func(*ui.AccessNode)
+	find = func(x *ui.AccessNode) {
+		if x.Name == "The buttons above it" {
+			n = x
+		}
+		for _, c := range x.Children {
+			find(c)
+		}
+	}
+	find(w.u.AccessTree())
+	if n == nil || n.Role != ui.RoleImage || len(n.Children) != 0 || n.Focusable || n.Bounds.H < 40 {
+		t.Fatalf("the picture is %+v", n)
+	}
+	high := w.s.tour.rect.H
+	w.press("The buttons above it")
+	if title, _ := w.s.Touring(); title != "The list" {
+		t.Errorf("a click on it leads to %q", title)
+	}
+	w.s.tourNext()
+	w.settle()
+	if h := w.s.tour.rect.H; h > high-40 {
+		t.Errorf("without a picture the card is %v high, with one %v", h, high)
+	}
+}
+
 func TestSpot(t *testing.T) {
 	w := open(t, Options{})
 	a, b := ui.Div().Size(30, 10), ui.Div().Size(20, 10)

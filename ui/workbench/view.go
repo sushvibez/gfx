@@ -200,8 +200,7 @@ func (s *Workbench) titleBar() ui.Element {
 	c := s.colors
 	chev := func() ui.Element { return Icon("down", 16, c.Muted) }
 	pill := func(tip string, open func(x, y float32), els ...ui.Element) *ui.DivEl {
-		b := ui.Div().Row().H(railBtn).Padding(0, 6, 0, 8).Gap(6).Rounded(6).ItemsCenter().
-			HoverBg(c.Hover).PressBg(c.Press).Role(ui.RoleButton, tip).Children(els...)
+		b := pillLook().HoverBg(c.Hover).PressBg(c.Press).Role(ui.RoleButton, tip).Children(els...)
 		return b.OnClick(func() { r := b.Rect(); open(r.X, r.Y+r.H+4) })
 	}
 

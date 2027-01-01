@@ -115,6 +115,9 @@ type Access struct {
 	Selected bool
 	Disabled bool
 	Level    int // a tree item's depth (1 at the top), 0 elsewhere
+	// Whole: the name says it all, and what is inside is not listed (a picture that
+	// is drawn with elements).
+	Whole bool
 }
 
 // accessible is an element that describes itself.
@@ -172,6 +175,9 @@ func (u *UI) AccessTree() *AccessNode {
 				n.Focusable = f.isFocusable()
 			}
 			into.Children = append(into.Children, n)
+			if a.Whole {
+				return
+			}
 			fromContent := nameFromContent(n.Role)
 			for _, c := range Children(e) {
 				walk(c, n, fromContent)

@@ -35,7 +35,10 @@ type TourStep struct {
 	Title, Text string
 	// Words are in place of Text, if they depend on how things are. Nil: Text.
 	Words func(*Workbench) string
-	Mark  string // a word before the title ("New"), "" for none
+	// Picture is shown below the text, such as of what is not in sight now (see
+	// ButtonPicture). Nil, and what gives nil: none.
+	Picture func(*Workbench) *ui.DivEl
+	Mark    string // a word before the title ("New"), "" for none
 	// At are the places it is about (see Place). It points at the first one that is in
 	// sight and leaves room for the card; a large one is best followed by a small one.
 	// A tool whose icon has no room is the button with all of them.
@@ -432,7 +435,17 @@ func (s *Workbench) tourSize() (w, h float32) {
 	if t.at >= 0 && t.Steps[t.at].Chapter != "" {
 		h += 18 + 10
 	}
+	if t.picture(s) != nil {
+		h += 60 + 10
+	}
 	return w, h
+}
+
+func (t *touring) picture(s *Workbench) *ui.DivEl {
+	if t.at < 0 || t.Steps[t.at].Picture == nil {
+		return nil
+	}
+	return t.Steps[t.at].Picture(s)
 }
 
 func (t *touring) words(s *Workbench) string {
@@ -528,6 +541,9 @@ func (s *Workbench) tourCard(w float32) *ui.DivEl {
 		head.Children(s.text(of, c.Muted))
 	}
 	box.Children(head, ui.Div().W(in).Role(ui.RoleStaticText, words).Children(ui.Wrapped(words, c.Text, in).SizePx(fontPx)))
+	if p := t.picture(s); p != nil {
+		box.Children(p.W(in))
+	}
 
 	t.runs = t.runs[:0]
 	main := -1

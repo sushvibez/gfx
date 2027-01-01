@@ -421,17 +421,20 @@ func (f *files) Actions() []Action {
 		return nil
 	}
 	acts := []Action{}
+	add := func(x Face, run func()) { acts = append(acts, Action{x.Icon, x.Name, run}) }
 	if f.Shell.git.marks != nil || len(f.Shell.inner.list) > 0 {
-		acts = append(acts, Action{"info", "What the Git marks mean", f.Shell.openLegend})
+		add(FilesButtons[0], f.Shell.openLegend)
 	}
-	return append(acts, []Action{{"collapse", "Collapse all", f.collapse}, {"refresh", "Refresh", func() {
+	add(FilesButtons[1], f.collapse)
+	add(FilesButtons[2], func() {
 		f.refresh()
 		if f.Shell.git.read {
 			f.Shell.refreshGit()
 			f.Shell.innerAll()
 			f.Shell.findRepos()
 		}
-	}}}...)
+	})
+	return acts
 }
 
 func (f *files) View() ui.Element {
