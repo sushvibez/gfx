@@ -105,6 +105,25 @@ func (s *Workbench) Touring() (title string, on bool) {
 	}
 }
 
+// TourAt is where the card is, as drawn last, and what it points at; ok is false when
+// that is nothing. A program's tests can ask it about the program's own steps.
+func (s *Workbench) TourAt() (card, thing dock.Rect, ok bool) {
+	if s.tour == nil {
+		return dock.Rect{}, dock.Rect{}, false
+	}
+	return s.tour.rect, s.tour.target, s.tour.placed
+}
+
+// CommandText is a command's title and its shortcut as the user has it ("" for
+// none), for a text that names it.
+func (s *Workbench) CommandText(id string) (title, keys string, ok bool) {
+	c := s.commands[id]
+	if c == nil {
+		return "", "", false
+	}
+	return c.name(), s.keymap.Text(id), true
+}
+
 func (s *Workbench) endTour(whole bool) {
 	t := s.tour
 	if t == nil {
