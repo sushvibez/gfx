@@ -103,6 +103,7 @@ type Window struct {
 	inFront bool // the window has the keyboard
 	away    bool // see Hide
 	button  *TitleButton
+	note    *TitleNote
 	used    time.Time // the last of the projects' times
 	saved   time.Time // when they were last written
 	putOff  int       // how often Repack has found the graphics card busy, in a row
@@ -191,6 +192,7 @@ type openProject struct {
 type shared struct {
 	recent []string
 	win    *Window // nil for a workbench by itself
+	tour   *touring
 	// clip is what was copied in a file tree; see ownClip.
 	clip struct {
 		paths []string

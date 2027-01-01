@@ -202,6 +202,9 @@ more methods:
 |---|---|
 | `ListPane`, `Row` | a list or tree with selection, arrow keys and context menus: embed `NewListPane`'s result, set `Rows.Build`, write `View` |
 | `Workbench.Empty`, `Say`, `Ask`, `OpenMenu`, `Colors`, `Icon` | what a pane needs to look like the frame around it |
+| `Workbench.StartTour`, `Touring`, `Tour`, `TourStep`, `TourOffer` | cards that show the user round the window, one after the other, each beside the place it is about, which it never covers. The window stays usable; the tour goes along to another project. Next, Back, Skip and a command of the step, all by keyboard too; Escape ends it |
+| `Workbench.Place`, `SetPlace`, `HasPlace` | the places of the window by name: `menu`, `projects`, `branch`, `tool.ID`, `tab.ID`, `pane.ID` and others (`place.go`), and the program's own |
+| `Window.SetTitleNote` | a quiet button with an x in the title bar that tells of something and waits, beside `SetTitleButton` |
 | `Workbench.OpenCallout`, `Callout`, `CloseCallout` | a small box beside something in a pane, such as a field about what is selected: it moves along, stays in the room it is given and covers the thing only where there is no other place. The rest of the window stays usable; Escape closes it |
 | `Workbench.Post` | hands work from any goroutine to the UI goroutine, at once |
 | `Tool.Keeper` | unsaved work: Save, Don't save or Cancel before the pane, the project or the window closes, shown or not; `WhenSaved` asks the same for a step of the program's own, such as opening another file. The tool's tab has a dot meanwhile; a keeper that takes long to answer is a `Marker` too |

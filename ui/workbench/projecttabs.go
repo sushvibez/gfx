@@ -445,6 +445,7 @@ func (s *Workbench) projectsRoom(branch float32) float32 {
 			room -= s.textWidth(b.Label)
 		}
 	}
+	room -= s.titleNoteWidth()
 	if title, _, _, ok := s.toStart(); ok && s.w >= 600 {
 		room -= railBtn + 9 + 10
 		if s.w >= 760 {

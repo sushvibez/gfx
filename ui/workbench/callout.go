@@ -22,10 +22,15 @@ type Callout struct {
 	Keys   func(app.KeyEvent) (used bool) // keys before anybody else has them, may be nil
 	Closed func()                         // however it was closed, may be nil
 
-	from  string // the pane that had the keyboard
-	box   *ui.DivEl
-	h     float32 // as it was laid out last
-	side  int
+	from string // the pane that had the keyboard
+	box  *ui.DivEl
+	h    float32 // as it was laid out last
+	side int
+	floating
+}
+
+// floating is a box above the panes that takes the pointer from them.
+type floating struct {
 	rect  dock.Rect
 	held  map[int]bool // buttons pressed in the box
 	other map[int]bool // and beside it
@@ -39,7 +44,7 @@ const (
 // OpenCallout opens it in place of another one.
 func (s *Workbench) OpenCallout(c *Callout) {
 	s.CloseCallout()
-	c.from, c.side, c.held, c.other = s.focus, -1, map[int]bool{}, map[int]bool{}
+	c.from, c.side, c.floating = s.focus, -1, floating{}
 	s.callout = c
 	if c.Field != nil {
 		c.Field.RequestFocus()
@@ -85,8 +90,7 @@ func (s *Workbench) calloutKey(ev app.KeyEvent) bool {
 	return true
 }
 
-// calloutMouse takes out what the pane under the box must not see: the pointer
-// over the box, unless a drag from beside it goes on there.
+// calloutMouse takes out what the pane under the box must not see.
 func (s *Workbench) calloutMouse(mouse []app.MouseEvent) []app.MouseEvent {
 	c := s.callout
 	if c == nil {
@@ -95,6 +99,15 @@ func (s *Workbench) calloutMouse(mouse []app.MouseEvent) []app.MouseEvent {
 	if !s.Showing(c.Pane) {
 		s.CloseCallout()
 		return mouse
+	}
+	return c.without(mouse)
+}
+
+// without takes out what the panes must not see: the pointer over the box, unless
+// a drag from beside it goes on there.
+func (c *floating) without(mouse []app.MouseEvent) []app.MouseEvent {
+	if c.held == nil {
+		c.held, c.other = map[int]bool{}, map[int]bool{}
 	}
 	var out []app.MouseEvent
 	for _, m := range mouse {

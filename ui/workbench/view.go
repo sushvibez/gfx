@@ -151,6 +151,7 @@ func (s *Workbench) View() ui.Element {
 	c := s.colors
 	s.arr = s.arrange()
 	clear(s.tabRects)
+	s.nextSpots()
 	s.dropStrips()
 	s.build++
 	s.part, s.partW = "", 0
@@ -176,6 +177,7 @@ func (s *Workbench) View() ui.Element {
 	if c := s.callout; c != nil && s.Showing(c.Pane) {
 		root.Children(s.calloutView())
 	}
+	s.tourView(root)
 	s.dragView(root)
 	s.carryView(root)
 	switch {
@@ -207,7 +209,7 @@ func (s *Workbench) titleBar() ui.Element {
 	if logo := s.logo(); logo != nil {
 		left.Children(logo)
 	}
-	left.Children(s.button("menu", "Main menu", railBtn, c.Icon, func() { s.openBar(true) }))
+	left.Children(s.spot("menu", s.button("menu", "Main menu", railBtn, c.Icon, func() { s.openBar(true) })))
 	s.gitPill = nil
 	if s.bar == nil { // else its titles are here
 		var branch ui.Element
@@ -218,13 +220,17 @@ func (s *Workbench) titleBar() ui.Element {
 				wide = pillAround + text
 			}
 		}
-		left.Children(s.projectTabs(s.projectsRoom(wide)))
+		left.Children(s.spot("projects", ui.Div().Row().H(titleH).ItemsCenter().Children(s.projectTabs(s.projectsRoom(wide)))))
 		if branch != nil {
+			s.spot("branch", s.gitPill)
 			left.Children(branch)
 		}
 	}
 
 	right := ui.Div().Row().H(titleH).ItemsCenter()
+	if n := s.titleNote(); n != nil {
+		right.Children(n, ui.Div().Size(10, 1))
+	}
 	if s.win != nil && s.win.button != nil {
 		right.Children(s.programButton(*s.win.button), ui.Div().Size(10, 1))
 	}
@@ -233,7 +239,7 @@ func (s *Workbench) titleBar() ui.Element {
 		s.runPill = nil
 		if s.w >= 760 && (s.bar == nil || s.w >= barWide) {
 			s.runPill = pill("Choose what to run", s.runMenu, Icon(icon, 16, c.Icon), s.text(s.elide(title, 200), c.Text), chev())
-			run.Children(s.runPill)
+			run.Children(s.spot("run", s.runPill))
 		}
 		start, id := "play", s.runner
 		if again {
@@ -252,7 +258,7 @@ func (s *Workbench) titleBar() ui.Element {
 	}
 	gear := s.button("settings", "Settings", railBtn, c.Icon, func() { s.OpenSettings("") })
 	right.Children(ui.Div().Row().Gap(10).ItemsCenter().Children(
-		s.button("search", s.tipKeys("Search commands", "palette"), railBtn, c.Icon, s.openPalette), gear), ui.Div().Size(10, 1))
+		s.spot("search", s.button("search", s.tipKeys("Search commands", "palette"), railBtn, c.Icon, s.openPalette)), s.spot("settings", gear)), ui.Div().Size(10, 1))
 	win := func(name, tip string, hover ui.RGBA, run func()) ui.Element {
 		return ui.Div().Size(46, titleH).JustifyCenter().ItemsCenter().HoverBg(hover).OnClick(run).
 			Role(ui.RoleButton, tip).Children(Icon(name, 18, c.Text))
@@ -303,7 +309,7 @@ func (s *Workbench) programButton(b TitleButton) ui.Element {
 
 // dragRegion is the empty part of the title bar, which moves the window.
 func (s *Workbench) dragRegion(x, y float32) bool {
-	if y >= titleH || s.popup() || s.titleL == nil {
+	if y >= titleH || s.popup() || s.titleL == nil || s.overTour(x, y) {
 		return false
 	}
 	l, r := s.titleL.Rect(), s.titleR.Rect()
@@ -369,7 +375,7 @@ func (s *Workbench) rail(root *ui.DivEl, x float32, top, bottom dock.Slot, more 
 			r := b.Rect()
 			s.OpenMenu(r.X+r.W+6, r.Y, s.toolsMenu())
 		})
-		root.Children(at(b, x+(railW-railBtn)/2, y))
+		root.Children(at(s.spot("tools", b), x+(railW-railBtn)/2, y))
 	}
 	y = y0 + h - 4 - railBtn - float32(len(down)-1)*railStep
 	for _, id := range down {
@@ -393,7 +399,7 @@ func (s *Workbench) railTools(slot dock.Slot) []string {
 func (s *Workbench) railButton(id string) ui.Element {
 	c := s.colors
 	fg := c.Icon
-	b := ui.Div().Key("rail "+id).AnchorMode().Size(railBtn, railBtn).Rounded(6).Role(ui.RoleButton, s.title(id))
+	b := s.spot("tool."+id, ui.Div()).Key("rail "+id).AnchorMode().Size(railBtn, railBtn).Rounded(6).Role(ui.RoleButton, s.title(id))
 	place := s.layout.PlaceOf(id)
 	if s.layout.Expanded() && place != dock.Main {
 		place = "" // out of sight for now
@@ -613,9 +619,11 @@ func (s *Workbench) statusBar() ui.Element {
 		bar.Children(ui.Div().Row().Gap(6).ItemsCenter().Children(Icon(s.iconOf(s.focus), 16, c.Muted), s.text(s.elide(s.status(), s.w/2), c.Muted)))
 	}
 	bar.Children(ui.Div().Grow())
-	item := func(ic, label string, col ui.RGBA, run func()) {
-		bar.Children(ui.Div().Row().H(22).PadXY(6, 0).Gap(5).Rounded(5).ItemsCenter().HoverBg(c.Hover).OnClick(run).
-			Role(ui.RoleButton, label).Children(Icon(ic, 16, col), s.text(label, c.Muted)))
+	item := func(ic, label string, col ui.RGBA, run func()) *ui.DivEl {
+		b := ui.Div().Row().H(22).PadXY(6, 0).Gap(5).Rounded(5).ItemsCenter().HoverBg(c.Hover).OnClick(run).
+			Role(ui.RoleButton, label).Children(Icon(ic, 16, col), s.text(label, c.Muted))
+		bar.Children(b)
+		return b
 	}
 	if e, w := s.problems.Counts(); e+w > 0 && s.tools[ProblemsID] != nil {
 		sev := Warning
@@ -629,7 +637,7 @@ func (s *Workbench) statusBar() ui.Element {
 		item("git", s.elide(s.gitJob.doing, 300)+"...", c.Blue, s.askGitJob)
 	} else if s.w >= 560 {
 		if label, _ := s.branchText(); label != "" {
-			item("git", s.elide(label, 240), c.Muted, func() { s.Open(GitID) })
+			s.spot("status.branch", item("git", s.elide(label, 240), c.Muted, func() { s.Open(GitID) }))
 		}
 	}
 	return bar

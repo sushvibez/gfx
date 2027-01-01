@@ -242,8 +242,11 @@ type Workbench struct {
 	palette   *palette
 	dialog    *dialog
 	callout   *Callout
-	copying   *copying // files into the project, from the paste to its report
-	writing   *copying // it, while there may be something half copied
+	spots     map[string]*ui.DivEl                // what Place finds by name, as drawn last
+	spotsWere map[string]dock.Rect                // where these were before
+	places    map[string]func() (dock.Rect, bool) // the program's own
+	copying   *copying                            // files into the project, from the paste to its report
+	writing   *copying                            // it, while there may be something half copied
 	pasted    *pasted
 	lastMove  *lastMove // in place of pasted, when that came last
 	cut       *cutFile
@@ -900,6 +903,7 @@ func (s *Workbench) Refresh() {
 // a pane used are blanked in place: the runner hands the same slice on.
 func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent) {
 	s.runPosted()
+	s.tourFrame()
 	if len(s.later) > 0 && s.dialog == nil && !s.hidden {
 		f := s.later[0]
 		s.later = s.later[1:]
@@ -936,7 +940,7 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 		case app.MouseDown:
 			if !s.popup() {
 				s.pressedIn = s.typingIn(false)
-				if id := s.arr.At(m.X, m.Y); id != "" && !s.overCallout(m.X, m.Y) {
+				if id := s.arr.At(m.X, m.Y); id != "" && !s.overCallout(m.X, m.Y) && !s.overTour(m.X, m.Y) {
 					s.setFocus(id)
 				}
 			}
@@ -954,7 +958,7 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 		}
 	}
 	s.framed = framed
-	mouse = s.calloutMouse(mouse)
+	mouse = s.calloutMouse(s.tourMouse(mouse))
 	for _, id := range framed {
 		s.framePane(id, dt, mouse)
 	}
@@ -1009,7 +1013,7 @@ func (s *Workbench) Key(ev app.KeyEvent) bool {
 		}
 		return true
 	}
-	if s.calloutKey(ev) {
+	if s.calloutKey(ev) || s.tourKey(ev) {
 		return true
 	}
 	f := keys.Focus{Do: s.RunCommand}
@@ -1028,6 +1032,10 @@ func (s *Workbench) Key(ev app.KeyEvent) bool {
 		f.Pane = h.pane.HandleKey
 	}
 	if s.router.Route(ev, f) {
+		return true
+	}
+	if ev.Down && ev.Key == app.KeyEscape && s.tour != nil && f.Popup == nil && !f.TextField {
+		s.endTour(false)
 		return true
 	}
 	if ev.Down && ev.Key == app.KeyEscape && s.layout.Expanded() && f.Popup == nil && !f.TextField {
