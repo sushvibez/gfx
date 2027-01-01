@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"math"
+	"slices"
 	"strconv"
 
 	"github.com/sushvibez/gfx/app"
@@ -28,6 +29,9 @@ type TourOffer struct{ Title, Text, Yes, No string }
 
 // TourStep is one card.
 type TourStep struct {
+	// Chapter is what it belongs to, in a tour that is long: those of one follow each
+	// other. The card says it, and the user can skip the rest of it. "" for none.
+	Chapter     string
 	Title, Text string
 	// Words are in place of Text, if they depend on how things are. Nil: Text.
 	Words func(*Workbench) string
@@ -36,7 +40,8 @@ type TourStep struct {
 	// sight and leaves room for the card; a large one is best followed by a small one.
 	// A tool whose icon has no room is the button with all of them.
 	At []string
-	// Show is a tool window that is shown for the step, "" for none.
+	// Show is a tool window or a tab that is shown for the step, "" for none. What was
+	// there before comes back after it.
 	Show string
 	// Ready says whether the step makes sense now: else it is passed over. Nil: always.
 	Ready func(*Workbench) bool
@@ -52,6 +57,9 @@ type touring struct {
 	wb  *Workbench // that shows, for which the step was entered
 	was string     // the tool window whose place Show took
 	on  bool       // Show has shown it
+	// front is the tab in whose place Show has brought another one, and focus what had
+	// the keyboard then.
+	front, focus string
 
 	floating
 	keys   bool // the card has the keyboard
@@ -151,24 +159,82 @@ func (t *touring) next(s *Workbench, i, d int) int {
 	return -1
 }
 
+// nextChapter is the first step after the chapter of the one that shows, -1 for none.
+func (t *touring) nextChapter(s *Workbench) int {
+	here := t.Steps[t.at].Chapter
+	for i := t.next(s, t.at, 1); i >= 0; i = t.next(s, i, 1) {
+		if t.Steps[i].Chapter != here {
+			return i
+		}
+	}
+	return -1
+}
+
+// count says how far the tour is: in the chapter, if there are any, and which of them
+// that is.
+func (t *touring) count(s *Workbench) (k, n int, chapter string) {
+	here, last := t.Steps[t.at].Chapter, ""
+	c, chapters := 0, 0
+	for i, x := range t.Steps {
+		if i != t.at && !t.ready(s, i) {
+			continue
+		}
+		if x.Chapter != last || chapters == 0 {
+			chapters++
+			last = x.Chapter
+		}
+		if x.Chapter == here {
+			n++
+			if i <= t.at {
+				k++
+			}
+			c = chapters
+		}
+	}
+	if here != "" && chapters > 1 {
+		here += ", chapter " + strconv.Itoa(c) + " of " + strconv.Itoa(chapters)
+	}
+	return k, n, here
+}
+
 func (s *Workbench) toStep(i int) {
 	t := s.tour
 	s.leaveStep()
 	t.at, t.wb, t.box, t.h, t.side, t.placed, t.button = i, s, nil, 0, -1, false, -1
 	if id := t.Steps[i].Show; id != "" && s.known(id) && !s.Showing(id) {
-		side := s.layout.HomeOf(id)
-		t.was = s.layout.Open[side]
-		s.Show(id)
-		t.on = side != "" && s.layout.Open[side] == id
+		if g := s.layout.GroupOf(id); g != nil {
+			t.front, t.focus = g.Active, s.focus
+			s.Show(id)
+		} else {
+			side := s.layout.HomeOf(id)
+			t.was = s.layout.Open[side]
+			s.Show(id)
+			t.on = side != "" && s.layout.Open[side] == id
+		}
 	}
 	s.Redraw()
 }
 
 // leaveStep puts the tool window away that the step has shown, unless the user
-// works in it.
+// works in it, and brings back the tab that was in front.
 func (s *Workbench) leaveStep() {
 	t := s.tour
-	if t == nil || !t.on {
+	if t == nil {
+		return
+	}
+	if front := t.front; front != "" {
+		t.front = ""
+		id := t.Steps[t.at].Show
+		if g := s.layout.GroupOf(id); t.wb == s && g != nil && g.Active == id && slices.Contains(g.Tabs, front) {
+			g.Active = front
+			s.layoutChanged()
+			if s.focus == id && s.Showing(t.focus) {
+				s.setFocus(t.focus)
+			}
+			s.focusShown()
+		}
+	}
+	if !t.on {
 		return
 	}
 	t.on = false
@@ -218,7 +284,7 @@ func (s *Workbench) tourFrame() {
 				return
 			}
 		case t.wb != s: // another project
-			t.on = false
+			t.on, t.front = false, ""
 			s.toStep(t.at)
 		}
 	}
@@ -288,9 +354,13 @@ func (s *Workbench) tourMouse(mouse []app.MouseEvent) []app.MouseEvent {
 	}
 	for _, m := range mouse {
 		if m.Kind == app.MouseDown {
-			if in := t.rect.Contains(m.X, m.Y); in != t.keys {
+			in := t.rect.Contains(m.X, m.Y)
+			if in != t.keys {
 				t.keys = in
 				s.Redraw()
+			}
+			if !in {
+				t.front = "" // they have begun to use what shows
 			}
 		}
 	}
@@ -356,7 +426,11 @@ func (s *Workbench) tourSize() (w, h float32) {
 		return w, t.h
 	}
 	lines := math.Ceil(float64(s.textWidth(t.words(s)) * 1.1 / (w - 2*tourPad)))
-	return w, 2*tourPad + 24 + float32(lines)*18 + 3*10 + 28 + 28
+	h = 2*tourPad + 24 + float32(lines)*18 + 3*10 + 28 + 28
+	if t.at >= 0 && t.Steps[t.at].Chapter != "" {
+		h += 18 + 10
+	}
+	return w, h
 }
 
 func (t *touring) words(s *Workbench) string {
@@ -422,25 +496,26 @@ func (s *Workbench) tourCard(w float32) *ui.DivEl {
 	in := w - 2*tourPad
 	title, _ := s.Touring()
 	words := t.words(s)
-	name, mark, of := t.Name+": "+title, "", ""
+	name, mark, of, chapter := t.Name+": "+title, "", "", ""
 	if t.at >= 0 {
 		mark = t.Steps[t.at].Mark
-		n, k := 0, 0
-		for i := range t.Steps {
-			if i == t.at || t.ready(s, i) {
-				n++
-				if i <= t.at {
-					k++
-				}
-			}
-		}
+		k, n := 0, 0
+		k, n, chapter = t.count(s)
 		of = strconv.Itoa(k) + " of " + strconv.Itoa(n)
 		name = t.Name + ", " + of + ": " + title
+		if chapter != "" {
+			name = t.Name + ", " + chapter + ", " + of + ": " + title
+		}
 	}
 	box := ui.Div().Key("tour").Col().W(w).P(tourPad).Gap(10).Rounded(10).Bg(c.Popup).Border(1, c.PopupLine).Shadow(24, 0, 8, ui.RGBA{A: 0.4}).
 		OnClick(func() {}). // else a click goes to what is under it
 		Access(ui.Access{Role: ui.RoleGroup, Name: name, Description: words, Checked: -1, Expanded: -1})
 	head := ui.Div().Row().W(in).Gap(8).ItemsCenter()
+	if chapter != "" {
+		box.Children(ui.Div().Row().W(in).Gap(8).ItemsCenter().Children(
+			s.text(s.elide(chapter, in-s.textWidth(of)-8), c.Muted), ui.Div().Grow(), s.text(of, c.Muted)))
+		of = ""
+	}
 	room := in - s.textWidth(of) - 8
 	if mark != "" {
 		head.Children(ui.Div().Row().H(18).PadXY(6, 0).Rounded(4).Border(1, c.Blue).ItemsCenter().Role(ui.RoleStaticText, mark).Children(ui.Text(mark, c.Blue).SizePx(11)))
@@ -494,9 +569,12 @@ func (s *Workbench) tourCard(w float32) *ui.DivEl {
 			box.Children(ui.Div().Row().W(in).Children(button(label, 1, func() { s.RunCommand(x.Do) })))
 		}
 		next := "Next"
-		if t.next(s, t.at, 1) < 0 {
+		switch i := t.nextChapter(s); {
+		case i >= 0:
+			row.Children(button("Leave", 0, func() { s.endTour(false) }), button("Skip chapter", 0, func() { s.toStep(i) }))
+		case t.next(s, t.at, 1) < 0:
 			next = "Done"
-		} else {
+		default:
 			row.Children(button("Skip", 0, func() { s.endTour(false) }))
 		}
 		row.Children(ui.Div().Grow())

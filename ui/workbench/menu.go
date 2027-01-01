@@ -362,6 +362,9 @@ func (s *Workbench) commandItem(id string) MenuItem {
 	if it.Disabled && c.Why != nil {
 		it.Why = c.Why()
 	}
+	if c.Items != nil && !it.Disabled {
+		it.Items = c.Items()
+	}
 	return it
 }
 

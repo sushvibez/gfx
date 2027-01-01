@@ -241,6 +241,9 @@ func (s *Workbench) titleBar() ui.Element {
 			s.runPill = pill("Choose what to run", s.runMenu, Icon(icon, 16, c.Icon), s.text(s.elide(title, 200), c.Text), chev())
 			run.Children(s.spot("run", s.runPill))
 		}
+		button := func(name, id string, color ui.RGBA) {
+			run.Children(s.spot("run", s.button(name, s.tipKeys(s.commands[id].name(), id), railBtn, color, func() { s.RunCommand(id) })))
+		}
 		start, id := "play", s.runner
 		if again {
 			start = "refresh"
@@ -248,11 +251,11 @@ func (s *Workbench) titleBar() ui.Element {
 		if s.runs != nil && s.book().notes.Chosen != "" {
 			id = "run.start"
 		}
-		if cmd := s.commands[id]; cmd != nil {
-			run.Children(s.button(start, s.tipKeys(cmd.name(), id), railBtn, c.Green, func() { s.RunCommand(id) }))
+		if s.commands[id] != nil {
+			button(start, id, c.Green)
 		}
 		if s.runs != nil && s.toStop() != "" {
-			run.Children(s.button("stop", s.tipKeys(s.commands["run.stop"].name(), "run.stop"), railBtn, c.Red, func() { s.RunCommand("run.stop") }))
+			button("stop", "run.stop", c.Red)
 		}
 		right.Children(run, ui.Div().Size(1, 20).Bg(c.RailLine), ui.Div().Size(9, 1))
 	}
@@ -463,15 +466,16 @@ func (s *Workbench) panel(p dock.PanelBox) ui.Element {
 		}
 	}
 	head.Children(ui.Div().Grow())
+	own := func(b *ui.DivEl) *ui.DivEl { return s.spot("buttons."+id, b) }
 	for _, a := range acts {
-		head.Children(s.button(a.Icon, a.Tip, 26, c.Icon, a.Run))
+		head.Children(own(s.button(a.Icon, a.Tip, 26, c.Icon, a.Run)))
 	}
 	var more *ui.DivEl
 	more = s.button("more", "Options", 26, c.Icon, func() {
 		r := more.Rect()
 		s.OpenMenuRight(r.X+r.W, r.Y+r.H+4, s.paneMenu(id))
 	})
-	head.Children(more, s.button("hide", s.tipKeys("Hide", "tool."+id), 26, c.Icon, func() { s.hide(id) }))
+	head.Children(own(more), own(s.button("hide", s.tipKeys("Hide", "tool."+id), 26, c.Icon, func() { s.hide(id) })))
 	head.OnSecondaryClick(func() { s.OpenMenuRight(p.Rect.X+p.Rect.W-9, p.Rect.Y+headerH-4, s.paneMenu(id)) })
 	s.dragSource(head, id)
 	return s.surface(p.Rect).Children(head, s.body(id, p.Rect.H-headerH))
@@ -610,7 +614,7 @@ func (s *Workbench) status() string {
 
 func (s *Workbench) statusBar() ui.Element {
 	c := s.colors
-	bar := ui.Div().Row().Size(s.w, statusH).PadXY(12, 0).Gap(14).ItemsCenter()
+	bar := s.spot("status", ui.Div()).Row().Size(s.w, statusH).PadXY(12, 0).Gap(14).ItemsCenter()
 	switch {
 	case s.message != "":
 		bar.Children(s.text(s.elide(s.message, s.w-60), c.Text))
