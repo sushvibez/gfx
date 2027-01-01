@@ -403,15 +403,17 @@ func (s *Workbench) tourTarget() (dock.Rect, bool) {
 	return dock.Rect{}, false
 }
 
-// tourSide is the side where the card is, or is best: below the title bar and
-// above the status bar, so that it covers neither.
+// tourSide is the side where the card is, or is best: below or above what is in a
+// line of the window, such as the title bar, so that it does not cover the rest of it.
+// The icons at the sides are no line.
 func (s *Workbench) tourSide(thing dock.Rect) int {
+	line := thing.H <= max(titleH, headLine) && thing.X+thing.W > railW && thing.X < s.w-railW
 	switch {
 	case s.tour.side >= 0:
 		return s.tour.side
-	case thing.Y+thing.H <= titleH:
+	case thing.Y+thing.H <= titleH, line && thing.Y < s.h/2:
 		return 2
-	case thing.Y >= s.h-statusH:
+	case thing.Y >= s.h-statusH, line:
 		return 3
 	}
 	return -1
