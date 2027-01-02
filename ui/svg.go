@@ -84,6 +84,10 @@ func (e *SVGEl) paint(ctx *Context) {
 		ctx.R.PushClip(e.rect.X, e.rect.Y, e.rect.W, e.rect.H)
 		defer ctx.R.PopClip()
 	}
+	if c := ctx.iconTint; c != nil && !e.colorize {
+		ctx.R.DrawSVGScaled(e.svg, ox, oy, sx, sy, e.angle, ctx.color(*c))
+		return
+	}
 	if e.colorize {
 		ctx.R.DrawSVGScaledColorized(e.svg, ox, oy, sx, sy, e.angle, ctx.color(e.tint))
 		return

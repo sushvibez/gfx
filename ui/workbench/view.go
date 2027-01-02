@@ -65,8 +65,8 @@ func (s *Workbench) elide(t string, w float32) string {
 
 // button is a square icon button.
 func (s *Workbench) button(name, tip string, size float32, c ui.RGBA, run func()) *ui.DivEl {
-	b := ui.Div().Size(size, size).Rounded(6).JustifyCenter().ItemsCenter().
-		HoverBg(s.colors.Hover).PressBg(s.colors.Press).OnClick(run).Role(ui.RoleButton, tip).
+	b := s.hoverOf(ui.Div().Size(size, size).Rounded(6).JustifyCenter().ItemsCenter(), c).
+		PressBg(s.colors.Press).OnClick(run).Role(ui.RoleButton, tip).
 		Children(Icon(name, 18, c))
 	return s.tip(b, tip)
 }
@@ -200,7 +200,7 @@ func (s *Workbench) titleBar() ui.Element {
 	c := s.colors
 	chev := func() ui.Element { return Icon("down", 16, c.Muted) }
 	pill := func(tip string, open func(x, y float32), els ...ui.Element) *ui.DivEl {
-		b := pillLook().HoverBg(c.Hover).PressBg(c.Press).Role(ui.RoleButton, tip).Children(els...)
+		b := s.IconHover(pillLook(), false).PressBg(c.Press).Role(ui.RoleButton, tip).Children(els...)
 		return b.OnClick(func() { r := b.Rect(); open(r.X, r.Y+r.H+4) })
 	}
 
@@ -412,9 +412,9 @@ func (s *Workbench) railButton(id string) ui.Element {
 		b.Bg(c.Accent)
 		fg = c.OnAccent
 	case on:
-		b.Bg(c.RailOpen)
+		s.IconHover(b.Bg(c.RailOpen), true)
 	default:
-		b.HoverBg(c.Hover)
+		s.IconHover(b, false)
 	}
 	b.PressBg(c.Press).OnClick(func() { s.clickTool(id) }).
 		OnSecondaryClick(func() { r := b.Rect(); s.OpenMenu(r.X+r.W+4, r.Y, s.paneMenu(id)) })

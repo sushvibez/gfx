@@ -184,7 +184,7 @@ func (s *Workbench) projectTab(p *openProject, width, full float32, front bool) 
 		end := ui.Div().Size(ptabEnd, ptabEnd).Rounded(4).JustifyCenter().ItemsCenter()
 		over := w != nil && w.overTab == p && !s.popup()
 		if p.path != "" && (over || front && sign == NoSign) {
-			end.HoverBg(c.Press).OnClick(func() { s.closeProject(p) }).Role(ui.RoleButton, "Close project "+name).
+			s.IconHover(end, false).OnClick(func() { s.closeProject(p) }).Role(ui.RoleButton, "Close project "+name).
 				Children(Icon("close", 14, c.Muted))
 		} else {
 			end.Children(s.Sign(sign))

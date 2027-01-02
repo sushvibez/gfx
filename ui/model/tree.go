@@ -167,8 +167,8 @@ func (v *view) groupRow(c workbench.Colors, row int) ui.Element {
 		r.Bg(c.RowFocus)
 	}
 	return r.Children(
-		ui.Div().Size(16, 20).Rounded(4).JustifyCenter().ItemsCenter().HoverBg(c.Press).OnClick(turn).Role(ui.RoleButton, does+name).Children(workbench.Icon(arrow, 14, c.Icon)),
-		ui.Div().Size(20, 20).Rounded(4).JustifyCenter().ItemsCenter().HoverBg(c.Press).OnClick(func() { v.showRow(row, !some) }).Role(ui.RoleButton, verb+name).Children(workbench.Icon(icon, 16, eye)),
+		v.s.IconHover(ui.Div().Size(16, 20).Rounded(4).JustifyCenter().ItemsCenter(), false).OnClick(turn).Role(ui.RoleButton, does+name).Children(workbench.Icon(arrow, 14, c.Icon)),
+		v.s.IconHover(ui.Div().Size(20, 20).Rounded(4).JustifyCenter().ItemsCenter(), false).OnClick(func() { v.showRow(row, !some) }).Role(ui.RoleButton, verb+name).Children(workbench.Icon(icon, 16, eye)),
 		v.text(name, color).Grow().Truncate(), v.small(thousands(n.parts), c.Faint))
 }
 

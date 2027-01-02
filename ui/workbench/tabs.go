@@ -287,7 +287,7 @@ func (s *Workbench) tab(g dock.GroupBox, id string, w float32) ui.Element {
 		say("not saved")
 	}
 	b.Children(Icon(s.iconOf(id), 18, fg), s.text(s.elide(s.title(id), w-8-18-6-12-tabX), fg), ui.Div().Grow(),
-		ui.Div().Size(18, 18).Rounded(4).JustifyCenter().ItemsCenter().HoverBg(c.Hover).OnClick(func() { s.ClosePane(id) }).
+		s.IconHover(ui.Div().Size(18, 18).Rounded(4).JustifyCenter().ItemsCenter(), false).OnClick(func() { s.ClosePane(id) }).
 			Role(ui.RoleButton, "Close "+s.title(id)).Children(mark))
 	return s.tipMore(b, s.title(id), place)
 }

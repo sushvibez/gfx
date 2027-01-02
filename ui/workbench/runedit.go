@@ -391,7 +391,8 @@ func (s *Workbench) runFields(e *runEditor, w float32) ui.Element {
 				OnClick(func() { v.shown = !v.shown; s.Redraw() }).Role(ui.RoleButton, label+" the value").Children(ui.Text(label, c.Blue).SizePx(12))
 		}
 		env = append(env, ui.Div().Row().W(w).Gap(5).ItemsCenter().Children(field(v.name, 150, "NAME"), value, side,
-			s.button("close", "Remove the variable", 26, c.Muted, func() { it.env = slices.Delete(it.env, i, i+1); s.Redraw() })))
+			s.button("close", "Remove the variable", 26, c.Muted, func() { it.env = slices.Delete(it.env, i, i+1); s.Redraw() }).
+				HoverIcon(c.HotRed).HoverBg(c.HotRedBack)))
 	}
 	env = append(env, ui.Div().Row().Children(s.outlineButton("plus", "Add a variable", func() {
 		it.env = append(it.env, &runVar{name: ui.NewInput(""), value: ui.NewInput("")})

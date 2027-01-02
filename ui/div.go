@@ -91,6 +91,8 @@ type DivEl struct {
 type divRare struct {
 	pressBg       RGBA
 	hasPress      bool
+	hoverIcon     RGBA // HoverIcon
+	hasHoverIcon  bool
 	gradC0        RGBA
 	gradC1        RGBA
 	gradAng       float32
@@ -575,6 +577,14 @@ func (d *DivEl) HoverBg(c RGBA) *DivEl { d.hoverBg = c; d.hasHover = true; retur
 
 // PressBg swaps the background while the element is being pressed.
 func (d *DivEl) PressBg(c RGBA) *DivEl { d.rr().pressBg = c; d.rr().hasPress = true; return d }
+
+// HoverIcon draws every SVG in the element in this colour while the pointer is
+// on it, and while it has the keyboard's focus (which then shows its HoverBg
+// too). Nothing else in it changes.
+func (d *DivEl) HoverIcon(c RGBA) *DivEl {
+	d.rr().hoverIcon, d.rr().hasHoverIcon = c, true
+	return d
+}
 
 // boxShadow is one entry of a CSS-style box-shadow list.
 type boxShadow struct {
@@ -1684,6 +1694,17 @@ func (d *DivEl) paint(ctx *Context) {
 	if d.hasHover && hovered && !ctx.MousePressed {
 		bg, has = d.hoverBg, true
 	}
+	if d.ro().hasHoverIcon {
+		byKey := ctx.focusVisible && d.focusSlot > 0 && d.focusSlot-1 == ctx.curFocus
+		if byKey && d.hasHover {
+			bg, has = d.hoverBg, true
+		}
+		if byKey || pressed || hovered && !ctx.MousePressed {
+			was := ctx.iconTint
+			ctx.iconTint = &d.ro().hoverIcon
+			defer func() { ctx.iconTint = was }()
+		}
+	}
 	if d.ro().hasPress && pressed {
 		bg, has = d.ro().pressBg, true
 	}
@@ -1802,6 +1823,8 @@ func (d *DivEl) paintSig() uint64 {
 	h.col(d.bg)
 	h.b(d.hasHover)
 	h.col(d.hoverBg)
+	h.b(d.ro().hasHoverIcon)
+	h.col(d.ro().hoverIcon)
 	h.b(d.ro().hasPress)
 	h.col(d.ro().pressBg)
 	h.b(d.ro().hasGrad)

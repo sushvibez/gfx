@@ -351,7 +351,7 @@ func (s *Workbench) menuBox(m *menu, w float32) (ui.Element, float32) {
 			row.Children(s.text(it.Keys, c.Faint))
 		}
 		if it.Close != nil {
-			row.Children(ui.Div().Size(18, 18).Rounded(4).JustifyCenter().ItemsCenter().HoverBg(c.Press).OnClick(it.Close).
+			row.Children(s.IconHover(ui.Div().Size(18, 18).Rounded(4).JustifyCenter().ItemsCenter(), false).OnClick(it.Close).
 				Role(ui.RoleButton, "Close "+it.Label).Children(Icon("close", 14, c.Muted)))
 		}
 		if len(it.Items) > 0 {

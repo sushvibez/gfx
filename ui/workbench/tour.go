@@ -650,7 +650,7 @@ func (s *Workbench) titleNote() ui.Element {
 		b.W(24).JustifyCenter().Children(s.Sign(News))
 	} else {
 		b.Padding(0, 3, 0, 8).Children(s.Sign(News), ui.Div().Size(6, 1), s.text(n.Label, c.Text), ui.Div().Size(4, 1),
-			ui.Div().Size(18, 18).Rounded(4).JustifyCenter().ItemsCenter().HoverBg(c.Press).OnClick(n.Close).
+			s.IconHover(ui.Div().Size(18, 18).Rounded(4).JustifyCenter().ItemsCenter(), false).OnClick(n.Close).
 				Role(ui.RoleButton, "Close "+n.Label).Children(Icon("close", 14, c.Muted)))
 	}
 	return s.tip(s.spot("note", b), tip)

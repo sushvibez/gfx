@@ -1276,7 +1276,7 @@ func (v *view) View() ui.Element {
 
 func (v *view) button(f workbench.Face, more string, on bool, run func()) *ui.DivEl {
 	c := v.s.Colors()
-	return v.s.Tip(v.s.IconLook(f.Icon, on).HoverBg(c.Hover).PressBg(c.Press).OnClick(run).Role(ui.RoleButton, f.Name), f.Name, more)
+	return v.s.Tip(v.s.IconHover(v.s.IconLook(f.Icon, on), on).PressBg(c.Press).OnClick(run).Role(ui.RoleButton, f.Name), f.Name, more)
 }
 
 // The buttons above a model, also for a picture of them (workbench.ButtonPicture).
@@ -1488,6 +1488,6 @@ func (v *view) partRow(c workbench.Colors, i, depth int) ui.Element {
 		row.Bg(c.RowFocus)
 	}
 	return row.Children(
-		ui.Div().Size(20, 20).Rounded(4).JustifyCenter().ItemsCenter().HoverBg(c.Press).OnClick(func() { v.switchPart(i) }).Role(ui.RoleButton, verb+v.name(i)).Children(workbench.Icon(icon, 16, eye)),
+		v.s.IconHover(ui.Div().Size(20, 20).Rounded(4).JustifyCenter().ItemsCenter(), false).OnClick(func() { v.switchPart(i) }).Role(ui.RoleButton, verb+v.name(i)).Children(workbench.Icon(icon, 16, eye)),
 		ui.Div().Size(10, 10).Rounded(3).Bg(swatch), v.text(v.name(i), color).Grow().Truncate())
 }

@@ -43,6 +43,14 @@ func pairs(t Theme) []pair {
 			add(name+" on "+where, fg, bg, 3, 4.5)
 		}
 	}
+	for where, bg := range map[string]ui.RGBA{"back": c.Back, "panel": c.Panel, "popup": c.Popup, "row": c.Row} {
+		add("hot on "+where, c.Hot, over(c.HotBack, bg), 3, 3)
+		add("hot red on "+where, c.HotRed, over(c.HotRedBack, bg), 3, 3)
+		add("hot green on "+where, c.HotGreen, over(c.HotGreenBack, bg), 3, 3)
+	}
+	for where, bg := range map[string]ui.RGBA{"focused row": c.RowFocus, "open tool": c.RailOpen} {
+		add("hot on "+where, c.Hot, bg, 3, 3)
+	}
 	add("text on the accent", c.OnAccent, c.Accent, 3, 4.5)
 	add("the accent on a panel", c.Accent, c.Panel, 3, 3)
 	add("chip", c.ChipText, c.Chip, 4.5, 4.5)
@@ -211,6 +219,19 @@ func TestPopupRow(t *testing.T) {
 	for _, p := range All() {
 		if c := p.Theme().Colors; apart(c.PopupRow, c.Popup) < seen {
 			t.Errorf("%s: a menu's row under the pointer looks like the menu, %.3f apart", p.ID, apart(c.PopupRow, c.Popup))
+		}
+	}
+}
+
+// TestHot: an icon under the pointer has another colour than before, and what
+// stops or removes another one than the rest, in every theme.
+func TestHot(t *testing.T) {
+	for _, p := range All() {
+		c := p.Theme().Colors
+		for name, x := range map[string][2]ui.RGBA{"icon": {c.Hot, c.Icon}, "red": {c.Hot, c.HotRed}, "green and red": {c.HotGreen, c.HotRed}} {
+			if d := apart(x[0], x[1]); d < 0.08 {
+				t.Errorf("%s: %s is %.3f apart", p.ID, name, d)
+			}
 		}
 	}
 }

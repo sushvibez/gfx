@@ -31,6 +31,28 @@ func (s *Workbench) IconLook(icon string, on bool) *ui.DivEl {
 	return b.Children(Icon(icon, 18, color))
 }
 
+// IconHover gives an icon button the theme's accent under the pointer: the icon,
+// and a soft surface behind it. One that is on keeps the surface that says so.
+func (s *Workbench) IconHover(b *ui.DivEl, on bool) *ui.DivEl {
+	if b.HoverIcon(s.colors.Hot); !on {
+		b.HoverBg(s.colors.HotBack)
+	}
+	return b
+}
+
+// hoverOf is IconHover for an icon of a colour that says what it does, which it
+// keeps.
+func (s *Workbench) hoverOf(b *ui.DivEl, icon ui.RGBA) *ui.DivEl {
+	c := s.colors
+	switch icon {
+	case c.Green:
+		return b.HoverIcon(c.HotGreen).HoverBg(c.HotGreenBack)
+	case c.Red:
+		return b.HoverIcon(c.HotRed).HoverBg(c.HotRedBack)
+	}
+	return s.IconHover(b, false)
+}
+
 // BranchLook is how a branch looks in the title bar.
 func (s *Workbench) BranchLook(name string) *ui.DivEl {
 	return pillLook().Children(s.branchParts(name)...)

@@ -70,27 +70,32 @@ type Colors struct {
 	Faint ui.RGBA // hints and disabled text
 	Icon  ui.RGBA
 
-	Accent    ui.RGBA // focused icon, primary button
-	OnAccent  ui.RGBA
-	Hover     ui.RGBA // over any surface
-	Press     ui.RGBA
-	RailOpen  ui.RGBA // the icon of an open tool window
-	Row       ui.RGBA // the selected row
-	RowFocus  ui.RGBA // the selected row of the focused pane
-	Tab       ui.RGBA // the active tab of the focused group
-	TabLine   ui.RGBA
-	TabIdle   ui.RGBA // the active tab of another group
-	TabIdleLn ui.RGBA
-	Chip      ui.RGBA // a status chip
-	ChipText  ui.RGBA
-	Popup     ui.RGBA
-	PopupRow  ui.RGBA // the chosen row of a menu or list on a popup, and the one under the pointer
-	PopupLine ui.RGBA
-	Shade     ui.RGBA // behind a dialog
-	DropFill  ui.RGBA
-	Tip       ui.RGBA
-	TipText   ui.RGBA
-	Checker   [2]ui.RGBA // the squares behind a picture that can be seen through
+	Accent   ui.RGBA // focused icon, primary button
+	OnAccent ui.RGBA
+	Hover    ui.RGBA // over any surface
+	Press    ui.RGBA
+	// An icon under the pointer, and the surface behind it: the accent, or the
+	// colour of what it does (Green starts something, Red stops or removes it).
+	Hot, HotBack           ui.RGBA
+	HotRed, HotRedBack     ui.RGBA
+	HotGreen, HotGreenBack ui.RGBA
+	RailOpen               ui.RGBA // the icon of an open tool window
+	Row                    ui.RGBA // the selected row
+	RowFocus               ui.RGBA // the selected row of the focused pane
+	Tab                    ui.RGBA // the active tab of the focused group
+	TabLine                ui.RGBA
+	TabIdle                ui.RGBA // the active tab of another group
+	TabIdleLn              ui.RGBA
+	Chip                   ui.RGBA // a status chip
+	ChipText               ui.RGBA
+	Popup                  ui.RGBA
+	PopupRow               ui.RGBA // the chosen row of a menu or list on a popup, and the one under the pointer
+	PopupLine              ui.RGBA
+	Shade                  ui.RGBA // behind a dialog
+	DropFill               ui.RGBA
+	Tip                    ui.RGBA
+	TipText                ui.RGBA
+	Checker                [2]ui.RGBA // the squares behind a picture that can be seen through
 
 	Select, Found, FoundNow ui.RGBA // behind code
 
@@ -205,6 +210,18 @@ func (p Palette) Theme() Theme {
 		changed = x.Yellow
 	}
 	x.New, x.Changed, x.Conflict = readable(x.Green, x.Text, need, grounds), readable(changed, x.Text, need, grounds), readable(x.Red, x.Text, need, grounds)
+	hot := func(of ui.RGBA) (icon, back ui.RGBA) {
+		back = of
+		back.A = 0.15
+		on := []ui.RGBA{x.RowFocus, x.Row, x.TabIdle}
+		for _, g := range []ui.RGBA{x.Back, x.Panel, x.Popup, x.Row} {
+			on = append(on, Mix(g, of, back.A))
+		}
+		return readable(of, x.Text, 3, on), back
+	}
+	x.Hot, x.HotBack = hot(x.Accent)
+	x.HotRed, x.HotRedBack = hot(x.Red)
+	x.HotGreen, x.HotGreenBack = hot(x.Green)
 	t.Diff = Diff{
 		Added: Mix(c(p.Panel), c(p.Green), 0.1), Removed: Mix(c(p.Panel), c(p.Red), 0.1),
 		AddedPart: Mix(c(p.Panel), c(p.Green), 0.24), RemovedPart: Mix(c(p.Panel), c(p.Red), 0.24),

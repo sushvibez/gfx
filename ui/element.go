@@ -85,6 +85,10 @@ type Context struct {
 	curFocus     int
 	focusVisible bool
 
+	// iconTint is the colour of the SVGs in a hovered element (DivEl.HoverIcon),
+	// nil for their own.
+	iconTint *RGBA
+
 	// animT is the timestamp time-driven paints (GIF frames) sample. The
 	// shell freezes it while the window is unfocused, so hover-driven
 	// repaints don't advance animations that should be paused.

@@ -544,7 +544,7 @@ func (p *gitPane) logView() ui.Element {
 // dropDown is a button with a menu under it.
 func (p *gitPane) dropDown(label, name string, w float32, fg ui.RGBA, items func() []MenuItem) ui.Element {
 	s, c := p.Shell, p.Shell.colors
-	b := ui.Div().Row().H(24).Padding(0, 3, 0, 7).Gap(2).Rounded(5).ItemsCenter().HoverBg(c.Hover).Role(ui.RoleButton, name)
+	b := ui.Div().Row().H(24).Padding(0, 3, 0, 7).Gap(2).Rounded(5).ItemsCenter().HoverBg(c.Hover).HoverIcon(c.Hot).Role(ui.RoleButton, name)
 	b.OnClick(func() { r := b.Rect(); s.OpenMenu(r.X, r.Y+r.H+4, items()) })
 	return b.Children(s.text(s.elide(label, w), fg), Icon("down", 14, c.Muted))
 }
