@@ -34,7 +34,7 @@ func (b badge) view(size, alpha float32) ui.Element {
 	ink.A, ground.A = alpha, ground.A*alpha
 	w := size * 1.25
 	if len([]rune(b.letters)) > 2 {
-		w = size * 1.5
+		w = size * 1.35
 	}
 	return ui.Div().AnchorMode().Size(size, size).Children(at(
 		ui.Div().Size(w, size).Rounded(size*0.28).Bg(ground).JustifyCenter().ItemsCenter().
