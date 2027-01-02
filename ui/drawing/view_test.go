@@ -396,6 +396,42 @@ func TestDashes(t *testing.T) {
 	}
 }
 
+// TestFilled: fills show in their place only, under the lines, and go with
+// their layer; the panel says what is not as the file has it.
+func TestFilled(t *testing.T) {
+	for _, theme := range []string{"dark", "light"} {
+		w := open(t, theme, give(fills()))
+		w.save("fills-" + theme)
+		ground := w.pixel(Point{95, 15})
+		for _, x := range []struct {
+			p      Point
+			filled bool
+		}{{Point{5, 15}, true}, {Point{20, 15}, false}, {Point{70, 15}, false}, {Point{170, 15}, true}, {Point{184, 40.5}, true}, {Point{182, 42.6}, false}} {
+			if got := w.pixel(x.p) != ground; got != x.filled {
+				t.Errorf("%s: at %v it is filled: %v", theme, x.p, got)
+			}
+		}
+		// The dashes of the third one: rows 3 apart, each one further on.
+		for row := 1.0; row < 9; row++ {
+			for i := range 8 {
+				x := 100.0
+				for x+1 < 100 || math.Mod(x-row+900, 4.5) > 1e-9 {
+					x += 0.5
+				}
+				x += 4.5 * float64(i)
+				if x+4 < 140 && (w.pixel(Point{x + 1.5, 3 * row}) == ground || w.pixel(Point{x + 3.75, 3 * row}) != ground) {
+					t.Errorf("%s: row %v, dash %d", theme, row, i)
+				}
+			}
+		}
+		w.shows("1 hatch of too many lines: it is filled instead")
+		w.press("Hide HATCH")
+		if w.pixel(Point{5, 15}) != ground || w.pixel(Point{184, 40.5}) == ground {
+			t.Errorf("%s: the layer is hidden, its fills are not", theme)
+		}
+	}
+}
+
 func TestWrapped(t *testing.T) {
 	got := wrapped([]string{"one two three", "a"}, 7, func(s string) float32 { return float32(len(s)) })
 	if strings.Join(got, "|") != "one two|three|a" {

@@ -990,9 +990,20 @@ func (v *view) side(c workbench.Colors) ui.Element {
 	for _, f := range d.Facts {
 		fact(f)
 	}
-	if len(d.Missing) > 0 {
+	missing := slices.Clip(d.Missing)
+	several := func(n int, one, many string) {
+		switch {
+		case n == 1:
+			missing = append(missing, "1 "+one)
+		case n > 1:
+			missing = append(missing, strconv.Itoa(n)+" "+many)
+		}
+	}
+	several(v.scene.dense, "hatch of too many lines: it is filled instead", "hatches of too many lines: they are filled instead")
+	several(v.scene.undone, "filled area that is too large", "filled areas that are too large")
+	if len(missing) > 0 {
 		head("Not drawn")
-		for _, s := range d.Missing {
+		for _, s := range missing {
 			list.Children(ui.Div().Row().PadXY(12, 2).Gap(6).Access(ui.Access{Role: ui.RoleStaticText, Name: s, Checked: -1, Expanded: -1}).
 				Children(workbench.Icon("warning", 14, c.Yellow), ui.Wrapped(s, c.Text, panelW-48).SizePx(12)))
 		}

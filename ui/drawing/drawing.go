@@ -357,6 +357,9 @@ type Shape struct {
 	// Dash is an index in Drawing.Dashes.
 	Dash   int
 	Curves []Curve
+	// Filled is for a closed line that is filled in its colour. A Fill is for
+	// more than that.
+	Filled bool
 	// Note is for what is written about the drawing, as the lines of a
 	// dimension are: it does not count towards the drawing's size.
 	Note bool
@@ -387,6 +390,7 @@ type Fact struct{ Name, Value string }
 // Drawing is what is shown. It is not to be changed afterwards.
 type Drawing struct {
 	Layers []Layer
+	Fills  []Fill // the first lies under the others
 	Shapes []Shape
 	Texts  []Text
 	// Dashes are patterns of lengths: positive for a dash, negative for a

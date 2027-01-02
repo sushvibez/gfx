@@ -38,7 +38,7 @@ const shader = `
 struct View { scale: f32, half: f32, offset: vec2f, size: vec2f, dot: f32, pad: f32 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<uniform> colors: array<vec4f, 1024>;
-@group(0) @binding(2) var<uniform> dashes: array<vec4f, 64>;
+@group(0) @binding(2) var<uniform> dashes: array<vec4f, 512>;
 
 struct Out {
   @builtin(position) pos: vec4f,
@@ -56,7 +56,20 @@ struct Out {
   var p: vec2f;
   o.color = colors[min(u32(b.z), 1023u)];
   let start = a.xy * vec2f(k, -k) + view.offset;
-  if (kind == 2u) {
+  if (kind == 3u) {
+    // Between two heights a.x and a.y, from a.z to a.w at the first one and
+    // from b.x to b.y at the other. Its sides are a pixel farther out, and q is
+    // how far a place is from each of them.
+    let high = max((a.y - a.x) * k, 1e-6);
+    let l = mix(a.z, b.x, c.y) * k;
+    let r = mix(a.w, b.y, c.y) * k;
+    let sl = length(vec2f((b.x - a.z) * k / high, 1.0));
+    let sr = length(vec2f((b.y - a.w) * k / high, 1.0));
+    let x = mix(l - min(sl, 16.0), r + min(sr, 16.0), c.x);
+    o.q = vec2f((x - l) / sl, (r - x) / sr);
+    p = vec2f(x + view.offset.x, view.offset.y - mix(a.x, a.y, c.y) * k);
+    o.a = vec4f(0.0);
+  } else if (kind == 2u) {
     let r = a.z * k;
     o.q = (c * 2.0 - 1.0) * (r + view.half + 1.0);
     p = start + o.q;
@@ -101,6 +114,11 @@ fn dashed(which: u32, s: f32) -> f32 {
 
 @fragment fn fs(o: Out) -> @location(0) vec4f {
   let bits = u32(o.b.w);
+  if ((bits & 3u) == 3u) {
+    let on = clamp(min(0.5 + o.q.x, 1.0) + min(0.5 + o.q.y, 1.0) - 1.0, 0.0, 1.0);
+    let alpha = o.color.a * on * select(1.0, 0.3, (bits >> 2u) == 1u);
+    return vec4f(o.color.rgb * alpha, alpha);
+  }
   var cover = 0.0;
   var s = o.b.x;
   if ((bits & 3u) == 2u) {
@@ -310,19 +328,27 @@ func (r *painter) draw(enc *gpu.CommandEncoder, s *scene, c camera, k float64, s
 	}
 	from, to := 0, 0
 	reach := 3 / c.scale
+	see := func(c *chunk) {
+		if c.box.apart(seen) > reach {
+			return
+		}
+		if c.pf != to {
+			draw(from, to)
+			from = c.pf
+		}
+		to = c.pt
+	}
+	for i := range s.fills {
+		if f := &s.fills[i]; shows[f.layer] {
+			see(&f.chunk)
+		}
+	}
 	for i := range s.layers {
 		if !shows[i] {
 			continue
 		}
-		for _, c := range s.layers[i].chunks {
-			if c.box.apart(seen) > reach {
-				continue
-			}
-			if c.pf != to {
-				draw(from, to)
-				from = c.pf
-			}
-			to = c.pt
+		for j := range s.layers[i].chunks {
+			see(&s.layers[i].chunks[j])
 		}
 	}
 	draw(from, to)

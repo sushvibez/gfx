@@ -3,18 +3,21 @@ package drawing
 import (
 	"errors"
 	"math"
+	"strings"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/sushvibez/gfx/ui"
 )
 
-// prim is a form as the shader reads it: a line a to b, or an arc about a
-// with its radius and start in b. Places are from the scene's origin.
+// prim is a form as the shader reads it: a line a to b, an arc about a with its
+// radius and start in b, or a part of a fill: see fill. Places are from the
+// scene's origin.
 type prim struct {
 	ax, ay, bx, by float32
 	sweep, along   float32 // along: how far into its dashes it begins
 	style          float32 // an index of colours
-	kind           float32 // 0 line, 1 dot, 2 arc; and 4 times the dash
+	kind           float32 // 0 line, 1 dot, 2 arc; and 4 times the dash. 3 fill, 7 a faint one
 }
 
 const (
@@ -22,7 +25,7 @@ const (
 	// maxPrims is how many forms a drawing may have: 128 MB.
 	maxPrims  = 4 << 20
 	maxStyles = 1024
-	maxDashes = 32
+	maxDashes = 256
 	chunkSize = 128
 )
 
@@ -50,7 +53,13 @@ type layerScene struct {
 	chunks []chunk
 	box    Box
 	size   Box // without notes
-	count  int // of its shapes and texts
+	count  int // of its shapes, fills and texts
+}
+
+// filled is the forms of a fill.
+type filled struct {
+	layer int
+	chunk
 }
 
 // scene is a drawing made ready to be drawn and searched.
@@ -65,6 +74,9 @@ type scene struct {
 	size   Box // of those that are no notes
 	styles []ui.RGBA
 	dashes [][]float64
+	fills  []filled
+	dense  int // hatches of too many lines, which are filled instead
+	undone int // fills that are too much work
 }
 
 func colorKey(c ui.RGBA) [3]uint8 {
@@ -96,6 +108,25 @@ func newScene(d *Drawing) (*scene, error) {
 				s.layers[x.Layer].size = s.layers[x.Layer].size.Union(b)
 			}
 		}
+	}
+	for i := range d.Fills {
+		x := &d.Fills[i]
+		if x.Layer < 0 || x.Layer >= len(by) {
+			return nil, errors.New("A filled area is on a layer that is not there.")
+		}
+		for _, l := range x.Loops {
+			for j := range l {
+				if !l[j].finite() {
+					return nil, errors.New("It has places that are too far away.")
+				}
+			}
+		}
+		b, l := x.box(), &s.layers[x.Layer]
+		s.box, l.box = s.box.Union(b), l.box.Union(b)
+		if !x.Note {
+			s.size, l.size = s.size.Union(b), l.size.Union(b)
+		}
+		l.count++
 	}
 	for i := range d.Texts {
 		x := &d.Texts[i]
@@ -154,6 +185,32 @@ func newScene(d *Drawing) (*scene, error) {
 		}
 		shut()
 	}
+	f := filler{prims: min(maxFillPrims, maxPrims-len(s.prims)), work: maxFillWork, cuts: maxCuts}
+	fill := func(x *Fill) {
+		style := styleText
+		if x.Color.A > 0 {
+			style = s.style(known, x.Color)
+		}
+		from := len(s.prims)
+		dense, undone := s.fill(&f, x, style)
+		if dense {
+			s.dense++
+		}
+		if undone {
+			s.undone++
+		}
+		if to := len(s.prims); to > from {
+			s.fills = append(s.fills, filled{x.Layer, chunk{box: x.box(), pf: from, pt: to}})
+		}
+	}
+	for i := range d.Fills {
+		fill(&d.Fills[i])
+	}
+	for i := range d.Shapes {
+		if x := &d.Shapes[i]; x.Filled {
+			fill(&Fill{Layer: x.Layer, Color: x.Color, Loops: [][]Curve{x.Curves}})
+		}
+	}
 	return s, nil
 }
 
@@ -182,15 +239,21 @@ func (s *scene) style(known map[[3]uint8]int, c ui.RGBA) int {
 	return i
 }
 
+// line adds a straight one. along is how far into its dashes it begins.
+func (s *scene) line(a, b Point, style, dash int, along float64) {
+	a, b = a.sub(s.origin), b.sub(s.origin)
+	s.prims = append(s.prims, prim{ax: float32(a.X), ay: float32(a.Y), bx: float32(b.X), by: float32(b.Y),
+		along: float32(along), style: float32(style), kind: 4 * float32(dash)})
+}
+
 // add makes the forms of a curve.
 func (s *scene) add(c *Curve, style, dash int, along *float64) {
 	if dash < 0 || dash >= len(s.dashes) || s.dashes[dash] == nil {
 		dash = 0
 	}
 	line := func(a, b Point, kind float32) {
-		a, b = a.sub(s.origin), b.sub(s.origin)
-		s.prims = append(s.prims, prim{ax: float32(a.X), ay: float32(a.Y), bx: float32(b.X), by: float32(b.Y),
-			along: float32(*along), style: float32(style), kind: kind + 4*float32(dash)})
+		s.line(a, b, style, dash, *along)
+		s.prims[len(s.prims)-1].kind += kind
 		*along += a.dist(b)
 	}
 	switch c.kind {
@@ -319,13 +382,49 @@ func (s *scene) shownSize(shows []bool) Box {
 	return b
 }
 
-// fitBox is what "Fit" brings into view: what shows, with the places of its
-// texts.
+// box is about where the text is: how wide it is depends on the font.
+func (t *Text) box() Box {
+	long, lines := 0, 1
+	for l := range strings.SplitSeq(t.S, "\n") {
+		long = max(long, utf8.RuneCountInString(l))
+	}
+	lines += strings.Count(t.S, "\n")
+	wide := float64(long) * t.Height * 0.85
+	if t.Width > 0 {
+		wide *= t.Width
+	}
+	if t.Wrap > 0 && wide > t.Wrap {
+		lines += int(min(wide/t.Wrap, 100))
+		wide = t.Wrap
+	}
+	if t.Fit > 0 {
+		wide = t.Fit
+	}
+	high := t.Height * (1 + float64(lines-1)*5/3)
+	x := -wide * float64(t.H) / 2
+	top := t.Height
+	switch t.V {
+	case 1:
+		top = high
+	case 2:
+		top = high / 2
+	case 3:
+		top = 0
+	}
+	sin, cos := math.Sincos(t.Angle)
+	b := NoBox
+	for _, p := range [4]Point{{x, top}, {x + wide, top}, {x, top - high}, {x + wide, top - high}} {
+		b = b.With(t.At.add(Point{p.X*cos - p.Y*sin, p.X*sin + p.Y*cos}))
+	}
+	return b
+}
+
+// fitBox is what "Fit" brings into view: what shows, with its texts.
 func (s *scene) fitBox(shows []bool) Box {
 	b := s.shownBox(shows)
 	for i := range s.d.Texts {
 		if t := &s.d.Texts[i]; shows[t.Layer] {
-			b = b.With(t.At)
+			b = b.Union(t.box())
 		}
 	}
 	if b.Empty() {
