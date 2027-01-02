@@ -92,6 +92,11 @@ type RowList struct {
 	marked func(*Row) bool
 	// drag follows the pointer from a press on a row on. nil for none.
 	drag func(r *Row, x, y float32, ph ui.DragPhase)
+	// several: this row can be chosen along with others. nil: one at a time.
+	// picks are those, and anchor is where Shift begins: see isMany.
+	several func(*Row) bool
+	picks   map[any]bool
+	anchor  any
 
 	list ui.ListState
 	rows []Row
@@ -182,7 +187,12 @@ func (l *RowList) index() int {
 }
 
 func (l *RowList) pick(i int) {
-	l.Selected = l.rows[i].Key
+	l.one(l.rows[i].Key)
+	l.show(i)
+}
+
+// show scrolls to a row.
+func (l *RowList) show(i int) {
 	l.list.ScrollToRow(i)
 	// Sideways only as far as its beginning needs.
 	x, sc := indent(l.rows[i]), l.list.Scroll()
@@ -265,6 +275,10 @@ func (l *RowList) HandleKey(ev app.KeyEvent) bool {
 		return false
 	}
 	l.rows = l.Build()
+	l.tidy()
+	if ev.Shift && l.several != nil && l.shiftKey(ev) {
+		return true
+	}
 	i, n := l.index(), len(l.rows)
 	move := func(from, d int) {
 		for j := from; j >= 0 && j < n; j += d {
@@ -327,6 +341,7 @@ func (l *RowList) activate(r Row) {
 func (l *RowList) View(dbl bool) ui.Element {
 	s, c := l.s, l.s.colors
 	l.rows = l.Build()
+	l.tidy()
 	rows, all := l.rows, dbl
 	focused := s.focus == l.pane && (l.keys == nil || *l.keys == l.part)
 	col := ui.Div().Col().Grow().Padding(0, 0, 0, paneSide)
@@ -354,20 +369,20 @@ func (l *RowList) View(dbl bool) ui.Element {
 		sc := l.list.Scroll()
 		hidden := max(sc.MaxX()-sc.X, 0)
 		box := ui.Div().Key(r.Key).Row().H(l.height(r)).Padding(0, rowEnd+hidden, 0, indent(r)).Gap(rowGap).Rounded(5).ItemsCenter().Clip().
-			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Description: l.describe(&r), Selected: r.Key == l.Selected, Checked: -1, Expanded: -1})
+			Access(ui.Access{Role: ui.RoleListItem, Name: r.Label, Description: l.describe(&r), Selected: l.chosen(&r), Checked: -1, Expanded: -1})
 		switch {
 		case l.marked != nil && l.marked(&r):
 			box.Bg(c.DropFill)
-		case r.Key == l.Selected && focused:
+		case l.chosen(&r) && focused:
 			box.Bg(c.RowFocus)
-		case r.Key == l.Selected:
+		case l.chosen(&r):
 			box.Bg(c.Row)
 		default:
 			box.HoverBg(c.Hover)
 		}
 		box.OnClick(func() {
 			l.take()
-			l.Selected = r.Key
+			l.click(&r, s.ctrl, s.shift)
 			l.before, l.last = l.last, r.Key
 			if !dbl {
 				l.activate(r)
@@ -376,7 +391,7 @@ func (l *RowList) View(dbl bool) ui.Element {
 		})
 		if dbl {
 			box.OnDoubleClick(func() {
-				if l.before == r.Key { // else another row has come to this place between the clicks
+				if l.before == r.Key && !(l.several != nil && (s.ctrl || s.shift)) { // else another row has come to this place between the clicks
 					l.activate(r)
 				}
 			})
@@ -387,7 +402,9 @@ func (l *RowList) View(dbl bool) ui.Element {
 		if r.Menu != nil {
 			box.OnSecondaryClick(func() {
 				l.take()
-				l.Selected = r.Key
+				if l.Selected = r.Key; !l.isMany() {
+					l.one(r.Key)
+				}
 				b := box.Rect()
 				s.OpenMenu(b.X+24, b.Y+b.H, r.Menu())
 			})

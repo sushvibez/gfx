@@ -32,6 +32,8 @@ import (
 type moving struct {
 	c       *copying
 	s       *Workbench
+	of      *moves // it is one of several; nil by itself
+	asked   bool   // the user has said what becomes of the clash
 	project string
 	from    string
 	to      string // the whole path, which a number may be added to
@@ -61,6 +63,7 @@ type lastMove struct {
 	from, to string
 	st       fs.FileInfo // of what is at to
 	replaced bool
+	also     []lastMove // those that were moved with it
 }
 
 // Mover is a part of the program that has files open or remembers where they
@@ -355,12 +358,13 @@ func (m *moving) confirm() {
 	}
 }
 
-func (m *moving) question() {
+// clashText is what the question about the name says.
+func (m *moving) clashText() []string {
 	s, x := m.s, m.clash
 	if x.never == "" {
 		_, x.never = s.openBelow(x.path)
 	}
-	lines := []string{"In " + s.shortPath(m.c.to) + ".", listed + "There now: " + described(x.old), listed + "To be moved: " + described(x.new),
+	lines := []string{"In " + s.shortPath(filepath.Dir(m.to)) + ".", listed + "There now: " + described(x.old), listed + "To be moved: " + described(x.new),
 		"With Keep both, the moved one gets a number after its name."}
 	switch {
 	case x.never != "":
@@ -370,6 +374,12 @@ func (m *moving) question() {
 	default:
 		lines = append(lines, "With Replace, the one there now goes to the "+binName()+".")
 	}
+	return lines
+}
+
+func (m *moving) question() {
+	s, x := m.s, m.clash
+	lines := m.clashText()
 	if m.warn != "" {
 		lines = append(lines, m.warn)
 	}
@@ -747,19 +757,30 @@ func (m *moving) end(at string) {
 		}
 	}
 	if m.s.copying == m.c {
-		m.s.copying, m.s.writing = nil, nil
+		if m.s.writing = nil; m.of == nil {
+			m.s.copying = nil
+		}
 	}
 }
 
 // stay ends it with nothing moved.
 func (m *moving) stay(say string) {
 	m.end(m.from)
+	if m.of != nil {
+		m.of.stopped = true
+		m.of.next()
+		return
+	}
 	m.s.Say(say)
 }
 
 func (m *moving) fail(why string) {
 	s, name := m.s, filepath.Base(m.from)
 	m.end(m.from)
+	if m.of != nil {
+		m.of.over(m, "", why, nil)
+		return
+	}
 	title := name + " was not moved"
 	switch m.how {
 	case moveName:
@@ -781,10 +802,15 @@ func (m *moving) fail(why string) {
 func (m *moving) done(to string, st fs.FileInfo) {
 	s, name := m.s, filepath.Base(m.from)
 	m.end(to)
-	s.pasted, s.lastMove = nil, nil
+	var undo *lastMove
 	if m.how != moveBack && st != nil {
-		s.lastMove = &lastMove{from: m.from, to: to, st: st, replaced: m.replaced}
+		undo = &lastMove{from: m.from, to: to, st: st, replaced: m.replaced}
 	}
+	if m.of != nil {
+		m.of.over(m, to, "", undo)
+		return
+	}
+	s.pasted, s.lastMove = nil, undo
 	in := s.shortPath(filepath.Dir(to))
 	text := "Moved " + name + " to " + in
 	switch {
@@ -810,31 +836,51 @@ func (m *moving) done(to string, st fs.FileInfo) {
 	})
 }
 
+// stuck says why it can't be put back, "" when it can.
+func (l *lastMove) stuck() string {
+	st, err := os.Lstat(l.to)
+	switch {
+	case err != nil:
+		return "it is not where it was moved to."
+	case !os.SameFile(st, l.st):
+		return "there is another one in its place now."
+	}
+	if dir, err := os.Stat(filepath.Dir(l.from)); err != nil || !dir.IsDir() {
+		return "the folder it was in is not there any more."
+	}
+	if old, err := os.Lstat(l.from); err == nil && !isItself(l.to, l.from, st, old) {
+		return "there is another " + filepath.Base(l.from) + " in its old place now."
+	}
+	return ""
+}
+
 // undoMove puts the last move back, unless something else is there by now.
 func (s *Workbench) undoMove() {
 	l := s.lastMove
 	if l == nil {
 		return
 	}
-	cannot := func(why string) {
+	if len(l.also) > 0 {
+		if s.copying != nil {
+			s.Say(s.copying.already() + " already. Wait for that, or stop it first.")
+			return
+		}
+		var list [][2]string
+		var failed []string
+		for _, x := range append([]lastMove{*l}, l.also...) {
+			if why := x.stuck(); why != "" {
+				failed = append(failed, filepath.Base(x.to)+": "+why)
+			} else {
+				list = append(list, [2]string{x.to, x.from})
+			}
+		}
+		s.lastMove = nil
+		s.moveAll(list, moveBack, failed)
+		return
+	}
+	if why := l.stuck(); why != "" {
 		s.lastMove = nil
 		s.Say("The move of " + filepath.Base(l.to) + " can't be undone: " + why)
-	}
-	st, err := os.Lstat(l.to)
-	switch {
-	case err != nil:
-		cannot("it is not where it was moved to.")
-		return
-	case !os.SameFile(st, l.st):
-		cannot("there is another one in its place now.")
-		return
-	}
-	if dir, err := os.Stat(filepath.Dir(l.from)); err != nil || !dir.IsDir() {
-		cannot("the folder it was in is not there any more.")
-		return
-	}
-	if old, err := os.Lstat(l.from); err == nil && !isItself(l.to, l.from, st, old) {
-		cannot("there is another " + filepath.Base(l.from) + " in its old place now.")
 		return
 	}
 	s.move(l.to, l.from, moveBack)
@@ -842,6 +888,9 @@ func (s *Workbench) undoMove() {
 
 func (s *Workbench) undoMoveItem() MenuItem {
 	name := filepath.Base(s.lastMove.to)
+	if n := len(s.lastMove.also); n > 0 {
+		name = fmt.Sprintf("%d items", n+1)
+	}
 	return MenuItem{Label: "Undo the move of " + name, Keys: "Ctrl+Z", Run: s.undoMove}
 }
 
@@ -889,7 +938,7 @@ func (s *Workbench) moved(from, to string) {
 			s.names.recent[i] = s.relative(now)
 		}
 	}
-	if s.cut != nil && within(from, s.cut.path) {
+	if s.cut != nil && slices.ContainsFunc(s.cut.paths, func(p string) bool { return within(from, p) }) {
 		s.endCut()
 	}
 	if h := s.panes[FilesID]; h != nil {
@@ -1103,7 +1152,7 @@ func (f *files) renameItem(n *fileNode) MenuItem {
 
 // cutFile is what was cut in this tree and waits to be pasted.
 type cutFile struct {
-	path  string
+	paths []string
 	count uint32 // of the clipboard, by which another copy is noticed
 }
 
@@ -1114,22 +1163,22 @@ func (s *Workbench) clipCount() uint32 {
 	return app.ClipboardCount()
 }
 
-// cutPath is what was cut and can still be pasted, "" for nothing.
-func (s *Workbench) cutPath() string {
+// cutPaths are what was cut and can still be pasted.
+func (s *Workbench) cutPaths() []string {
 	if s.cut != nil && s.cut.count != s.clipCount() {
 		s.cut = nil // something else was copied, here or elsewhere
 	}
 	if s.cut == nil {
-		return ""
+		return nil
 	}
-	return s.cut.path
+	return s.cut.paths
 }
 
 // endCut forgets what was cut. Nothing is pasted then, not a copy either,
 // unless something else was copied since.
 func (s *Workbench) endCut() {
 	switch {
-	case s.cutPath() == "":
+	case s.cutPaths() == nil:
 	case s.ownClip():
 		s.clip.paths, s.clip.cut = nil, false
 	default:
@@ -1139,15 +1188,19 @@ func (s *Workbench) endCut() {
 	s.Redraw()
 }
 
-// cutOut cuts a file or folder. For other programs it is a copy: nobody but
-// this window takes it away.
-func (f *files) cutOut(n *fileNode) {
-	if n == f.root {
+// cutOut cuts files and folders. For other programs it is a copy: nobody but
+// this window takes them away.
+func (f *files) cutOut(l []*fileNode) {
+	if slices.Contains(l, f.root) {
 		f.Shell.Say("The project's folder can't be moved.")
 		return
 	}
-	if f.toClipboard(n) {
-		f.Shell.cut = &cutFile{path: n.path, count: f.Shell.clipCount()}
-		f.Shell.Say("Cut " + n.name + ". Paste it into a folder of the project to move it.")
+	if f.toClipboard(l) {
+		f.Shell.cut = &cutFile{paths: pathsOf(l), count: f.Shell.clipCount()}
+		them := "it"
+		if len(l) > 1 {
+			them = "them"
+		}
+		f.Shell.Say("Cut " + things(l) + ". Paste " + them + " into a folder of the project to move " + them + ".")
 	}
 }

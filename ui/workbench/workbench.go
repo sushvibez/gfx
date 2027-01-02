@@ -171,6 +171,8 @@ type Workbench struct {
 	rev     core.Property[int]
 	w, h    float32    // window size, logical
 	at      [2]float32 // the pointer
+	ctrl    bool       // held at a press or release of a mouse button in this frame
+	shift   bool       // the same
 
 	tools     map[string]*Tool
 	toolOrder []string
@@ -928,10 +930,13 @@ func (s *Workbench) frame(dt float32, mouse []app.MouseEvent, ks []app.KeyEvent)
 		s.message = ""
 		s.Redraw()
 	}
-	s.pointing = false
+	s.pointing, s.ctrl, s.shift = false, false, false
 	for _, m := range mouse {
 		if m.Kind != app.MouseCancel {
 			s.at = [2]float32{m.X, m.Y}
+		}
+		if m.Kind == app.MouseDown || m.Kind == app.MouseUp {
+			s.ctrl, s.shift = m.Ctrl, m.Shift
 		}
 		if m.Button == 2 && s.win != nil && !s.popup() && (m.Kind == app.MouseDown || m.Kind == app.MouseUp) {
 			s.win.middle(m)

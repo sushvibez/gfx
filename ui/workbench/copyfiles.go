@@ -91,14 +91,14 @@ func (s *Workbench) clipFiles() (paths []string, cut bool) {
 	return app.FilesOnClipboard()
 }
 
-// toClipboard puts a file or folder there, for a copy.
-func (f *files) toClipboard(n *fileNode) bool {
+// toClipboard puts files and folders there, for a copy.
+func (f *files) toClipboard(l []*fileNode) bool {
 	s := f.Shell
 	if s.ownClip() {
-		s.clip.paths, s.clip.cut = []string{n.path}, false
+		s.clip.paths, s.clip.cut = pathsOf(l), false
 		s.clip.count++
-	} else if err := app.SetClipboardFiles([]string{n.path}); err != nil {
-		s.Say("Could not copy " + n.name + ": " + err.Error() + ".")
+	} else if err := app.SetClipboardFiles(pathsOf(l)); err != nil {
+		s.Say("Could not copy " + things(l) + ": " + err.Error() + ".")
 		return false
 	}
 	s.cut = nil
@@ -106,17 +106,17 @@ func (f *files) toClipboard(n *fileNode) bool {
 	return true
 }
 
-// copyOut puts a file or folder on the clipboard.
-func (f *files) copyOut(n *fileNode) {
+// copyOut puts files and folders on the clipboard.
+func (f *files) copyOut(l []*fileNode) {
 	s := f.Shell
-	if !f.toClipboard(n) {
+	if !f.toClipboard(l) {
 		return
 	}
 	where := "into a folder here"
 	if app.HasFileClipboard {
 		where += ", or in another program"
 	}
-	s.Say("Copied " + n.name + ". It can be pasted " + where + ".")
+	s.Say("Copied " + things(l) + ". " + itThey(len(l)) + " can be pasted " + where + ".")
 }
 
 func noClipFiles() string {
@@ -128,13 +128,13 @@ func noClipFiles() string {
 
 func (f *files) paste() {
 	s := f.Shell
-	if from := s.cutPath(); from != "" {
-		to := filepath.Join(s.newIn(), filepath.Base(from))
-		if SamePath(from, to) {
-			s.Say(filepath.Base(from) + " is in this folder already.")
-			return
-		}
-		s.move(from, to, moveTo)
+	to, why := f.pasteTo()
+	if why != "" {
+		s.Say(why + ".")
+		return
+	}
+	if from := s.cutPaths(); from != nil {
+		s.moveInto(to, from)
 		return
 	}
 	paths, cut := s.clipFiles()
@@ -142,7 +142,7 @@ func (f *files) paste() {
 		s.Say(noClipFiles() + ". Only files and folders can be pasted into the tree.")
 		return
 	}
-	s.copyInto(s.newIn(), paths, cut)
+	s.copyInto(to, paths, cut)
 }
 
 func (f *files) pasteItem() MenuItem {
@@ -151,16 +151,18 @@ func (f *files) pasteItem() MenuItem {
 		it.Disabled, it.Why = true, noClipFiles()
 	} else if c := f.Shell.copying; c != nil {
 		it.Disabled, it.Why = true, c.already()
+	} else if _, why := f.pasteTo(); why != "" {
+		it.Disabled, it.Why = true, why
 	}
 	return it
 }
 
 // copyItems are what the tree's menus have about copying, and a line.
 func (f *files) copyItems(n *fileNode) []MenuItem {
-	items := []MenuItem{{Label: "Copy", Keys: "Ctrl+C", Run: func() { f.copyOut(n) }}, f.pasteItem(),
+	items := []MenuItem{{Label: "Copy", Keys: "Ctrl+C", Run: func() { f.copyOut([]*fileNode{n}) }}, f.pasteItem(),
 		{Label: "Copy the path", Run: func() { copyText(n.path) }}}
 	if n != f.root {
-		items = append([]MenuItem{{Label: "Cut", Keys: "Ctrl+X", Run: func() { f.cutOut(n) }}}, items...)
+		items = append([]MenuItem{{Label: "Cut", Keys: "Ctrl+X", Run: func() { f.cutOut([]*fileNode{n}) }}}, items...)
 	}
 	if f.Shell.lastMove != nil {
 		items = append(items, f.Shell.undoMoveItem())

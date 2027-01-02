@@ -46,13 +46,13 @@ func (s *Workbench) editMenu() []MenuItem {
 	tree := s.tree()
 	line := func(label, keys string, a ui.EditAction, why string) MenuItem {
 		if tree != nil && field == nil { // files, not text
-			switch n := tree.chosen(); {
+			switch l := tree.all(); {
 			case a == ui.EditPaste:
 				return tree.pasteItem()
-			case a == ui.EditCopy && n != nil:
-				return MenuItem{Label: label, Keys: keys, Run: func() { tree.copyOut(n) }}
-			case a == ui.EditCut && n != nil && n != tree.root:
-				return MenuItem{Label: label, Keys: keys, Run: func() { tree.cutOut(n) }}
+			case a == ui.EditCopy && len(l) > 0:
+				return MenuItem{Label: label, Keys: keys, Run: func() { tree.copyOut(l) }}
+			case a == ui.EditCut && len(l) > 0 && l[0] != tree.root:
+				return MenuItem{Label: label, Keys: keys, Run: func() { tree.cutOut(l) }}
 			case a == ui.EditUndo && s.lastMove != nil:
 				return s.undoMoveItem()
 			}

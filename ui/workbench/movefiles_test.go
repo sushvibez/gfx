@@ -121,7 +121,7 @@ func TestCutAndPaste(t *testing.T) {
 	w.key('v', 0, "c")
 	w.frame()
 	w.yesMove()
-	if there(at("a.txt")) || content(at("sub/a.txt")) != "a" || f.Rows.Selected != at("sub/a.txt") || w.s.cutPath() != "" {
+	if there(at("a.txt")) || content(at("sub/a.txt")) != "a" || f.Rows.Selected != at("sub/a.txt") || w.s.cutPaths() != nil {
 		t.Errorf("not moved: %q, selected %v", w.s.message, f.Rows.Selected)
 	}
 	w.find("a.txt")

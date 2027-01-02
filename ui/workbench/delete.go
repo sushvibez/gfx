@@ -36,7 +36,16 @@ type doomed struct {
 	err            error
 }
 
-func lookAt(project, path string) (d doomed) {
+func lookAt(project, path string) doomed {
+	d := weigh(path)
+	if d.err == nil && !d.link && !cloudSynced(path, cloudRoots()) { // git would read the files
+		d.git = gitSays(project, path, d.dir)
+	}
+	return d
+}
+
+// weigh is all of it but for what Git says.
+func weigh(path string) (d doomed) {
 	d.path = path
 	st, err := os.Lstat(path)
 	if err != nil {
@@ -66,9 +75,6 @@ func lookAt(project, path string) (d doomed) {
 			}
 			return nil
 		})
-	}
-	if !cloudSynced(path, cloudRoots()) { // git would read the files
-		d.git = gitSays(project, path, d.dir)
 	}
 	return d
 }

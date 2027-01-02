@@ -63,6 +63,7 @@ func newFiles(c Context) (Pane, error) {
 		return f.over != "" && within(f.over, path)
 	}
 	f.Rows.drag = f.drag
+	f.Rows.several = f.severalRow
 	if c.Project != "" {
 		f.root = &fileNode{name: filepath.Base(c.Project), path: c.Project, dir: true}
 		f.expand(f.root)
@@ -261,11 +262,14 @@ func (f *files) collapse() {
 
 func (f *files) list() []Row {
 	var out []Row
-	cut := f.Shell.cutPath()
-	var visit func(n *fileNode, depth int)
-	visit = func(n *fileNode, depth int) {
-		r := Row{Depth: depth, Label: n.name, Key: n.path, Icon: f.icon(n), Expandable: n.dir, Expanded: n.dir && n.open,
-			Faded: cut != "" && within(cut, n.path)}
+	cut := map[string]bool{}
+	for _, p := range f.Shell.cutPaths() {
+		cut[pathKey(p)] = true
+	}
+	var visit func(n *fileNode, depth int, faded bool)
+	visit = func(n *fileNode, depth int, faded bool) {
+		faded = faded || len(cut) > 0 && cut[pathKey(n.path)]
+		r := Row{Depth: depth, Label: n.name, Key: n.path, Icon: f.icon(n), Expandable: n.dir, Expanded: n.dir && n.open, Faded: faded}
 		if n.dir {
 			r.Toggle = func() {
 				if n.open {
@@ -301,6 +305,14 @@ func (f *files) list() []Row {
 					f.copyItems(n), []MenuItem{f.renameItem(n), f.deleteItem(n), {}, f.propertiesItem(n)})
 			}
 		}
+		if one := r.Menu; n != f.root {
+			r.Menu = func() []MenuItem {
+				if l := f.allWith(n); len(l) > 1 {
+					return f.forSeveral(l, one())
+				}
+				return one()
+			}
+		}
 		if depth == 0 {
 			r.Detail = filepath.Dir(n.path)
 		}
@@ -333,12 +345,12 @@ func (f *files) list() []Row {
 		}
 		for _, k := range n.kids {
 			if !f.Shell.half(k.path) {
-				visit(k, depth+1)
+				visit(k, depth+1, faded)
 			}
 		}
 	}
 	if f.root != nil {
-		visit(f.root, 0)
+		visit(f.root, 0, false)
 	}
 	return out
 }
@@ -378,6 +390,13 @@ func (s *Workbench) fileIcon(file string) string {
 
 func (f *files) HandleKey(ev app.KeyEvent) bool {
 	if ev.Down && ev.Key == app.KeyDelete && !ev.Ctrl && !ev.Alt && !ev.Shift {
+		if l := f.all(); len(l) > 1 {
+			f.askDeleteAll(l)
+			return true
+		} else if f.Rows.isMany() { // a folder and what is in it
+			f.askDelete(l[0])
+			return true
+		}
 		n, _ := f.find(f.Rows.Selected)
 		if n != nil {
 			f.askDelete(n)
@@ -386,21 +405,31 @@ func (f *files) HandleKey(ev app.KeyEvent) bool {
 	}
 	if ev.Down && !ev.Ctrl && !ev.Alt && !ev.Shift && f.root != nil {
 		switch n := f.chosen(); {
+		case ev.Key == app.KeyF2 && f.Rows.isMany():
+			f.Shell.Say("Only one at a time can be renamed.")
+			return true
+		case ev.Key == app.KeyEnter && f.Rows.isMany():
+			f.Shell.Say("Only one at a time can be opened.")
+			return true
 		case ev.Key == app.KeyF2 && n != nil:
 			f.rename(n)
 			return true
-		case ev.Key == app.KeyEscape && f.Shell.cutPath() != "":
+		case ev.Key == app.KeyEscape && f.Shell.cutPaths() != nil:
 			f.Shell.endCut()
+			return true
+		case ev.Key == app.KeyEscape && f.Rows.isMany():
+			f.Rows.one(f.Rows.Selected)
+			f.Shell.Redraw()
 			return true
 		}
 	}
 	if ev.Down && ev.Ctrl && !ev.Alt && !ev.Shift && f.root != nil {
-		switch n := f.chosen(); {
-		case ev.Rune == 'c' && n != nil:
-			f.copyOut(n)
+		switch l := f.all(); {
+		case ev.Rune == 'c' && len(l) > 0:
+			f.copyOut(l)
 			return true
-		case ev.Rune == 'x' && n != nil:
-			f.cutOut(n)
+		case ev.Rune == 'x' && len(l) > 0:
+			f.cutOut(l)
 			return true
 		case ev.Rune == 'z' && f.Shell.lastMove != nil:
 			f.Shell.undoMove()
