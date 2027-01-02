@@ -83,6 +83,15 @@ type tipKey struct{ part, text string }
 type tipState struct {
 	ui.ToolTipState
 	build uint64
+	row   bool // of a row in a list: see dropTips
+}
+
+// rowTip is a tip of a row in a list.
+func (s *Workbench) rowTip(b *ui.DivEl, text, more string) {
+	s.tipMore(b, text, more)
+	if st := s.tips[tipKey{s.part, text + "\n" + more}]; st != nil {
+		st.row = true
+	}
 }
 
 func (s *Workbench) tip(b *ui.DivEl, text string) *ui.DivEl { return s.tipMore(b, text, "") }
@@ -125,11 +134,12 @@ func (s *Workbench) tipMore(b *ui.DivEl, text, more string) *ui.DivEl {
 	return b
 }
 
-// dropTips forgets the tips whose elements this build does not have. One
-// that is still waiting to show would ask for frames for ever.
+// dropTips forgets the tips whose elements are not there any more. One that is
+// still waiting to show would ask for frames for ever. The rows of a list are
+// made after the build that they are in, so their tips are of the one before.
 func (s *Workbench) dropTips() {
 	for k, st := range s.tips {
-		if st.build != s.build {
+		if st.build != s.build && !(st.row && st.build+1 == s.build) {
 			st.Due(false, tipOpts)
 			delete(s.tips, k)
 		}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sushvibez/gfx/app"
+	"github.com/sushvibez/gfx/ui"
 )
 
 // manyFiles makes a folder with n short names and, if wide, a long one.
@@ -201,5 +202,81 @@ func TestTreeBarsLook(t *testing.T) {
 			cap.Close()
 			s.Close()
 		}
+	}
+}
+
+// TestRowInline: a long label is cut, and the dim text, the sign and the chip
+// after it stay in sight; what is short stays whole.
+func TestRowInline(t *testing.T) {
+	w := open(t, Options{Project: t.TempDir()})
+	w.frame()
+	l := &w.s.panes[FilesID].pane.(*files).Rows
+	long := "Write the texts of the handbook for the lamp and check its figures"
+	rows := []Row{
+		{Key: "a", Icon: "file", Label: "Lamp", Detail: "today", Chip: "Idle"},
+		{Key: "b", Icon: "file", Label: long, Detail: "today", Chip: "Needs input", Sign: Waits},
+		{Key: "c", Icon: "file", Label: long, Detail: long, Chip: "Idle"},
+		{Key: "d", Icon: "file", Label: "Lamp", Detail: long},
+		{Key: "e", Icon: "file", Label: long},
+	}
+	l.Fit, l.Inline, l.Build = true, true, func() []Row { return rows }
+	w.frame()
+	w.frame()
+	if sc := l.list.Scroll(); sc.MaxX() != 0 {
+		t.Errorf("it scrolls %v sideways", sc.MaxX())
+	}
+	view := l.list.Scroll().ViewW()
+	for i, want := range [][2]bool{{true, true}, {false, true}, {false, false}, {true, false}, {false, true}} { // whole
+		r := rows[i]
+		label, detail := l.inline(r)
+		if (label == r.Label) != want[0] || (detail == r.Detail) != want[1] || len(label) < 4 || r.Detail != "" && detail == "" {
+			t.Errorf("row %d shows %q and %q", i, label, detail)
+		}
+		r.Label = label
+		if need := l.width(r) + rowGap + w.s.textWidth(detail); need > view+1 {
+			t.Errorf("row %d needs %v of %v", i, need, view)
+		}
+	}
+}
+
+// TestRowTip: the whole of a label that was cut is in a tip.
+func TestRowTip(t *testing.T) {
+	s := New(withTools(Options{Project: t.TempDir(), Sync: true}))
+	c, err := NewCapture(s, 1000, 700, 1)
+	if err != nil {
+		t.Skip("no GPU to draw with: ", err)
+	}
+	defer c.Close()
+	long := "Write the texts of the handbook for the lamp and check its figures"
+	l := &s.panes[FilesID].pane.(*files).Rows
+	l.Fit, l.Inline, l.Build = true, true, func() []Row { return []Row{{Key: "a", Icon: "file", Label: long, Chip: "Idle"}} }
+	s.Redraw()
+	if err := c.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	named := func(name string) (hit ui.Rect, ok bool) {
+		var visit func(n *ui.AccessNode)
+		visit = func(n *ui.AccessNode) {
+			if n.Name == name {
+				hit, ok = n.Bounds, true
+			}
+			for _, x := range n.Children {
+				visit(x)
+			}
+		}
+		visit(c.UI().AccessTree())
+		return hit, ok
+	}
+	r, _ := named(long)
+	if err := c.Send([]app.MouseEvent{{Kind: app.MouseMove, X: r.X + 50, Y: r.Y + 8}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for range 60 {
+		if err := c.Frame(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := named(long + ", Idle"); !ok {
+		t.Error("there is no tip")
 	}
 }

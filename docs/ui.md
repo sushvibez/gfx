@@ -200,7 +200,7 @@ more methods:
 
 | Part of the package | Use |
 |---|---|
-| `ListPane`, `Row` | a list or tree with selection, arrow keys and context menus: embed `NewListPane`'s result, set `Rows.Build`, write `View` |
+| `ListPane`, `Row` | a list or tree with selection, arrow keys and context menus: embed `NewListPane`'s result, set `Rows.Build`, write `View`. Long labels scroll sideways, or with `Rows.Fit` are cut; `Rows.Inline` has the dim text after the label and the whole of what was cut in a tip |
 | `Workbench.Empty`, `Say`, `Ask`, `OpenMenu`, `Colors`, `Icon` | what a pane needs to look like the frame around it |
 | `Workbench.StartTour`, `Touring`, `Tour`, `TourStep`, `TourOffer` | cards that show the user round the window, one after the other, each beside the place it is about, which it never covers. The window stays usable; the tour goes along to another project. Next, Back, Skip and a command of the step, all by keyboard too; Escape ends it. A long one has chapters (`TourStep.Chapter`), which can be skipped. A card can have a picture of its own |
 | `Workbench.ButtonPicture`, `Look`, `Face`, `Faces`, `IconLook` | a picture of buttons where the real ones can't be seen yet: the same icons and looks with their names, without clicks, and one name for a screen reader (`ui.Access.Whole`) |

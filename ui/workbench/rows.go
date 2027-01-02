@@ -75,6 +75,10 @@ type RowList struct {
 	// Fit shortens the labels to the width. Without it the list scrolls
 	// sideways to the end of the longest.
 	Fit bool
+	// Inline, with Fit, has the dim text right after the label, as in a list
+	// without Fit. What is too long is cut, the label first down to three fifths
+	// of the room; the chip and the sign always show. What was cut is in a tip.
+	Inline bool
 	// Columns stand at the right end of a list with Fit, below a line with
 	// their titles. A row's Cells are in them.
 	Columns []Column
@@ -154,6 +158,21 @@ func (l *RowList) labelRoom(r Row) float32 {
 		w -= c.Width + rowGap
 	}
 	return max(w, 40)
+}
+
+// inline is the label and the dim text as far as there is room for them.
+func (l *RowList) inline(r Row) (label, detail string) {
+	room, dim := l.labelRoom(r)-rowGap, l.s.textWidth(r.Detail)
+	own := l.s.textWidth(r.Label)
+	if own+dim <= room {
+		return r.Label, r.Detail
+	}
+	own = min(own, max(room-dim, room*3/5))
+	label = l.s.elide(r.Label, own)
+	if left := room - own; r.Detail != "" && left > 24 {
+		detail = l.s.elide(r.Detail, left)
+	}
+	return label, detail
 }
 
 // height is a row's own.
@@ -444,6 +463,12 @@ func (l *RowList) View(dbl bool) ui.Element {
 		switch {
 		case !l.Fit && len(r.More) == 0:
 			box.Children(s.text(r.Label, col), s.text(r.Detail, c.Faint).Grow().Truncate())
+		case l.Inline && len(r.More) == 0:
+			label, detail := l.inline(r)
+			box.Children(s.text(label, col), s.text(detail, c.Faint).Grow().Truncate())
+			if label != r.Label || detail != r.Detail {
+				s.rowTip(box, r.Label, r.describe())
+			}
 		case len(l.Columns) > 0: // the dim text begins at the label's end
 			box.Children(s.text(s.elide(r.Label, l.labelRoom(r)), col), s.text(r.Detail, c.Faint).Grow().Truncate())
 		default:
