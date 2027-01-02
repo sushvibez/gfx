@@ -39,6 +39,8 @@ type draftKeep struct {
 	ending bool           // the panes close because the project does, not one by one
 	found  []*foundText
 	tools  map[string]*toolDraft // by tool
+	// commits are the messages being written, by the pathKey of the repository.
+	commits map[string]*commitDraft
 }
 
 // foundText is a copy that was left over.
@@ -69,6 +71,7 @@ func (s *Workbench) closeDrafts() {
 		t.end()
 	}
 	s.drafts.tools = nil
+	s.endCommitDrafts()
 	if s.drafts.own != nil {
 		s.drafts.atWork.Wait()
 		s.drafts.own.Close()
@@ -138,9 +141,13 @@ func (s *Workbench) findDrafts() {
 	dir, project, own := s.opts.Drafts, s.project, s.drafts.own
 	s.background(func() func() {
 		all, err := drafts.Left(dir, pathKey(project))
-		var found []*foundText
+		var found, commits []*foundText
 		for _, x := range all {
 			f := &foundText{Found: x}
+			if x.Err == nil && x.Tool == commitDraftTool {
+				commits = append(commits, f)
+				continue
+			}
 			if x.Err == nil {
 				var same bool
 				if f.disk, same = onDiskNow(x.Copy); !same {
@@ -154,11 +161,12 @@ func (s *Workbench) findDrafts() {
 		}
 		return func() {
 			if s.drafts.own != own { // the project has been closed
-				for _, f := range found {
+				for _, f := range append(found, commits...) {
 					f.Release()
 				}
 				return
 			}
+			s.restoreCommits(commits)
 			if err != nil {
 				s.Say("Could not look for recovery copies: " + reason(err))
 			}

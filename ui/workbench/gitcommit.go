@@ -36,15 +36,16 @@ func (s *Workbench) messageOf(dir string) *ui.InputState {
 		var kept map[string]string
 		_ = s.cfg.read(commitsFile, &kept) // else it begins empty
 		s.commitTexts[key] = ui.NewInput(kept[key]).Multiline()
+		s.draftCommit(dir, s.commitTexts[key])
 	}
 	return s.commitTexts[key]
 }
 
 // saveCommits keeps the messages for the next window, those that were sent
-// not any more.
-func (s *Workbench) saveCommits() {
+// not any more. false: they are not kept.
+func (s *Workbench) saveCommits() bool {
 	if len(s.commitTexts) == 0 || s.cfg.dir == "" {
-		return
+		return len(s.commitTexts) == 0
 	}
 	kept := map[string]string{}
 	_ = s.cfg.read(commitsFile, &kept) // of other projects
@@ -60,11 +61,13 @@ func (s *Workbench) saveCommits() {
 		}
 	}
 	if maps.Equal(kept, was) {
-		return
+		return true
 	}
 	if err := s.cfg.write(commitsFile, kept); err != nil {
 		s.Say("The message of the commit is not kept for the next start: " + reason(err))
+		return false
 	}
+	return true
 }
 
 // saveTyped keeps what was typed and has no file of the user's.
@@ -132,7 +135,7 @@ func (s *Workbench) askCommit(dir string, w git.Work, was *commitForm, wrong str
 		}
 		return ""
 	}
-	d.run, d.undo = func() { s.commit(f) }, s.saveCommits
+	d.run, d.undo = func() { s.commit(f) }, func() { s.saveCommits() }
 }
 
 // files are the ticked ones.
@@ -160,6 +163,9 @@ func (s *Workbench) commit(f *commitForm) {
 			return func() {
 				if strings.TrimSpace(f.message.Text.Get()) == message {
 					f.message.SetText("")
+				}
+				if d := s.drafts.commits[pathKey(f.dir)]; d != nil {
+					d.keep(nil) // which deletes it
 				}
 				s.saveCommits()
 				s.Say("Committed to " + f.work.Branch + in + ": " + oneLine(subject, 90))

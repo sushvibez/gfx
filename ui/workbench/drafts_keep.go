@@ -139,8 +139,8 @@ func (d *workDraft) keep(then func()) {
 	})
 }
 
-// say notes why there is no copy, "" when there is one. A tool has no place
-// of its own for it: there the status bar has it, once.
+// say notes why there is no copy, "" when there is one. Only a tab with
+// text has a place for it. Else there the status bar has it, once.
 func (d *workDraft) say(none string) {
 	if none == d.none {
 		return
@@ -148,7 +148,7 @@ func (d *workDraft) say(none string) {
 	if d.none = none; none == "" {
 		return
 	}
-	if _, ok := d.of.(*toolDraft); ok {
+	if _, ok := d.of.(*filePane); !ok {
 		d.s.Say(none)
 	}
 	d.s.Redraw()
