@@ -63,7 +63,7 @@ func mustSVG(doc string) *render.SVG {
 // own (files, projects, problems, git, search, settings, play, plus, check,
 // refresh, collapse, close, file, code, text, image, error, warning, info,
 // up, down, right, and others), or a registered one.
-func HasIcon(name string) bool { return iconBodies[name] != "" }
+func HasIcon(name string) bool { return iconBodies[name] != "" || badges[name].letters != "" }
 
 // RegisterIcon adds an icon, for every workbench of the program: SVG shapes in a 20x20 box, drawn as outlines
 // in the colour of the place they are used.
@@ -83,6 +83,9 @@ func iconDoc(body, color string) string {
 
 // Icon is an icon at a size in a colour. An unknown name draws a file.
 func Icon(name string, size float32, c ui.RGBA) ui.Element {
+	if b, ok := badges[name]; ok {
+		return b.view(size, c.A)
+	}
 	s := iconCache[name]
 	if s == nil {
 		body := iconBodies[name]

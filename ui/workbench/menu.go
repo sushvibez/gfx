@@ -25,6 +25,12 @@ type MenuItem struct {
 	Items             []MenuItem // the menu that it opens beside it, in place of Run
 }
 
+// keepsIcon: its tick is at the end, since the icon says what it is.
+func (it *MenuItem) keepsIcon() bool {
+	_, is := badges[it.Icon]
+	return is || it.Avatar != ""
+}
+
 type menu struct {
 	items []MenuItem
 	x, y  float32
@@ -243,7 +249,7 @@ func (s *Workbench) menuWidth(m *menu) float32 {
 		if it.Detail != "" {
 			need += 8 + min(s.textWidth(it.Detail), 200)
 		}
-		if it.Avatar != "" && it.Checked {
+		if it.keepsIcon() && it.Checked {
 			need += 24
 		}
 		if it.Close != nil {
@@ -308,7 +314,7 @@ func (s *Workbench) menuBox(m *menu, w float32) (ui.Element, float32) {
 		switch {
 		case it.Avatar != "":
 			row.Children(s.avatar(it.Avatar, 16))
-		case it.Checked:
+		case it.Checked && !it.keepsIcon():
 			row.Children(Icon("check", 16, ic))
 		case it.Icon != "":
 			row.Children(Icon(it.Icon, 16, ic))
@@ -322,7 +328,7 @@ func (s *Workbench) menuBox(m *menu, w float32) (ui.Element, float32) {
 		if it.Note != "" {
 			room -= s.textWidth(it.Note) + 38
 		}
-		tick := it.Avatar != "" && it.Checked
+		tick := it.keepsIcon() && it.Checked
 		if tick {
 			room -= 24
 		}

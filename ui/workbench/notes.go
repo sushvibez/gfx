@@ -42,7 +42,8 @@ type NotesOptions struct {
 // NoteTarget is a place to send a text to.
 type NoteTarget struct {
 	Name, Detail string
-	Current      bool // the one the user worked with last
+	Icon         string // in the menu, "" for none
+	Current      bool   // the one the user worked with last
 	// Send takes the text and calls done once, on the UI goroutine, at once
 	// or later. After an error the text stays in the pad and the error is
 	// shown with an offer to copy it.
@@ -260,7 +261,7 @@ func (n *pad) send(to *NoteTarget) {
 		default:
 			items := []MenuItem{{Label: n.o.Send}}
 			for _, t := range list {
-				items = append(items, MenuItem{Label: t.Name, Detail: t.Detail, Checked: t.Current, Run: func() { n.send(&t) }})
+				items = append(items, MenuItem{Label: t.Name, Icon: t.Icon, Detail: t.Detail, Checked: t.Current, Run: func() { n.send(&t) }})
 			}
 			s.OpenMenu(n.menuAt[0], n.menuAt[1], items)
 			return
