@@ -157,4 +157,3 @@ func TestBeside(t *testing.T) {
 		c.Close()
 	}
 }
-
