@@ -22,6 +22,12 @@ import (
 // yellow, 5 green, 6 red, 7 dark blue with white text, 8 pale blue.
 func makeBook(t testing.TB, sheets ...[2]string) string {
 	t.Helper()
+	return makeBookWith(t, nil, sheets...)
+}
+
+// makeBookWith is makeBook with other files in it.
+func makeBookWith(t testing.TB, more map[string]string, sheets ...[2]string) string {
+	t.Helper()
 	const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 	var b bytes.Buffer
 	z := zip.NewWriter(&b)
@@ -32,7 +38,10 @@ func makeBook(t testing.TB, sheets ...[2]string) string {
 		}
 		w.Write([]byte(s))
 	}
-	list, rels := "", `<Relationship Id="st" Type="`+rel+`styles" Target="styles.xml"/>`
+	for name, s := range more {
+		put(name, s)
+	}
+	list, rels := "", `<Relationship Id="st" Type="`+rel+`styles" Target="styles.xml"/><Relationship Id="who" Type="/person" Target="who.xml"/>`
 	for i, s := range sheets {
 		kind, state := "worksheet", ""
 		if s[1] == "chart" {

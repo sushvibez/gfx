@@ -1,5 +1,6 @@
 // Package xlsx reads the cells of workbooks (.xlsx, .xlsm): texts, numbers as
-// they are formatted, stored results of formulas, links and merged cells.
+// they are formatted, stored results of formulas, links, merged cells, and the
+// notes at cells.
 //
 // It only reads. Nothing is calculated, no other file or address is opened,
 // and macros are not looked at. Files may come from anywhere, so the size of
@@ -47,6 +48,7 @@ type Book struct {
 	strings  []string
 	formats  []*format // of each style
 	looks    []Look    // the same
+	persons  map[string]string
 	date1904 bool
 }
 
@@ -111,6 +113,11 @@ type Sheet struct {
 	Rows   []Row // those with cells, in their order
 	Links  map[Place]Link
 	Merged []Area
+
+	// Notes are what people have written at cells, which may be empty and in
+	// rows that Rows does not have. NotesLost says that some could not be read.
+	Notes     map[Place]*Note
+	NotesLost bool
 
 	Frozen     int // rows that stay in view at the top
 	FrozenCols int // columns that do at the left
@@ -192,6 +199,9 @@ func Open(ctx context.Context, data []byte) (*Book, error) {
 		if err := b.readStyles(ctx, p, theme); err != nil {
 			return nil, err
 		}
+	}
+	if err := b.readPersons(ctx, rels); err != nil {
+		return nil, err
 	}
 	return b, nil
 }
@@ -439,7 +449,7 @@ func (b *Book) Read(ctx context.Context, sheet int) (*Sheet, error) {
 	}
 	// A row that is there twice, which only a broken file has.
 	s.Rows = slices.CompactFunc(s.Rows, func(a, b Row) bool { return a.Number == b.Number })
-	return s, nil
+	return s, (&notes{b: b, s: s}).read(ctx, rels)
 }
 
 // reader reads one sheet.

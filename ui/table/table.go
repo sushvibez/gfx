@@ -125,6 +125,8 @@ type view struct {
 	w, h float32 // the space for the cells
 	left float32 // the width of the rows' numbers
 	rect ui.Rect
+	tip  tip
+	pin  *pinned // the open note; nil without one
 	picked
 	pointer
 }
@@ -210,6 +212,7 @@ func (v *view) take(read func(context.Context) (*Data, error)) {
 				v.picked = picked{}
 				v.x, v.y, v.hold = 0, 0, 0
 			}
+			v.closeNote()
 			v.data, v.numbers, v.head, v.widths, v.only = d, numbers, titles, nil, nil
 			if v.seek != nil {
 				v.goPlace(*v.seek)
@@ -304,6 +307,7 @@ func (v *view) keep(order []int32) {
 	if v.on && v.to.row < len(v.order) {
 		was = v.order[v.to.row]
 	}
+	v.closeNote()
 	v.order = order
 	v.orders++
 	if !v.on {
@@ -326,7 +330,7 @@ func (v *view) keep(order []int32) {
 func (v *view) Close() error {
 	v.end()
 	v.closeList()
-	v.kind, v.fits, v.filters, v.pick = nil, nil, nil, nil
+	v.kind, v.fits, v.filters, v.pick, v.pin, v.tip = nil, nil, nil, nil, nil, tip{}
 	v.data, v.order, v.done, v.added = nil, nil, asked{}, summed{}
 	return nil
 }
@@ -587,6 +591,9 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 				if w > 0 && x+w > p.x && x < p.x+p.w {
 					if _, wide := v.data.span(row, col); !wide {
 						v.drawText(r, f, row, col, x, top(i)+(rowH-th)/2, w, v.chose(i, col))
+						if n := v.data.Note(row, col); n != nil {
+							v.drawMark(r, x+w-1, top(i), n, v.shade(v.data.look(row, col), v.chose(i, col)).back)
+						}
 					}
 				}
 				x += w
@@ -644,6 +651,11 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 				}
 				if nth > 0 {
 					r.DrawTextSize(f, x+cellPad+n+14, rect.Y+(headH-th)/2+2, fmt.Sprint(nth), c.Muted, 10)
+				}
+				if v.head >= 0 {
+					if n := v.data.Note(v.head, col); n != nil {
+						v.drawMark(r, x+w-1, rect.Y, n, c.Back)
+					}
 				}
 				r.FillRect(x+w-1, rect.Y+6, 1, headH-12, c.Outline)
 			}
@@ -722,8 +734,12 @@ func (v *view) drawMerged(r *render.Renderer2D, f *render.Font, p part, i int, y
 			continue
 		}
 		chosen := v.on && i >= a.row && i <= b.row && int(m.to) >= a.col && int(m.from) <= b.col
-		r.FillRect(x, v.rect.Y+headH+float32(float64(i)*rowH-v.y), w-1, rowH-1, v.shade(v.data.look(row, int(m.from)), chosen).back)
+		top, back := v.rect.Y+headH+float32(float64(i)*rowH-v.y), v.shade(v.data.look(row, int(m.from)), chosen).back
+		r.FillRect(x, top, w-1, rowH-1, back)
 		v.drawText(r, f, row, int(m.from), x, y, w, chosen)
+		if n := v.data.Note(row, int(m.from)); n != nil {
+			v.drawMark(r, x+w-1, top, n, back)
+		}
 	}
 }
 
@@ -770,8 +786,14 @@ func (v *view) View() ui.Element {
 	if s := v.sum(); s != "" && (note == "" || v.from.row != v.to.row) {
 		at, note = s, ""
 	}
+	said := at
+	for _, n := range v.chosenNotes() {
+		if n.at == "" {
+			said = at + ". Note: " + plain(n.note)
+		}
+	}
 	box := ui.Div().Col().Grow().CrossFill().Shrink().Clip().
-		Access(ui.Access{Role: ui.RoleTable, Name: name, Description: at, Checked: -1, Expanded: -1}).
+		Access(ui.Access{Role: ui.RoleTable, Name: name, Description: said, Checked: -1, Expanded: -1}).
 		Children(ui.NewCanvasFont(0, 0, v.draw).Grow().CrossFill())
 	if v.edge >= 0 || v.drag == dragEdge {
 		box.Cursor(app.CursorEW)
@@ -786,13 +808,26 @@ func (v *view) View() ui.Element {
 		}
 		return col.Children(b.Body())
 	}
-	for _, s := range v.above() {
+	for i, s := range v.above() {
+		note := ""
+		if i < mostAbove {
+			note = v.notesIn(i)
+		}
+		if s == "" && note != "" { // the row is there for it
+			s, note = note, ""
+		}
 		label := v.small(s, c.Muted)
-		text := ui.Div().Row().H(23).ItemsCenter().Children(label.Truncate())
-		if w := v.s.PaneWidth(); w > 20 {
-			label.W(w - 20)
-			if text.W(w - 20); v.s.TextWidth(s)*12/13 > w-20 {
-				v.s.Tip(text, s, "")
+		text := ui.Div().Row().H(23).ItemsCenter().Gap(6)
+		w := v.s.PaneWidth() - 20
+		if note != "" {
+			text.Children(workbench.Icon("notes", 13, c.Accent))
+			w -= 19
+		}
+		text.Children(label.Truncate())
+		if w > 0 {
+			label.W(w)
+			if text.W(v.s.PaneWidth() - 20); note != "" || v.s.TextWidth(s)*12/13 > w {
+				v.s.Tip(text, s, note)
 			}
 		}
 		col.Children(ui.Div().Row().CrossFill().H(24).PadXY(10, 0).ItemsCenter().BorderBottom(1, c.Line).Children(text))
@@ -815,6 +850,9 @@ func (v *view) View() ui.Element {
 	col.Children(box, v.foot(c, at, note))
 	if list := v.panel(c); list != nil {
 		col.Children(list)
+	}
+	if note := v.noteBox(c); note != nil {
+		col.Children(note)
 	}
 	return col
 }
@@ -870,6 +908,9 @@ func (v *view) foot(c workbench.Colors, at, note string) ui.Element {
 		foot.Children(v.small("Sorting...", c.Muted))
 	case v.data.sheet != nil && v.data.sheet.quiet != "" && at == "":
 		foot.Children(v.small(v.data.sheet.quiet, c.Muted).Truncate())
+	}
+	if b := v.noteButton(c); b != nil {
+		foot.Children(b)
 	}
 	if note != "" { // it counts more than the cell, which can be seen above
 		return foot.Children(workbench.Icon("warning", 14, c.Yellow), v.small(note, c.Text).Truncate())

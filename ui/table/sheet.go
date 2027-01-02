@@ -22,6 +22,8 @@ type sheet struct {
 	notes  []string
 	quiet  string // for the user, where nothing more is to be said
 
+	remarks map[place]*xlsx.Note // what people have written at cells
+
 	hold    int // columns that the file keeps in view
 	paint   []xlsx.Paint
 	cols    []xlsx.Span
@@ -39,10 +41,18 @@ const maxText = 256 << 20
 
 // fromSheet puts a sheet into the form of a file of rows.
 func fromSheet(s *xlsx.Sheet) *Data {
-	x := &sheet{links: map[place]xlsx.Link{}, merged: map[int32][]merge{}, again: map[place]bool{}, tops: map[place]int32{}, hold: s.FrozenCols, cols: s.Cols, colored: -1, old: s.From1904}
+	s = withNotes(s)
+	x := &sheet{links: map[place]xlsx.Link{}, remarks: map[place]*xlsx.Note{}, merged: map[int32][]merge{}, again: map[place]bool{}, tops: map[place]int32{}, hold: s.FrozenCols, cols: s.Cols, colored: -1, old: s.From1904}
 	d := &Data{Cut: s.Cut, sheet: x}
 	for _, r := range s.Rows {
-		d.Cols = max(d.Cols, int(r.Cells[len(r.Cells)-1].Col)+1)
+		if n := len(r.Cells); n > 0 { // else it is there for a note
+			d.Cols = max(d.Cols, int(r.Cells[n-1].Col)+1)
+		}
+	}
+	noted := map[int][]int{} // the columns with notes, of a row
+	for at := range s.Notes {
+		d.Cols = max(d.Cols, at.Col+1)
+		noted[at.Row+1] = append(noted[at.Row+1], at.Col)
 	}
 	below := x.merge(s, d.Cols)
 
@@ -54,6 +64,9 @@ func fromSheet(s *xlsx.Sheet) *Data {
 			cells = append(slices.Clone(cells), more...)
 			slices.SortStableFunc(cells, func(a, b xlsx.Cell) int { return int(a.Col - b.Col) })
 			cells = slices.CompactFunc(cells, func(a, b xlsx.Cell) bool { return a.Col == b.Col })
+		}
+		if len(cells) == 0 {
+			cells = []xlsx.Cell{{}}
 		}
 		last := int(cells[len(cells)-1].Col)
 		if len(d.cells)+last > maxCells || text.Len() > maxText {
@@ -81,6 +94,9 @@ func fromSheet(s *xlsx.Sheet) *Data {
 		d.rows = append(d.rows, uint32(len(d.cells)))
 		d.lines = append(d.lines, uint32(r.Number))
 		x.paint = append(x.paint, r.Paint)
+		for _, c := range noted[r.Number] {
+			x.remarks[place{int32(i), int32(c)}] = s.Notes[xlsx.Place{Row: r.Number - 1, Col: c}]
+		}
 	}
 	x.findColors(d.Cols)
 	d.text = text.String()
@@ -101,6 +117,9 @@ func fromSheet(s *xlsx.Sheet) *Data {
 	}
 	if d.Cut {
 		x.notes = append(x.notes, fmt.Sprintf("The sheet is larger than what shows here: %s and up to %d columns.", count(d.Rows(), "row"), xlsx.MaxCols))
+	}
+	if s.NotesLost {
+		x.notes = append(x.notes, "Some of the notes at cells could not be read.")
 	}
 	var hidden []string
 	if s.HiddenRows > 0 {

@@ -87,13 +87,28 @@ func (v *view) Frame(dt float32, mouse []app.MouseEvent) {
 		}
 		return
 	}
+	if v.pin != nil { // the same
+		v.drag, v.held, v.hit = noDrag, 0, -1
+		for _, m := range mouse {
+			switch m.Kind {
+			case app.MouseMove, app.MouseDown:
+				v.mx, v.my = m.X, m.Y
+			case app.MouseCancel:
+				v.closeNote()
+			}
+		}
+		return
+	}
+	v.restNote(dt)
 	for _, m := range mouse {
 		switch m.Kind {
 		case app.MouseMove:
 			dx, dy := m.X-v.mx, m.Y-v.my
 			v.mx, v.my = m.X, m.Y
 			v.moved(dx, dy)
+			v.overNote()
 		case app.MouseScroll:
+			v.dropTip()
 			switch {
 			case !v.has(v.mx, v.my) || m.Ctrl:
 			case m.Shift:
@@ -103,6 +118,7 @@ func (v *view) Frame(dt float32, mouse []app.MouseEvent) {
 			}
 		case app.MouseDown:
 			v.mx, v.my = m.X, m.Y
+			v.endTip()
 			if v.has(m.X, m.Y) && v.drag == noDrag {
 				v.pressed(m)
 			}
@@ -117,6 +133,7 @@ func (v *view) Frame(dt float32, mouse []app.MouseEvent) {
 			}
 		case app.MouseCancel:
 			v.drag, v.held, v.hit = noDrag, 0, -1
+			v.dropTip()
 		}
 	}
 	if dx, dy := v.pulls(); dx != 0 || dy != 0 { // choosing beyond the edge scrolls
@@ -140,10 +157,11 @@ func (v *view) pulls() (dx, dy float64) {
 	return float64(v.mx - x), float64(v.my - y)
 }
 
-// Animating: frames without input are for that only.
+// Animating: frames without input are for that only, and for the moment that
+// the pointer rests on a cell with a note.
 func (v *view) Animating() bool {
 	dx, dy := v.pulls()
-	return v.body() == nil && (dx != 0 || dy != 0)
+	return v.body() == nil && (dx != 0 || dy != 0 || v.waits())
 }
 
 func (v *view) scroll(dx, dy float64) {
@@ -308,6 +326,9 @@ func (v *view) menu() {
 			v.sort()
 		}})
 	}
+	if !title && len(v.chosenNotes()) > 0 {
+		items = append([]workbench.MenuItem{{Label: "Show the note", Keys: "Shift+F2", Run: v.openNote}, {}}, items...)
+	}
 	if !title && v.on && v.to.row < len(v.order) {
 		if l, ok := v.data.Link(int(v.order[v.to.row]), v.to.col); ok {
 			open := []workbench.MenuItem{{Label: "Open the link", Keys: "Ctrl+Click", Run: func() { v.follow(l) }}}
@@ -428,6 +449,14 @@ func (v *view) HandleKey(ev app.KeyEvent) bool {
 		}
 		return false // it has the keyboard
 	}
+	if ev.Down {
+		if v.pin != nil {
+			if done := v.noteKey(ev); done || v.pin != nil {
+				return done
+			}
+		}
+		v.dropTip()
+	}
 	if ev.Down && ev.Alt && !ev.Ctrl && ev.Key == app.KeyDown && v.data != nil && v.body() == nil && v.widths != nil {
 		col := 0
 		if v.on {
@@ -456,6 +485,10 @@ func (v *view) HandleKey(ev app.KeyEvent) bool {
 	}
 	if ev.Ctrl && ev.Rune == 'a' {
 		v.selectAll()
+		return true
+	}
+	if isNoteKey(ev) && len(v.chosenNotes()) > 0 {
+		v.openNote()
 		return true
 	}
 	if ev.Key == app.KeyEscape && v.on {
