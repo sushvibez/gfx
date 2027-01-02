@@ -233,6 +233,9 @@ func (s *Workbench) noGitIn(dir string) string {
 // when that has the keyboard, else that of the tab in front; "" with why there
 // is none.
 func (s *Workbench) gitFile() (file, why string) {
+	if s.manyChosen() {
+		return "", onlyOne
+	}
 	file = s.chosenFile()
 	if file == "" {
 		return "", "No file is open or chosen"

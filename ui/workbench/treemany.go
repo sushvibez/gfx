@@ -14,6 +14,16 @@ import (
 // Several files and folders of the tree at once. What they have in common is
 // done to all of them after one question; the rest of the menu is for one.
 
+// onlyOne is why the rest is grey.
+const onlyOne = "Only for one at a time"
+
+// manyChosen reports whether the tree has the keyboard and more than one
+// chosen.
+func (s *Workbench) manyChosen() bool {
+	f := s.tree()
+	return f != nil && f.Rows.isMany()
+}
+
 // severalRow: every file and folder, but not the project's own and not the lines
 // that only say something.
 func (f *files) severalRow(r *Row) bool {
@@ -122,7 +132,7 @@ func (f *files) forSeveral(l []*fileNode, items []MenuItem) []MenuItem {
 			it.Run = func() { f.askDeleteAll(l) }
 		case it.Label == "Paste", strings.HasPrefix(it.Label, "Undo "):
 		default:
-			it.Disabled, it.Why, it.Run, it.Items = true, "Only for one at a time", nil, nil
+			it.Disabled, it.Why, it.Run, it.Items = true, onlyOne, nil, nil
 		}
 		items[i] = it
 	}

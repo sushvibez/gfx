@@ -1147,7 +1147,13 @@ func (s *Workbench) addBuiltinCommands() {
 			Run: func() { s.saveKeepers(s.allKeepers()) }},
 		{ID: "settings", Title: "Settings...", Icon: "settings", Keys: "Ctrl+Alt+S", Run: func() { s.OpenSettings("") }},
 		{ID: "properties", Title: "File properties...", title: func() string { return s.propertiesTitle() + "..." }, Icon: "info", Keys: "Alt+Enter",
-			Enabled: func() bool { what, _ := s.subject(); return what != "" }, Why: say("Nothing is selected"), Run: s.showSelected},
+			Enabled: func() bool { what, _ := s.subject(); return what != "" && !s.manyChosen() }, Run: s.showSelected,
+			Why: func() string {
+				if s.manyChosen() {
+					return onlyOne
+				}
+				return "Nothing is selected"
+			}},
 		{ID: "export", Title: "Export...", Icon: "up", Keys: "Ctrl+E", Enabled: func() bool { _, list, _ := s.exports(); return len(list) > 0 },
 			Why: func() string { _, _, why := s.exports(); return why }, Run: s.export},
 		{ID: "print", Title: "Print...", Enabled: func() bool { _, p, _ := s.prints(); return p != nil && !web },

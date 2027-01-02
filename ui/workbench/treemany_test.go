@@ -124,6 +124,12 @@ func TestChooseSeveral(t *testing.T) {
 		}
 	}
 	w.key(0, app.KeyEscape, "")
+	if w.s.RunCommand("properties") || w.s.WhyNot("properties") != onlyOne {
+		t.Errorf("the main menu has the properties of one of them: %q", w.s.WhyNot("properties"))
+	}
+	if _, why := w.s.gitFile(); why != onlyOne {
+		t.Errorf("the Git menu is about one of them: %q", why)
+	}
 	w.secondary(w.find("a.txt"))
 	if f.names() != "a.txt" || w.menuItem("Rename...").Disabled {
 		t.Error("the menu of another row is not for that row")
