@@ -97,6 +97,7 @@ type view struct {
 	find   string
 	q      *ui.InputState
 	done   asked // what order is for
+	noted  noted // where the notes have what is looked for
 	busy   bool
 	widths []float32
 	wide   map[int]float32 // those that the user has set
@@ -275,7 +276,9 @@ func (v *view) sort() {
 	v.busy = true
 	v.s.Background(func() func() {
 		fs, ended := a.filters.on(a.data, a.from)
-		order := a.data.order(a.from, a.sortings(), listed{a.data, a.from, a.find, a.only, fs}.keep(-1))
+		rows := listed{a.data, a.from, a.find, a.only, fs}
+		order := a.data.order(a.from, a.sortings(), rows.keep(-1))
+		in := rows.inNotes(order)
 		return func() {
 			v.busy = false
 			if v.data == nil { // closed
@@ -287,7 +290,7 @@ func (v *view) sort() {
 					v.ended(ended)
 				}
 				v.keep(order)
-				v.done = a
+				v.done, v.noted = a, in
 				v.listValues()
 				if v.want > 0 && a.find == "" && a.only == nil && a.filters == nil {
 					row := v.want - 1
@@ -331,7 +334,7 @@ func (v *view) Close() error {
 	v.end()
 	v.closeList()
 	v.kind, v.fits, v.filters, v.pick, v.pin, v.tip = nil, nil, nil, nil, nil, tip{}
-	v.data, v.order, v.done, v.added = nil, nil, asked{}, summed{}
+	v.data, v.order, v.done, v.added, v.noted = nil, nil, asked{}, summed{}, noted{}
 	return nil
 }
 
@@ -591,9 +594,7 @@ func (v *view) draw(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 				if w > 0 && x+w > p.x && x < p.x+p.w {
 					if _, wide := v.data.span(row, col); !wide {
 						v.drawText(r, f, row, col, x, top(i)+(rowH-th)/2, w, v.chose(i, col))
-						if n := v.data.Note(row, col); n != nil {
-							v.drawMark(r, x+w-1, top(i), n, v.shade(v.data.look(row, col), v.chose(i, col)).back)
-						}
+						v.drawNote(r, row, col, x, top(i), w, v.shade(v.data.look(row, col), v.chose(i, col)).back)
 					}
 				}
 				x += w
@@ -737,9 +738,7 @@ func (v *view) drawMerged(r *render.Renderer2D, f *render.Font, p part, i int, y
 		top, back := v.rect.Y+headH+float32(float64(i)*rowH-v.y), v.shade(v.data.look(row, int(m.from)), chosen).back
 		r.FillRect(x, top, w-1, rowH-1, back)
 		v.drawText(r, f, row, int(m.from), x, y, w, chosen)
-		if n := v.data.Note(row, int(m.from)); n != nil {
-			v.drawMark(r, x+w-1, top, n, back)
-		}
+		v.drawNote(r, row, int(m.from), x, top, w, back)
 	}
 }
 
@@ -805,6 +804,9 @@ func (v *view) View() ui.Element {
 		}
 		for _, n := range v.data.notes() {
 			col.Children(v.notice(c, n))
+		}
+		if s := v.notedSays(); s != "" {
+			col.Children(v.notice(c, s+", which do not show here. The table has them."))
 		}
 		return col.Children(b.Body())
 	}
@@ -899,6 +901,9 @@ func (v *view) foot(c workbench.Colors, at, note string) ui.Element {
 	}
 	foot := ui.Div().Row().CrossFill().H(24).PadXY(10, 0).Gap(12).ItemsCenter().BorderTop(1, c.Line).
 		Children(v.small(says, c.Muted), v.colsSaid(c))
+	if b := v.notedButton(c); b != nil {
+		foot.Children(b)
+	}
 	switch {
 	case v.loading:
 		foot.Children(v.small("Reading it again...", c.Muted))

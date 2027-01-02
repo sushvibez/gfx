@@ -148,12 +148,15 @@ func (v *view) listValues() {
 	})
 }
 
+func (a listed) seeks() string { return strings.ToLower(strings.TrimSpace(a.find)) }
+
 // keep says of each row whether it shows. Of the column with the list only the
 // stretch from and to counts, -1 for none.
 func (a listed) keep(list int) func(r int) bool {
-	find := strings.ToLower(strings.TrimSpace(a.find))
+	find := a.seeks()
+	in := a.data.notesWith(find).rows
 	return func(r int) bool {
-		return (find == "" || a.data.has(r, find)) && a.filters.keep(a.data, r, list) && (a.only == nil || a.only.keep(r))
+		return (find == "" || a.data.has(r, find) || in[int32(r)]) && a.filters.keep(a.data, r, list) && (a.only == nil || a.only.keep(r))
 	}
 }
 
