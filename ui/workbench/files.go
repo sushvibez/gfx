@@ -450,7 +450,7 @@ func (f *files) Actions() []Action {
 		return nil
 	}
 	acts := []Action{}
-	add := func(x Face, run func()) { acts = append(acts, Action{x.Icon, x.Name, run}) }
+	add := func(x Face, run func()) { acts = append(acts, Action{Icon: x.Icon, Tip: x.Name, Run: run}) }
 	if f.Shell.git.marks != nil || len(f.Shell.inner.list) > 0 {
 		add(FilesButtons[0], f.Shell.openLegend)
 	}

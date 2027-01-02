@@ -68,8 +68,11 @@ type Page struct {
 	// slug, every footnote ("fn-label") and every reference to one
 	// ("fnref-label", "fnref-label-2"), as a height on the page.
 	Anchors map[string]float32
-	imgs    ImageSource
-	m       Metrics
+	// Places are where lines of the source are, in order: the beginnings and
+	// ends of its blocks. Between two of them it is about even.
+	Places []Place
+	imgs   ImageSource
+	m      Metrics
 }
 
 // Anchor is where a "#name" link points, if the page has it.
@@ -164,6 +167,8 @@ type layouter struct {
 	m    Metrics
 	imgs ImageSource
 	page *Page
+
+	noPlaces bool // see block
 }
 
 func (l *layouter) gap() float32 { return l.st.Size * l.st.BlockGap }
@@ -193,7 +198,7 @@ func (l *layouter) blocks(ns []*md.Node, x, y, w float32, depth int) float32 {
 	return y
 }
 
-func (l *layouter) block(n *md.Node, x, y, w float32, depth int, tight bool) float32 {
+func (l *layouter) layBlock(n *md.Node, x, y, w float32, depth int, tight bool) float32 {
 	st := l.st
 	body := Face{Size: st.Size}
 	switch n.Kind {

@@ -45,7 +45,7 @@ func (s *Workbench) OpenSince(path, commit string) {
 	s.opened(path)
 	if f := s.openDocument(path); f != nil && (f.viewer == nil || f.viewer.Name != imageViewer().Name) {
 		f.toFirst = true
-		f.setMode(asText)
+		f.showText()
 	}
 }
 
@@ -305,7 +305,7 @@ func (f *filePane) setBlocks(blocks []linediff.Block) {
 func (s *Workbench) changed() *filePane {
 	for _, id := range []string{s.focus, s.frontTab()} {
 		if h := s.panes[id]; id != "" && h != nil {
-			if f, ok := h.pane.(*filePane); ok && f.mode == asText && f.text != nil {
+			if f, ok := h.pane.(*filePane); ok && f.textShows() && f.text != nil {
 				return f
 			}
 		}

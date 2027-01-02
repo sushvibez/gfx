@@ -339,7 +339,7 @@ func (p *gitPane) Actions() []Action {
 	if p.Shell.project == "" {
 		return nil
 	}
-	return []Action{{"refresh", "Refresh", func() { p.Shell.refreshHere(); p.Shell.findRepos() }}}
+	return []Action{{Icon: "refresh", Tip: "Refresh", Run: func() { p.Shell.refreshHere(); p.Shell.findRepos() }}}
 }
 
 func (p *gitPane) HandleKey(ev app.KeyEvent) bool {

@@ -1027,6 +1027,7 @@ func (f *filePane) follow(id, path string) {
 	}
 	f.viewer, f.sealed = viewer, sealed
 	switch {
+	case text && f.mode == asBoth && viewer != nil && viewer.Beside:
 	case text:
 		f.mode = asText
 	case viewer != nil:

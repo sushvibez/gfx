@@ -143,6 +143,8 @@ type View struct {
 
 	finding
 	want int // row to bring into view once the size is known, -1
+	// wantPlace is the same for ShowPlace, 0 for none.
+	wantPlace float64
 }
 
 const (
@@ -277,6 +279,10 @@ func (v *View) measure(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 	v.rowH = math32.Round(v.font.FaceHeight() * 1.2)
 	v.base = math32.Round((v.rowH - v.font.FaceHeight()) / 2)
 	v.numW = v.numbers()
+	if v.wantPlace > 0 {
+		v.toPlace(v.wantPlace)
+		v.wantPlace = 0
+	}
 	if v.want >= 0 {
 		row := v.want
 		v.want = -1

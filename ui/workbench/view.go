@@ -467,7 +467,7 @@ func (s *Workbench) panel(p dock.PanelBox) ui.Element {
 	head.Children(ui.Div().Grow())
 	own := func(b *ui.DivEl) *ui.DivEl { return s.spot("buttons."+id, b) }
 	for _, a := range acts {
-		head.Children(own(s.button(a.Icon, a.Tip, 26, c.Icon, a.Run)))
+		head.Children(own(s.actionButton(a)))
 	}
 	var more *ui.DivEl
 	more = s.button("more", "Options", 26, c.Icon, func() {
@@ -478,6 +478,16 @@ func (s *Workbench) panel(p dock.PanelBox) ui.Element {
 	head.OnSecondaryClick(func() { s.OpenMenuRight(p.Rect.X+p.Rect.W-9, p.Rect.Y+headerH-4, s.paneMenu(id)) })
 	s.dragSource(head, id)
 	return s.surface(p.Rect).Children(head, s.body(id, p.Rect.H-headerH))
+}
+
+// actionButton is a pane's Action in its header.
+func (s *Workbench) actionButton(a Action) *ui.DivEl {
+	c := s.colors
+	if !a.On {
+		return s.button(a.Icon, a.Tip, 26, c.Icon, a.Run)
+	}
+	return s.button(a.Icon, a.Tip, 26, c.Text, a.Run).Bg(c.RowFocus).HoverBg(c.RowFocus).
+		Access(ui.Access{Role: ui.RoleButton, Name: a.Tip, Selected: true, Checked: -1, Expanded: -1})
 }
 
 func (s *Workbench) actions(id string) []Action {

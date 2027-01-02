@@ -268,7 +268,7 @@ func (s *Workbench) restoreDraft(x *foundText) {
 			f.doc.SetFormat(textbuf.Format{Encoding: e, BOM: x.BOM})
 		}
 		f.ends = endsOf(f.doc)
-		f.setMode(asText)
+		f.showText()
 		if !f.doc.Dirty() { // the file has it by now
 			s.forget(x)
 			return

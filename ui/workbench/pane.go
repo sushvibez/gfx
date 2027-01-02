@@ -188,6 +188,7 @@ type Draft struct {
 type Action struct {
 	Icon, Tip string
 	Run       func()
+	On        bool // one of several ways, and the one that is chosen
 }
 
 // Menu is a menu of the main menu. Items is asked each time it opens.

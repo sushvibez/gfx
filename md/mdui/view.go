@@ -26,8 +26,13 @@ type View struct {
 	// its top) into view: a "#heading" or footnote link was clicked.
 	OnScroll func(y float32)
 
+	// OnLayout, when set, is called when the page was laid out again, before it
+	// is placed: the host can keep its place in it.
+	OnLayout func(*mdrender.Page)
+
 	page *mdrender.Page
-	of   pageKey // what page was laid out from
+	told *mdrender.Page // that OnLayout knows
+	of   pageKey        // what page was laid out from
 	rect ui.Rect
 
 	other   *mdrender.Page // the one before
@@ -79,7 +84,13 @@ func (v *View) Element(w float32) ui.Element {
 		return v.page
 	}
 	el.Canvas = ui.NewCanvasFlow(w, func(r *render.Renderer2D, f *render.Font, w float32) float32 {
-		return layout(r, f, w).H
+		p := layout(r, f, w)
+		if p != v.told {
+			if v.told = p; v.OnLayout != nil {
+				v.OnLayout(p)
+			}
+		}
+		return p.H
 	}, func(r *render.Renderer2D, f *render.Font, rect ui.Rect) {
 		v.rect = rect
 		p := layout(r, f, rect.W)

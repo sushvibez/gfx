@@ -341,16 +341,19 @@ func (f *filePane) notes(col *ui.DivEl) {
 	case f.trouble != "":
 		line("warning", c.Yellow, "It can't be read just now. "+f.trouble)
 	}
-	if f.locked != "" && f.mode == asText {
+	if f.locked != "" && f.textShows() {
 		line("info", c.Muted, f.locked)
+	}
+	if f.tooLong() && f.doc.Dirty() {
+		line("info", c.Muted, "This text is long. The "+f.viewer.Name+" follows when you save.")
 	}
 	if f.draft.none != "" {
 		line("warning", c.Yellow, f.draft.none)
 	}
-	if x := f.cut(); x != "" && f.mode == asPage {
+	if x := f.cut(); x != "" && f.pageShows() {
 		line("warning", c.Yellow, x)
 	}
-	if f.mode == asText && f.doc != nil {
+	if f.textShows() && f.doc != nil {
 		f.changeNotes(line)
 	}
 }
@@ -360,7 +363,7 @@ func (f *filePane) Status() string {
 	out := []string{f.Place()}
 	switch {
 	case !f.read || f.err != "":
-	case f.mode != asText || f.text == nil:
+	case !f.textShows() || f.text == nil:
 		out = append(out, sizeText(f.info.size))
 	case f.doc != nil:
 		line, column := f.text.Caret()
@@ -384,7 +387,7 @@ func (s *Workbench) OpenAt(path string, line, column int) {
 	s.opened(path)
 	if f := s.openDocument(path); f != nil {
 		f.line, f.column = line, column
-		f.setMode(asText)
+		f.showText()
 	}
 }
 

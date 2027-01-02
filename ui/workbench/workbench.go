@@ -158,6 +158,7 @@ type Workbench struct {
 	onClose []func() // see OnClose
 	onShow  []func(bool)
 
+	beside   beside          // how files with a page and a text show
 	switches map[string]bool // what the user has turned on or off (Switch)
 
 	opts    Options
@@ -301,6 +302,7 @@ func New(o Options) *Workbench {
 		}
 	}
 	note("settings.json", s.cfg.read("settings.json", &set))
+	note(besideFile, s.cfg.read(besideFile, &s.beside))
 	note(switchesFile, s.cfg.read(switchesFile, &s.switches))
 	note("projects.json", s.cfg.read("projects.json", &s.recent))
 	user := map[string][]string{}
@@ -1186,7 +1188,7 @@ func (s *Workbench) addBuiltinCommands() {
 		{ID: "help.keys", Title: "Keys...", Run: s.showKeys},
 		{ID: "help.about", Title: strings.TrimSpace("About " + s.opts.Name), Icon: "info", Run: s.showAbout},
 		{ID: "app.quit", Title: "Exit", Icon: "close", Keys: "Ctrl+Q", Run: s.quit},
-	}, append(s.gitCommands(), s.changeCommands()...)...) {
+	}, slices.Concat(s.pageCommands(), s.gitCommands(), s.changeCommands())...) {
 		if err := s.AddCommand(c); err != nil {
 			panic(err) // two built-in shortcuts clash
 		}

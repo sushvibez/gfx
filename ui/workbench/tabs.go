@@ -191,7 +191,7 @@ func (s *Workbench) group(g dock.GroupBox) ui.Element {
 		row.Children(tabs, ui.Div().Grow())
 	}
 	for _, a := range s.actions(g.Active) {
-		row.Children(s.spot("buttons."+g.Active, s.button(a.Icon, a.Tip, 26, c.Icon, a.Run)))
+		row.Children(s.spot("buttons."+g.Active, s.actionButton(a)))
 	}
 	var more *ui.DivEl
 	more = s.button("more", "Options", 26, c.Icon, func() {

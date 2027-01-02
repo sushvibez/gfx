@@ -30,7 +30,7 @@ const textW = 860
 
 // Viewer is what to give to workbench.FileTool.
 func Viewer() workbench.Viewer {
-	return workbench.Viewer{Name: "page", Exts: []string{".md", ".markdown"}, New: func(d workbench.Document) (workbench.DocumentView, error) {
+	return workbench.Viewer{Name: "page", Exts: []string{".md", ".markdown"}, Beside: true, New: func(d workbench.Document) (workbench.DocumentView, error) {
 		p := &page{d: d}
 		return p, p.Update(d.Data)
 	}}
@@ -43,6 +43,8 @@ type page struct {
 	theme  theme.Theme // of view
 	src    string
 	scroll ui.ScrollState
+
+	place
 }
 
 // FileMoved has the pictures and links beside the file found from its new
@@ -54,12 +56,20 @@ func (p *page) FileMoved(path string) {
 	}
 }
 
-func (p *page) Update(data []byte) error {
+// check says why a text can't be a page.
+func check(data []byte) error {
 	switch {
 	case len(data) > maxPage:
 		return errors.New("It is too long for a page.")
 	case !utf8.Valid(data):
 		return errors.New("It is not UTF-8.")
+	}
+	return nil
+}
+
+func (p *page) Update(data []byte) error {
+	if err := check(data); err != nil {
+		return err
 	}
 	p.src = strings.TrimPrefix(string(data), "\ufeff")
 	if p.images != nil {
@@ -90,6 +100,7 @@ func (p *page) make() {
 	o := Look(p.theme, 14.5)
 	o.Images, o.OnLink = p.images, p.follow
 	p.view = mdui.NewView(p.src, o)
+	p.view.OnLayout = p.laid
 	p.view.OnScroll = func(y float32) { p.scroll.Y = max(y-8, 0); p.d.Redraw() }
 }
 
@@ -117,6 +128,7 @@ func (p *page) follow(dest string) {
 }
 
 func (p *page) View() ui.Element {
+	p.track()
 	if p.view == nil || p.theme != p.d.Shell.Theme() {
 		p.make()
 	}
@@ -125,7 +137,7 @@ func (p *page) View() ui.Element {
 		w = textW
 	}
 	return ui.Scroll(&p.scroll).Grow().AutoHideBar().Children(
-		ui.Div().Col().ItemsCenter().Padding(20, 28, 40, 28).Children(p.view.Element(max(min(w-56, textW), 80))))
+		ui.Div().Col().ItemsCenter().Padding(padTop, 28, padBottom, 28).Children(p.view.Element(max(min(w-56, textW), 80))))
 }
 
 // Selection is the selected text.

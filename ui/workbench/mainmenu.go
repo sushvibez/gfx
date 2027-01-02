@@ -259,7 +259,7 @@ func (s *Workbench) windowMenu() []MenuItem {
 	}
 	return append(top, []MenuItem{{},
 		s.openTabs(), s.commandItem("tab.next"), s.commandItem("tab.previous"), {},
-		s.commandItem("tab.expand"), s.commandItem("tab.splitRight"), s.commandItem("tab.splitDown"), {},
+		s.commandItem("tab.expand"), s.commandItem("tab.splitRight"), s.commandItem("tab.splitDown"), s.commandItem("page.both"), {},
 		s.commandItem("tab.close"), s.commandItem("tab.closeOthers"), s.commandItem("tab.closeAll"), {},
 		s.commandItem("project.next"), s.commandItem("project.previous"), {},
 		s.commandItem("themes"), s.commandItem("layout.reset"),

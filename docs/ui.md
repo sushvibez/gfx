@@ -204,6 +204,8 @@ more methods:
 | `Workbench.Empty`, `Say`, `Ask`, `OpenMenu`, `Colors`, `Icon` | what a pane needs to look like the frame around it |
 | `Workbench.StartTour`, `Touring`, `Tour`, `TourStep`, `TourOffer` | cards that show the user round the window, one after the other, each beside the place it is about, which it never covers. The window stays usable; the tour goes along to another project. Next, Back, Skip and a command of the step, all by keyboard too; Escape ends it. A long one has chapters (`TourStep.Chapter`), which can be skipped. A card can have a picture of its own |
 | `Workbench.ButtonPicture`, `Look`, `Face`, `Faces`, `IconLook` | a picture of buttons where the real ones can't be seen yet: the same icons and looks with their names, without clicks, and one name for a screen reader (`ui.Access.Whole`) |
+| `Workbench.IconHover`, `Colors.Hot`, `HotBack` | an icon button under the pointer: the theme's accent with a soft surface, as on the window's own. What is on keeps its surface. In `ui` it is `Div().HoverIcon(c)` |
+| `Viewer.Beside`, `Follower` | a file's page beside the text it is made of, with a divider, or below it in a narrow tab: the page follows the typing after a pause and both scroll together. Three buttons and the commands `page.show`, `page.both` (Ctrl+Shift+M) and `page.text`; the last choice is kept in `pages.json`. `md/mdpane` has it |
 | `Workbench.Place`, `HasPlace`, `Spot`, `SetPlace` | the places of the window by name: `menu`, `projects`, `branch`, `tool.ID`, `tab.ID`, `pane.ID` and others (`place.go`), and the program's own: what a pane draws (`Spot`) or what it works out (`SetPlace`) |
 | `Window.SetTitleNote` | a quiet button with an x in the title bar that tells of something and waits, beside `SetTitleButton` |
 | `Workbench.OpenCallout`, `Callout`, `CloseCallout` | a small box beside something in a pane, such as a field about what is selected: it moves along, stays in the room it is given and covers the thing only where there is no other place. The rest of the window stays usable; Escape closes it |
@@ -219,7 +221,7 @@ more methods:
 | `Workbench.FilesChanged` | the Files tool reads the open folders again, after the program has written there. Not needed where the system tells of changes (Windows, Linux): the tree, open files, the Git window and the notes of the project that shows follow them by themselves (`core/watch`) |
 | `AddCommand` | the command palette, a shortcut, the title bar's run list (`Runner`) |
 | `FilesTool`, `ProjectsTool`, `ProblemsTool`, `GitTool` | ready-made tool windows, each added only if asked for; set `Keys`, `Slot` or `Open` on the result |
-| `Options.Logo`, `FileIcon`, `Welcome`, `Tool.Badge`, `RegisterIcon`, `SetOpener` | what is the program's own |
+| `Options.Logo`, `FileIcon`, `Welcome`, `Tool.Badge`, `RegisterIcon`, `RegisterBadge` (an icon of two or three letters in a colour of its own), `SetOpener` | what is the program's own |
 | `NewCapture` | the window without a window, for tests and `-screenshot`, at a display scale |
 
 Keys go to the focused pane first, except shortcuts marked `Reserved`, which

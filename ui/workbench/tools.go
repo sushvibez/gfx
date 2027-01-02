@@ -77,7 +77,7 @@ func (p *projects) Actions() []Action {
 	if !p.Shell.canPickFolder() {
 		return nil
 	}
-	return []Action{{"plus", p.Shell.tipKeys("Open folder", "project.open"), p.Shell.pickFolder}}
+	return []Action{{Icon: "plus", Tip: p.Shell.tipKeys("Open folder", "project.open"), Run: p.Shell.pickFolder}}
 }
 
 func (p *projects) View() ui.Element {

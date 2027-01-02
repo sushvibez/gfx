@@ -45,6 +45,9 @@ type Viewer struct {
 	// they are on disk, or would be after saving. Others get UTF-8, whatever
 	// a file of text is written in.
 	Raw bool
+	// Beside is for a viewer whose page can stand beside the text that it is
+	// made of: see Follower.
+	Beside bool
 	// Scene3D says that its views are Renderer3Ds.
 	Scene3D bool
 }
@@ -249,6 +252,7 @@ type fileMode uint8
 const (
 	asPage fileMode = iota // with its viewer
 	asText
+	asBoth // beside each other: see Viewer.Beside
 )
 
 type filePane struct {
@@ -281,8 +285,21 @@ type filePane struct {
 	column int    // the letter in it
 	build  uint64
 	pace   pace
-	twice  bool   // see settling
-	after  func() // once the file is read, see whenRead
+
+	// While both show. See halves.go.
+	onPage    bool      // the page has the keys
+	pageBox   *ui.DivEl // the page's half, as last drawn
+	textAt    float64   // how far the text was scrolled when they were last together
+	pageLeads bool      // the text is to come to the page's place
+	fresh     bool      // the page is new: it is to come to the text's place
+	before    fileMode  // what showed before
+	dragFrom  float32   // the text's half when the divider was pressed
+	typedOf   uint64    // the document's state that the page waits for,
+	due       time.Time // until then
+	waits     bool      // somebody looks then
+
+	twice bool   // see settling
+	after func() // once the file is read, see whenRead
 
 	draft workDraft // the copy of what is not saved
 
@@ -302,6 +319,8 @@ func newFile(c Context, viewers []Viewer) (Pane, error) {
 	f := &filePane{c: c, s: c.Shell, path: filePath(c.Project, c.Arg), viewers: viewers, build: c.Shell.build}
 	if f.viewer = viewerOf(viewers, f.path); f.viewer == nil {
 		f.mode = asText
+	} else if f.viewer.Beside {
+		f.mode = f.s.beside.mode()
 	}
 	f.sealed = f.s.sealed(f.path)
 	if f.sealed || f.s.asked[c.ID] || !cloudSynced(f.path, cloudRoots()) {
@@ -339,7 +358,7 @@ func (f *filePane) Selection() (where, text string) {
 	if in, err := filepath.Rel(f.c.Project, f.path); f.c.Project != "" && err == nil && filepath.IsLocal(in) {
 		where = filepath.ToSlash(in)
 	}
-	if f.mode == asPage {
+	if f.atPage() {
 		if p, ok := f.page.(interface{ Selection() string }); ok {
 			return where, p.Selection()
 		}
@@ -606,6 +625,8 @@ func reason(err error) string {
 func (f *filePane) setMode(m fileMode) {
 	if f.binary && f.viewer != nil {
 		m = asPage
+	} else if m == asBoth && (f.viewer == nil || !f.viewer.Beside) {
+		m = asText
 	}
 	f.mode = m
 	f.goLine()
@@ -616,17 +637,20 @@ func (f *filePane) Actions() []Action {
 	if f.viewer == nil || !f.read || f.err != "" || f.binary {
 		return nil
 	}
-	if f.mode == asText {
-		return []Action{{"image", "Show the " + f.viewer.Name, func() { f.setMode(asPage) }}}
+	if f.viewer.Beside {
+		return f.pageActions()
 	}
-	return []Action{{"code", "Show the text", func() { f.setMode(asText) }}}
+	if f.mode == asText {
+		return []Action{{Icon: "image", Tip: "Show the " + f.viewer.Name, Run: func() { f.setMode(asPage) }}}
+	}
+	return []Action{{Icon: "code", Tip: "Show the text", Run: func() { f.setMode(asText) }}}
 }
 
 // EditAction: of the text, or of the page if the viewer's is an Editor.
 func (f *filePane) EditAction(a ui.EditAction) func() {
 	switch {
 	case !f.read || f.err != "":
-	case f.mode == asPage:
+	case f.atPage():
 		if p, ok := f.page.(Editor); ok {
 			return p.EditAction(a)
 		}
@@ -639,9 +663,11 @@ func (f *filePane) EditAction(a ui.EditAction) func() {
 func (f *filePane) HandleKey(ev app.KeyEvent) bool {
 	switch {
 	case !f.read || f.err != "":
+	case f.mode == asBoth && f.onPage && f.text != nil:
+		return f.keyBeside(ev)
 	case f.mode == asPage && f.page != nil:
 		return f.page.HandleKey(ev)
-	case f.mode == asText && f.text != nil && !f.binary:
+	case f.textShows() && f.text != nil && !f.binary:
 		if f.marks.open > 0 && ev.Down && ev.Key == app.KeyEscape {
 			f.openOld(-1)
 			return true
@@ -661,7 +687,7 @@ func (f *filePane) letGo() {
 
 // shownPage is the viewer's view while it shows.
 func (f *filePane) shownPage() DocumentView {
-	if !f.read || f.err != "" || f.mode != asPage || f.pageE != "" {
+	if !f.read || f.err != "" || !f.pageShows() || f.pageE != "" {
 		return nil
 	}
 	return f.page
@@ -669,6 +695,10 @@ func (f *filePane) shownPage() DocumentView {
 
 // Frame, Encode3D and Animating are the viewer's, if it has them.
 func (f *filePane) Frame(dt float32, mouse []app.MouseEvent) {
+	f.pressed(mouse)
+	if f.mode == asBoth && f.text != nil && f.scrolled() {
+		f.s.Redraw() // it was moved while it was drawn
+	}
 	if p, ok := f.shownPage().(FrameHandler); ok {
 		p.Frame(dt, mouse)
 	}
@@ -715,29 +745,23 @@ func (f *filePane) View() ui.Element {
 	case f.err != "":
 		return s.Empty("Could not read "+name+".", f.err, "Try again", f.load)
 	}
-	if f.mode == asText {
+	if f.textShows() {
 		f.mark()
 	}
 	col := ui.Div().Col().Grow().CrossFill().Shrink()
 	f.notes(col)
-	if f.mode == asPage {
-		if f.doc != nil && f.pageOf != f.doc.Buffer().State() { // edited, here or elsewhere
-			f.pageE = ""
-			if f.page != nil {
-				if err := f.page.Update(f.contents()); err != nil {
-					f.pageE = reason(err)
-				}
-			}
-			f.pageOf = f.doc.Buffer().State()
-		}
+	if f.pageShows() {
+		f.updatePage()
 		if f.page == nil && f.pageE == "" {
 			var err error
 			if f.page, err = f.viewer.New(Document{Context: f.c, Path: f.path, Data: f.contents()}); err != nil {
 				f.page, f.pageE = nil, reason(err)
+			} else {
+				f.fresh = true
 			}
 			f.letGo()
 		}
-		if f.pageE != "" {
+		if f.pageE != "" && f.mode == asPage {
 			why, items := f.pageE, s.outsideItems(f.path)
 			if x := f.cut(); x != "" { // which is why, most likely
 				why = x
@@ -748,7 +772,9 @@ func (f *filePane) View() ui.Element {
 			}
 			return s.Choices("The "+f.viewer.Name+" cannot be shown.", why, items...)
 		}
-		return col.Children(f.page.View())
+		if f.mode == asPage {
+			return col.Children(f.page.View())
+		}
 	}
 	if f.binary {
 		hint := kindName(f.path) + ", " + sizeText(f.info.size)
@@ -761,9 +787,14 @@ func (f *filePane) View() ui.Element {
 		return s.Empty("Reading "+name+"...", "", "", nil)
 	}
 	f.text.ReadOnly = f.locked != ""
-	f.text.SetFocused(s.focus == f.c.ID)
+	f.text.SetFocused(s.focus == f.c.ID && !f.atPage())
 	f.text.SetStyle(s.CodeStyle())
-	col.Children(f.text.View())
+	if f.mode == asBoth {
+		f.together()
+		col.Children(f.halves(s.partH))
+	} else {
+		col.Children(f.text.View())
+	}
 	if old := f.oldPanel(); old != nil {
 		col.Children(old)
 	}
